@@ -18,17 +18,28 @@ let host = path.join(pluginRoot, 'host.cjs');
 if (process.argv.includes('--verbatim-host')) {
   host = `\\\\?\\${host}`;
 }
+const inheritedEnv = { ...process.env };
+for (const key of Object.keys(inheritedEnv)) {
+  if (key.toUpperCase() === 'PATH') delete inheritedEnv[key];
+}
+inheritedEnv.Path = process.env.PATH;
+inheritedEnv.Tb_Environment_Override = 'inherited';
+
 const config = Buffer.from(JSON.stringify({
   cols: 80,
   rows: 24,
   cwd: root,
-  env: {},
+  env: {
+    PATH: process.env.PATH,
+    TB_ENVIRONMENT_OVERRIDE: 'configured',
+  },
   vsCodeVersion: '1.126.0',
 })).toString('base64url');
 
 const child = spawn(node, [host, config], {
   cwd: root,
   stdio: ['pipe', 'pipe', 'pipe'],
+  env: inheritedEnv,
   windowsHide: true,
 });
 const startedAt = Date.now();
@@ -68,6 +79,10 @@ function writeFrame(type, data = Buffer.alloc(0)) {
   child.stdin.write(frame);
 }
 
+function hasEnvironmentResult() {
+  return output.includes('__TB_ENV__[');
+}
+
 async function waitFor(predicate, description, timeout = 10000) {
   const started = Date.now();
   while (!predicate()) {
@@ -94,6 +109,14 @@ try {
 
   if (!handshakeOnly) {
     await new Promise(resolve => setTimeout(resolve, 300));
+    writeFrame(1, 'node -e "let names=[];for(let key of Object.keys(process.env)){if(key.toUpperCase()===\'PATH\'){names.push(key)}}process.stdout.write([\'__TB\',\'ENV__\'].join(\'_\')+JSON.stringify([names,process.env.TB_ENVIRONMENT_OVERRIDE]))"\r');
+    await waitFor(hasEnvironmentResult, 'terminal environment');
+    const environmentResult = output.match(/__TB_ENV__(\[[^\r\n]+\])/);
+    assert.ok(environmentResult, 'missing terminal environment result');
+    const [pathNames, overrideValue] = JSON.parse(environmentResult[1]);
+    assert.deepEqual(pathNames, ['PATH'], 'terminal must receive one configured PATH');
+    assert.equal(overrideValue, 'configured', 'configured environment must override inherited casing variants');
+
     writeFrame(1, 'powershell.exe -NoLogo -NoProfile\r');
     writeFrame(1, 'Write-Output __TB_POWERSHELL_READY__\r');
     await waitFor(() => output.includes('__TB_POWERSHELL_READY__'), 'PowerShell startup');

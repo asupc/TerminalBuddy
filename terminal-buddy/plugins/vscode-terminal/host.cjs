@@ -46,19 +46,23 @@ function decodeConfig(value) {
 
 try {
   const config = decodeConfig(process.argv[2]);
-  const env = {
+  // Windows 环境变量名不区分大小写，避免把 Path/PATH 等重复变量传给终端。
+  const envEntries = new Map();
+  for (const [key, value] of Object.entries({
     ...process.env,
     COLORTERM: 'truecolor',
     TERM_PROGRAM: 'vscode',
     TERM_PROGRAM_VERSION: config.vsCodeVersion,
     ...config.env,
-  };
+  })) {
+    envEntries.set(key.toUpperCase(), [key, value]);
+  }
   const terminal = pty.spawn('cmd.exe', [], {
     name: 'cmd.exe',
     cols: config.cols,
     rows: config.rows,
     cwd: config.cwd || process.cwd(),
-    env,
+    env: Object.fromEntries(envEntries.values()),
     useConpty: true,
     useConptyDll: true,
     conptyInheritCursor: false,
