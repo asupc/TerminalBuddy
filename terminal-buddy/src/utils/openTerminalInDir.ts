@@ -9,7 +9,7 @@ import { buildAntigravityLaunchCommand } from './antigravityLaunch';
 import { currentAntigravityCommand, currentClaudeCommand, currentCodexCommand } from './agentCommands';
 
 /**
- * 打开一个 PowerShell 终端标签到指定目录，行为等同“文件与 Git”面板右键菜单中的“在当前目录打开命令窗口”。
+ * 打开一个 PowerShell 终端标签到指定目录，行为等同“文件与 Git”面板右键菜单中的“命令行”。
  * dir 缺省或为空时使用后端默认目录，且不设置会话目录。
  * 未显式传 groupName 时，按 dir 匹配已登记项目（项目根或其子目录）：项目目录下打开的
  * 命令行会话统一归到该项目分组，各入口不必各自传分组名。

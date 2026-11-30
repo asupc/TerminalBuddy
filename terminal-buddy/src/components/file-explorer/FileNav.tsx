@@ -768,6 +768,15 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode }) => {
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
+          {(ctxMenu.dir || (ctxMenu.path && ctxMenu.isDir)) && (
+            <div className="context-menu-item" onClick={async () => {
+              const dir = ctxMenu.dir || ctxMenu.path!;
+              setCtxMenu(null);
+              try { await openTerminalInDir(dir); } catch (err) { console.error(err); }
+            }}>
+              命令行
+            </div>
+          )}
           <div className="context-menu-item" onClick={() => { setCtxMenu(null); handleManualRefresh(gitContextTarget || gitTargetDirectory); }}>
             刷新
           </div>
@@ -786,13 +795,6 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode }) => {
           {!ctxMenu.path && ctxMenu.dir && (
             <>
               <div className="context-menu-separator" />
-              <div className="context-menu-item" onClick={async () => {
-                const dir = ctxMenu.dir!;
-                setCtxMenu(null);
-                try { await openTerminalInDir(dir); } catch (err) { console.error(err); }
-              }}>
-                在当前目录打开命令窗口
-              </div>
               {supportsSystemExplorerOpen() && (
                 <div className="context-menu-item" onClick={() => handleShowCurrentDirInExplorer(ctxMenu.dir)}>
                   在文件资源管理器中显示
@@ -829,15 +831,6 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode }) => {
               {!ctxMenu.isDir && supportsSystemExplorerOpen() && (
                 <div className="context-menu-item" onClick={handleOpenInSystem}>
                   在系统中打开
-                </div>
-              )}
-              {ctxMenu.isDir && (
-                <div className="context-menu-item" onClick={async () => {
-                  const dir = ctxMenu.path!;
-                  setCtxMenu(null);
-                  try { await openTerminalInDir(dir); } catch (err) { console.error(err); }
-                }}>
-                  在当前目录打开命令窗口
                 </div>
               )}
               <div className="context-menu-item" onClick={handleRenameItem}>
