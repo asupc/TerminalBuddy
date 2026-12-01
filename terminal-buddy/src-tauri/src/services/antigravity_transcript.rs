@@ -546,8 +546,7 @@ mod tests {
             "status": "DONE", "created_at": "2026-11-18T04:00:06Z",
             "content": "构建脚本已执行完毕。"
         });
-        let join = |rows: &[&Value]| rows.iter().map(|row| row.to_string()).collect::<Vec<_>>().join("
-");
+        let join = |rows: &[&Value]| rows.iter().map(|row| row.to_string()).collect::<Vec<_>>().join("\n");
 
         assert_eq!(turn_phase(&join(&[&user, &generating])), "running");
         assert_eq!(turn_phase(&join(&[&user, &pre_shell_text, &run_cmd_running])), "running");
