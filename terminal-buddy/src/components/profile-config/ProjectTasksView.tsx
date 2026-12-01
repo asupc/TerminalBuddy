@@ -5,7 +5,7 @@ import { isDockerClient } from '../../services/platform';
 import { readClientData, writeClientData } from '../../services/tauri';
 import { sessionReplayTabKey, useAppStore, type NativeAgentTab } from '../../stores/appStore';
 import { useTaskSummaryStore } from '../../stores/taskSummaryStore';
-import type { ExtraParamMode, Profile, Project, TerminalSession } from '../../types';
+import type { ExtraParamMode, Profile, TerminalSession } from '../../types';
 import { getIndicatorClassName, getIndicatorColor, getIndicatorTitle, getNativeAgentLight, getIndicatorLight } from '../../utils/claudeIndicator';
 import { formatDuration } from '../../utils/formatDuration';
 import {
@@ -14,7 +14,6 @@ import {
   type ProjectTasksGroup,
   type SessionLeaf,
 } from '../../utils/projectTasksTree';
-import { projectForDirectory } from '../../utils/projectPath';
 import { agentChatTabKey, getVisibleActiveTabKey, sessionTabKey } from '../../utils/tabActivation';
 import { getTaskLaunchInfo } from '../../utils/taskLaunchInfo';
 import { AgentIcon } from '../agent-chat/AgentIcon';
@@ -43,8 +42,12 @@ interface ProjectTasksViewState {
 
 export interface RecentAgentLaunch {
   id: symbol;
-  project: Project;
   tabKey: string | null;
+}
+
+interface ProjectSessionLocation {
+  groupId: string;
+  openedInRecent: boolean;
 }
 
 interface ProjectTasksViewProps {
@@ -157,7 +160,10 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
   const [renameValue, setRenameValue] = useState('');
   const [renameBaseline, setRenameBaseline] = useState('');
   const renameInputRef = useRef<HTMLInputElement>(null);
-  const prevSessionKeysRef = useRef<Set<string> | null>(null);
+  const previousSessionsRef = useRef<{
+    restoreComplete: boolean;
+    locations: Map<string, ProjectSessionLocation>;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -244,38 +250,41 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
 
   useEffect(() => {
     if (!viewStateLoaded) return;
-    const pendingGroups = new Set<string>();
-    const recentKeys = new Set<string>();
-    const handledIds = new Set<symbol>();
+    const recentLaunchIds = new Map<string, symbol>();
+    let launchPending = false;
     for (const launch of recentAgentLaunches) {
       if (launch.tabKey) {
-        recentKeys.add(launch.tabKey);
-        handledIds.add(launch.id);
+        recentLaunchIds.set(launch.tabKey, launch.id);
       } else {
-        pendingGroups.add(launch.project.name);
-        const matchedProject = projectForDirectory(projects, launch.project.path);
-        if (matchedProject) pendingGroups.add(matchedProject.name);
+        launchPending = true;
       }
     }
 
-    const currentKeys = new Set<string>();
+    const previousSessions = previousSessionsRef.current;
+    const locations = new Map<string, ProjectSessionLocation>();
+    const handledIds = new Set<symbol>();
     const newlyActiveGroups = new Set<string>();
     for (const group of fullModel.groups) {
       for (const leaf of group.sessions) {
         const tabKey = sessionLeafKey(leaf);
-        const key = `${group.id}\0${tabKey}`;
-        const known = prevSessionKeysRef.current?.has(key);
-        const openedInRecent = recentKeys.has(tabKey);
-        // 跨端同步可能先于启动响应到达，尚未确认的新会话先留到下次归类。
-        if (!known && !openedInRecent && pendingGroups.has(group.id)
-          && (leaf.kind === 'agent' || (leaf.kind === 'terminal' && leaf.session.sessionType !== 'editor'))) continue;
-        currentKeys.add(key);
-        if (startupRestoreComplete && prevSessionKeysRef.current && !known && !openedInRecent) {
+        const previousLocation = previousSessions?.locations.get(tabKey);
+        const recentLaunchId = recentLaunchIds.get(tabKey);
+        const canBeAgentLaunch = leaf.kind === 'agent'
+          || (leaf.kind === 'terminal' && leaf.session.sessionType !== 'editor');
+        // 同步事件可能先于启动响应到达，且分组随后才补齐。等拿到标签标识再决定是否展开项目。
+        if (!previousLocation && recentLaunchId === undefined && launchPending && canBeAgentLaunch) continue;
+
+        // 记录跟随标签而非分组，避免后续分组变动时重新展开项目。
+        const openedInRecent = recentLaunchId !== undefined || previousLocation?.openedInRecent === true;
+        locations.set(tabKey, { groupId: group.id, openedInRecent });
+        if (recentLaunchId !== undefined) handledIds.add(recentLaunchId);
+        if (startupRestoreComplete && previousSessions?.restoreComplete
+          && previousLocation?.groupId !== group.id && !openedInRecent) {
           newlyActiveGroups.add(group.id);
         }
       }
     }
-    prevSessionKeysRef.current = startupRestoreComplete ? currentKeys : null;
+    previousSessionsRef.current = { restoreComplete: startupRestoreComplete, locations };
 
     if (newlyActiveGroups.size > 0) {
       setExpandedIds(prev => {
@@ -291,13 +300,13 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
       });
     }
 
-    if (activeTabKey && lastClickRegion !== 'config' && recentKeys.has(activeTabKey)) {
+    if (activeTabKey && lastClickRegion !== 'config' && locations.has(activeTabKey) && recentLaunchIds.has(activeTabKey)) {
       setRecentCollapsed(false);
       setSelectionSection('recent');
       setRecentRevealKey(activeTabKey);
     }
     if (handledIds.size > 0) onRecentAgentLaunchesHandled(handledIds);
-  }, [fullModel, viewStateLoaded, startupRestoreComplete, recentAgentLaunches, projects, activeTabKey, lastClickRegion, onRecentAgentLaunchesHandled]);
+  }, [fullModel, viewStateLoaded, startupRestoreComplete, recentAgentLaunches, activeTabKey, lastClickRegion, onRecentAgentLaunchesHandled]);
 
   useEffect(() => {
     const list = recentListRef.current;

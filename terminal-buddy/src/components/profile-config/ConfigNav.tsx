@@ -96,16 +96,16 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
   const [submenuExpandedGroups, setSubmenuExpandedGroups] = useState<Set<string>>(() => new Set());
   const rafRef = useRef<number | null>(null);
   const [recentAgentLaunches, setRecentAgentLaunches] = useState<RecentAgentLaunch[]>([]);
-  const trackRecentAgentLaunch = useCallback<TrackProjectAgentLaunch>((project, launch) => {
+  const trackRecentAgentLaunch = useCallback<TrackProjectAgentLaunch>((launch) => {
     const id = Symbol();
-    setRecentAgentLaunches(prev => [...prev, { id, project, tabKey: null }]);
+    setRecentAgentLaunches(prev => [...prev, { id, tabKey: null }]);
 
     const finish = (tabKey?: string) => {
       setRecentAgentLaunches(prev => tabKey
         ? prev.map(item => item.id === id ? { ...item, tabKey } : item)
         : prev.filter(item => item.id !== id));
     };
-    void launch.then(finish, () => finish());
+    void launch().then(finish, () => finish());
   }, []);
   const consumeRecentAgentLaunches = useCallback((ids: ReadonlySet<symbol>) => {
     setRecentAgentLaunches(prev => prev.filter(item => !ids.has(item.id)));

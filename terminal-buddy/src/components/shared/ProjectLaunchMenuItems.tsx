@@ -7,7 +7,7 @@ import { useAgentAvailability } from '../../hooks/useAgentAvailability';
 import { ClaudeModelMenuSection } from './ClaudeModelMenuSection';
 import { AntigravityAccountMenuSection } from './AntigravityAccountMenuSection';
 
-export type TrackProjectAgentLaunch = (project: Project, launch: Promise<string | undefined>) => void;
+export type TrackProjectAgentLaunch = (launch: () => Promise<string | undefined>) => void;
 
 interface ProjectLaunchMenuItemsProps {
   /** 目标项目（须已配置路径）。 */
@@ -37,12 +37,17 @@ export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ projec
   const launchAgent = (source: 'claude' | 'codex' | 'antigravity', providerId: string, modelId: string) => {
     useAppStore.getState().setLastClickRegion('tab');
     onLaunched();
-    const launch = openNewAgentSession(project, source, providerId, modelId);
-    onAgentLaunch?.(project, launch);
-    void launch.catch(error => {
-      const label = source === 'antigravity' ? 'Antigravity' : 'AI';
-      useAppStore.getState().showToast(`创建 ${label} 会话失败：${String(error)}`, 'error');
-    });
+    const launch = async () => {
+      try {
+        return await openNewAgentSession(project, source, providerId, modelId);
+      } catch (error) {
+        const label = source === 'antigravity' ? 'Antigravity' : 'AI';
+        useAppStore.getState().showToast(`创建 ${label} 会话失败：${String(error)}`, 'error');
+        return undefined;
+      }
+    };
+    if (onAgentLaunch) onAgentLaunch(launch);
+    else void launch();
   };
 
   return (
