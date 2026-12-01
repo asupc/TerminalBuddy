@@ -541,6 +541,7 @@ pub fn run(context: tauri::Context) {
             remote_remove,
             remote_rename,
             remote_upload,
+            write_clipboard_text,
             read_clipboard_file_paths,
             read_clipboard_image_as_file,
             save_clipboard_image_to_claude_cache,

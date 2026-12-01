@@ -1,3 +1,4 @@
+use crate::runtime::WebviewWindow;
 #[cfg(windows)]
 use clipboard_win::raw;
 #[cfg(windows)]
@@ -15,6 +16,16 @@ use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
 #[cfg(windows)]
 const CF_DIB: u32 = 8;
+
+/// 将选中的终端文字写入本机 Windows 剪贴板。
+#[cfg(windows)]
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn write_clipboard_text(window: WebviewWindow, text: String) -> Result<(), String> {
+    let hwnd = window.hwnd().map_err(|e| format!("复制失败，无法获取窗口句柄（{e}）"))?;
+    let _clipboard = clipboard_win::Clipboard::new_attempts_for(hwnd.0, 10)
+        .map_err(|e| format!("复制失败，无法打开系统剪贴板（{e}）"))?;
+    raw::set_string(&text).map_err(|e| format!("复制失败，无法写入系统剪贴板（{e}）"))
+}
 
 #[cfg(windows)]
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -207,8 +218,14 @@ fn save_clipboard_dib_as_png(dest_dir: &Path, filename: &str) -> Result<String, 
 }
 
 // ── 非 Windows 占位实现 ──────────────────────────────────────────────────────
-// 剪贴板读取依赖 Windows 剪贴板 API 与 CF_DIB 位图格式；其他平台保留同名命令，
-// 保证 Tauri 命令注册表在编译期一致，调用时返回明确错误。
+// 其他平台保留同名命令，保证 Tauri 命令注册表一致，调用时返回明确错误。
+
+#[cfg(not(windows))]
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn write_clipboard_text(text: String) -> Result<(), String> {
+    let _ = text;
+    Err("写入系统剪贴板仅支持 Windows 桌面端".to_string())
+}
 
 #[cfg(not(windows))]
 #[cfg_attr(feature = "desktop", tauri::command)]

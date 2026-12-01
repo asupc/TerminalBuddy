@@ -38,6 +38,7 @@ export type TerminalContextMenuState = {
   anchorX: number;
   anchorY: number;
   visible: boolean;
+  selection?: string;
 };
 
 export type AutocompleteState = {

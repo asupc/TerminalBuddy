@@ -10,7 +10,7 @@ runInNewContext(ts.transpileModule(
   readFileSync(new URL('../src/components/terminal/browser-clipboard.ts', import.meta.url), 'utf8'),
   { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } },
 ).outputText, { exports });
-const { installBrowserClipboard, isBrowserCopyShortcut, isBrowserPasteShortcut } = exports;
+const { installBrowserClipboard, isTerminalCopyShortcut, isBrowserPasteShortcut } = exports;
 
 // Node EventTarget requires the object form of capture when removing a listener.
 class DomEvents extends EventTarget {
@@ -221,10 +221,10 @@ for (const shortcut of [
 
 for (const shortcut of [
   { key: 'c', ctrlKey: true }, { key: 'C', metaKey: true },
-]) assert.equal(isBrowserCopyShortcut(shortcut), true);
+]) assert.equal(isTerminalCopyShortcut(shortcut), true);
 for (const shortcut of [
   { key: 'c' }, { key: 'c', ctrlKey: true, shiftKey: true },
   { key: 'c', ctrlKey: true, altKey: true }, { key: 'c', ctrlKey: true, isComposing: true },
-]) assert.equal(isBrowserCopyShortcut(shortcut), false);
+]) assert.equal(isTerminalCopyShortcut(shortcut), false);
 
 console.log('Browser clipboard regression checks passed: local right clicks, native menu, copy, continued typing, single paste, shortcuts, readonly, image upload, async permissions, disposal and errors.');

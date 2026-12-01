@@ -13,7 +13,7 @@ export function isBrowserPasteShortcut(event: KeyboardEvent): boolean {
     || (event.key === 'Insert' && event.shiftKey && !event.ctrlKey && !event.metaKey);
 }
 
-export function isBrowserCopyShortcut(event: KeyboardEvent): boolean {
+export function isTerminalCopyShortcut(event: KeyboardEvent): boolean {
   return event.key.toLowerCase() === 'c' && (event.ctrlKey || event.metaKey)
     && !event.altKey && !event.shiftKey && !event.isComposing;
 }
@@ -77,7 +77,7 @@ export function installBrowserClipboard(terminal: Terminal, options: BrowserClip
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.target !== textarea || event.key.toLowerCase() !== 'c') return;
     copyKeyHeld = false;
-    if (!isBrowserCopyShortcut(event)) return;
+    if (!isTerminalCopyShortcut(event)) return;
     const selection = terminal.getSelection();
     if (!selection) return;
     prepareSelection(selection);

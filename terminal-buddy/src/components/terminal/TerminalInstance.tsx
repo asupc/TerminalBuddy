@@ -7,7 +7,7 @@ import { ClipboardAddon } from '@xterm/addon-clipboard';
 import { SearchAddon } from '@xterm/addon-search';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebglAddon } from '@xterm/addon-webgl';
-import { acknowledgeTerminalOutput, getTerminalLoadingMode, resizeTerminal, openUrl, readClipboardFilePaths, onTerminalOutput, drainTerminalOutput, getWindowsBuildNumber } from '../../services/tauri';
+import { acknowledgeTerminalOutput, getTerminalLoadingMode, resizeTerminal, openUrl, writeDesktopClipboardText, readClipboardFilePaths, onTerminalOutput, drainTerminalOutput, getWindowsBuildNumber } from '../../services/tauri';
 import { showConfirm } from '../../services/dialog';
 import { defaultShellType, isBrowserClient, isWebBackend } from '../../services/platform';
 import { ServerMonitor } from '../shared/ServerMonitor';
@@ -37,9 +37,17 @@ import {
 import type { WebTerminalResizePayload } from './terminal-helpers';
 import { usePtyResize } from './hooks/usePtyResize';
 import { useDragDrop } from './hooks/useDragDrop';
-import { installBrowserClipboard, isBrowserCopyShortcut, isBrowserPasteShortcut } from './browser-clipboard';
+import { installBrowserClipboard, isTerminalCopyShortcut, isBrowserPasteShortcut } from './browser-clipboard';
 import { uploadFiles } from '../../services/browser/connection';
 
+
+function copyDesktopSelection(selection: string): void {
+  if (!selection) return;
+  void writeDesktopClipboardText(selection).catch(error => {
+    const message = typeof error === 'string' ? error : '复制失败：无法写入系统剪贴板';
+    useAppStore.getState().showToast(message, 'error');
+  });
+}
 
 interface TerminalInstanceProps {
   terminalId: string;
@@ -676,11 +684,17 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       }
       void bootLog(`initTerminal[${terminalId}]: loadAddons (fit/weblinks/clipboard/search/unicode11) took ${(performance.now() - tAddons).toFixed(0)}ms`);
 
+      let desktopCopyKeyHeld = false;
       // F11 默认会被 xterm 当作 VT 功能键消费（转成转义序列发给 PTY），终端持有
       // 焦点时 App.tsx 的 window/document keydown 监听收不到，表现为「非分屏模式下
       // 按 F11 没反应」。这里显式放行 F11，让它冒泡到 cycleWindowMode。返回 false
       // 表示 xterm 不要处理该键。
       terminal.attachCustomKeyEventHandler((e: KeyboardEvent) => {
+        if (desktopCopyKeyHeld && e.key.toLowerCase() === 'c') {
+          desktopCopyKeyHeld = false;
+          // 终端没有收到复制键的按下事件，也不应收到 Kitty 或 Win32 编码的松键事件。
+          if (e.type === 'keyup') return false;
+        }
         // 阻止 xterm 把 Ctrl+V / Cmd+V 编码成终端输入，保留浏览器默认粘贴。
         if (isBrowserClient() && isBrowserPasteShortcut(e)) return false;
         // F11: 全屏切换；F2: 重命名（TabNav / ConfigNav / TerminalTabBar）
@@ -1171,18 +1185,23 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       const handleKeyDown = (e: KeyboardEvent) => {
         // 补全面板内部的按键（如搜索框）由面板自行处理，避免被终端快捷键逻辑截获
         if ((e.target as HTMLElement | null)?.closest?.('.autocomplete-popup')) return;
-        // 选中的终端文字交给原生 copy，搜索框等输入控件保留自身的选区。
-        if (browserClient && isBrowserCopyShortcut(e)
-          && (e.target !== terminal.textarea || terminal.hasSelection())) return;
-        // 只读模式仅允许复制和搜索。
-        if (readOnlyRef.current) {
-          if (!browserClient && e.key === 'c' && e.ctrlKey && !e.shiftKey) {
-            const selection = terminal.getSelection();
-            if (selection) {
-              navigator.clipboard.writeText(selection).catch(() => {});
+        if (isTerminalCopyShortcut(e)) {
+          // 搜索框等输入控件保留自己的复制行为。
+          if (e.target !== terminal.textarea) return;
+          const selection = terminal.getSelection();
+          if (selection) {
+            // 网页端交给浏览器的原生 copy 事件处理。
+            if (!browserClient) {
+              e.preventDefault();
+              e.stopPropagation();
+              desktopCopyKeyHeld = true;
+              copyDesktopSelection(selection);
             }
             return;
           }
+        }
+        // 只读模式仅允许复制和搜索。
+        if (readOnlyRef.current) {
           if (e.key === 'f' && e.ctrlKey && !e.shiftKey) {
             e.preventDefault();
             e.stopPropagation();
@@ -1286,15 +1305,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
           onOutputRef.current(terminalId, buildNumber && tuiActive ? '\x1b\r' : '\n');
           return;
         }
-        if (!browserClient && e.key === 'c' && e.ctrlKey && !e.shiftKey) {
-          const selection = terminal.getSelection();
-          if (selection) {
-            navigator.clipboard.writeText(selection).catch(() => {});
-            e.preventDefault();
-            e.stopPropagation();
-          }
-          return;
-        }
         if (e.key === 'v' && e.ctrlKey && !e.shiftKey) {
           e.preventDefault();
           e.stopPropagation();
@@ -1365,10 +1375,10 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         }));
       }
 
-      const shouldAutoPasteOnRightClick = (): boolean => {
-        if (browserClient || readOnlyRef.current) return false;
-        const settings = getAppSettings();
-        return settings.rightClickPaste && !terminal.hasSelection();
+      let rightClickSelection: string | null = null;
+      const shouldAutoPasteOnRightClick = (selection: string): boolean => {
+        if (readOnlyRef.current || selection) return false;
+        return getAppSettings().rightClickPaste;
       };
 
       const suppressRightClickEvent = (e: Event) => {
@@ -1412,12 +1422,14 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
 
       const handleRightMouseDown = (e: MouseEvent) => {
         if (browserClient || e.button !== 2) return;
+        // 终端输出可能在菜单打开前重绘，先保留点击时的选区。
+        rightClickSelection = terminal.getSelection();
         // 右键由本地菜单/粘贴处理，不能同时上报给 Codex 等启用鼠标协议的 TUI。
         suppressRightClickEvent(e);
         terminal.focus();
         // 每次右键手势开始时先复位，保证 mousedown/contextmenu 只粘贴一次
         rightClickPasteRef.current.gestureHandled = false;
-        if (!shouldAutoPasteOnRightClick()) return;
+        if (!shouldAutoPasteOnRightClick(rightClickSelection)) return;
 
         // Handle auto paste before xterm moves/focuses its hidden textarea for
         // the native context menu; otherwise a later paste path can join in.
@@ -1447,9 +1459,9 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         // 网页端由 installBrowserClipboard 准备原生编辑菜单。
         if (browserClient) return;
         suppressRightClickEvent(e);
-        // In readOnly mode, block paste but still allow copy from context menu
-        if (shouldAutoPasteOnRightClick()) {
-          suppressRightClickEvent(e);
+        const selection = (e.button === 2 ? rightClickSelection : null) ?? terminal.getSelection();
+        rightClickSelection = null;
+        if (shouldAutoPasteOnRightClick(selection)) {
           // mousedown 已为本次手势触发过粘贴则不再重复；否则作为兜底触发一次
           if (rightClickPasteRef.current.gestureHandled) {
             rightClickPasteRef.current.gestureHandled = false;
@@ -1459,10 +1471,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
           return;
         }
 
-        if (isSuppressingNativePaste()) {
-          suppressRightClickEvent(e);
-          return;
-        }
+        if (!selection && isSuppressingNativePaste()) return;
 
         setContextMenu({
           x: e.clientX,
@@ -1470,6 +1479,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
           anchorX: e.clientX,
           anchorY: e.clientY,
           visible: true,
+          selection,
         });
       };
       xtermEl.addEventListener('mousedown', handleRightMouseDown, true);
@@ -1758,10 +1768,8 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     const terminal = xtermRef.current;
     if (!terminal) return;
     if (action === 'copy') {
-      const selection = terminal.getSelection();
-      if (selection) {
-        navigator.clipboard.writeText(selection).catch(() => {});
-      }
+      if (contextMenu.selection) copyDesktopSelection(contextMenu.selection);
+      terminal.focus();
     } else if (!readOnlyRef.current) {
       void pasteFromClipboard().then((result) => {
         if (xtermRef.current !== terminal || readOnlyRef.current || !result) return;
@@ -1774,7 +1782,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       });
     }
     setContextMenu({ x: 0, y: 0, anchorX: 0, anchorY: 0, visible: false });
-  }, [sendPastedText, terminalId]);
+  }, [contextMenu.selection, sendPastedText, terminalId]);
 
   // Close context menu on click outside, keydown, or scroll
   useEffect(() => {
@@ -1876,7 +1884,11 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
           className="terminal-context-menu"
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
-          <div className="context-menu-item" onClick={() => handleContextMenuAction('copy')}>
+          <div
+            className={`context-menu-item${contextMenu.selection ? '' : ' disabled'}`}
+            aria-disabled={!contextMenu.selection}
+            onClick={() => handleContextMenuAction('copy')}
+          >
             复制
           </div>
           <div className="context-menu-item" onClick={() => handleContextMenuAction('paste')}>
