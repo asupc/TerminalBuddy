@@ -37,7 +37,7 @@ import {
 import type { WebTerminalResizePayload } from './terminal-helpers';
 import { usePtyResize } from './hooks/usePtyResize';
 import { useDragDrop } from './hooks/useDragDrop';
-import { installBrowserClipboard, isBrowserPasteShortcut } from './browser-clipboard';
+import { installBrowserClipboard, isBrowserCopyShortcut, isBrowserPasteShortcut } from './browser-clipboard';
 import { uploadFiles } from '../../services/browser/connection';
 
 
@@ -1144,6 +1144,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       });
 
       const containerEl = terminalRef.current!;
+      const browserClient = isBrowserClient();
 
       const acceptAutocompleteCommand = (command: string): boolean => {
         if (!allowsTerminalAutocomplete(terminal)) {
@@ -1170,9 +1171,12 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       const handleKeyDown = (e: KeyboardEvent) => {
         // 补全面板内部的按键（如搜索框）由面板自行处理，避免被终端快捷键逻辑截获
         if ((e.target as HTMLElement | null)?.closest?.('.autocomplete-popup')) return;
-        // ReadOnly mode: only allow copy (Ctrl+C) and search (Ctrl+F)
+        // 选中的终端文字交给原生 copy，搜索框等输入控件保留自身的选区。
+        if (browserClient && isBrowserCopyShortcut(e)
+          && (e.target !== terminal.textarea || terminal.hasSelection())) return;
+        // 只读模式仅允许复制和搜索。
         if (readOnlyRef.current) {
-          if (e.key === 'c' && e.ctrlKey && !e.shiftKey) {
+          if (!browserClient && e.key === 'c' && e.ctrlKey && !e.shiftKey) {
             const selection = terminal.getSelection();
             if (selection) {
               navigator.clipboard.writeText(selection).catch(() => {});
@@ -1190,7 +1194,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
           e.stopPropagation();
           return;
         }
-        if (isBrowserClient() && isBrowserPasteShortcut(e)) return;
+        if (browserClient && isBrowserPasteShortcut(e)) return;
         // 补全面板快捷键：面板开→关、关→开（空输入时显示全部命令）
         const autocompleteHotkey = getHotkey('autocomplete');
         if (autocompleteHotkey && matchesHotkey(e, autocompleteHotkey)) {
@@ -1282,7 +1286,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
           onOutputRef.current(terminalId, buildNumber && tuiActive ? '\x1b\r' : '\n');
           return;
         }
-        if (e.key === 'c' && e.ctrlKey && !e.shiftKey) {
+        if (!browserClient && e.key === 'c' && e.ctrlKey && !e.shiftKey) {
           const selection = terminal.getSelection();
           if (selection) {
             navigator.clipboard.writeText(selection).catch(() => {});
@@ -1348,7 +1352,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
 
       // Right-click context menu
       const xtermEl = terminal.element!;
-      const browserClient = isBrowserClient();
       if (browserClient) {
         cleanupFns.push(installBrowserClipboard(terminal, {
           canPaste: () => !disposed && !readOnlyRef.current,
@@ -1441,7 +1444,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       };
 
       const handleContextMenu = (e: MouseEvent) => {
-        // 放行到 xterm 的原生菜单处理器，再由浏览器菜单触发 paste。
+        // 网页端由 installBrowserClipboard 准备原生编辑菜单。
         if (browserClient) return;
         suppressRightClickEvent(e);
         // In readOnly mode, block paste but still allow copy from context menu

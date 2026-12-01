@@ -10,7 +10,7 @@ runInNewContext(ts.transpileModule(
   readFileSync(new URL('../src/components/terminal/browser-clipboard.ts', import.meta.url), 'utf8'),
   { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } },
 ).outputText, { exports });
-const { installBrowserClipboard, isBrowserPasteShortcut } = exports;
+const { installBrowserClipboard, isBrowserCopyShortcut, isBrowserPasteShortcut } = exports;
 
 // Node EventTarget requires the object form of capture when removing a listener.
 class DomEvents extends EventTarget {
@@ -33,6 +33,12 @@ class Element extends DomEvents {
   }
 }
 const event = (type, data = {}) => Object.assign(new Event(type, { cancelable: true }), data);
+const copyEvent = (clipboard) => event('copy', {
+  clipboardData: { setData: (format, text) => clipboard.set(format, text) },
+});
+const terminalKey = (type, textarea, data) => Object.defineProperty(event(type, data), 'target', {
+  value: textarea,
+});
 const pasteEvent = (text = '', files = []) => event('paste', {
   clipboardData: { files, getData: format => format === 'text/plain' ? text : '' },
 });
@@ -49,7 +55,11 @@ function fixture(overrides = {}, selection = '') {
     onError: error => calls.errors.push(error),
     ...overrides,
   });
-  return { element, textarea, calls, dispose, readOnly: () => { writable = false; } };
+  return {
+    element, textarea, calls, dispose,
+    readOnly: () => { writable = false; },
+    setSelection: value => { selection = value; },
+  };
 }
 const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 
@@ -88,6 +98,52 @@ const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve()
   assert.equal(f.element.hasAttribute('data-native-context-menu-open'), false);
   f.dispose();
   assert.equal(f.element.hasAttribute('data-native-context-menu'), false);
+}
+// 右键准备菜单时保留原始选区，终端后续重绘也不会改变本次复制内容。
+{
+  const f = fixture({}, '原始选区\n第二行');
+  f.readOnly();
+  let xtermMenus = 0;
+  let xtermCopies = 0;
+  f.element.addEventListener('contextmenu', () => xtermMenus++);
+  f.element.addEventListener('copy', () => xtermCopies++);
+  f.element.dispatchEvent(event('mousedown', { button: 2, clientX: 100, clientY: 110 }));
+  f.setSelection('');
+  f.element.dispatchEvent(event('contextmenu', { clientX: 100, clientY: 110 }));
+  const clipboard = new Map();
+  const copy = copyEvent(clipboard);
+  f.element.dispatchEvent(copy);
+  assert.deepEqual([...clipboard], [['text/plain', '原始选区\n第二行']]);
+  assert.equal(copy.defaultPrevented, true);
+  assert.equal(xtermMenus + xtermCopies, 0);
+  assert.equal(f.textarea.value, '');
+  assert.equal(f.element.hasAttribute('data-native-context-menu-open'), false);
+  f.dispose();
+}
+// 有选区时复制快捷键交给浏览器，无选区时 Ctrl+C 仍能到达终端。
+for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+  const f = fixture({}, '快捷键复制');
+  let terminalKeys = 0;
+  f.element.addEventListener('keydown', () => terminalKeys++);
+  f.element.addEventListener('keyup', () => terminalKeys++);
+  const keyDown = terminalKey('keydown', f.textarea, { key: 'c', ...modifier });
+  f.element.dispatchEvent(keyDown);
+  assert.equal(keyDown.defaultPrevented, false);
+  assert.equal(f.textarea.value, '快捷键复制');
+  const clipboard = new Map();
+  f.element.dispatchEvent(copyEvent(clipboard));
+  assert.equal(clipboard.get('text/plain'), '快捷键复制');
+  f.element.dispatchEvent(terminalKey('keyup', f.textarea, { key: 'c' }));
+  assert.equal(terminalKeys, 0);
+  f.setSelection('');
+  f.element.dispatchEvent(terminalKey('keydown', f.textarea, { key: 'c', ctrlKey: true }));
+  f.element.dispatchEvent(terminalKey('keyup', f.textarea, { key: 'c', ctrlKey: true }));
+  assert.equal(terminalKeys, 2);
+  const emptyCopy = copyEvent(clipboard);
+  f.element.dispatchEvent(emptyCopy);
+  assert.equal(emptyCopy.defaultPrevented, false);
+  assert.equal(clipboard.get('text/plain'), '快捷键复制');
+  f.dispose();
 }
 // A context menu gesture belongs to the browser, even when the TUI enables mouse reporting.
 {
@@ -163,4 +219,12 @@ for (const shortcut of [
   { key: 'c', ctrlKey: true }, { key: 'Insert' },
 ]) assert.equal(isBrowserPasteShortcut({ ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...shortcut }), false);
 
-console.log('Browser clipboard regression checks passed: local right clicks, native menu, selection, continued typing, single paste, shortcuts, readonly, image upload, async permissions, disposal and errors.');
+for (const shortcut of [
+  { key: 'c', ctrlKey: true }, { key: 'C', metaKey: true },
+]) assert.equal(isBrowserCopyShortcut(shortcut), true);
+for (const shortcut of [
+  { key: 'c' }, { key: 'c', ctrlKey: true, shiftKey: true },
+  { key: 'c', ctrlKey: true, altKey: true }, { key: 'c', ctrlKey: true, isComposing: true },
+]) assert.equal(isBrowserCopyShortcut(shortcut), false);
+
+console.log('Browser clipboard regression checks passed: local right clicks, native menu, copy, continued typing, single paste, shortcuts, readonly, image upload, async permissions, disposal and errors.');
