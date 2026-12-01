@@ -5,7 +5,8 @@ import { effectiveProfilePath } from '../../utils/projectPath';
 import { openTerminalInDir } from '../../utils/openTerminalInDir';
 import { withoutResumeArgs } from '../../utils/commandParams';
 import { fitContextMenuToViewport } from '../../utils/contextMenu';
-import { inheritableClaudeArgs, isClaudeCommand, isClaudeLaunchProfile, isModelRefLocalType } from '../../utils/claudeLaunch';
+import { inheritableClaudeArgs, isClaudeCommand, isClaudeLaunchProfile, isModelRefLocalType, parseClaudeRef } from '../../utils/claudeLaunch';
+import { getTaskLaunchInfo } from '../../utils/taskLaunchInfo';
 import { currentClaudeCommand } from '../../utils/agentCommands';
 import {
   buildClaudeRefCommand,
@@ -90,6 +91,23 @@ export const TabContextMenu: FC<TabContextMenuProps> = ({
       || Boolean(session.extraParams && isClaudeCommand(session.extraParams))
       || Boolean(profile && isClaudeLaunchProfile(profile))
     );
+
+  const parsedClaudeRef = (session?.extraParams ? parseClaudeRef(session.extraParams) : null)
+    ?? (session?.extraParamMode !== 'independent' && profile
+      ? profile.startupCommands.map(parseClaudeRef).find((ref): ref is { providerId: string; modelId: string } => ref !== null) ?? null
+      : null);
+  const launchInfo = session && session.sessionType !== 'editor'
+    ? getTaskLaunchInfo(session.extraParams, profile?.startupCommands, session.extraParamMode)
+    : undefined;
+  const currentClaudeModel = isClaudeSession
+    ? {
+        providerId: parsedClaudeRef?.providerId ?? null,
+        modelId: taskSummary?.model?.trim()
+          || parsedClaudeRef?.modelId
+          || (launchInfo?.provider === 'claude' ? launchInfo.model : undefined)
+          || null,
+      }
+    : undefined;
 
   useEffect(() => {
     if (isClaudeSession && !claudeLaunchTargetsLoaded) {
@@ -219,6 +237,7 @@ export const TabContextMenu: FC<TabContextMenuProps> = ({
           itemClassName="context-menu-item"
           separatorClassName="context-menu-separator"
           title="切换模型恢复"
+          currentModel={currentClaudeModel}
           onPickModel={(providerId, modelId) => {
             onClose();
             void switchClaudeSessionModel(providerId, modelId);

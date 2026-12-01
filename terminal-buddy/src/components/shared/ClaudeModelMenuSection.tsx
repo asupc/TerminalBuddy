@@ -1,6 +1,6 @@
 import { FC, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronRight, Cpu, ServerCog } from 'lucide-react';
+import { Check, ChevronRight, Cpu, ServerCog } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import type { LlmLaunchTarget } from '../../services/tauri';
 import { CONTEXT_MENU_MARGIN } from '../../utils/contextMenu';
@@ -24,6 +24,8 @@ interface ClaudeModelMenuSectionProps {
   onPickModel: (providerId: string, modelId: string) => void;
   /** 点击引导项：跳转供应商页 */
   onGotoProviders: () => void;
+  /** 当前会话正在使用的模型（提供时展示当前模型提示，并禁用对应项防止重复选择） */
+  currentModel?: { providerId?: string | null; modelId?: string | null };
 }
 
 /**
@@ -42,6 +44,7 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
   title,
   onPickModel,
   onGotoProviders,
+  currentModel,
 }) => {
   const claudeTargets = useAppStore(s => s.claudeLaunchTargets);
   const claudeLoaded = useAppStore(s => s.claudeLaunchTargetsLoaded);
@@ -128,6 +131,11 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
   const defaultTarget = targets.find(target => target.isDefault);
   const otherTargets = targets.filter(target => !target.isDefault);
   const openTarget = openSub ? targets.find(target => target.providerId === openSub) : undefined;
+  const currentModelId = currentModel?.modelId?.trim() || null;
+  const currentProviderId = currentModel?.providerId?.trim() || null;
+  const currentProviderName = currentProviderId
+    ? targets.find(target => target.providerId === currentProviderId)?.providerName ?? null
+    : null;
 
   if (!loaded || targets.length === 0) {
     return (
@@ -151,10 +159,24 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
       <div className={`${itemClassName} claude-model-menu-head`}>
         {title}{defaultTarget ? ` · ${defaultTarget.providerName}（默认）` : ''}
       </div>
+      {currentModelId && (
+        <div
+          className={`${itemClassName} claude-model-menu-current-summary`}
+          title={currentProviderName ? `${currentProviderName} · ${currentModelId}` : currentModelId}
+          onClick={e => e.stopPropagation()}
+        >
+          <span className="claude-model-menu-current-label">当前：</span>
+          <span className="claude-model-menu-label mono">
+            {currentProviderName ? `${currentProviderName} / ${currentModelId}` : currentModelId}
+          </span>
+        </div>
+      )}
       {defaultTarget && <ModelItems
         target={defaultTarget}
         itemClassName={itemClassName}
         onPickModel={onPickModel}
+        currentProviderId={currentProviderId}
+        currentModelId={currentModelId}
       />}
       {otherTargets.map(target => (
         <div
@@ -183,7 +205,13 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
           <div className={`${itemClassName} claude-model-menu-head`}>
             {openTarget.providerName} · {openTarget.models.length} 个可用模型
           </div>
-          <ModelItems target={openTarget} itemClassName={itemClassName} onPickModel={onPickModel} />
+          <ModelItems
+            target={openTarget}
+            itemClassName={itemClassName}
+            onPickModel={onPickModel}
+            currentProviderId={currentProviderId}
+            currentModelId={currentModelId}
+          />
         </div>,
         document.body,
       )}
@@ -191,28 +219,48 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
   );
 };
 
-function ModelItems({ target, itemClassName, onPickModel }: {
+function ModelItems({ target, itemClassName, onPickModel, currentProviderId, currentModelId }: {
   target: LlmLaunchTarget;
   itemClassName: string;
   onPickModel: (providerId: string, modelId: string) => void;
+  currentProviderId: string | null;
+  currentModelId: string | null;
 }) {
   if (target.models.length === 0) {
     return <div className={`${itemClassName} claude-model-menu-disabled`}>该供应商暂无可用模型</div>;
   }
+  const normalizedCurrent = currentModelId?.toLowerCase() ?? null;
   return (
     <>
-      {target.models.map(model => (
-        <div
-          key={model.id}
-          className={itemClassName}
-          title={`${model.id}（${model.effort}）`}
-          onClick={e => { e.stopPropagation(); onPickModel(target.providerId, model.id); }}
-        >
-          <span className="claude-model-menu-play">▶</span>
-          <span className="claude-model-menu-label mono">{model.id}</span>
-          <span className={`claude-model-effort effort-${model.effort}`}>{model.effort}</span>
-        </div>
-      ))}
+      {target.models.map(model => {
+        const modelMatches = normalizedCurrent !== null && model.id.trim().toLowerCase() === normalizedCurrent;
+        const providerMatches = currentProviderId !== null
+          ? target.providerId === currentProviderId
+          : target.isDefault;
+        const isCurrent = modelMatches && providerMatches;
+        return (
+          <div
+            key={model.id}
+            className={`${itemClassName}${isCurrent ? ' claude-model-menu-current' : ''}`}
+            aria-disabled={isCurrent || undefined}
+            title={isCurrent ? `当前正在使用：${model.id}（${model.effort}）` : `${model.id}（${model.effort}）`}
+            onClick={e => {
+              e.stopPropagation();
+              if (isCurrent) return;
+              onPickModel(target.providerId, model.id);
+            }}
+          >
+            {isCurrent ? (
+              <span className="claude-model-menu-current-check"><Check size={12} strokeWidth={2.2} /></span>
+            ) : (
+              <span className="claude-model-menu-play">▶</span>
+            )}
+            <span className="claude-model-menu-label mono">{model.id}</span>
+            {isCurrent && <span className="claude-model-menu-current-badge">当前</span>}
+            <span className={`claude-model-effort effort-${model.effort}`}>{model.effort}</span>
+          </div>
+        );
+      })}
     </>
   );
 }

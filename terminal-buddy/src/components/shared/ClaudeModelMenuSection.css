@@ -129,3 +129,46 @@
   max-height: calc(100vh - 32px);
   overflow-y: auto;
 }
+
+.claude-model-menu-current-summary {
+  cursor: default !important;
+  background: transparent !important;
+  color: var(--text-secondary) !important;
+  font-size: 11.5px !important;
+  min-height: 22px !important;
+  gap: 2px;
+}
+
+.claude-model-menu-current-label {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.claude-model-menu-current {
+  cursor: default !important;
+  opacity: 0.58;
+  background: transparent !important;
+}
+
+.claude-model-menu-current:hover {
+  background: transparent !important;
+}
+
+.claude-model-menu-current-check {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  margin-right: 6px;
+  color: var(--accent);
+}
+
+.claude-model-menu-current-badge {
+  flex: none;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+}
