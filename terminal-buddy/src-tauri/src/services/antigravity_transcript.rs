@@ -175,20 +175,60 @@ fn extract_tools(row: &Value) -> Vec<SessionReplayTool> {
         .collect()
 }
 
-/// 转录末尾的回合状态，供定时任务判定完成：
-/// - 最后一条可识别记录是「无工具调用且有文本」的 `PLANNER_RESPONSE` → `idle`（回合已结束）；
-/// - 用户输入、工具结果或带工具调用的计划响应 → `running`；
+fn is_active_step_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_uppercase().as_str(),
+        "GENERATING"
+            | "RUNNING"
+            | "IN_PROGRESS"
+            | "PENDING"
+            | "WAITING"
+            | "WAITING_FOR_USER"
+            | "EXECUTING"
+            | "QUEUED"
+            | "STREAMING"
+    )
+}
+
+fn is_mid_turn_step_type(row_type: &str) -> bool {
+    matches!(
+        row_type,
+        "RUN_COMMAND"
+            | "COMMAND_STATUS"
+            | "SEND_COMMAND_INPUT"
+            | "BACKGROUND_COMMAND"
+            | "TOOL_CALL"
+            | "TOOL_RESULT"
+            | "FUNCTION_CALL"
+            | "FUNCTION_RESPONSE"
+            | "CHECKPOINT"
+            | "SUBAGENT"
+            | "CODE_ACTION"
+    )
+}
+
+/// 转录末尾的回合状态，供定时任务与完成通知判定：
+/// - 任意处于进行中/等待中状态（`GENERATING`/`RUNNING`/`WAITING` 等）的步骤 → `running`；
+/// - 用户输入、工具/Shell 命令步骤（`RUN_COMMAND`/`COMMAND_STATUS`/`GENERIC` 等）或带工具调用的 `PLANNER_RESPONSE` → `running`；
+/// - 最后一条可识别记录是已完成且「无工具调用、有文本」的 `PLANNER_RESPONSE` → `idle`（回合已结束）；
 /// - 没有可识别记录 → `idle`（会话尚未产生消息）。
-///
-/// Antigravity 没有 Hook，这是唯一可靠的完成信号：正常回合总是以一条纯文本
-/// `PLANNER_RESPONSE` 收尾，工具执行期间最后一条则是 `GENERIC` / 带工具的响应。
 pub(super) fn turn_phase(content: &str) -> &'static str {
     for line in content.lines().rev() {
         let Ok(row) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
+        if row
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(is_active_step_status)
+        {
+            return "running";
+        }
         let row_type = row.get("type").and_then(Value::as_str).unwrap_or("");
         let source = row.get("source").and_then(Value::as_str).unwrap_or("");
+        if is_mid_turn_step_type(row_type) || source == "TOOL" {
+            return "running";
+        }
         match (row_type, source) {
             ("USER_INPUT", "USER_EXPLICIT") | ("GENERIC", "MODEL") => return "running",
             ("PLANNER_RESPONSE", "MODEL") => {
@@ -206,6 +246,27 @@ pub(super) fn turn_phase(content: &str) -> &'static str {
         }
     }
     "idle"
+}
+
+/// 提取转录末尾纯文本 `PLANNER_RESPONSE` 的摘要，供任务完成通知展示。
+pub(super) fn last_reply_summary(content: &str) -> Option<String> {
+    for line in content.lines().rev() {
+        let Ok(row) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        let row_type = row.get("type").and_then(Value::as_str).unwrap_or("");
+        let source = row.get("source").and_then(Value::as_str).unwrap_or("");
+        if row_type == "PLANNER_RESPONSE" && source == "MODEL" {
+            let text = row.get("content").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            if !text.is_empty() {
+                let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !compact.is_empty() {
+                    return Some(excerpt(&compact, 220));
+                }
+            }
+        }
+    }
+    None
 }
 
 pub(super) fn parse(content: &str) -> ParsedAntigravityTranscript {
@@ -451,5 +512,47 @@ mod tests {
     fn parses_space_separated_timestamp_and_rejects_epoch_zero() {
         assert!(parse_timestamp_str("2026-11-18 04:09:02.3646961+00:00").is_some());
         assert_eq!(parse_timestamp_str("0001-01-01 00:00:00+00:00"), None);
+    }
+
+    #[test]
+    fn turn_phase_stays_running_during_shell_commands_and_generating_status() {
+        let user = json!({
+            "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+            "status": "DONE", "created_at": "2026-11-18T04:00:00Z",
+            "content": "<USER_REQUEST>运行构建脚本</USER_REQUEST>"
+        });
+        let generating = json!({
+            "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "status": "GENERATING", "created_at": "2026-11-18T04:00:01Z",
+            "content": "正在执行构建脚本..."
+        });
+        let pre_shell_text = json!({
+            "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "status": "DONE", "created_at": "2026-11-18T04:00:01Z",
+            "content": "正在执行构建脚本..."
+        });
+        let run_cmd_running = json!({
+            "step_index": 2, "source": "SYSTEM", "type": "RUN_COMMAND",
+            "status": "RUNNING", "created_at": "2026-11-18T04:00:02Z",
+            "content": "./build.sh"
+        });
+        let run_cmd_done = json!({
+            "step_index": 2, "source": "SYSTEM", "type": "RUN_COMMAND",
+            "status": "DONE", "created_at": "2026-11-18T04:00:05Z",
+            "content": "ok"
+        });
+        let final_answer = json!({
+            "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "status": "DONE", "created_at": "2026-11-18T04:00:06Z",
+            "content": "构建脚本已执行完毕。"
+        });
+        let join = |rows: &[&Value]| rows.iter().map(|row| row.to_string()).collect::<Vec<_>>().join("
+");
+
+        assert_eq!(turn_phase(&join(&[&user, &generating])), "running");
+        assert_eq!(turn_phase(&join(&[&user, &pre_shell_text, &run_cmd_running])), "running");
+        assert_eq!(turn_phase(&join(&[&user, &pre_shell_text, &run_cmd_done])), "running");
+        assert_eq!(turn_phase(&join(&[&user, &pre_shell_text, &run_cmd_done, &final_answer])), "idle");
+        assert_eq!(last_reply_summary(&join(&[&user, &final_answer])).as_deref(), Some("构建脚本已执行完毕。"));
     }
 }

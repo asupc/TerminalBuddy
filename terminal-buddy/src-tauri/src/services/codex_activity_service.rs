@@ -92,23 +92,9 @@ fn parse_state(content: &str, previous: &RolloutState) -> RolloutState {
     state
 }
 
-fn parse_antigravity_state(content: &str, previous: &RolloutState, modified_ms: i64) -> RolloutState {
-    let mut state = previous.clone();
-    let raw_phase = antigravity_transcript::turn_phase(content);
-    let next_phase = match raw_phase {
-        "running" => "running",
-        _ => {
-            if previous.phase == "running" || previous.phase == "completed" {
-                "completed"
-            } else {
-                "idle"
-            }
-        }
-    };
-    state.phase = next_phase;
-    state.at = modified_ms.max(previous.at);
-    state
-}
+/// Antigravity 从 running 进入 idle 后的静默确认窗口：
+/// 避免模型先输出文本、再拉起或等待 Shell 脚本执行时在短暂间隙误触发「任务已完成」通知。
+const ANTIGRAVITY_COMPLETE_SETTLE: Duration = Duration::from_secs(4);
 
 #[derive(Default)]
 struct TrackedRollout {
@@ -118,6 +104,9 @@ struct TrackedRollout {
     stamp: Option<(SystemTime, u64)>,
     state: RolloutState,
     published: Option<RolloutState>,
+    /// Antigravity 回合转入候选完成态的起始时间，静默期满后才真正发布 completed。
+    pending_complete_since: Option<Instant>,
+    pending_summary: Option<String>,
 }
 
 impl TrackedRollout {
@@ -143,12 +132,43 @@ impl TrackedRollout {
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or_else(|_| chrono::Utc::now().timestamp_millis());
-            self.state = parse_antigravity_state(content, &self.state, modified_ms);
+            let raw_phase = antigravity_transcript::turn_phase(content);
+            self.state.at = modified_ms.max(self.state.at);
+            if raw_phase == "running" {
+                self.pending_complete_since = None;
+                self.pending_summary = None;
+                self.state.phase = "running";
+                self.state.summary = None;
+            } else if self.state.phase == "running" {
+                // 保持 running 状态，重置静默计时；若 4 秒内无新活动/脚本恢复再发布 completed。
+                self.pending_complete_since = Some(Instant::now());
+                self.pending_summary = antigravity_transcript::last_reply_summary(content);
+            } else if self.state.phase == "completed" {
+                self.pending_complete_since = None;
+                self.state.summary = antigravity_transcript::last_reply_summary(content).or(self.state.summary.take());
+            } else {
+                self.pending_complete_since = None;
+                self.state.phase = "idle";
+            }
         } else {
             self.state = parse_state(content, &self.state);
         }
         self.path = Some(location.path);
         self.stamp = Some(stamp);
+    }
+
+    /// 每秒轮询调用：当 Antigravity 候选完成态持续静默满 `ANTIGRAVITY_COMPLETE_SETTLE` 后才正式转入 completed。
+    fn settle_antigravity_completion(&mut self) {
+        if self.provider != "antigravity" {
+            return;
+        }
+        if let Some(since) = self.pending_complete_since {
+            if since.elapsed() >= ANTIGRAVITY_COMPLETE_SETTLE {
+                self.pending_complete_since = None;
+                self.state.phase = "completed";
+                self.state.summary = self.pending_summary.take();
+            }
+        }
     }
 
     fn changed(&self) -> bool {
@@ -239,6 +259,7 @@ pub fn start(app: AppHandle) {
                         ..Default::default()
                     });
                     entry.refresh(&id);
+                    entry.settle_antigravity_completion();
                     if entry.changed() {
                         publish(&poll_app, &id, entry, entry.state.phase);
                         entry.published = Some(entry.state.clone());
