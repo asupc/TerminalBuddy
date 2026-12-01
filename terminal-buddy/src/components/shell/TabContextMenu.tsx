@@ -1,11 +1,22 @@
+import { FC, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAppStore } from '../../stores/appStore';
+import { useTaskSummaryStore } from '../../stores/taskSummaryStore';
 import { effectiveProfilePath } from '../../utils/projectPath';
 import { openTerminalInDir } from '../../utils/openTerminalInDir';
 import { withoutResumeArgs } from '../../utils/commandParams';
-import { FC } from 'react';
-import { openInExplorer } from '../../services/tauri';
+import { fitContextMenuToViewport } from '../../utils/contextMenu';
+import { inheritableClaudeArgs, isClaudeCommand, isClaudeLaunchProfile, isModelRefLocalType } from '../../utils/claudeLaunch';
+import { currentClaudeCommand } from '../../utils/agentCommands';
+import {
+  buildClaudeRefCommand,
+  closeTerminal,
+  getAgentSessionsForTerminals,
+  openInExplorer,
+} from '../../services/tauri';
 import type { ExtraParamMode, Profile, TerminalSession } from '../../types';
 import { supportsSystemExplorerOpen } from '../../services/platform';
+import { ClaudeModelMenuSection } from '../shared/ClaudeModelMenuSection';
+import { resumeClaudeSession } from '../claude-history/resumeClaudeSession';
 
 interface TabContextMenuProps {
   x: number;
@@ -21,7 +32,7 @@ interface TabContextMenuProps {
   onTogglePin?: (session: TerminalSession) => void;
 }
 
-/** 选项卡右键菜单：重命名 / 以此配置新建 / 复制配置名 / 打开目录 / 关闭。 */
+/** 选项卡右键菜单：重命名 / 以此配置新建 / 切换 Claude 模型恢复 / 复制配置名 / 打开目录 / 关闭。 */
 export const TabContextMenu: FC<TabContextMenuProps> = ({
   x,
   y,
@@ -36,6 +47,15 @@ export const TabContextMenu: FC<TabContextMenuProps> = ({
   onTogglePin,
 }) => {
   const session = sessions.find(s => s.id === sessionId);
+  const claudeSessionId = useAppStore(s => s.claudeSessionIds[sessionId]);
+  const agentBinding = useAppStore(s => s.agentSessionBindings[sessionId]);
+  const terminalActivity = useAppStore(s => s.terminalActivities[sessionId]);
+  const claudeLaunchTargetsLoaded = useAppStore(s => s.claudeLaunchTargetsLoaded);
+  const refreshClaudeLaunchTargets = useAppStore(s => s.refreshClaudeLaunchTargets);
+  const taskSummary = useTaskSummaryStore(s => s.summaries[sessionId]);
+  const taskProvider = useTaskSummaryStore(s => s.providers[sessionId]);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ x, y });
 
   const profile = session && session.sessionType !== 'editor'
     ? profiles.find(p => p.id === session.profileId)
@@ -49,8 +69,122 @@ export const TabContextMenu: FC<TabContextMenuProps> = ({
       || session.terminalType === 'cmd' || session.terminalType === 'bash'
       || session.terminalType === 'sh' || session.terminalType === 'zsh');
 
+  const isOtherAgent = agentBinding?.provider === 'codex'
+    || agentBinding?.provider === 'antigravity'
+    || taskSummary?.provider === 'codex'
+    || taskSummary?.provider === 'antigravity'
+    || taskProvider === 'codex'
+    || taskProvider === 'antigravity'
+    || terminalActivity?.runtimeKind === 'codex'
+    || terminalActivity?.runtimeKind === 'antigravity';
+
+  const isClaudeSession = !!session
+    && session.sessionType !== 'editor'
+    && !isOtherAgent
+    && (
+      Boolean(claudeSessionId)
+      || agentBinding?.provider === 'claude'
+      || taskSummary?.provider === 'claude'
+      || taskProvider === 'claude'
+      || terminalActivity?.runtimeKind === 'claude'
+      || isClaudeCommand(session.extraParams)
+      || Boolean(profile && isClaudeLaunchProfile(profile))
+    );
+
+  useEffect(() => {
+    if (isClaudeSession && !claudeLaunchTargetsLoaded) {
+      void refreshClaudeLaunchTargets();
+    }
+  }, [isClaudeSession, claudeLaunchTargetsLoaded, refreshClaudeLaunchTargets]);
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!menu) return;
+    const { width: menuWidth, height: menuHeight } = menu.getBoundingClientRect();
+    const next = fitContextMenuToViewport(x, y, menuWidth, menuHeight);
+    setPos(prev => (prev.x === next.x && prev.y === next.y ? prev : next));
+  }, [x, y, isClaudeSession, claudeLaunchTargetsLoaded]);
+
+  const closeReplacedTerminal = () => {
+    if (!session) return;
+    useAppStore.getState().removeSession(sessionId);
+    if (!session.starting) {
+      void closeTerminal(sessionId).catch(err => console.error('关闭原 Claude 终端失败:', err));
+    }
+  };
+
+  const switchClaudeSessionModel = async (providerId: string, modelId: string) => {
+    if (!session || session.sessionType === 'editor') return;
+    const state = useAppStore.getState();
+    state.setLastClickRegion('tab');
+
+    let targetClaudeId = state.claudeSessionIds[sessionId]
+      || (state.agentSessionBindings[sessionId]?.provider === 'claude'
+        ? state.agentSessionBindings[sessionId].sessionId
+        : undefined)
+      || (taskSummary?.provider === 'claude' ? taskSummary.sessionId : undefined);
+
+    if (!targetClaudeId && !session.starting) {
+      try {
+        const fetched = await getAgentSessionsForTerminals([sessionId]);
+        if (fetched[sessionId]?.provider === 'claude') {
+          targetClaudeId = fetched[sessionId].sessionId;
+        }
+      } catch {
+        // 探测失败时退回按新模型重新启动
+      }
+    }
+
+    const project = state.projects.find(item => item.name === session.groupName);
+    const projectDir = (profile && effectiveProfilePath(profile, state.projects))
+      || session.startupPath
+      || state.sessionDirectories[sessionId]
+      || project?.path
+      || '';
+    const title = session.manualTitle
+      ? session.profileName
+      : (taskSummary?.summary?.trim() || session.profileName || 'Claude 会话');
+
+    if (targetClaudeId) {
+      await resumeClaudeSession(
+        {
+          sessionId: targetClaudeId,
+          title,
+          projectDir,
+        },
+        { providerId, modelId },
+        {
+          forceNew: true,
+          groupName: session.groupName || profile?.group || undefined,
+          preferredProfileId: profile?.id,
+          onStarted: () => closeReplacedTerminal(),
+        },
+      );
+      return;
+    }
+
+    // 尚未产生 Claude 会话 ID（刚打开未发首条消息）：用新模型打开一个新会话并关闭当前会话。
+    const inheritArgs = inheritableClaudeArgs(profile?.startupCommands, currentClaudeCommand());
+    const cmd = buildClaudeRefCommand(providerId, modelId, inheritArgs);
+    if (profile && isModelRefLocalType(profile.terminalType)) {
+      onStartTerminal(profile, cmd, session.profileName, 'independent');
+      closeReplacedTerminal();
+      return;
+    }
+    try {
+      await openTerminalInDir(projectDir || undefined, {
+        command: cmd,
+        name: session.profileName,
+        groupName: session.groupName || profile?.group || undefined,
+      });
+      closeReplacedTerminal();
+    } catch (error) {
+      useAppStore.getState().showToast('切换模型启动终端失败：' + String(error), 'error');
+    }
+  };
+
   return (
-    <div className="context-menu" style={{ left: x, top: y }}>
+    <div ref={menuRef} className="context-menu" style={{ left: pos.x, top: pos.y }}>
       <div className="context-menu-item" onClick={() => { onRename(session); onClose(); }}>
         重命名
       </div>
@@ -79,6 +213,24 @@ export const TabContextMenu: FC<TabContextMenuProps> = ({
           onClose();
         }}>以此配置新建终端</div>
       )}
+      {isClaudeSession && (
+        <ClaudeModelMenuSection
+          source="claude"
+          itemClassName="context-menu-item"
+          separatorClassName="context-menu-separator"
+          title="切换模型恢复"
+          onPickModel={(providerId, modelId) => {
+            onClose();
+            void switchClaudeSessionModel(providerId, modelId);
+          }}
+          onGotoProviders={() => {
+            useAppStore.getState().setProviderSettingsTab('claude');
+            useAppStore.getState().openSettingsDialog('llm-providers');
+            onClose();
+          }}
+        />
+      )}
+      {isClaudeSession && <div className="context-menu-separator" />}
       {session && onTogglePin && (
         <div className="context-menu-item" onClick={() => { onTogglePin(session); onClose(); }}>
           {session.pinned ? '取消置顶' : '置顶'}

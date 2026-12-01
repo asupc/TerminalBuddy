@@ -20,6 +20,17 @@ export interface ClaudeVendorRef {
   modelId: string;
 }
 
+export interface ResumeClaudeSessionOptions {
+  /** 允许在原终端尚未关闭时强制开启新终端恢复（用于切换模型后替换原会话）。 */
+  forceNew?: boolean;
+  /** 找不到已登记项目时的兜底分组名，保证新标签留在原分组。 */
+  groupName?: string;
+  /** 优先沿用的原配置 ID（仅当该配置属于本地 Claude 启动配置时生效）。 */
+  preferredProfileId?: string;
+  /** 新终端启动成功后的回调（例如关闭被替换的旧终端）。 */
+  onStarted?: (terminalId: string) => void;
+}
+
 function normalizeDir(path: string): string {
   return normalizeProjectPath(path).replace(/\//g, '\\');
 }
@@ -78,18 +89,23 @@ export function focusTerminalById(terminalId: string): void {
 export async function resumeClaudeSession(
   session: ResumableClaudeSession,
   vendorRef?: ClaudeVendorRef,
+  options?: ResumeClaudeSessionOptions,
 ): Promise<void> {
   const store = useAppStore.getState();
   const liveId = Object.entries(store.claudeSessionIds)
     .find(([, claudeId]) => claudeId === session.sessionId)?.[0];
-  if (liveId && store.sessions.some(item => item.id === liveId)) {
+  if (!options?.forceNew && liveId && store.sessions.some(item => item.id === liveId)) {
     focusTerminalById(liveId);
     return;
   }
 
   const name = session.title || 'Claude 会话';
-  const profile = pickClaudeProfile(store.profiles, session.projectDir);
+  const preferredProfile = options?.preferredProfileId
+    ? store.profiles.find(p => p.id === options.preferredProfileId && isClaudeLaunchProfile(p))
+    : undefined;
+  const profile = preferredProfile ?? pickClaudeProfile(store.profiles, session.projectDir);
   const project = projectForDirectory(store.projects, session.projectDir);
+  const targetGroupName = project?.name ?? options?.groupName;
   // 连接自带的 claude 参数优先；连接命令没带参数时回落到 Agent 管理的基础命令。
   const profileArgs = inheritableClaudeArgs(profile?.startupCommands);
   const baseArgs = inheritableClaudeArgs(undefined, currentClaudeCommand());
@@ -123,7 +139,7 @@ export async function resumeClaudeSession(
         colorTheme: { background: theme.background, foreground: theme.foreground },
         tabColor: profile.tabColor || null,
         groupId: 'default',
-        groupName: project?.name,
+        groupName: targetGroupName,
         owner: clientTerminalOwner(),
         extraParams: vendorRef ? snapshotParams : launchParams,
         extraParamMode: vendorRef ? 'independent' : 'append',
@@ -147,6 +163,7 @@ export async function resumeClaudeSession(
         void updateProfileLastUsed(profile.id).catch(error => {
           console.error('更新连接最近使用时间失败:', error);
         });
+        options?.onStarted?.(terminalId);
       },
     });
     return;
@@ -165,7 +182,7 @@ export async function resumeClaudeSession(
       colorTheme: { background: '#1E1E1E', foreground: '#CCCCCC' },
       tabColor: null,
       groupId: 'default',
-      groupName: project?.name,
+      groupName: targetGroupName,
       owner: clientTerminalOwner(),
       // 有 vendorRef 的 blank 路必须存快照，否则重启恢复丢失模型。
       ...(vendorRef ? { extraParams: snapshotParams, extraParamMode: 'independent' as const } : {}),
@@ -178,7 +195,7 @@ export async function resumeClaudeSession(
       session.projectDir || undefined,
       name,
       vendorRef ? launchParams : `claude ${launchParams}`,
-      project?.name,
+      targetGroupName,
       // 无供应商引用的恢复命令同样让后端补 hooks 临时 --settings。
       true,
     ),
@@ -186,6 +203,7 @@ export async function resumeClaudeSession(
       // 空白终端路径同样记录会话 ID，保证重启恢复时能续接。
       useAppStore.getState().setClaudeSessionId(terminalId, session.sessionId);
       if (session.projectDir) useAppStore.getState().setSessionDirectory(terminalId, session.projectDir);
+      options?.onStarted?.(terminalId);
     },
   });
 }
