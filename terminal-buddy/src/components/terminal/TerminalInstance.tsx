@@ -602,8 +602,8 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         // 当作普通字符灌进 TUI 输入框）之外开启 kitty 键盘协议。xterm 回包后 Codex 等 TUI
         // 会启用增强按键上报，Shift+Enter 等带修饰键才能被正确区分。
         vtExtensions: { kittyKeyboard: !buildNumber },
-        // 桌面端默认用左键拖选文字，按住 Alt 才把点击与拖动交给启用了鼠标跟踪的程序。
-        mouseEventsRequireAlt: !browserClient,
+        // 桌面端和网页端都优先拖选文字，按住 Alt 才把点击与拖动交给启用了鼠标跟踪的程序。
+        mouseEventsRequireAlt: true,
         disableStdin: readOnlyRef.current,
         ...(buildNumber ? { windowsPty: { backend: 'conpty' as const, buildNumber } } : {}),
         reflowCursorLine: usesVsCodeTerminal,

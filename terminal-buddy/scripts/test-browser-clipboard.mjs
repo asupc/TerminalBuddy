@@ -219,12 +219,13 @@ for (const shortcut of [
   { key: 'c', ctrlKey: true }, { key: 'Insert' },
 ]) assert.equal(isBrowserPasteShortcut({ ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...shortcut }), false);
 
+const copyKeyDefaults = { ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false };
 for (const shortcut of [
   { key: 'c', ctrlKey: true }, { key: 'C', metaKey: true },
-]) assert.equal(isTerminalCopyShortcut(shortcut), true);
+]) assert.equal(isTerminalCopyShortcut({ ...copyKeyDefaults, ...shortcut }), true);
 for (const shortcut of [
   { key: 'c' }, { key: 'c', ctrlKey: true, shiftKey: true },
   { key: 'c', ctrlKey: true, altKey: true }, { key: 'c', ctrlKey: true, isComposing: true },
-]) assert.equal(isTerminalCopyShortcut(shortcut), false);
+]) assert.equal(isTerminalCopyShortcut({ ...copyKeyDefaults, ...shortcut }), false);
 
 console.log('Browser clipboard regression checks passed: local right clicks, native menu, copy, continued typing, single paste, shortcuts, readonly, image upload, async permissions, disposal and errors.');
