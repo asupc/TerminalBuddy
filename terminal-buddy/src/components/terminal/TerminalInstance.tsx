@@ -580,6 +580,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       };
       const initialLightOptimized = !!initialColors.lightOptimized;
       const initialTheme = toXtermCanvasTheme(initialColors);
+      const browserClient = isBrowserClient();
       const terminal = new Terminal({
         cursorBlink: false,
         cursorStyle: 'block',
@@ -601,6 +602,8 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         // 当作普通字符灌进 TUI 输入框）之外开启 kitty 键盘协议。xterm 回包后 Codex 等 TUI
         // 会启用增强按键上报，Shift+Enter 等带修饰键才能被正确区分。
         vtExtensions: { kittyKeyboard: !buildNumber },
+        // 桌面端默认用左键拖选文字，按住 Alt 才把点击与拖动交给启用了鼠标跟踪的程序。
+        mouseEventsRequireAlt: !browserClient,
         disableStdin: readOnlyRef.current,
         ...(buildNumber ? { windowsPty: { backend: 'conpty' as const, buildNumber } } : {}),
         reflowCursorLine: usesVsCodeTerminal,
@@ -1158,7 +1161,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       });
 
       const containerEl = terminalRef.current!;
-      const browserClient = isBrowserClient();
 
       const acceptAutocompleteCommand = (command: string): boolean => {
         if (!allowsTerminalAutocomplete(terminal)) {
@@ -1459,7 +1461,8 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         // 网页端由 installBrowserClipboard 准备原生编辑菜单。
         if (browserClient) return;
         suppressRightClickEvent(e);
-        const selection = (e.button === 2 ? rightClickSelection : null) ?? terminal.getSelection();
+        // 优先保留右键按下时的选区，也允许菜单打开前刚完成的拖选生效。
+        const selection = (e.button === 2 && rightClickSelection) || terminal.getSelection();
         rightClickSelection = null;
         if (shouldAutoPasteOnRightClick(selection)) {
           // mousedown 已为本次手势触发过粘贴则不再重复；否则作为兜底触发一次
