@@ -41,6 +41,7 @@ interface ProjectTasksViewState {
 
 interface ProjectTasksViewProps {
   isActive: boolean;
+  showProjectConfigs: boolean;
   startupRestoreComplete: boolean;
   searchQuery: string;
   selectedProfileId: string | null;
@@ -72,10 +73,11 @@ function sessionLeafKey(leaf: SessionLeaf): string {
 
 /**
  * 「项目与任务」统一树视图（实验性）：
- * 在同一棵树中按项目归类展示已打开的会话（保留完整呼吸灯与 Agent Logo）与项目「配置」子分组。
+ * 按项目展示已打开的会话（保留完整呼吸灯与 Agent Logo），并按设置显示项目「配置」子分组。
  */
 export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
   isActive,
+  showProjectConfigs,
   startupRestoreComplete,
   searchQuery,
   selectedProfileId,
@@ -746,7 +748,8 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
   };
 
   const renderProjectGroup = (group: ProjectTasksGroup) => {
-    const hasChildren = group.profiles.length > 0 || group.sessions.length > 0;
+    const hasConfigs = showProjectConfigs && group.profiles.length > 0;
+    const hasChildren = hasConfigs || group.sessions.length > 0;
     const isExpanded = isNodeExpanded(group.id, hasChildren);
     const isSelected = selectionSection === 'projects' && lastClickRegion === 'config' && selectedProfileId === group.id;
 
@@ -825,7 +828,7 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
           >
             <div className="project-tasks-collapse-content">
               <div className="tree-children project-tasks-project-children">
-                {group.profiles.length > 0 && (
+                {hasConfigs && (
                   <div className="tree-node">
                     <div
                       className="tree-item project-tasks-config-group"

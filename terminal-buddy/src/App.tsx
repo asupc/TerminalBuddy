@@ -93,6 +93,7 @@ function App() {
   const [defaultGroupForNewProfile, setDefaultGroupForNewProfile] = useState<string | undefined>();
   const [enableTabNav, setEnableTabNav] = useState(true);
   const [experimentalProjectTasks, setExperimentalProjectTasks] = useState(() => getAppSettings().experimentalProjectTasks);
+  const [showProjectConfigs, setShowProjectConfigs] = useState(() => getAppSettings().showProjectConfigs);
   const [startupRestoreComplete, setStartupRestoreComplete] = useState(false);
   const [uiStyle, setUiStyle] = useState(() => getAppSettings().uiStyle);
   const [showStatusBar, setShowStatusBar] = useState(() => getAppSettings().showStatusBar);
@@ -415,6 +416,7 @@ function App() {
         setUiStyle(settings.uiStyle);
         setShowStatusBar(settings.showStatusBar);
         setExperimentalProjectTasks(settings.experimentalProjectTasks);
+        setShowProjectConfigs(settings.showProjectConfigs);
       });
     };
     window.addEventListener('app-settings-changed', handler);
@@ -807,6 +809,7 @@ function App() {
               isActive={windowMode !== 'panels-hidden' && (uiStyle !== 'sidebar' || sidebarPanel === 'config')}
               isSidebarMode={uiStyle === 'sidebar'}
               experimentalProjectTasks={experimentalProjectTasks}
+              showProjectConfigs={showProjectConfigs}
               startupRestoreComplete={startupRestoreComplete}
               onStartTerminal={handleStartTerminal}
               onStartBlankTerminal={handleStartBlankTerminal}
