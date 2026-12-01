@@ -1,5 +1,6 @@
 import { FC, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useAppStore } from '../../stores/appStore';
+import { isTerminalWorking, useAppStore } from '../../stores/appStore';
+import { showConfirm } from '../../services/dialog';
 import { useTaskSummaryStore } from '../../stores/taskSummaryStore';
 import { effectiveProfilePath } from '../../utils/projectPath';
 import { openTerminalInDir } from '../../utils/openTerminalInDir';
@@ -134,6 +135,18 @@ export const TabContextMenu: FC<TabContextMenuProps> = ({
   const switchClaudeSessionModel = async (providerId: string, modelId: string) => {
     if (!session || session.sessionType === 'editor') return;
     const state = useAppStore.getState();
+    if (isTerminalWorking(state.terminalActivities[sessionId])) {
+      const confirmed = await showConfirm(
+        `会话「${session.profileName}」当前正在执行任务，切换至模型「${modelId}」将关闭当前终端并重新恢复会话，确定继续吗？`,
+        {
+          title: 'Agent 正在执行任务',
+          confirmText: '继续切换',
+          cancelText: '取消',
+          danger: true,
+        },
+      );
+      if (!confirmed) return;
+    }
     state.setLastClickRegion('tab');
 
     let targetClaudeId = state.claudeSessionIds[sessionId]
