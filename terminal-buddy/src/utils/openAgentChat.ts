@@ -2,6 +2,7 @@ import { aiSessionCreate, type AiSession } from '../services/tauri';
 import { nativeAgentTabKey, useAppStore } from '../stores/appStore';
 import { getAppSettings } from './settings';
 import { openProjectAgentTerminal, openProjectAntigravityTerminal } from './openTerminalInDir';
+import { agentChatTabKey, sessionTabKey } from './tabActivation';
 import type { Project } from '../types';
 
 /**
@@ -25,7 +26,7 @@ function catalogProviderId(provider: 'claude' | 'codex' | 'antigravity', provide
  * `focusInput` 用于新建会话：标记必须在 openAgentTab 之前写入，
  * 否则页面可能先挂载、effect 消费时标记还不存在。
  */
-function openAgentTabForSession(session: AiSession, focusInput = false): void {
+function openAgentTabForSession(session: AiSession, focusInput = false): string {
   const key = nativeAgentTabKey(session.id);
   const store = useAppStore.getState();
   if (focusInput) store.requestAgentInputFocus(key);
@@ -41,29 +42,32 @@ function openAgentTabForSession(session: AiSession, focusInput = false): void {
     openedAt: Date.now(),
   });
   store.setActiveAgentTab(key);
+  return key;
 }
 
 /**
  * 新建 Agent 会话的统一入口：按「新会话形态」设置分流。
  * - 原生会话：创建独立 CLI 会话并以聊天标签打开。
  * - 终端接力（默认）：沿用现有终端启动路径，形态与安卓一致，不改协议与交互。
+ * 返回新打开的工作区标签标识，供侧栏定位。
  */
 export async function openNewAgentSession(
   project: Project,
   provider: 'claude' | 'codex' | 'antigravity',
   providerId: string,
   modelId: string,
-): Promise<void> {
+): Promise<string | undefined> {
   if (!getAppSettings().nativeChatSessions) {
+    let terminalId: string | undefined;
     if (provider === 'antigravity') {
       const accountId = providerId && providerId !== 'default:antigravity'
         ? providerId.replace(/^antigravity:/, '')
         : null;
-      await openProjectAntigravityTerminal(project, accountId);
+      terminalId = await openProjectAntigravityTerminal(project, accountId);
     } else {
-      await openProjectAgentTerminal(project, provider, providerId, modelId);
+      terminalId = await openProjectAgentTerminal(project, provider, providerId, modelId);
     }
-    return;
+    return terminalId ? sessionTabKey(terminalId) : undefined;
   }
   const session = await aiSessionCreate({
     provider,
@@ -72,7 +76,7 @@ export async function openNewAgentSession(
     projectPath: project.path,
   });
   // 新建会话的唯一目的就是发消息，打开后直接把焦点交给输入框。
-  openAgentTabForSession(session, true);
+  return agentChatTabKey(openAgentTabForSession(session, true));
 }
 
 /** 打开一个已存在的原生会话（列表或历史入口），不新建进程。 */

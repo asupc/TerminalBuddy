@@ -18,11 +18,11 @@ export async function openTerminalInDir(dir?: string, options?: {
   command?: string;
   name?: string;
   groupName?: string;
-}): Promise<void> {
+}): Promise<string | undefined> {
   const store = useAppStore.getState();
   if (store.splitMode !== 'off' && !store.splitSlots.some(s => s.sessionId === null)) {
     store.showToast('分屏模式已满，请先关闭某个分屏或退出分屏', 'info');
-    return;
+    return undefined;
   }
   const groupName = options?.groupName
     ?? (dir ? projectForDirectory(store.projects, dir)?.name : undefined);
@@ -54,6 +54,7 @@ export async function openTerminalInDir(dir?: string, options?: {
   const st = useAppStore.getState();
   if (st.splitMode !== 'off') st.placeSessionInSplitSlot(terminalId);
   if (dir) st.setSessionDirectory(terminalId, dir);
+  return terminalId;
 }
 
 /** 项目启动统一入口：在项目目录打开空白终端（命令行入口），不创建持久化配置。 */
@@ -76,24 +77,26 @@ export async function openProjectAgentTerminal(
   source: 'claude' | 'codex',
   providerId: string,
   modelId: string,
-): Promise<void> {
+): Promise<string | undefined> {
   const command = source === 'claude'
     ? buildClaudeRefCommand(providerId, modelId, inheritableClaudeArgs(undefined, currentClaudeCommand()))
     : buildCodexRefCommand(providerId, modelId, currentCodexCommand());
   try {
-    await openTerminalInDir(project.path, { command, name: project.name, groupName: project.name });
+    return await openTerminalInDir(project.path, { command, name: project.name, groupName: project.name });
   } catch (error) {
     const label = source === 'claude' ? '模型' : 'Codex 模型';
     useAppStore.getState().showToast(`${label}启动失败：${String(error)}`, 'error');
+    return undefined;
   }
 }
 
 /** 项目 Antigravity CLI 启动：使用内置或自定义的 `agy` 基础命令在项目终端启动。 */
-export async function openProjectAntigravityTerminal(project: Project, accountId?: string | null): Promise<void> {
+export async function openProjectAntigravityTerminal(project: Project, accountId?: string | null): Promise<string | undefined> {
   try {
     const command = buildAntigravityLaunchCommand(currentAntigravityCommand(), accountId);
-    await openTerminalInDir(project.path, { command, name: project.name, groupName: project.name });
+    return await openTerminalInDir(project.path, { command, name: project.name, groupName: project.name });
   } catch (error) {
     useAppStore.getState().showToast(`Antigravity CLI 启动失败：${String(error)}`, 'error');
+    return undefined;
   }
 }

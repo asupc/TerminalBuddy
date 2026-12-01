@@ -5,7 +5,7 @@ import { isDockerClient } from '../../services/platform';
 import { readClientData, writeClientData } from '../../services/tauri';
 import { sessionReplayTabKey, useAppStore, type NativeAgentTab } from '../../stores/appStore';
 import { useTaskSummaryStore } from '../../stores/taskSummaryStore';
-import type { ExtraParamMode, Profile, TerminalSession } from '../../types';
+import type { ExtraParamMode, Profile, Project, TerminalSession } from '../../types';
 import { getIndicatorClassName, getIndicatorColor, getIndicatorTitle, getNativeAgentLight, getIndicatorLight } from '../../utils/claudeIndicator';
 import { formatDuration } from '../../utils/formatDuration';
 import {
@@ -14,6 +14,8 @@ import {
   type ProjectTasksGroup,
   type SessionLeaf,
 } from '../../utils/projectTasksTree';
+import { projectForDirectory } from '../../utils/projectPath';
+import { agentChatTabKey, getVisibleActiveTabKey, sessionTabKey } from '../../utils/tabActivation';
 import { getTaskLaunchInfo } from '../../utils/taskLaunchInfo';
 import { AgentIcon } from '../agent-chat/AgentIcon';
 import { AgentTabContextMenu } from '../shell/AgentTabContextMenu';
@@ -39,11 +41,19 @@ interface ProjectTasksViewState {
   replayCollapsed: boolean;
 }
 
+export interface RecentAgentLaunch {
+  id: symbol;
+  project: Project;
+  tabKey: string | null;
+}
+
 interface ProjectTasksViewProps {
   isActive: boolean;
   showProjectConfigs: boolean;
   startupRestoreComplete: boolean;
   searchQuery: string;
+  recentAgentLaunches: RecentAgentLaunch[];
+  onRecentAgentLaunchesHandled: (ids: ReadonlySet<symbol>) => void;
   selectedProfileId: string | null;
   renamingProfileId: string | null;
   renamingProfileName: string;
@@ -61,9 +71,9 @@ interface ProjectTasksViewProps {
 function sessionLeafKey(leaf: SessionLeaf): string {
   switch (leaf.kind) {
     case 'terminal':
-      return `t:${leaf.session.id}`;
+      return sessionTabKey(leaf.session.id);
     case 'agent':
-      return `a:${leaf.tab.key}`;
+      return agentChatTabKey(leaf.tab.key);
     case 'git-changes':
       return `gc:${leaf.tab.repoRoot}`;
     case 'git-history':
@@ -80,6 +90,8 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
   showProjectConfigs,
   startupRestoreComplete,
   searchQuery,
+  recentAgentLaunches,
+  onRecentAgentLaunchesHandled,
   selectedProfileId,
   renamingProfileId,
   renamingProfileName,
@@ -98,6 +110,7 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
   const sessions = useAppStore(s => s.sessions);
   const tabGroups = useAppStore(s => s.groups);
   const activeSessionId = useAppStore(s => s.activeSessionId);
+  const activeTabKey = useAppStore(getVisibleActiveTabKey);
   const gitHistoryTab = useAppStore(s => s.gitHistoryTab);
   const gitChangesTab = useAppStore(s => s.gitChangesTab);
   const claudeReplayTab = useAppStore(s => s.claudeReplayTab);
@@ -134,6 +147,8 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
   const [projectsCollapsed, setProjectsCollapsed] = useState(false);
   const [recentCollapsed, setRecentCollapsed] = useState(true);
   const [selectionSection, setSelectionSection] = useState<TaskSection>('projects');
+  const [recentRevealKey, setRecentRevealKey] = useState<string | null>(null);
+  const recentListRef = useRef<HTMLDivElement>(null);
   const [relayCollapsed, setRelayCollapsed] = useState(false);
   const [replayCollapsed, setReplayCollapsed] = useState(false);
   const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; sessionId: string } | null>(null);
@@ -210,7 +225,7 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
     searchQuery,
   }), [projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries, searchQuery]);
 
-  // 启动恢复的旧会话只建立快照，之后新打开的会话才自动展开所属项目。
+  // 启动恢复的旧会话只建立快照，之后按新会话的启动入口决定是否展开所属项目。
   const fullModel = useMemo(() => (
     searchQuery.trim()
       ? buildProjectTasksTree({
@@ -228,24 +243,39 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
   ), [searchQuery, model, projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries]);
 
   useEffect(() => {
-    if (!viewStateLoaded || !startupRestoreComplete) {
-      prevSessionKeysRef.current = null;
-      return;
+    if (!viewStateLoaded) return;
+    const pendingGroups = new Set<string>();
+    const recentKeys = new Set<string>();
+    const handledIds = new Set<symbol>();
+    for (const launch of recentAgentLaunches) {
+      if (launch.tabKey) {
+        recentKeys.add(launch.tabKey);
+        handledIds.add(launch.id);
+      } else {
+        pendingGroups.add(launch.project.name);
+        const matchedProject = projectForDirectory(projects, launch.project.path);
+        if (matchedProject) pendingGroups.add(matchedProject.name);
+      }
     }
+
     const currentKeys = new Set<string>();
     const newlyActiveGroups = new Set<string>();
-
     for (const group of fullModel.groups) {
       for (const leaf of group.sessions) {
-        const key = `${group.id}\0${sessionLeafKey(leaf)}`;
+        const tabKey = sessionLeafKey(leaf);
+        const key = `${group.id}\0${tabKey}`;
+        const known = prevSessionKeysRef.current?.has(key);
+        const openedInRecent = recentKeys.has(tabKey);
+        // 跨端同步可能先于启动响应到达，尚未确认的新会话先留到下次归类。
+        if (!known && !openedInRecent && pendingGroups.has(group.id)
+          && (leaf.kind === 'agent' || (leaf.kind === 'terminal' && leaf.session.sessionType !== 'editor'))) continue;
         currentKeys.add(key);
-        if (prevSessionKeysRef.current && !prevSessionKeysRef.current.has(key)) {
+        if (startupRestoreComplete && prevSessionKeysRef.current && !known && !openedInRecent) {
           newlyActiveGroups.add(group.id);
         }
       }
     }
-
-    prevSessionKeysRef.current = currentKeys;
+    prevSessionKeysRef.current = startupRestoreComplete ? currentKeys : null;
 
     if (newlyActiveGroups.size > 0) {
       setExpandedIds(prev => {
@@ -260,7 +290,33 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
         return changed ? next : prev;
       });
     }
-  }, [fullModel, viewStateLoaded, startupRestoreComplete]);
+
+    if (activeTabKey && lastClickRegion !== 'config' && recentKeys.has(activeTabKey)) {
+      setRecentCollapsed(false);
+      setSelectionSection('recent');
+      setRecentRevealKey(activeTabKey);
+    }
+    if (handledIds.size > 0) onRecentAgentLaunchesHandled(handledIds);
+  }, [fullModel, viewStateLoaded, startupRestoreComplete, recentAgentLaunches, projects, activeTabKey, lastClickRegion, onRecentAgentLaunchesHandled]);
+
+  useEffect(() => {
+    const list = recentListRef.current;
+    if (!list || !isActive || recentCollapsed || selectionSection !== 'recent'
+      || !recentRevealKey || recentRevealKey !== activeTabKey || lastClickRegion === 'config') return;
+    let cancelled = false;
+    const frame = requestAnimationFrame(() => {
+      // 等折叠动画结束后定位高亮行，保留会话输入框的键盘焦点。
+      void Promise.allSettled(list.getAnimations().map(animation => animation.finished)).then(() => {
+        if (cancelled) return;
+        list.querySelector('.tab-nav-item.active')?.scrollIntoView({ block: 'nearest' });
+        setRecentRevealKey(null);
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
+  }, [isActive, recentCollapsed, selectionSection, recentRevealKey, activeTabKey, lastClickRegion]);
 
   // F2 快速重命名会话（仅在焦点位于会话区域时响应；配置与项目 F2 由 ConfigNav 处理）
   useEffect(() => {
@@ -1105,6 +1161,7 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
           <span className="project-tasks-section-count">{model.recentItems.length}</span>
         </button>
         <div
+          ref={recentListRef}
           id="project-tasks-recent-list"
           className={`project-tasks-recent-list project-tasks-collapse${recentCollapsed ? '' : ' expanded'}`}
           data-task-section="recent"

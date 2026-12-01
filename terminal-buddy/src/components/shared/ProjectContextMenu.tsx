@@ -7,7 +7,7 @@ import { fitContextMenuToViewport } from '../../utils/contextMenu';
 const PROFILE_TYPE_ICONS: Record<string, string> = {
   powershell: 'PS', pwsh: 'PS7', cmd: 'CMD', ssh: 'SSH', docker: 'DK', k8s: 'K8S', mstsc: 'RDP',
 };
-import { ProjectLaunchMenuItems } from './ProjectLaunchMenuItems';
+import { ProjectLaunchMenuItems, type TrackProjectAgentLaunch } from './ProjectLaunchMenuItems';
 
 interface ProjectContextMenuProps {
   x: number;
@@ -19,6 +19,7 @@ interface ProjectContextMenuProps {
   onEditProject: (groupName: string) => void;
   onDeleteProject: (groupName: string) => void;
   onClose: () => void;
+  onAgentLaunch?: TrackProjectAgentLaunch;
 }
 
 /**
@@ -34,6 +35,7 @@ export const ProjectContextMenu: FC<ProjectContextMenuProps> = ({
   onEditProject,
   onDeleteProject,
   onClose,
+  onAgentLaunch,
 }) => {
   const projects = useAppStore(s => s.projects);
   const profiles = useAppStore(s => s.profiles);
@@ -80,7 +82,7 @@ export const ProjectContextMenu: FC<ProjectContextMenuProps> = ({
   return (
     <div ref={menuRef} className="context-menu" style={{ left: pos.x, top: pos.y }} onMouseDown={(e) => e.stopPropagation()}>
       {project && projectPath && (
-        <ProjectLaunchMenuItems project={project} onLaunched={onClose} />
+        <ProjectLaunchMenuItems project={project} onLaunched={onClose} onAgentLaunch={onAgentLaunch} />
       )}
       {groupProfiles.length > 0 && (
         <>

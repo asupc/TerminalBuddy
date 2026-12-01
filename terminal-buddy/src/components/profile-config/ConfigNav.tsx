@@ -13,9 +13,10 @@ import { TreeView, type TreeItem } from '../file-explorer/TreeView';
 import { ConfirmDialog, Dialog } from '../shared/Dialog';
 import { ClaudeModelMenuSection } from '../shared/ClaudeModelMenuSection';
 import { ProjectContextMenu } from '../shared/ProjectContextMenu';
+import type { TrackProjectAgentLaunch } from '../shared/ProjectLaunchMenuItems';
 import { ProjectEditDialog } from '../shared/ProjectEditDialog';
 import { ProjectDeleteDialog } from '../shared/ProjectDeleteDialog';
-import { ProjectTasksView } from './ProjectTasksView';
+import { ProjectTasksView, type RecentAgentLaunch } from './ProjectTasksView';
 import { ConfiguredTerminalMenuItem } from '../shell/NewTerminalMenu';
 import { useSessionCloseActions } from '../../hooks/useSessionCloseActions';
 import { effectiveProfilePath } from '../../utils/projectPath';
@@ -94,6 +95,21 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
   const newTerminalSubmenuRef = useRef<HTMLDivElement>(null);
   const [submenuExpandedGroups, setSubmenuExpandedGroups] = useState<Set<string>>(() => new Set());
   const rafRef = useRef<number | null>(null);
+  const [recentAgentLaunches, setRecentAgentLaunches] = useState<RecentAgentLaunch[]>([]);
+  const trackRecentAgentLaunch = useCallback<TrackProjectAgentLaunch>((project, launch) => {
+    const id = Symbol();
+    setRecentAgentLaunches(prev => [...prev, { id, project, tabKey: null }]);
+
+    const finish = (tabKey?: string) => {
+      setRecentAgentLaunches(prev => tabKey
+        ? prev.map(item => item.id === id ? { ...item, tabKey } : item)
+        : prev.filter(item => item.id !== id));
+    };
+    void launch.then(finish, () => finish());
+  }, []);
+  const consumeRecentAgentLaunches = useCallback((ids: ReadonlySet<symbol>) => {
+    setRecentAgentLaunches(prev => prev.filter(item => !ids.has(item.id)));
+  }, []);
 
   // 模型菜单数据源：挂载时加载，右键打开时用缓存。
   useEffect(() => {
@@ -557,6 +573,8 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
               showProjectConfigs={showProjectConfigs}
               startupRestoreComplete={startupRestoreComplete}
               searchQuery=""
+              recentAgentLaunches={recentAgentLaunches}
+              onRecentAgentLaunchesHandled={consumeRecentAgentLaunches}
               selectedProfileId={selectedProfileId}
               renamingProfileId={renamingProfileId}
               renamingProfileName={renamingProfileName}
@@ -698,6 +716,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
           onEditProject={editProject}
           onDeleteProject={setConfirmDeleteProject}
           onClose={closeContextMenu}
+          onAgentLaunch={experimentalProjectTasks ? trackRecentAgentLaunch : undefined}
         />
       )}
 

@@ -7,11 +7,14 @@ import { useAgentAvailability } from '../../hooks/useAgentAvailability';
 import { ClaudeModelMenuSection } from './ClaudeModelMenuSection';
 import { AntigravityAccountMenuSection } from './AntigravityAccountMenuSection';
 
+export type TrackProjectAgentLaunch = (project: Project, launch: Promise<string | undefined>) => void;
+
 interface ProjectLaunchMenuItemsProps {
   /** 目标项目（须已配置路径）。 */
   project: Project;
   /** 任一启动项被点击后的回调，外层负责关闭菜单。 */
   onLaunched: () => void;
+  onAgentLaunch?: TrackProjectAgentLaunch;
 }
 
 /**
@@ -20,7 +23,7 @@ interface ProjectLaunchMenuItemsProps {
  * 保证两处的启动行为与菜单内容始终同步。
  * 已有的原生会话不在这里列出：聊天标签会持久化并归在项目的标签分组下。
  */
-export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ project, onLaunched }) => {
+export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ project, onLaunched, onAgentLaunch }) => {
   // 直接读取启动时加载的环境缓存；尚未确认可用时隐藏反重力入口。
   const agentAvailability = useAgentAvailability();
   const showAntigravity = projectEnabledAgents(project).antigravity && agentAvailability?.antigravity === true;
@@ -29,6 +32,17 @@ export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ projec
     useAppStore.getState().setProviderSettingsTab(source);
     useAppStore.getState().openSettingsDialog('llm-providers');
     onLaunched();
+  };
+
+  const launchAgent = (source: 'claude' | 'codex' | 'antigravity', providerId: string, modelId: string) => {
+    useAppStore.getState().setLastClickRegion('tab');
+    onLaunched();
+    const launch = openNewAgentSession(project, source, providerId, modelId);
+    onAgentLaunch?.(project, launch);
+    void launch.catch(error => {
+      const label = source === 'antigravity' ? 'Antigravity' : 'AI';
+      useAppStore.getState().showToast(`创建 ${label} 会话失败：${String(error)}`, 'error');
+    });
   };
 
   return (
@@ -48,15 +62,7 @@ export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ projec
           itemClassName="context-menu-item"
           separatorClassName="context-menu-separator"
           title={source === 'claude' ? 'Claude 模型' : 'Codex 模型'}
-          onPickModel={(providerId, modelId) => {
-            useAppStore.getState().setLastClickRegion('tab');
-            onLaunched();
-            // 新会话形态由设置决定：原生会话直接开聊天标签，终端接力（默认）沿用终端启动。
-            // 创建失败必须提示（如供应商被删、服务端未就绪），否则点击后毫无反馈。
-            void openNewAgentSession(project, source, providerId, modelId).catch(error => {
-              useAppStore.getState().showToast(`创建 AI 会话失败：${String(error)}`, 'error');
-            });
-          }}
+          onPickModel={(providerId, modelId) => launchAgent(source, providerId, modelId)}
           onGotoProviders={() => gotoProvidersSettings(source)}
         />
       ))}
@@ -65,12 +71,8 @@ export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ projec
           itemClassName="context-menu-item"
           separatorClassName="context-menu-separator"
           onPickAccount={(accountId) => {
-            useAppStore.getState().setLastClickRegion('tab');
-            onLaunched();
             const providerId = accountId ? `antigravity:${accountId}` : 'default:antigravity';
-            void openNewAgentSession(project, 'antigravity', providerId, '').catch(error => {
-              useAppStore.getState().showToast(`创建 Antigravity 会话失败：${String(error)}`, 'error');
-            });
+            launchAgent('antigravity', providerId, '');
           }}
           onManageAccounts={() => gotoProvidersSettings('antigravity')}
         />
