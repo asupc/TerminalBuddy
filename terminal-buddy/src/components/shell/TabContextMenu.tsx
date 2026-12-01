@@ -87,7 +87,7 @@ export const TabContextMenu: FC<TabContextMenuProps> = ({
       || taskSummary?.provider === 'claude'
       || taskProvider === 'claude'
       || terminalActivity?.runtimeKind === 'claude'
-      || isClaudeCommand(session.extraParams)
+      || Boolean(session.extraParams && isClaudeCommand(session.extraParams))
       || Boolean(profile && isClaudeLaunchProfile(profile))
     );
 
