@@ -473,6 +473,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
       item.sessionId,
       vendorRef?.providerId || null,
       vendorRef?.modelId || null,
+      vendorRef?.reasoningEffort,
     );
     openExistingAgentSession(session);
   }, [provider]);
@@ -908,10 +909,10 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
               itemClassName="claude-hist-context-item"
               separatorClassName="claude-hist-context-sep"
               title="指定模型恢复"
-              onPickModel={(providerId, modelId) => {
+              onPickModel={(providerId, modelId, reasoningEffort) => {
                 const item = contextMenuItem;
                 setContextMenu(null);
-                handleResumeWithModel(item, { providerId, modelId });
+                handleResumeWithModel(item, { providerId, modelId, reasoningEffort });
               }}
               onGotoProviders={() => { setContextMenu(null); useAppStore.getState().setProviderSettingsTab(provider); openSettingsDialog('llm-providers'); }}
             />

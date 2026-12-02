@@ -108,21 +108,23 @@ pub async fn ai_session_history(agent: String, include_archived: bool, project_d
 /// 从 CLI 历史会话恢复为原生会话：Claude 走 `create` 的 `resumeSessionId` 分流，
 /// Codex 走 `resume_codex_history`（保留原生 threadId）。
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn ai_session_resume_history(agent: String, session_id: String, provider_id: Option<String>, model: Option<String>) -> Result<AiSession, String> {
+pub async fn ai_session_resume_history(agent: String, session_id: String, provider_id: Option<String>, model: Option<String>, reasoning_effort: Option<String>) -> Result<AiSession, String> {
     let owner = desktop_owner();
     claude_task(move || match agent.as_str() {
         "claude" => service::create(&owner, CreateAiSession {
             provider: "claude".into(), provider_id, project_path: String::new(), model,
+            reasoning_effort,
             resume_session_id: Some(session_id),
         }),
         "codex" => {
             let history = codex_history_service::get_replay(&session_id, 0, usize::MAX)?;
             let project_dir = history.project_dir.clone();
             service::resume_codex_history(&owner, &session_id, project_dir,
-                ResumeCodexHistory { provider_id, model }, history)
+                ResumeCodexHistory { provider_id, model, reasoning_effort }, history)
         }
         "antigravity" => service::create(&owner, CreateAiSession {
             provider: "antigravity".into(), provider_id, project_path: String::new(), model,
+            reasoning_effort,
             resume_session_id: Some(session_id),
         }),
         _ => Err("未知 Agent，请选择 Claude、Codex 或 Antigravity".into()),

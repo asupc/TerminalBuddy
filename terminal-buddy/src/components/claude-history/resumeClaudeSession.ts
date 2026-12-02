@@ -18,6 +18,8 @@ export interface ResumableClaudeSession {
 export interface ClaudeVendorRef {
   providerId: string;
   modelId: string;
+  /** 仅 Codex 的启动项区分同一模型的多个推理档位。 */
+  reasoningEffort?: string;
 }
 
 export interface ResumeClaudeSessionOptions {

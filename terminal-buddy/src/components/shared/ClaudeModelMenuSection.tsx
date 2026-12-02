@@ -2,12 +2,17 @@ import { FC, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react
 import { createPortal } from 'react-dom';
 import { Check, ChevronRight, Cpu, ServerCog } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
-import type { LlmLaunchTarget } from '../../services/tauri';
+import { codexModelVariants, type LlmLaunchModel, type LlmLaunchTarget } from '../../services/tauri';
 import { CONTEXT_MENU_MARGIN } from '../../utils/contextMenu';
 import './ClaudeModelMenuSection.css';
 
 /** 鼠标移出触发项后的收起延迟：子菜单已脱离父菜单的 DOM，需留出移过去的时间。 */
 const SUB_CLOSE_DELAY = 120;
+
+type ModelMenuTarget = Omit<LlmLaunchTarget, 'models'> & {
+  models: (LlmLaunchModel & { reasoningEffort?: string })[];
+};
+type PickModel = (providerId: string, modelId: string, reasoningEffort?: string) => void;
 
 interface ClaudeModelMenuSectionProps {
   /** 启动与历史恢复菜单的数据源。 */
@@ -21,7 +26,7 @@ interface ClaudeModelMenuSectionProps {
   /** 模型区标题：'Claude 模型'（启动）/ '指定模型恢复'（历史） */
   title: string;
   /** 点击模型 */
-  onPickModel: (providerId: string, modelId: string) => void;
+  onPickModel: PickModel;
   /** 点击引导项：跳转供应商页 */
   onGotoProviders: () => void;
   /** 当前会话正在使用的模型（提供时展示当前模型提示，并禁用对应项防止重复选择） */
@@ -49,12 +54,17 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
   const claudeTargets = useAppStore(s => s.claudeLaunchTargets);
   const claudeLoaded = useAppStore(s => s.claudeLaunchTargetsLoaded);
   const codexState = useAppStore(s => s.codexProviderState);
-  const targets = useMemo<LlmLaunchTarget[]>(() => {
+  const targets = useMemo<ModelMenuTarget[]>(() => {
     // 后端异常 / 演示运行时可能给出非数组，右键菜单不能因此整块崩溃。
     if (source === 'claude') return Array.isArray(claudeTargets) ? claudeTargets : [];
     return (codexState?.providers ?? []).map(provider => ({
       providerId: provider.id, providerName: provider.name, isDefault: codexState?.activeProviderId === provider.id,
-      models: (provider.models ?? [provider.model]).map(id => ({ id, effort: (provider.modelReasoningEfforts[id] ?? 'max') || '默认', contextWindow: provider.contextWindow })),
+      models: codexModelVariants(provider).map(({ id, effort }) => ({
+        id,
+        effort: effort || '默认',
+        contextWindow: provider.contextWindow,
+        reasoningEffort: provider.modelVariants?.length ? effort : undefined,
+      })),
     }));
   }, [source, claudeTargets, codexState]);
   const loaded = source === 'claude' ? claudeLoaded : codexState !== null;
@@ -203,7 +213,7 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
           onClick={e => e.stopPropagation()}
         >
           <div className={`${itemClassName} claude-model-menu-head`}>
-            {openTarget.providerName} · {openTarget.models.length} 个可用模型
+            {openTarget.providerName} · {openTarget.models.length} {source === 'codex' ? '个启动项' : '个可用模型'}
           </div>
           <ModelItems
             target={openTarget}
@@ -220,9 +230,9 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
 };
 
 function ModelItems({ target, itemClassName, onPickModel, currentProviderId, currentModelId }: {
-  target: LlmLaunchTarget;
+  target: ModelMenuTarget;
   itemClassName: string;
-  onPickModel: (providerId: string, modelId: string) => void;
+  onPickModel: PickModel;
   currentProviderId: string | null;
   currentModelId: string | null;
 }) {
@@ -240,14 +250,14 @@ function ModelItems({ target, itemClassName, onPickModel, currentProviderId, cur
         const isCurrent = modelMatches && providerMatches;
         return (
           <div
-            key={model.id}
+            key={JSON.stringify([model.id, model.reasoningEffort])}
             className={`${itemClassName}${isCurrent ? ' claude-model-menu-current' : ''}`}
             aria-disabled={isCurrent || undefined}
             title={isCurrent ? `当前正在使用：${model.id}（${model.effort}）` : `${model.id}（${model.effort}）`}
             onClick={e => {
               e.stopPropagation();
               if (isCurrent) return;
-              onPickModel(target.providerId, model.id);
+              onPickModel(target.providerId, model.id, model.reasoningEffort);
             }}
           >
             {isCurrent ? (

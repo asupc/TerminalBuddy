@@ -1,5 +1,5 @@
 import { aiSessionGet, buildClaudeRefCommand, type AiSession } from '../services/tauri';
-import { buildCodexRefCommand } from './codexLaunch';
+import { buildCodexRefCommand, type CodexModelRef } from './codexLaunch';
 import { currentAntigravityCommand, currentClaudeCommand, currentCodexCommand } from './agentCommands';
 import { inheritableClaudeArgs } from './claudeLaunch';
 import { openTerminalInDir } from './openTerminalInDir';
@@ -13,7 +13,7 @@ import { useAppStore, type NativeAgentTab } from '../stores/appStore';
  * 因此只有这两种来源能原样复用；`claude:` 是 Docker 网页端旧供应商链路
  * （SQLite + 改写 settings.json）的 ID，终端没有对应展开实现，只能退回基础命令。
  */
-function terminalRef(session: AiSession): { providerId: string; modelId: string } | null {
+function terminalRef(session: AiSession): CodexModelRef | null {
   const providerId = session.providerId ?? '';
   const sep = providerId.indexOf(':');
   if (sep <= 0) return null;
@@ -22,7 +22,9 @@ function terminalRef(session: AiSession): { providerId: string; modelId: string 
   const modelId = session.model ?? '';
   // 引用展开要求 modelId 非空，否则拒绝启动；空模型按「服务端默认」处理。
   if (!id || !modelId.trim()) return null;
-  if (session.provider === 'codex') return source === 'codex' ? { providerId: id, modelId } : null;
+  if (session.provider === 'codex') {
+    return source === 'codex' ? { providerId: id, modelId, reasoningEffort: session.reasoningEffort ?? undefined } : null;
+  }
   return source === 'llm' ? { providerId: id, modelId } : null;
 }
 
@@ -61,7 +63,7 @@ export async function launchTerminalFromAgentTab(tab: NativeAgentTab): Promise<v
   const ref = session ? terminalRef(session) : null;
   const command = ref
     ? provider === 'codex'
-      ? buildCodexRefCommand(ref.providerId, ref.modelId, currentCodexCommand())
+      ? buildCodexRefCommand(ref.providerId, ref.modelId, currentCodexCommand(), ref.reasoningEffort)
       : buildClaudeRefCommand(ref.providerId, ref.modelId, inheritableClaudeArgs(undefined, currentClaudeCommand()))
     : baseAgentCommand(provider);
   try {

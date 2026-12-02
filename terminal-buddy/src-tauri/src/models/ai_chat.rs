@@ -223,6 +223,8 @@ pub struct AiSession {
     pub provider_name: Option<String>,
     pub project_path: String,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     pub status: String,
     pub messages: Vec<AiMessage>,
     pub approvals: Vec<AiApproval>,
@@ -301,7 +303,8 @@ impl AiSession {
         Self {
             id: self.id.clone(), title: self.title.clone(), provider: self.provider.clone(),
             provider_id: self.provider_id.clone(), provider_name: self.provider_name.clone(),
-            project_path: self.project_path.clone(), model: self.model.clone(), status: self.status.clone(),
+            project_path: self.project_path.clone(), model: self.model.clone(),
+            reasoning_effort: self.reasoning_effort.clone(), status: self.status.clone(),
             messages: Vec::new(), approvals: self.approvals.clone(), error: self.error.clone(),
             created_at: self.created_at,
             updated_at: self.updated_at, revision: self.revision, result_revision: self.result_revision,
@@ -330,6 +333,9 @@ pub struct CreateAiSession {
     pub provider_id: Option<String>,
     pub project_path: String,
     pub model: Option<String>,
+    /// Codex 启动项指定的推理档位，省略时沿用供应商配置。
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     /// 从 CLI 历史会话恢复：绑定历史线程并预填最近消息，项目以历史会话所在目录为准。
     #[serde(default)]
     pub resume_session_id: Option<String>,
@@ -380,6 +386,8 @@ pub struct ResumeCodexHistory {
     #[serde(default)]
     pub provider_id: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Deserialize)]

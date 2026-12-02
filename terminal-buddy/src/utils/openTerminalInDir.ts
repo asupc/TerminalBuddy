@@ -77,10 +77,11 @@ export async function openProjectAgentTerminal(
   source: 'claude' | 'codex',
   providerId: string,
   modelId: string,
+  reasoningEffort?: string,
 ): Promise<string | undefined> {
   const command = source === 'claude'
     ? buildClaudeRefCommand(providerId, modelId, inheritableClaudeArgs(undefined, currentClaudeCommand()))
-    : buildCodexRefCommand(providerId, modelId, currentCodexCommand());
+    : buildCodexRefCommand(providerId, modelId, currentCodexCommand(), reasoningEffort);
   try {
     return await openTerminalInDir(project.path, { command, name: project.name, groupName: project.name });
   } catch (error) {

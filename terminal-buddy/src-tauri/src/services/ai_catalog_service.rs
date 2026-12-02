@@ -1,5 +1,5 @@
 //! 手机首页使用的供应商目录，以及原生会话的供应商启动配置。
-use crate::models::ai_chat::{AiCatalog, AiModelOption, AiProviderOption};
+use crate::models::ai_chat::{AiCatalog, AiModelOption, AiProviderOption, CreateAiSession};
 use super::{antigravity_account_service, atomic_file::atomic_write_private, claude_provider_service, codex_provider_service, llm_provider_service};
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
@@ -125,7 +125,17 @@ impl Drop for NativeLaunch {
     fn drop(&mut self) { if let Some(path) = &self.settings { let _ = fs::remove_file(path); } }
 }
 
-pub fn prepare(agent: &str, provider_id: Option<&str>, model: Option<&str>) -> Result<NativeLaunch> {
+pub fn session_selection(input: &CreateAiSession) -> Result<Option<(String, String)>> {
+    let selection = selection(&input.provider, input.provider_id.as_deref(), input.model.as_deref())?;
+    if let Some(effort) = input.reasoning_effort.as_deref() {
+        let id = selection.as_ref().and_then(|(id, _)| id.strip_prefix("codex:"))
+            .ok_or("仅 Codex 供应商可以指定推理档位")?;
+        codex_provider_service::validate_launch_effort(id, input.model.as_deref().unwrap_or_default(), effort)?;
+    }
+    Ok(selection)
+}
+
+pub fn prepare(agent: &str, provider_id: Option<&str>, model: Option<&str>, effort: Option<&str>) -> Result<NativeLaunch> {
     let Some(id) = provider_id else { return Ok(NativeLaunch { args: Vec::new(), env: Vec::new(), context_window: inherited_context_window(agent), settings: None }); };
     if id == format!("default:{agent}") { return Ok(NativeLaunch { args: Vec::new(), env: Vec::new(), context_window: inherited_context_window(agent), settings: None }); }
     let (source, id) = id.split_once(':').ok_or("供应商配置无效，请重新选择")?;
@@ -141,7 +151,7 @@ pub fn prepare(agent: &str, provider_id: Option<&str>, model: Option<&str>) -> R
         });
     }
     if source == "codex" && agent == "codex" {
-        let args = codex_provider_service::native_session_args(id, model.unwrap_or_default())?;
+        let args = codex_provider_service::native_session_args(id, model.unwrap_or_default(), effort)?;
         let context_window = args.iter().find_map(|arg| arg.strip_prefix("model_context_window=")?.parse::<u64>().ok()).filter(|n| *n > 0);
         return Ok(NativeLaunch { args, env: Vec::new(), context_window, settings: None });
     }

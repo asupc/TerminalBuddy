@@ -58,6 +58,14 @@ pub fn sync_catalog(
     Ok((path, bytes, changed))
 }
 
+pub(super) fn default_reasoning_level(catalog: &[u8], model_id: &str) -> Option<&'static str> {
+    let catalog: Value = serde_json::from_slice(catalog).ok()?;
+    let model = catalog["models"].as_array()?.iter()
+        .find(|entry| entry["slug"].as_str() == Some(model_id))?;
+    let level = model["default_reasoning_level"].as_str()?;
+    CODEX_CATALOG_REASONING_LEVELS.iter().find_map(|&(effort, _)| (effort == level).then_some(effort))
+}
+
 /// 与 Codex 一致：相对路径按 CODEX_HOME（即 config_dir）解析，绝对路径直接使用。
 fn resolve_catalog_path(config_dir: &Path, filename: &str) -> PathBuf {
     let path = PathBuf::from(filename);

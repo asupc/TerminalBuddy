@@ -7,6 +7,13 @@ export const CODEX_EFFORT_OPTIONS = [
   ['xhigh', '极高 xhigh'], ['max', '最高 MAX'], ['ultra', '超高 ultra'],
 ] as const;
 
+export const DEFAULT_CODEX_EFFORT = 'max';
+
+export interface CodexModelVariant {
+  id: string;
+  effort: string;
+}
+
 export interface CodexProviderView {
   id: string;
   name: string;
@@ -17,6 +24,7 @@ export interface CodexProviderView {
   models: string[];
   availableModels: string[];
   modelReasoningEfforts: Record<string, string>;
+  modelVariants?: CodexModelVariant[];
   contextWindow: number;
   autoCompactTokenLimit: number;
   disableResponseStorage: boolean;
@@ -29,9 +37,9 @@ export interface CodexProviderInput {
   /** 留空沿用已保存的密钥。 */
   apiKey?: string;
   model: string;
-  models: string[];
+  modelVariants: CodexModelVariant[];
+  defaultModelEffort: string;
   availableModels: string[];
-  modelReasoningEfforts: Record<string, string>;
   contextWindow: number;
   autoCompactTokenLimit: number;
   disableResponseStorage: boolean;
@@ -48,8 +56,24 @@ export function getCodexProviderState(): Promise<CodexProviderState> {
   return invoke('get_codex_provider_state');
 }
 
+export function codexModelVariants(provider: CodexProviderView): CodexModelVariant[] {
+  if (provider.modelVariants?.length) return provider.modelVariants;
+  return (provider.models ?? [provider.model]).map(id => ({
+    id, effort: provider.modelReasoningEfforts?.[id] ?? DEFAULT_CODEX_EFFORT,
+  }));
+}
+
 export function saveCodexProvider(input: CodexProviderInput, activate: boolean): Promise<CodexProviderState> {
-  return invoke('save_codex_provider', { input, activate });
+  // 旧版远程工作区仍可保存每个模型的首个档位以及选中的默认档位。
+  const legacyEfforts = new Map<string, string>();
+  for (const { id, effort } of input.modelVariants) {
+    if (!legacyEfforts.has(id)) legacyEfforts.set(id, effort);
+  }
+  legacyEfforts.set(input.model, input.defaultModelEffort);
+  return invoke('save_codex_provider', {
+    input: { ...input, models: [...legacyEfforts.keys()], modelReasoningEfforts: Object.fromEntries(legacyEfforts) },
+    activate,
+  });
 }
 
 export function activateCodexProvider(id: string): Promise<CodexProviderState> {

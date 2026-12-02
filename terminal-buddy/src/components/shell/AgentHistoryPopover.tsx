@@ -321,13 +321,13 @@ export function AgentHistoryPopover({
    */
   const resumeWithModel = useCallback(async (
     item: ClaudeSessionItem,
-    vendorRef: { providerId: string; modelId: string },
+    vendorRef: { providerId: string; modelId: string; reasoningEffort?: string },
   ) => {
     const title = item.customTitle || item.title;
     try {
       if (provider !== 'antigravity' && !liveSessionIds.has(item.sessionId) && getAppSettings().nativeChatSessions) {
         const session = await aiSessionResumeHistory(
-          provider, item.sessionId, vendorRef.providerId, vendorRef.modelId,
+          provider, item.sessionId, vendorRef.providerId, vendorRef.modelId, vendorRef.reasoningEffort,
         );
         openExistingAgentSession(session);
       } else {
@@ -540,10 +540,10 @@ export function AgentHistoryPopover({
               separatorClassName="agent-history-context-sep"
               submenuClassName="agent-history-model-submenu"
               title="指定模型恢复"
-              onPickModel={(providerId, modelId) => {
+              onPickModel={(providerId, modelId, reasoningEffort) => {
                 const item = contextMenuItem;
                 setContextMenu(null);
-                void resumeWithModel(item, { providerId, modelId });
+                void resumeWithModel(item, { providerId, modelId, reasoningEffort });
               }}
               onGotoProviders={() => {
                 setContextMenu(null);

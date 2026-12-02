@@ -382,6 +382,8 @@ struct PersistedAiSession<'a> {
     provider_name: &'a Option<String>,
     project_path: &'a str,
     model: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: &'a Option<String>,
     status: &'a str,
     messages: &'a [AiMessage],
     approvals: &'a [AiApproval],
@@ -417,6 +419,7 @@ impl<'a> From<&'a AiSession> for PersistedAiSession<'a> {
             provider_name: &data.provider_name,
             project_path: &data.project_path,
             model: &data.model,
+            reasoning_effort: &data.reasoning_effort,
             status: &data.status,
             messages: &data.messages,
             approvals: &data.approvals,
@@ -720,12 +723,12 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
     if let Some(resume_id) = input.resume_session_id.clone().filter(|id| !id.trim().is_empty()) {
         return resume_from_history(owner, input, &resume_id);
     }
-    let selection = super::ai_catalog_service::selection(&input.provider, input.provider_id.as_deref(), input.model.as_deref())?;
+    let selection = super::ai_catalog_service::session_selection(&input)?;
     let id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().timestamp_millis();
     let data = AiSession { id: id.clone(), title: "新对话".into(), provider: input.provider,
         provider_id: selection.as_ref().map(|(id, _)| id.clone()), provider_name: selection.map(|(_, name)| name),
-        project_path: input.project_path, model: input.model.filter(|m| !m.trim().is_empty()),
+        project_path: input.project_path, model: input.model.filter(|m| !m.trim().is_empty()), reasoning_effort: input.reasoning_effort,
         status: "idle".into(), messages: Vec::new(), approvals: Vec::new(), error: None,
         usage: Some(usage::initial()), usage_checkpoint: None,
         created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), pending_inputs: Vec::new(),
@@ -805,7 +808,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
     // 第一页只取元数据：标题、项目目录与消息总数均来自历史索引。
     let first = replay_page(provider, resume_id, 0, 1)?;
     if first.project_dir.trim().is_empty() { return Err("历史会话缺少项目目录，无法恢复".into()); }
-    let selection = super::ai_catalog_service::selection(provider, input.provider_id.as_deref(), input.model.as_deref())?;
+    let selection = super::ai_catalog_service::session_selection(&input)?;
     let provider_id = selection.as_ref().map(|(id, _)| id.clone());
     let model = input.model.filter(|model| !model.trim().is_empty());
     // 复用同一历史线程，并纠正之前恢复时被快速开始覆盖的模型配置。
@@ -813,7 +816,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         let cell = load(&existing.id, owner)?;
         let control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
         let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-        if data.provider_id != provider_id || data.model != model {
+        if data.provider_id != provider_id || data.model != model || data.reasoning_effort != input.reasoning_effort {
             if control.is_some() || matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping") {
                 return Err("该历史会话仍在执行，模型配置不一致，请先停止会话后重试".into());
             }
@@ -821,6 +824,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
             data.provider_id = provider_id;
             data.provider_name = selection.map(|(_, name)| name);
             data.model = model;
+            data.reasoning_effort = input.reasoning_effort;
             if let Some(usage) = data.usage.as_mut() { usage.context = AiContextUsage::default(); }
             seed_context_window(&mut data);
             touch(&mut data);
@@ -858,7 +862,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
     let todos = todos_from_messages(&messages);
     let mut data = AiSession { id: id.clone(), title, provider: provider.to_string(),
         provider_id, provider_name: selection.map(|(_, name)| name),
-        project_path: PathService::normalize_child_process_path_str(&first.project_dir), model,
+        project_path: PathService::normalize_child_process_path_str(&first.project_dir), model, reasoning_effort: input.reasoning_effort,
         status: "idle".into(), messages, approvals: Vec::new(), error: None,
         usage: Some(usage::initial()), usage_checkpoint: None,
         created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
@@ -989,7 +993,7 @@ pub fn resume_codex_history(owner: &str, session_id: &str, project_path: String,
     static RESUME_LOCK: Mutex<()> = Mutex::new(());
     let _guard = RESUME_LOCK.lock().map_err(|_| "历史会话恢复锁不可用")?;
     let mut data = new_session(owner, CreateAiSession { provider: "codex".into(), provider_id: input.provider_id,
-        project_path, model: input.model, resume_session_id: None })?;
+        project_path, model: input.model, reasoning_effort: input.reasoning_effort, resume_session_id: None })?;
     // 网络重试或重复点击复用同账号、同线程和同启动配置的会话，不产生重复副本；
     // 先按列表元数据剪枝，避免把无关冷会话全部加载进 REGISTRY。
     for item in list(owner)? {
@@ -997,12 +1001,14 @@ pub fn resume_codex_history(owner: &str, session_id: &str, project_path: String,
             || item.project_path != data.project_path
             || item.provider_id != data.provider_id
             || item.model != data.model
+            || item.reasoning_effort != data.reasoning_effort
         {
             continue;
         }
         let Ok(existing) = get(&item.id, owner) else { continue; };
         if existing.provider == "codex" && existing.thread_id.as_deref() == Some(session_id)
-            && existing.project_path == data.project_path && existing.provider_id == data.provider_id && existing.model == data.model {
+            && existing.project_path == data.project_path && existing.provider_id == data.provider_id
+            && existing.model == data.model && existing.reasoning_effort == data.reasoning_effort {
             // 复用同一条 Codex 线程时同样广播，保证手机从历史面板再次打开后，
             // 电脑端能补开标签并立即看到该会话。
             emit_created(&existing);
@@ -2175,7 +2181,9 @@ fn take_pending_for_claude(cell: &Cell, stdin: &mut impl Write) -> Result<Option
 fn run_turn(cell: &Cell, prompt: &PendingInput, controls: mpsc::Receiver<Control>, worker_id: u64, signal: &WorkerSignal) -> Result<WorkerExit> {
     signal.check()?;
     let session = cell.data.lock().map_err(|_| "AI 会话状态不可用")?.clone();
-    let mut launch = super::ai_catalog_service::prepare(&session.provider, session.provider_id.as_deref(), session.model.as_deref())?;
+    let mut launch = super::ai_catalog_service::prepare(
+        &session.provider, session.provider_id.as_deref(), session.model.as_deref(), session.reasoning_effort.as_deref(),
+    )?;
     let hooks = if session.provider == "claude" {
         let hooks = NativeClaudeHooks::register()?;
         launch.enable_claude_hooks()?;
@@ -4910,7 +4918,7 @@ mod tests {
             let provider_id = format!("llm:{}", saved.id);
             let data = create("switch-owner", CreateAiSession {
                 provider: "claude".into(), provider_id: Some(provider_id.clone()), project_path: "/tmp".into(),
-                model: Some("m1".into()), resume_session_id: None,
+                model: Some("m1".into()), reasoning_effort: None, resume_session_id: None,
             }).unwrap();
 
             let switched = switch_model(&data.id, "switch-owner", &provider_id, "m2").unwrap();
@@ -5434,11 +5442,12 @@ mod todo_agent_tests {
         let original = AiSession {
             id: "sess-1".into(),
             title: "往返测试".into(),
-            provider: "claude".into(),
-            provider_id: Some("llm:1".into()),
+            provider: "codex".into(),
+            provider_id: Some("codex:1".into()),
             provider_name: Some("自定义".into()),
             project_path: "/tmp/proj".into(),
-            model: Some("claude-sonnet".into()),
+            model: Some("test-model".into()),
+            reasoning_effort: Some("xhigh".into()),
             status: "idle".into(),
             messages: vec![AiMessage {
                 id: "m1".into(),
@@ -5496,6 +5505,7 @@ mod todo_agent_tests {
 
         let round_trip: AiSession = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(round_trip.id, original.id);
+        assert_eq!(round_trip.reasoning_effort.as_deref(), Some("xhigh"));
         assert_eq!(round_trip.owner, "alice");
         assert_eq!(round_trip.thread_id.as_deref(), Some("thread-9"));
         assert_eq!(round_trip.request_ids, vec!["req-1"]);
@@ -5574,6 +5584,7 @@ mod interrupt_notice_tests {
             provider_name: Some("Google 账号（ACP）".into()),
             project_path: dir.to_string_lossy().into_owned(),
             model: None,
+            reasoning_effort: None,
             status: "running".into(),
             messages: Vec::new(),
             approvals: Vec::new(),

@@ -14,7 +14,7 @@ use super::crypto_service::{decrypt_secret_field, encrypt_secret_field};
 use super::llm_provider_service::{self, FetchedModel};
 use super::path_service::PathService;
 use crate::models::codex_provider::{
-    normalize_available_models, CodexProvider, CodexProviderFile, CodexProviderInput, CodexProviderState, CODEX_REASONING_EFFORTS,
+    normalize_available_models, CodexProvider, CodexProviderFile, CodexProviderInput, CodexProviderState,
 };
 use crate::models::llm_provider::validate_base_url;
 
@@ -275,6 +275,8 @@ impl ProviderStore {
                 models: Vec::new(),
                 available_models: None,
                 model_reasoning_efforts: Default::default(),
+                model_variants: None,
+                default_model_effort: None,
                 reasoning_effort: Some(doc
                     .get("model_reasoning_effort")
                     .and_then(Item::as_str)
@@ -434,19 +436,16 @@ impl ProviderStore {
         self.commit(&file, None)
     }
 
+    fn launch_provider(&self, provider_id: &str) -> Result<CodexProvider, String> {
+        self.read()?.providers.into_iter().find(|p| p.id == provider_id)
+            .ok_or_else(|| "Codex 供应商已被删除，请重新选择模型启动".to_string())
+    }
+
     /// 注册独立供应商；CLI 参数选择本次会话的供应商，不切换全局默认及登录凭据。
-    fn prepare_launch_args(&self, provider_id: &str, model_id: &str) -> Result<Vec<String>, String> {
+    fn prepare_launch_args(&self, provider_id: &str, model_id: &str, effort: Option<&str>) -> Result<Vec<String>, String> {
         crate::models::profile_validation::quote_cmd_argument("Codex 模型", model_id)?;
-        let file = self.read()?;
-        let provider = file.providers.iter().find(|p| p.id == provider_id)
-            .ok_or_else(|| "Codex 供应商已被删除，请重新选择模型启动".to_string())?;
-        if !provider.model_ids().iter().any(|id| id == model_id) {
-            return Err("Codex 模型已从供应商配置中移除，请重新选择模型启动".to_string());
-        }
-        let reasoning_effort = provider.model_reasoning_effort(model_id);
-        if !CODEX_REASONING_EFFORTS.contains(&reasoning_effort) {
-            return Err("Codex 推理等级无效，请重新保存供应商配置".to_string());
-        }
+        let provider = self.launch_provider(provider_id)?;
+        let reasoning_effort = provider.launch_effort(model_id, effort)?;
         let id = uuid::Uuid::parse_str(&provider.id)
             .map_err(|_| "Codex 供应商 ID 无效，请重新添加".to_string())?;
         let launch_id = format!("terminal_buddy_{}", id.simple());
@@ -459,11 +458,17 @@ impl ProviderStore {
         if !doc.contains_key("model_providers") {
             doc["model_providers"] = Item::Table(Table::new());
         }
-        let selected = parse_config(&build_config(b"", provider, &key_for(provider)?)?)?;
+        let selected = parse_config(&build_config(b"", &provider, &key_for(&provider)?)?)?;
         doc["model_providers"][&launch_id] = selected["model_providers"][PROVIDER_ID].clone();
         // 同步模型目录；config 或目录任一有变化才写入，避免重复启动产生冗余备份。
         let (catalog_path, catalog, catalog_changed) =
-            super::codex_catalog::sync_catalog(&mut doc, &self.config_dir, provider)?;
+            super::codex_catalog::sync_catalog(&mut doc, &self.config_dir, &provider)?;
+        // 显式选择「跟随模型默认」时，从目录读取该模型的默认档位，覆盖全局推理配置。
+        let reasoning_effort = if effort == Some("") {
+            super::codex_catalog::default_reasoning_level(&catalog, model_id).unwrap_or(reasoning_effort)
+        } else {
+            reasoning_effort
+        };
         let updated = doc.to_string().into_bytes();
         let mut writes = Vec::new();
         if updated != current {
@@ -489,8 +494,8 @@ impl ProviderStore {
         Ok(args)
     }
 
-    fn prepare_launch(&self, provider_id: &str, model_id: &str) -> Result<String, String> {
-        let args = self.prepare_launch_args(provider_id, model_id)?;
+    fn prepare_launch(&self, provider_id: &str, model_id: &str, effort: Option<&str>) -> Result<String, String> {
+        let args = self.prepare_launch_args(provider_id, model_id, effort)?;
         let mut command = String::from("codex");
         for (index, arg) in args.iter().enumerate() {
             command.push(' ');
@@ -629,7 +634,7 @@ impl ProviderStore {
 
 pub const CODEX_REF_PREFIX: &str = "__TB_CODEX_REF__:";
 
-/// 启动记录仅保存供应商/模型引用，密钥不会出现在命令或终端日志中。
+/// 启动引用为 `供应商[@档位]:模型`，档位放在供应商一侧以保留模型 ID 内的冒号。
 pub fn expand_leading_codex_ref(command: &str) -> Result<String, String> {
     let trimmed = command.trim_start();
     let Some(rest) = trimmed.strip_prefix(CODEX_REF_PREFIX) else { return Ok(command.to_string()); };
@@ -637,23 +642,31 @@ pub fn expand_leading_codex_ref(command: &str) -> Result<String, String> {
     let (provider_id, model_id) = rest[..end].split_once(':')
         .filter(|(p, m)| !p.is_empty() && !m.is_empty())
         .ok_or_else(|| "Codex 模型引用无效，请重新选择模型启动".to_string())?;
+    let (provider_id, effort) = provider_id.split_once('@')
+        .map_or((provider_id, None), |(id, effort)| (id, Some(effort)));
     let _guard = config_lock().lock().map_err(|_| lock_error())?;
-    let mut expanded = store()?.prepare_launch(provider_id, model_id)?;
+    let mut expanded = store()?.prepare_launch(provider_id, model_id, effort)?;
     let suffix = rest[end..].trim_start();
     if !suffix.is_empty() { expanded.push(' '); expanded.push_str(suffix); }
     Ok(expanded)
 }
 
 /// 原生 app-server 直接使用参数数组，密钥留在受限权限的供应商配置中。
-pub(crate) fn native_session_args(provider_id: &str, model_id: &str) -> Result<Vec<String>, String> {
+pub(crate) fn native_session_args(provider_id: &str, model_id: &str, effort: Option<&str>) -> Result<Vec<String>, String> {
     let _guard = config_lock().lock().map_err(|_| lock_error())?;
-    let mut args = store()?.prepare_launch_args(provider_id, model_id)?.into_iter();
+    let mut args = store()?.prepare_launch_args(provider_id, model_id, effort)?.into_iter();
     let mut result = Vec::new();
     while let Some(arg) = args.next() {
         // 模型通过 thread/start 或 thread/resume 传递，app-server 只接收配置覆盖项。
         if arg == "--model" { args.next(); } else { result.push(arg); }
     }
     Ok(result)
+}
+
+pub(crate) fn validate_launch_effort(provider_id: &str, model_id: &str, effort: &str) -> Result<(), String> {
+    let _guard = config_lock().lock().map_err(|_| lock_error())?;
+    store()?.launch_provider(provider_id)?.launch_effort(model_id, Some(effort))?;
+    Ok(())
 }
 
 pub fn get_provider_state() -> Result<CodexProviderState, String> {
@@ -772,6 +785,8 @@ mod tests {
             available_models: None,
             reasoning_effort: Some("high".to_string()),
             model_reasoning_efforts: Default::default(),
+            model_variants: None,
+            default_model_effort: None,
             context_window: 0,
             auto_compact_token_limit: 0,
             disable_response_storage: true,
@@ -815,7 +830,9 @@ mod tests {
         // 保留配置顺序（默认模型已在列表中时不再提前）。
         assert_eq!(state.providers[0].models, vec!["second-model", "test-model"]);
         let mut old: Value = serde_json::from_slice(&fs::read(&store.0.path).unwrap()).unwrap();
-        old["providers"][0].as_object_mut().unwrap().remove("models");
+        let legacy = old["providers"][0].as_object_mut().unwrap();
+        legacy.remove("models");
+        legacy.remove("modelVariants");
         atomic_write_private(&store.0.path, &serde_json::to_vec(&old).unwrap()).unwrap();
         let state = store.0.view(&store.0.read().unwrap()).unwrap();
         assert_eq!(state.providers[0].models, vec!["test-model"]);
@@ -837,7 +854,7 @@ mod tests {
         let reopened = store.0.view(&store.0.read().unwrap()).unwrap();
         for (model, effort) in [("test-model", "medium"), ("second-model", "low"), ("third-model", "max")] {
             assert_eq!(reopened.providers[0].model_reasoning_efforts[model], effort);
-            let command = store.0.prepare_launch(&id, model).unwrap();
+            let command = store.0.prepare_launch(&id, model, None).unwrap();
             assert!(command.contains(&format!("model_reasoning_effort={}", effort)), "{}", command);
         }
         assert_eq!(parse_config(&store.config()).unwrap()["model_reasoning_effort"].as_str(), Some("medium"));
@@ -857,6 +874,35 @@ mod tests {
     }
 
     #[test]
+    fn same_model_keeps_distinct_efforts_and_uses_the_selected_launch_variant() {
+        use crate::models::codex_provider::CodexModelVariant;
+
+        let store = TestStore::new();
+        let mut draft = input("同名模型多档位");
+        draft.model = "vendor/model:variant".into();
+        draft.model_variants = Some(["xhigh", "max", "", "xhigh"].into_iter()
+            .map(|effort| CodexModelVariant { id: draft.model.clone(), effort: effort.into() })
+            .collect());
+        draft.default_model_effort = Some("max".into());
+        store.0.save(draft, false).unwrap();
+
+        let reopened = store.0.view(&store.0.read().unwrap()).unwrap();
+        let provider = &reopened.providers[0];
+        let model = provider.model.as_str();
+        assert_eq!(provider.models, vec![model]);
+        assert_eq!(provider.model_variants.iter().map(|item| item.effort.as_str()).collect::<Vec<_>>(),
+            vec!["xhigh", "max", ""]);
+        assert_eq!(provider.model_reasoning_efforts[model], "max");
+        for (selected, expected) in [(Some("xhigh"), "xhigh"), (Some("max"), "max"), (Some(""), "high"), (None, "max")] {
+            let args = store.0.prepare_launch_args(&provider.id, model, selected).unwrap();
+            assert!(args.windows(2).any(|pair| pair[0] == "--model" && pair[1] == model));
+            assert!(args.contains(&format!("model_reasoning_effort={expected}")));
+        }
+        assert!(store.0.prepare_launch_args(&provider.id, model, Some("low")).is_err());
+        assert_eq!(parse_config(&store.config()).unwrap()["model_reasoning_effort"].as_str(), Some("max"));
+    }
+
+    #[test]
     fn legacy_efforts_are_preserved_and_new_models_default_to_max() {
         let store = TestStore::new();
         let mut draft = input("旧配置");
@@ -865,6 +911,7 @@ mod tests {
         let id = state.providers[0].id.clone();
         let mut disk: Value = serde_json::from_slice(&fs::read(&store.0.path).unwrap()).unwrap();
         let legacy = disk["providers"][0].as_object_mut().unwrap();
+        legacy.remove("modelVariants");
         legacy.remove("modelReasoningEfforts");
         legacy.insert("reasoningEffort".into(), json!("high"));
         atomic_write_private(&store.0.path, &serde_json::to_vec(&disk).unwrap()).unwrap();
@@ -872,7 +919,7 @@ mod tests {
         assert_eq!(state.active_provider_id, Some(id.clone()));
         assert_eq!(state.providers[0].model_reasoning_efforts["test-model"], "high");
         assert_eq!(state.providers[0].model_reasoning_efforts["second-model"], "high");
-        assert!(store.0.prepare_launch(&id, "second-model").unwrap().contains("model_reasoning_effort=high"));
+        assert!(store.0.prepare_launch(&id, "second-model", None).unwrap().contains("model_reasoning_effort=high"));
         draft.id = id;
         draft.reasoning_effort = None;
         draft.model_reasoning_efforts = state.providers[0].model_reasoning_efforts.clone();
@@ -1025,13 +1072,13 @@ mod tests {
         let store = TestStore::new();
         let state = store.0.save(input("快速启动"), false).unwrap();
         let id = state.providers[0].id.clone();
-        let command = store.0.prepare_launch(&id, "test-model").unwrap();
+        let command = store.0.prepare_launch(&id, "test-model", None).unwrap();
         // 模拟旧机器：外部清掉目录键与目录文件后，启动时应自动恢复。
         let mut doc = parse_config(&store.config()).unwrap();
         doc.remove("model_catalog_json");
         atomic_write_private(&store.0.config_dir.join("config.toml"), doc.to_string().as_bytes()).unwrap();
         fs::remove_file(store.0.config_dir.join(CATALOG_FILENAME)).unwrap();
-        assert_eq!(store.0.prepare_launch(&id, "test-model").unwrap(), command);
+        assert_eq!(store.0.prepare_launch(&id, "test-model", None).unwrap(), command);
         assert_eq!(
             parse_config(&store.config()).unwrap()["model_catalog_json"].as_str(),
             Some(CATALOG_FILENAME)
@@ -1041,14 +1088,14 @@ mod tests {
         let config_before = store.config();
         let catalog_before = fs::read(store.0.config_dir.join(CATALOG_FILENAME)).unwrap();
         let backups = fs::read_dir(store.0.config_dir.join(BACKUP_DIR)).unwrap().count();
-        store.0.prepare_launch(&id, "test-model").unwrap();
+        store.0.prepare_launch(&id, "test-model", None).unwrap();
         assert_eq!(store.config(), config_before);
         assert_eq!(fs::read(store.0.config_dir.join(CATALOG_FILENAME)).unwrap(), catalog_before);
         assert_eq!(fs::read_dir(store.0.config_dir.join(BACKUP_DIR)).unwrap().count(), backups);
         // 只丢目录文件时仅重建目录，config 不重写。
         fs::remove_file(store.0.config_dir.join(CATALOG_FILENAME)).unwrap();
         let config_before = store.config();
-        store.0.prepare_launch(&id, "test-model").unwrap();
+        store.0.prepare_launch(&id, "test-model", None).unwrap();
         assert_eq!(store.config(), config_before);
         assert!(store.0.config_dir.join(CATALOG_FILENAME).exists());
     }
@@ -1164,7 +1211,7 @@ mod tests {
         doc["profiles"]["user_profile"] = Item::Table(Table::new());
         doc["profiles"]["user_profile"]["model"] = value("user-model");
         atomic_write_private(&store.0.config_dir.join("config.toml"), doc.to_string().as_bytes()).unwrap();
-        let command = store.0.prepare_launch(id, "second-model").unwrap();
+        let command = store.0.prepare_launch(id, "second-model", None).unwrap();
         assert!(command.starts_with("codex -c model_provider=terminal_buddy_"));
         assert!(command.contains("second-model"));
         assert!(command.contains("model_context_window=128000"));
@@ -1180,9 +1227,9 @@ mod tests {
         assert_eq!(current["model_providers"][&launch_id]["base_url"].as_str(), Some("https://other.example/v1"));
         assert_eq!(current["model_providers"][&launch_id]["experimental_bearer_token"].as_str(), Some("sk-other-provider-secret"));
         let before = store.config();
-        assert_eq!(store.0.prepare_launch(id, "second-model").unwrap(), command);
+        assert_eq!(store.0.prepare_launch(id, "second-model", None).unwrap(), command);
         assert_eq!(store.config(), before);
-        store.0.prepare_launch(&first.providers[0].id, "test-model").unwrap();
+        store.0.prepare_launch(&first.providers[0].id, "test-model", None).unwrap();
         let current = parse_config(&store.config()).unwrap();
         assert!(current["model_providers"].get(&launch_id).is_some());
         assert_eq!(store.auth(), auth);
@@ -1197,13 +1244,13 @@ mod tests {
         let store = TestStore::new();
         let state = store.0.save(input("供应商"), false).unwrap();
         let before = store.config();
-        assert!(store.0.prepare_launch("missing", "test-model").is_err());
-        assert!(store.0.prepare_launch(&state.providers[0].id, "removed-model").is_err());
+        assert!(store.0.prepare_launch("missing", "test-model", None).is_err());
+        assert!(store.0.prepare_launch(&state.providers[0].id, "removed-model", None).is_err());
         assert_eq!(store.config(), before);
         let mut file = store.0.read().unwrap();
         file.providers[0].model_reasoning_efforts.insert("test-model".into(), "high && invalid-command".into());
         store.0.commit(&file, None).unwrap();
-        assert!(store.0.prepare_launch(&state.providers[0].id, "test-model").is_err());
+        assert!(store.0.prepare_launch(&state.providers[0].id, "test-model", None).is_err());
         assert_eq!(store.config(), before);
         assert!(expand_leading_codex_ref("__TB_CODEX_REF__:bad").is_err());
         assert_eq!(expand_leading_codex_ref("codex --resume").unwrap(), "codex --resume");

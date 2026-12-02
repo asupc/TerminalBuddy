@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FC } from 'react';
 import {
   CODEX_EFFORT_OPTIONS,
+  DEFAULT_CODEX_EFFORT,
   activateCodexProvider,
   clearDefaultCodexProvider,
+  codexModelVariants,
   deleteCodexProvider,
   fetchCodexProviderModels,
   getCodexProviderState,
@@ -20,22 +22,23 @@ import '../claude-panel/segments/shared.css';
 import '../claude-panel/segments/LlmProvidersSegment.css';
 import './CodexProvidersSettings.css';
 
-interface Editor extends CodexProviderInput {
+interface Editor extends Omit<CodexProviderInput, 'model' | 'defaultModelEffort'> {
   apiKey: string;
   keySet: boolean;
   keyTail: string;
-  modelEfforts: string[];
+  defaultModelIndex: number;
 }
 
 function emptyEditor(): Editor {
   return {
-    name: '', baseUrl: '', apiKey: '', model: '', models: [], availableModels: [], modelReasoningEfforts: {}, modelEfforts: [],
+    name: '', baseUrl: '', apiKey: '', availableModels: [], modelVariants: [], defaultModelIndex: -1,
     contextWindow: 0, autoCompactTokenLimit: 0, disableResponseStorage: true,
     keySet: false, keyTail: '',
   };
 }
 
 const tokenCount = (value: string) => Math.min(4294967295, Math.max(0, Math.floor(Number(value) || 0)));
+const effortLabel = (effort: string) => CODEX_EFFORT_OPTIONS.find(([level]) => level === effort)?.[1] ?? effort;
 
 export const CodexProvidersSettings: FC<{ active: boolean }> = ({ active }) => {
   const showToast = useAppStore(s => s.showToast);
@@ -96,17 +99,27 @@ export const CodexProvidersSettings: FC<{ active: boolean }> = ({ active }) => {
     requestVersion.current += 1;
     setModels(provider?.availableModels ?? []);
     setPreset(provider?.baseUrl === 'https://api.openai.com/v1' ? 'openai' : 'custom');
-    setEditor(provider ? { ...provider, models: provider.models ?? [provider.model], availableModels: provider.availableModels ?? [], modelEfforts: (provider.models ?? [provider.model]).map(id => provider.modelReasoningEfforts[id] ?? 'max'), apiKey: '' } : emptyEditor());
+    if (!provider) {
+      setEditor(emptyEditor());
+      return;
+    }
+    const modelVariants = codexModelVariants(provider);
+    const defaultEffort = provider.modelReasoningEfforts?.[provider.model] ?? DEFAULT_CODEX_EFFORT;
+    const defaultModelIndex = modelVariants.findIndex(({ id, effort }) => id === provider.model && effort === defaultEffort);
+    setEditor({ ...provider, modelVariants, defaultModelIndex: Math.max(0, defaultModelIndex), apiKey: '' });
   };
 
+  const defaultVariant = editor?.modelVariants[editor.defaultModelIndex];
   const save = async (activate: boolean) => {
     if (!editor) return;
     const input: CodexProviderInput = {
       id: editor.id,
       name: editor.name.trim(), baseUrl: editor.baseUrl.trim(),
-      apiKey: editor.apiKey.trim() || undefined, model: editor.model.trim(), models: [...new Set(editor.models.map(id => id.trim()).filter(Boolean))],
+      apiKey: editor.apiKey.trim() || undefined,
+      model: defaultVariant?.id.trim() ?? '',
+      defaultModelEffort: defaultVariant?.effort ?? DEFAULT_CODEX_EFFORT,
       availableModels: models,
-      modelReasoningEfforts: Object.fromEntries(editor.models.map((id, index) => [id.trim(), editor.modelEfforts[index] ?? 'max']).filter(([id]) => id)),
+      modelVariants: editor.modelVariants.map(({ id, effort }) => ({ id: id.trim(), effort })).filter(({ id }) => id),
       contextWindow: editor.contextWindow,
       autoCompactTokenLimit: editor.autoCompactTokenLimit,
       disableResponseStorage: editor.disableResponseStorage,
@@ -145,7 +158,6 @@ export const CodexProvidersSettings: FC<{ active: boolean }> = ({ active }) => {
   };
 
   const busy = pending !== null;
-  const defaultEffort = editor?.modelEfforts[editor.models.findIndex(id => id.trim() === editor.model)] ?? 'max';
 
   return (
     <div className="claude-segment llm-providers-segment codex-providers-settings" aria-busy={busy}>
@@ -188,9 +200,13 @@ export const CodexProvidersSettings: FC<{ active: boolean }> = ({ active }) => {
               </div>
               <div className="llm-provider-meta"><span title={provider.baseUrl}>{provider.baseUrl}</span></div>
               <div className="llm-provider-meta">
-                <span title={provider.model}>默认：{provider.model}</span>
+                <span title={provider.model}>默认：{provider.model} · {effortLabel(provider.modelReasoningEfforts?.[provider.model] ?? DEFAULT_CODEX_EFFORT)}</span>
               </div>
-              <div className="codex-provider-model-tags">{(provider.models ?? [provider.model]).map(id => <span key={id} className="llm-badge" title={id}>{id} · {CODEX_EFFORT_OPTIONS.find(([level]) => level === (provider.modelReasoningEfforts[id] ?? 'max'))?.[1]}</span>)}</div>
+              <div className="codex-provider-model-tags">
+                {codexModelVariants(provider).map(({ id, effort }) => (
+                  <span key={JSON.stringify([id, effort])} className="llm-badge" title={id}>{id} · {effortLabel(effort)}</span>
+                ))}
+              </div>
               <div className="llm-provider-meta"><span className="llm-key-tail">{provider.keySet ? `密钥已保存${provider.keyTail ? ` ····${provider.keyTail}` : ''}` : '未设置密钥'}</span></div>
               <div className="llm-provider-actions">
                 {isActive
@@ -229,9 +245,9 @@ export const CodexProvidersSettings: FC<{ active: boolean }> = ({ active }) => {
             <label className="claude-form-row">API 密钥
               <input required={!editor.keySet} type="password" autoComplete="new-password" value={editor.apiKey} onChange={e => { setEditor({ ...editor, apiKey: e.target.value }); setModels([]); }} placeholder={editor.keySet ? `已保存${editor.keyTail ? `（····${editor.keyTail}）` : ''}，留空沿用` : '粘贴 API 密钥'} spellCheck={false} />
             </label>
-            <CodexModelPicker models={models} selected={editor.models} reasoningEfforts={editor.modelEfforts} defaultModel={editor.model} disabled={busy}
+            <CodexModelPicker models={models} selected={editor.modelVariants} defaultIndex={editor.defaultModelIndex} disabled={busy}
               refreshing={pending === 'fetch'} onRefresh={() => void fetchModels()}
-              onChange={(selected, model, modelEfforts) => setEditor({ ...editor, models: selected, model, modelEfforts })} />
+              onChange={(modelVariants, defaultModelIndex) => setEditor({ ...editor, modelVariants, defaultModelIndex })} />
             <details className="codex-provider-advanced">
               <summary>更多配置</summary>
               <div className="claude-form-row-inline">
@@ -253,8 +269,8 @@ export const CodexProvidersSettings: FC<{ active: boolean }> = ({ active }) => {
             <strong>config.toml</strong>
             <pre>{[
               'model_provider = "custom"',
-              'model = ' + JSON.stringify(editor.model),
-              ...(defaultEffort ? ['model_reasoning_effort = ' + JSON.stringify(defaultEffort)] : []),
+              'model = ' + JSON.stringify(defaultVariant?.id.trim() ?? ''),
+              ...(defaultVariant?.effort ? ['model_reasoning_effort = ' + JSON.stringify(defaultVariant.effort)] : []),
               ...(editor.contextWindow ? ['model_context_window = ' + editor.contextWindow] : []),
               ...(editor.autoCompactTokenLimit ? ['model_auto_compact_token_limit = ' + editor.autoCompactTokenLimit] : []),
               'disable_response_storage = ' + editor.disableResponseStorage,

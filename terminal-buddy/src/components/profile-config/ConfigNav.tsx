@@ -345,9 +345,9 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
     onStartTerminal(profile, buildClaudeRefCommand(providerId, modelId, inheritableClaudeArgs(profile.startupCommands, currentClaudeCommand())), undefined, 'independent');
   };
 
-  const startProfileWithCodexModel = (profile: Profile, providerId: string, modelId: string) => {
+  const startProfileWithCodexModel = (profile: Profile, providerId: string, modelId: string, effort?: string) => {
     closeContextMenu();
-    onStartTerminal(profile, buildCodexRefCommand(providerId, modelId, profile.startupCommands), undefined, 'independent');
+    onStartTerminal(profile, buildCodexRefCommand(providerId, modelId, profile.startupCommands, effort), undefined, 'independent');
   };
 
   const gotoProvidersSettings = (source: 'claude' | 'codex' = 'claude') => {
@@ -363,7 +363,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
 
   const modelMenuSections = (
     sources: Array<'claude' | 'codex'>,
-    onPickModel: (source: 'claude' | 'codex', providerId: string, modelId: string) => void,
+    onPickModel: (source: 'claude' | 'codex', providerId: string, modelId: string, effort?: string) => void,
   ) => {
     return sources.map(source => (
       <ClaudeModelMenuSection
@@ -372,7 +372,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
         itemClassName="context-menu-item"
         separatorClassName="context-menu-separator"
         title={source === 'claude' ? 'Claude 模型' : 'Codex 模型'}
-        onPickModel={(providerId, modelId) => onPickModel(source, providerId, modelId)}
+        onPickModel={(providerId, modelId, effort) => onPickModel(source, providerId, modelId, effort)}
         onGotoProviders={() => gotoProvidersSettings(source)}
       />
     ));
@@ -647,9 +647,9 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
             // 仅本地 shell 类型显示模型区：后端 ssh/docker/k8s 分支会丢弃引用；
             // Claude / Codex 引用命令会整体替换 startup_commands。
             if (!target || !isModelRefLocalType(target.terminalType)) return null;
-            return modelMenuSections(commandModelSources(target.startupCommands), (source, providerId, modelId) => {
+            return modelMenuSections(commandModelSources(target.startupCommands), (source, providerId, modelId, effort) => {
               if (source === 'claude') startProfileWithModel(target, providerId, modelId);
-              else startProfileWithCodexModel(target, providerId, modelId);
+              else startProfileWithCodexModel(target, providerId, modelId, effort);
             });
           })()}
           <div className="context-menu-item" onClick={() => {

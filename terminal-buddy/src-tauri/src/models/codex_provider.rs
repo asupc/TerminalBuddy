@@ -17,6 +17,13 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexModelVariant {
+    pub id: String,
+    pub effort: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexProvider {
@@ -36,6 +43,9 @@ pub struct CodexProvider {
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub model_reasoning_efforts: BTreeMap<String, String>,
+    /// 快速启动项按配置顺序保存，同一模型可以有多个推理档位。
+    #[serde(default)]
+    pub model_variants: Vec<CodexModelVariant>,
     /// 0 表示使用 Codex / 模型默认值。
     #[serde(default)]
     pub context_window: u32,
@@ -77,6 +87,10 @@ pub struct CodexProviderInput {
     #[serde(default)]
     pub model_reasoning_efforts: BTreeMap<String, String>,
     #[serde(default)]
+    pub model_variants: Option<Vec<CodexModelVariant>>,
+    #[serde(default)]
+    pub default_model_effort: Option<String>,
+    #[serde(default)]
     pub context_window: u32,
     #[serde(default)]
     pub auto_compact_token_limit: u32,
@@ -96,6 +110,7 @@ pub struct CodexProviderView {
     pub models: Vec<String>,
     pub available_models: Vec<String>,
     pub model_reasoning_efforts: BTreeMap<String, String>,
+    pub model_variants: Vec<CodexModelVariant>,
     pub context_window: u32,
     pub auto_compact_token_limit: u32,
     pub disable_response_storage: bool,
@@ -110,6 +125,22 @@ pub struct CodexProviderState {
     pub config_error: Option<String>,
 }
 
+fn normalize_model_id(id: &str) -> Result<String, String> {
+    let id = id.trim();
+    if id.is_empty() || id.len() > 256 || id.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("模型 ID 不能为空、不能超过 256 字节，且不能包含空白或控制字符".to_string());
+    }
+    Ok(id.to_string())
+}
+
+fn normalize_effort(effort: &str) -> Result<String, String> {
+    let effort = effort.trim();
+    if !CODEX_REASONING_EFFORTS.contains(&effort) {
+        return Err("Codex 推理等级无效".to_string());
+    }
+    Ok(effort.to_string())
+}
+
 pub fn normalize_available_models(ids: Vec<String>) -> Result<Vec<String>, String> {
     if ids.len() > 10000 {
         return Err("模型列表不能超过 10000 个模型".to_string());
@@ -117,10 +148,7 @@ pub fn normalize_available_models(ids: Vec<String>) -> Result<Vec<String>, Strin
     let mut seen = std::collections::HashSet::new();
     let mut models = Vec::new();
     for id in ids {
-        let id = id.trim().to_string();
-        if id.is_empty() || id.len() > 256 || id.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err("模型 ID 不能为空、不能超过 256 字节，且不能包含空白或控制字符".to_string());
-        }
+        let id = normalize_model_id(&id)?;
         if seen.insert(id.clone()) { models.push(id); }
     }
     Ok(models)
@@ -134,41 +162,51 @@ impl CodexProviderInput {
         }
         reject_control_chars("供应商名称", &name)?;
         let base_url = validate_base_url(&self.base_url)?;
-        let model = self.model.trim().to_string();
-        if model.is_empty()
-            || model.len() > 256
-            || model.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            return Err(
-                "模型 ID 不能为空、不能超过 256 字节，且不能包含空白或控制字符".to_string(),
-            );
+        let model = normalize_model_id(&self.model)?;
+        let variant_count = self.model_variants.as_ref().map_or(self.models.len(), Vec::len);
+        if variant_count > 200 {
+            return Err("每个供应商最多配置 200 个启动项".to_string());
         }
-        if self.models.len() > 200 {
-            return Err("每个供应商最多配置 200 个模型".to_string());
-        }
-        // 保留前端配置顺序；默认模型必须存在，旧客户端未带上时补到首位。
-        let mut models: Vec<String> = Vec::new();
-        for id in self.models {
-            let id = id.trim().to_string();
-            if id.is_empty() || id.len() > 256 || id.chars().any(|c| c.is_whitespace() || c.is_control()) {
-                return Err("模型 ID 不能为空、不能超过 256 字节，且不能包含空白或控制字符".to_string());
+        let variants = self.model_variants.unwrap_or_else(|| {
+            let mut ids = self.models;
+            // 旧客户端未带上默认模型时补到首位。
+            if !ids.iter().any(|id| id.trim() == model) {
+                ids.insert(0, model.clone());
             }
-            if !models.contains(&id) { models.push(id); }
-        }
-        if !models.contains(&model) {
-            models.insert(0, model.clone());
-        }
+            ids.into_iter().map(|id| {
+                let effort = self.model_reasoning_efforts.get(id.trim())
+                    .map(String::as_str)
+                    .or(self.reasoning_effort.as_deref())
+                    .unwrap_or(DEFAULT_CODEX_REASONING_EFFORT);
+                CodexModelVariant { id, effort: effort.to_string() }
+            }).collect()
+        });
+        let mut model_variants = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut models = Vec::new();
         let mut model_reasoning_efforts = BTreeMap::new();
-        for id in &models {
-            let effort = self.model_reasoning_efforts.get(id)
-                .map(String::as_str)
-                .or(self.reasoning_effort.as_deref())
-                .unwrap_or(DEFAULT_CODEX_REASONING_EFFORT)
-                .trim();
-            if !CODEX_REASONING_EFFORTS.contains(&effort) {
-                return Err("Codex 推理等级无效".to_string());
+        for variant in variants {
+            let variant = CodexModelVariant {
+                id: normalize_model_id(&variant.id)?,
+                effort: normalize_effort(&variant.effort)?,
+            };
+            if !model_reasoning_efforts.contains_key(&variant.id) {
+                models.push(variant.id.clone());
+                model_reasoning_efforts.insert(variant.id.clone(), variant.effort.clone());
             }
-            model_reasoning_efforts.insert(id.clone(), effort.to_string());
+            if seen.insert(variant.clone()) {
+                model_variants.push(variant);
+            }
+        }
+        if !model_reasoning_efforts.contains_key(&model) {
+            return Err("请从已配置的启动项中选择默认模型".to_string());
+        }
+        if let Some(default_effort) = self.default_model_effort {
+            let effort = normalize_effort(&default_effort)?;
+            if !model_variants.iter().any(|item| item.id == model && item.effort == effort) {
+                return Err("请从已配置的启动项中选择默认推理档位".to_string());
+            }
+            model_reasoning_efforts.insert(model.clone(), effort);
         }
         if self.context_window > 0 && self.auto_compact_token_limit > self.context_window {
             return Err("自动压缩阈值不能大于上下文窗口".to_string());
@@ -196,6 +234,7 @@ impl CodexProviderInput {
                 available_models: normalize_available_models(self.available_models.unwrap_or_default())?,
                 reasoning_effort: None,
                 model_reasoning_efforts,
+                model_variants,
                 context_window: self.context_window,
                 auto_compact_token_limit: self.auto_compact_token_limit,
                 disable_response_storage: self.disable_response_storage,
@@ -224,6 +263,22 @@ impl CodexProvider {
             .unwrap_or(DEFAULT_CODEX_REASONING_EFFORT)
     }
 
+    /// 旧启动引用省略档位，继续使用该模型原有的默认档位。
+    pub fn launch_effort<'a>(&'a self, model_id: &str, requested: Option<&'a str>) -> Result<&'a str, String> {
+        if self.model != model_id && !self.models.iter().any(|id| id == model_id) {
+            return Err("Codex 模型已从供应商配置中移除，请重新选择模型启动".to_string());
+        }
+        let default = self.model_reasoning_effort(model_id);
+        let effort = requested.unwrap_or(default);
+        if !CODEX_REASONING_EFFORTS.contains(&effort) {
+            return Err("Codex 推理等级无效，请重新保存供应商配置".to_string());
+        }
+        if effort != default && !self.model_variants.iter().any(|variant| variant.id == model_id && variant.effort == effort) {
+            return Err("Codex 推理档位已从供应商配置中移除，请重新选择模型启动".to_string());
+        }
+        Ok(effort)
+    }
+
     pub fn to_view(&self, key: &str) -> CodexProviderView {
         // 短密钥不展示，避免末四位等于完整密钥。
         let key_tail = if key.chars().count() > 4 {
@@ -237,6 +292,18 @@ impl CodexProvider {
         } else {
             String::new()
         };
+        let models = self.model_ids();
+        let model_reasoning_efforts: BTreeMap<_, _> = models.iter()
+            .map(|id| (id.clone(), self.model_reasoning_effort(id).to_string()))
+            .collect();
+        let model_variants = if self.model_variants.is_empty() {
+            models.iter().map(|id| CodexModelVariant {
+                id: id.clone(),
+                effort: self.model_reasoning_effort(id).to_string(),
+            }).collect()
+        } else {
+            self.model_variants.clone()
+        };
         CodexProviderView {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -244,14 +311,10 @@ impl CodexProvider {
             key_set: !key.is_empty(),
             key_tail,
             model: self.model.clone(),
-            models: self.model_ids(),
+            models,
             available_models: self.available_models.clone(),
-            model_reasoning_efforts: self.model_ids().into_iter()
-                .map(|id| {
-                    let effort = self.model_reasoning_effort(&id).to_string();
-                    (id, effort)
-                })
-                .collect(),
+            model_reasoning_efforts,
+            model_variants,
             context_window: self.context_window,
             auto_compact_token_limit: self.auto_compact_token_limit,
             disable_response_storage: self.disable_response_storage,

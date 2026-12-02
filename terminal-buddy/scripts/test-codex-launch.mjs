@@ -38,6 +38,13 @@ for (const utils of [desktop]) {
   assert.equal(utils.buildCodexRefCommand('p', 'm', utils.DEFAULT_CODEX_COMMAND), '__TB_CODEX_REF__:p:m --dangerously-bypass-approvals-and-sandbox');
 }
 assert.deepEqual(desktop.parseModelRef('  __TB_CODEX_REF__:p:vendor/model:variant --resume'), { providerId: 'p', modelId: 'vendor/model:variant' });
+for (const effort of ['xhigh', 'max', '']) {
+  const reference = { providerId: 'p', modelId: 'vendor/model:variant', reasoningEffort: effort };
+  const command = desktop.buildCodexRefCommand(reference.providerId, reference.modelId, 'codex', effort);
+  assert.equal(command, `__TB_CODEX_REF__:p@${effort}:vendor/model:variant`);
+  assert.deepEqual(desktop.parseCodexRef(command), reference);
+  assert.equal(desktop.buildCodexResumeCommand('abc-123', 'codex', reference), `${command} resume abc-123`);
+}
 assert.deepEqual(desktop.parseModelRef('__TB_CLAUDE_REF__:p:claude-model'), { providerId: 'p', modelId: 'claude-model' });
 for (const command of ['codex', '__TB_CODEX_REF__:missing', '__TB_CODEX_REF__::model', '__TB_CODEX_REF__:p:']) {
   assert.equal(desktop.parseCodexRef(command), null);

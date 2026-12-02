@@ -368,7 +368,7 @@ mod tests {
     fn session() -> crate::models::ai_chat::AiSession {
         crate::models::ai_chat::AiSession {
             id: "usage-test".into(), title: "t".into(), provider: "claude".into(),
-            provider_id: None, provider_name: None, project_path: "/tmp".into(), model: None,
+            provider_id: None, provider_name: None, project_path: "/tmp".into(), model: None, reasoning_effort: None,
             status: "idle".into(), messages: Vec::new(), approvals: Vec::new(), error: None,
             created_at: 0, updated_at: 0, revision: 1, result_revision: 0, usage: Some(initial()),
             usage_checkpoint: None, owner: "o".into(), thread_id: None, request_ids: Vec::new(),

@@ -148,6 +148,7 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
                 argument::<String>(&args, "sessionId")?);
             let provider_id = args.get("providerId").and_then(Value::as_str).map(str::to_string);
             let model = args.get("model").and_then(Value::as_str).map(str::to_string);
+            let reasoning_effort = args.get("reasoningEffort").and_then(Value::as_str).map(str::to_string);
             run_api(move || match agent.as_str() {
                 "claude" => {
                     let page = crate::services::ai_chat_service::replay_page("claude", &session_id, 0, 1)
@@ -155,6 +156,7 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
                     let project_path = super::super::ai_chat_handler::ensure_agent_project(&page.project_dir, "claude")?;
                     crate::services::ai_chat_service::create(&owner, crate::models::ai_chat::CreateAiSession {
                         provider: "claude".into(), provider_id, project_path, model,
+                        reasoning_effort,
                         resume_session_id: Some(session_id),
                     }).map_err(ApiError::BadRequest)
                 }
@@ -163,7 +165,7 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
                         .map_err(ApiError::BadRequest)?;
                     let project_dir = super::super::ai_chat_handler::ensure_agent_project(&history.project_dir, "codex")?;
                     crate::services::ai_chat_service::resume_codex_history(&owner, &session_id, project_dir,
-                        crate::models::ai_chat::ResumeCodexHistory { provider_id, model }, history).map_err(ApiError::BadRequest)
+                        crate::models::ai_chat::ResumeCodexHistory { provider_id, model, reasoning_effort }, history).map_err(ApiError::BadRequest)
                 }
                 _ => Err(ApiError::BadRequest("未知 Agent，请选择 Claude 或 Codex".into())),
             }).await

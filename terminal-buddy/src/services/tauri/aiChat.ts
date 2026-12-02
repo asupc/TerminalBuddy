@@ -151,6 +151,7 @@ export interface AiSession {
   providerName?: string | null;
   projectPath: string;
   model?: string | null;
+  reasoningEffort?: string | null;
   status: 'idle' | 'running' | 'approval' | 'background' | 'stopping' | 'interrupted' | 'error' | string;
   messages: AiMessage[];
   approvals: AiApproval[];
@@ -194,6 +195,7 @@ export interface CreateAiSession {
   providerId?: string | null;
   projectPath: string;
   model?: string | null;
+  reasoningEffort?: string;
   /** 从 CLI 历史会话恢复：绑定历史线程并预填最近消息。 */
   resumeSessionId?: string | null;
 }
@@ -287,4 +289,7 @@ export const aiSessionResumeHistory = (
   sessionId: string,
   providerId?: string | null,
   model?: string | null,
-) => invoke<AiSession>('ai_session_resume_history', { agent, sessionId, providerId: providerId ?? null, model: model ?? null });
+  reasoningEffort?: string,
+) => invoke<AiSession>('ai_session_resume_history', {
+  agent, sessionId, providerId: providerId ?? null, model: model ?? null, reasoningEffort: reasoningEffort ?? null,
+});

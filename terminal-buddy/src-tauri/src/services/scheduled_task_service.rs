@@ -1000,6 +1000,7 @@ async fn run_agent_native(app: AppHandle, task: &ScheduledTask, run: &ScheduledR
         provider_id: resolved_provider_id,
         project_path,
         model: create_model,
+        reasoning_effort: None,
         resume_session_id: None,
     };
     let session = match blocking(move || ai_chat_service::create(&create_owner, create_input)).await {

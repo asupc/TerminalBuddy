@@ -56,6 +56,7 @@ export async function openNewAgentSession(
   provider: 'claude' | 'codex' | 'antigravity',
   providerId: string,
   modelId: string,
+  reasoningEffort?: string,
 ): Promise<string | undefined> {
   if (!getAppSettings().nativeChatSessions) {
     let terminalId: string | undefined;
@@ -65,7 +66,7 @@ export async function openNewAgentSession(
         : null;
       terminalId = await openProjectAntigravityTerminal(project, accountId);
     } else {
-      terminalId = await openProjectAgentTerminal(project, provider, providerId, modelId);
+      terminalId = await openProjectAgentTerminal(project, provider, providerId, modelId, reasoningEffort);
     }
     return terminalId ? sessionTabKey(terminalId) : undefined;
   }
@@ -73,6 +74,7 @@ export async function openNewAgentSession(
     provider,
     providerId: catalogProviderId(provider, providerId),
     model: modelId || null,
+    reasoningEffort,
     projectPath: project.path,
   });
   // 新建会话的唯一目的就是发消息，打开后直接把焦点交给输入框。

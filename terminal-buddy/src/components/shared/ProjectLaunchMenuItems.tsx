@@ -34,12 +34,12 @@ export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ projec
     onLaunched();
   };
 
-  const launchAgent = (source: 'claude' | 'codex' | 'antigravity', providerId: string, modelId: string) => {
+  const launchAgent = (source: 'claude' | 'codex' | 'antigravity', providerId: string, modelId: string, reasoningEffort?: string) => {
     useAppStore.getState().setLastClickRegion('tab');
     onLaunched();
     const launch = async () => {
       try {
-        return await openNewAgentSession(project, source, providerId, modelId);
+        return await openNewAgentSession(project, source, providerId, modelId, reasoningEffort);
       } catch (error) {
         const label = source === 'antigravity' ? 'Antigravity' : 'AI';
         useAppStore.getState().showToast(`创建 ${label} 会话失败：${String(error)}`, 'error');
@@ -67,7 +67,7 @@ export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ projec
           itemClassName="context-menu-item"
           separatorClassName="context-menu-separator"
           title={source === 'claude' ? 'Claude 模型' : 'Codex 模型'}
-          onPickModel={(providerId, modelId) => launchAgent(source, providerId, modelId)}
+          onPickModel={(providerId, modelId, effort) => launchAgent(source, providerId, modelId, effort)}
           onGotoProviders={() => gotoProvidersSettings(source)}
         />
       ))}
