@@ -154,6 +154,8 @@ function rememberTerminalUsage(terminalId: string, usage: TerminalAgentUsage): v
 }
 
 function sameTerminalUsage(a: TerminalAgentUsage, b: TerminalAgentUsage): boolean {
+  const ta = a.telemetry ?? null;
+  const tb = b.telemetry ?? null;
   return a.provider === b.provider
     && a.model === b.model
     && a.effort === b.effort
@@ -162,7 +164,16 @@ function sameTerminalUsage(a: TerminalAgentUsage, b: TerminalAgentUsage): boolea
     && a.total.inputTokens === b.total.inputTokens
     && a.total.outputTokens === b.total.outputTokens
     && a.total.cacheReadInputTokens === b.total.cacheReadInputTokens
-    && a.total.cacheCreationInputTokens === b.total.cacheCreationInputTokens;
+    && a.total.cacheCreationInputTokens === b.total.cacheCreationInputTokens
+    && a.total.reasoningOutputTokens === b.total.reasoningOutputTokens
+    && ta?.latestTps === tb?.latestTps
+    && ta?.avgTps === tb?.avgTps
+    && ta?.avgTtftMs === tb?.avgTtftMs
+    && ta?.requestCount === tb?.requestCount
+    && ta?.compactionCount === tb?.compactionCount
+    && ta?.estimatedCostUsd === tb?.estimatedCostUsd
+    && ta?.cacheSavedUsd === tb?.cacheSavedUsd
+    && ta?.compactedPending === tb?.compactedPending;
 }
 
 /**

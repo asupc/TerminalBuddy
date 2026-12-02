@@ -419,6 +419,7 @@ const StatusBarResources = memo(function StatusBarResources() {
     updatedAt: terminalUsage.updatedAt,
     accountId: terminalUsage.provider === 'antigravity' ? activeAntigravityAccountId : undefined,
     accountAlias: terminalUsage.provider === 'antigravity' ? activeAntigravityAlias : undefined,
+    telemetry: terminalUsage.telemetry ?? null,
   } : terminalAgentProvider ? {
     provider: terminalAgentProvider,
     providerLabel: agentProviderLabel(terminalAgentProvider),

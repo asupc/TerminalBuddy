@@ -11,12 +11,39 @@ use crate::services::{
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+
+#[derive(Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTelemetry {
+    /// 最近一次有效请求的解码速度（tok/s），自动排除 TTFT 与缓冲尾部突发失真。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_tps: Option<f64>,
+    /// 本会话有效请求的加权平均解码速度（tok/s）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_tps: Option<f64>,
+    /// 平均首字响应时间 TTFT（毫秒）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_ttft_ms: Option<u64>,
+    /// 本会话已完成请求总数（含 CHECKPOINT 压缩请求）。
+    pub request_count: u64,
+    /// 本会话上下文压缩次数（来自 steps.step_type=23 与上下文显著回落检测）。
+    pub compaction_count: u64,
+    /// 按官方标准 API 单价估算的会话参考费用（USD）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+    /// 按官方标准 API 单价估算的缓存命中节省费用（USD）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_saved_usd: Option<f64>,
+    /// 是否刚刚完成上下文压缩、等待下一轮请求上报新上下文占用。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compacted_pending: Option<bool>,
+}
 
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +54,8 @@ pub struct TerminalAgentUsage {
     pub context_used_tokens: Option<u64>,
     pub context_window_tokens: Option<u64>,
     pub total: AiTokenUsage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<AgentTelemetry>,
     pub updated_at: i64,
 }
 
@@ -36,6 +65,7 @@ struct ParsedUsage {
     context_used: Option<u64>,
     context_window: Option<u64>,
     total: AiTokenUsage,
+    telemetry: Option<AgentTelemetry>,
 }
 
 #[derive(Clone, Default)]
@@ -298,6 +328,7 @@ impl IncrementalState {
                     context_used: state.last_main_used,
                     context_window: None,
                     total: AiTokenUsage::default(),
+                    telemetry: None,
                 };
                 for tokens in state.by_message.values() {
                     result.total = plus(&result.total, tokens);
@@ -313,6 +344,7 @@ impl IncrementalState {
                 } else {
                     state.last_sum.clone()
                 },
+                telemetry: None,
             },
             Self::Antigravity(state) => {
                 let mut result = ParsedUsage {
@@ -320,6 +352,7 @@ impl IncrementalState {
                     context_used: state.context_used,
                     context_window: None,
                     total: AiTokenUsage::default(),
+                    telemetry: None,
                 };
                 for tokens in state.by_step.values() {
                     result.total = plus(&result.total, tokens);
@@ -490,18 +523,22 @@ fn parse_file(path: &Path, provider: &str) -> Result<ParsedUsage, String> {
 }
 
 
-// ── Antigravity 对话库 gen_metadata 解析（精确会话累计 Token）─────────
-// `conversations/<conversation_id>.db` 的 `gen_metadata.data` 为 Protobuf，
-// 完整记录主对话、CHECKPOINT 压缩、缓存写入与推理思考 token：
-//   data(1).chat -> chat(4).usage (exa.codeium_common_pb.ModelUsageStats):
-//     field 2 = input_tokens (未缓存输入)
-//     field 3 = output_tokens (= thinking + response)
-//     field 4 = cache_write_tokens
-//     field 5 = cache_read_tokens
-//     field 9 = thinking_output_tokens
-//     field 10 = response_output_tokens
-//     field 11 = response_id (去重键)
-//   data(4) = generation_id (备用去重键)
+// ── Antigravity 对话库解析（gen_metadata + steps CHECKPOINT）─────────
+// 字段映射参考 Antigravity 2.31+ Protobuf 描述符与 WhiteBr1ck/agy-powertools：
+//   gen_metadata.data:
+//     field 1 (chat):
+//       field 3  = model_enum
+//       field 4  = usage (input=2, output=3, cache_write=4, cache_read=5, thinking=9, response=10, response_id=11)
+//       field 9  = start -> field 10 (context_window_metadata: used_tokens=1, max_tokens=4)
+//       field 11 = ttft (Duration: seconds=1, nanos=2)
+//       field 12 = streaming (Duration: seconds=1, nanos=2)
+//       field 19 = model_config_id, field 21 = display_name
+//       field 20 = repeated key/value (key="request_id" -> value=request_id)
+//     field 2 = step_indices (varint 或 packed varints)
+//     field 4 = execution_id
+//   steps (step_type = 23 CHECKPOINT):
+//     metadata field 9 (或 field 28 -> field 2) 记录压缩 LLM 调用的 Token 用量；
+//     step_payload field 30 -> field 5 非空（或 status = 5 CLEARED）代表一次上下文压缩。
 
 #[derive(Clone)]
 struct CachedGenDb {
@@ -541,48 +578,63 @@ fn pb_read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
     None
 }
 
-fn pb_field<'a>(buf: &'a [u8], wanted: u64) -> Option<PbField<'a>> {
+fn pb_fields<'a>(buf: &'a [u8], wanted: u64) -> Vec<PbField<'a>> {
     let mut pos = 0usize;
-    let mut result = None;
+    let mut out = Vec::new();
     while pos < buf.len() {
-        let key = pb_read_varint(buf, &mut pos)?;
+        let key = match pb_read_varint(buf, &mut pos) {
+            Some(v) => v,
+            None => break,
+        };
         let field_no = key >> 3;
         if field_no == 0 {
-            return None;
+            break;
         }
         let field = match key & 7 {
-            0 => PbField::Num(pb_read_varint(buf, &mut pos)?),
+            0 => match pb_read_varint(buf, &mut pos) {
+                Some(v) => PbField::Num(v),
+                None => break,
+            },
             2 => {
-                let len = pb_read_varint(buf, &mut pos)? as usize;
-                let end = pos.checked_add(len)?;
-                if end > buf.len() {
-                    return None;
-                }
+                let len = match pb_read_varint(buf, &mut pos) {
+                    Some(n) => n as usize,
+                    None => break,
+                };
+                let end = match pos.checked_add(len) {
+                    Some(e) if e <= buf.len() => e,
+                    _ => break,
+                };
                 let slice = &buf[pos..end];
                 pos = end;
                 PbField::Bytes(slice)
             }
             1 => {
-                pos = pos.checked_add(8)?;
-                if pos > buf.len() {
-                    return None;
-                }
+                let end = match pos.checked_add(8) {
+                    Some(e) if e <= buf.len() => e,
+                    _ => break,
+                };
+                pos = end;
                 PbField::Num(0)
             }
             5 => {
-                pos = pos.checked_add(4)?;
-                if pos > buf.len() {
-                    return None;
-                }
+                let end = match pos.checked_add(4) {
+                    Some(e) if e <= buf.len() => e,
+                    _ => break,
+                };
+                pos = end;
                 PbField::Num(0)
             }
-            _ => return None,
+            _ => break,
         };
         if field_no == wanted {
-            result = Some(field);
+            out.push(field);
         }
     }
-    result
+    out
+}
+
+fn pb_field<'a>(buf: &'a [u8], wanted: u64) -> Option<PbField<'a>> {
+    pb_fields(buf, wanted).into_iter().last()
 }
 
 fn pb_bytes<'a>(buf: &'a [u8], field_no: u64) -> Option<&'a [u8]> {
@@ -611,7 +663,98 @@ fn pb_str(buf: &[u8], field_no: u64) -> Option<String> {
         .map(str::to_string)
 }
 
-fn parse_antigravity_gen_metadata_blob(data: &[u8]) -> Option<(Option<String>, AiTokenUsage)> {
+fn pb_duration_ms(buf: &[u8], field_no: u64) -> Option<f64> {
+    let dur = pb_bytes(buf, field_no)?;
+    let secs = pb_num(dur, 1);
+    let nanos = pb_num(dur, 2);
+    if nanos >= 1_000_000_000 {
+        return None;
+    }
+    let ms = (secs as f64) * 1000.0 + (nanos as f64) / 1_000_000.0;
+    (ms.is_finite() && ms >= 0.0).then_some(ms)
+}
+
+fn pb_step_indices(buf: &[u8], field_no: u64) -> Vec<u64> {
+    let mut indices = Vec::new();
+    for field in pb_fields(buf, field_no) {
+        match field {
+            PbField::Num(n) => indices.push(n),
+            PbField::Bytes(packed) => {
+                let mut pos = 0usize;
+                while pos < packed.len() {
+                    if let Some(n) = pb_read_varint(packed, &mut pos) {
+                        indices.push(n);
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    indices
+}
+
+fn pb_kv_lookup(buf: &[u8], field_no: u64, wanted_key: &str) -> Option<String> {
+    for field in pb_fields(buf, field_no) {
+        if let PbField::Bytes(entry) = field {
+            if pb_str(entry, 1).as_deref() == Some(wanted_key) {
+                if let Some(val) = pb_str(entry, 2) {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn known_antigravity_model_name(model_enum: u64) -> Option<&'static str> {
+    match model_enum {
+        342 => Some("GPT-OSS 120B (Medium)"),
+        1016 => Some("Gemini 3.1 Pro (High)"),
+        1026 => Some("Claude Opus 4.6 (Thinking)"),
+        1035 => Some("Claude Sonnet 4.6 (Thinking)"),
+        1071 => Some("Gemini 3.6 Flash (High)"),
+        1132 => Some("Gemini 3.5 Flash (High)"),
+        1298 => Some("Gemini 3.7 Flash"),
+        1318 | 1320 => Some("Gemini 3.8 Flash"),
+        1319 => Some("Gemini 3.8 Flash (Medium)"),
+        1401 => Some("Claude Opus 5.5 (Medium)"),
+        1402 => Some("Claude Opus 5.5 (High)"),
+        1417 => Some("Gemini 4 Argon (High)"),
+        1418 => Some("Gemini 4 Argon (Medium)"),
+        1419 => Some("Gemini 4 Argon (Low)"),
+        1427 => Some("Gemini 4 Carbon (High)"),
+        1437 => Some("Gemini 4 Carbon (Medium)"),
+        1525 | 1530 => Some("Gemini 4 Hydrogen (High)"),
+        1526 => Some("Gemini 4 Hydrogen (Medium)"),
+        1528 => Some("Gemini 4 Hydrogen (XHigh)"),
+        1532 => Some("Gemini 4 Neon (High)"),
+        1533 => Some("Gemini 4 Neon (Medium)"),
+        1535 => Some("Gemini 4 Neon (XHigh)"),
+        1537 => Some("Orchestrator (Neon)"),
+        1668 => Some("Orchestrator (Argon)"),
+        1669 => Some("Gemini 4 Hydrogen (Orchestrator)"),
+        _ => None,
+    }
+}
+
+struct DecodedGeneration {
+    dedup_id: Option<String>,
+    request_id: Option<String>,
+    step_indices: Vec<u64>,
+    model_name: Option<String>,
+    fresh_input: u64,
+    cache_read: u64,
+    cache_write: u64,
+    output: u64,
+    tokens: AiTokenUsage,
+    context_used_meta: Option<u64>,
+    context_max_meta: Option<u64>,
+    ttft_ms: Option<f64>,
+    streaming_ms: Option<f64>,
+}
+
+fn decode_antigravity_generation(data: &[u8]) -> Option<DecodedGeneration> {
     let chat = pb_bytes(data, 1)?;
     let usage = pb_bytes(chat, 4)?;
     let fresh = pb_num(usage, 2);
@@ -628,8 +771,34 @@ fn parse_antigravity_gen_metadata_blob(data: &[u8]) -> Option<(Option<String>, A
     if fresh == 0 && output == 0 && cache_write == 0 && cache_read == 0 {
         return None;
     }
+
     let total_input = fresh.saturating_add(cache_read).saturating_add(cache_write);
-    let dedup_id = pb_str(usage, 11).or_else(|| pb_str(data, 4));
+    let request_id = pb_kv_lookup(chat, 20, "request_id");
+    let dedup_id = request_id
+        .clone()
+        .or_else(|| pb_str(usage, 11))
+        .or_else(|| pb_str(data, 4));
+    let model_enum = pb_num(chat, 3);
+    let model_name = pb_str(chat, 21)
+        .or_else(|| pb_str(chat, 19))
+        .or_else(|| known_antigravity_model_name(model_enum).map(str::to_string));
+
+    let (context_used_meta, context_max_meta) = pb_bytes(chat, 9)
+        .and_then(|start| pb_bytes(start, 10))
+        .map(|ctx| {
+            let max_t = pb_num(ctx, 4);
+            let used_t = pb_num(ctx, 1);
+            (
+                (used_t > 0).then_some(used_t),
+                (max_t > 0).then_some(max_t),
+            )
+        })
+        .unwrap_or((None, None));
+
+    let ttft_ms = pb_duration_ms(chat, 11);
+    let streaming_ms = pb_duration_ms(chat, 12);
+    let step_indices = pb_step_indices(data, 2);
+
     let tokens = AiTokenUsage {
         input_tokens: Some(total_input),
         output_tokens: Some(output),
@@ -637,7 +806,150 @@ fn parse_antigravity_gen_metadata_blob(data: &[u8]) -> Option<(Option<String>, A
         cache_creation_input_tokens: (cache_write > 0).then_some(cache_write),
         reasoning_output_tokens: (thinking > 0).then_some(thinking),
     };
-    Some((dedup_id, tokens))
+
+    Some(DecodedGeneration {
+        dedup_id,
+        request_id,
+        step_indices,
+        model_name,
+        fresh_input: fresh,
+        cache_read,
+        cache_write,
+        output,
+        tokens,
+        context_used_meta,
+        context_max_meta,
+        ttft_ms,
+        streaming_ms,
+    })
+}
+
+#[cfg(test)]
+fn parse_antigravity_gen_metadata_blob(data: &[u8]) -> Option<(Option<String>, AiTokenUsage)> {
+    let gen = decode_antigravity_generation(data)?;
+    Some((gen.dedup_id, gen.tokens))
+}
+
+/// 识别流式解码速度，排除 TTFT 与缓冲尾部突发（buffered tail flush）导致的虚假极速。
+fn resolve_request_speed(output_tokens: u64, ttft_ms: Option<f64>, streaming_ms: Option<f64>) -> Option<(f64, f64)> {
+    if output_tokens == 0 {
+        return None;
+    }
+    let full_duration_ms = match (ttft_ms, streaming_ms) {
+        (Some(t), Some(s)) if t + s > 0.0 => Some(t + s),
+        (None, Some(s)) if s > 0.0 => Some(s),
+        _ => None,
+    };
+    let is_buffered_tail = match (streaming_ms, full_duration_ms) {
+        (Some(s), Some(d)) if d > 0.0 => s < 1500.0 && (s / d) < 0.06 && output_tokens >= 500,
+        _ => false,
+    };
+    let is_streamed = streaming_ms.map_or(false, |s| s >= 500.0) && output_tokens >= 20 && !is_buffered_tail;
+    let tps_duration_ms = if is_streamed { streaming_ms } else { full_duration_ms }?;
+    if tps_duration_ms < 100.0 {
+        return None;
+    }
+    let tps = (output_tokens as f64) * 1000.0 / tps_duration_ms;
+    if !(tps > 0.0 && tps < 1500.0) {
+        return None;
+    }
+    Some((tps, tps_duration_ms))
+}
+
+struct ModelRate {
+    input_per_m: f64,
+    cache_read_per_m: f64,
+    cache_write_per_m: f64,
+    output_per_m: f64,
+}
+
+/// 官方标准 API 参考单价（USD / 百万 token，与 agy-powertools pricing.mjs 对齐）。
+fn antigravity_model_rate(model_name: Option<&str>) -> Option<ModelRate> {
+    let lower = model_name?.trim().to_ascii_lowercase();
+    if lower.contains("gemini-4-carbon") || lower.contains("gemini 4 carbon") {
+        return Some(ModelRate { input_per_m: 4.0, cache_read_per_m: 0.2, cache_write_per_m: 4.0, output_per_m: 20.0 });
+    }
+    if lower.contains("gemini-4-argon") || lower.contains("gemini 4 argon") {
+        return Some(ModelRate { input_per_m: 4.0, cache_read_per_m: 0.2, cache_write_per_m: 4.0, output_per_m: 20.0 });
+    }
+    if lower.contains("gemini-4-neon") || lower.contains("gemini 4 neon") || lower.contains("orchestrator (neon)") {
+        return Some(ModelRate { input_per_m: 3.0, cache_read_per_m: 0.15, cache_write_per_m: 3.0, output_per_m: 15.0 });
+    }
+    if lower.contains("gemini-4-hydrogen") || lower.contains("gemini 4 hydrogen") {
+        return Some(ModelRate { input_per_m: 1.5, cache_read_per_m: 0.075, cache_write_per_m: 1.5, output_per_m: 7.5 });
+    }
+    if lower.contains("gemini-3.1-pro") || lower.contains("gemini 3.1 pro") {
+        return Some(ModelRate { input_per_m: 2.0, cache_read_per_m: 0.2, cache_write_per_m: 2.0, output_per_m: 12.0 });
+    }
+    if lower.contains("claude-opus-5-5") || lower.contains("claude opus 5.5") {
+        return Some(ModelRate { input_per_m: 4.0, cache_read_per_m: 0.2, cache_write_per_m: 5.0, output_per_m: 20.0 });
+    }
+    if lower.contains("claude-sonnet-5-5") || lower.contains("claude sonnet 5.5") {
+        return Some(ModelRate { input_per_m: 2.0, cache_read_per_m: 0.1, cache_write_per_m: 2.5, output_per_m: 10.0 });
+    }
+    None
+}
+
+fn estimate_turn_cost_usd(
+    model_name: Option<&str>,
+    fresh_input: u64,
+    cache_read: u64,
+    cache_write: u64,
+    output: u64,
+) -> Option<(f64, f64)> {
+    let rate = antigravity_model_rate(model_name)?;
+    let cost = ((fresh_input as f64) * rate.input_per_m
+        + (cache_read as f64) * rate.cache_read_per_m
+        + (cache_write as f64) * rate.cache_write_per_m
+        + (output as f64) * rate.output_per_m)
+        / 1_000_000.0;
+    let saved = ((cache_read as f64) * (rate.input_per_m - rate.cache_read_per_m).max(0.0)) / 1_000_000.0;
+    if cost.is_finite() && saved.is_finite() {
+        Some((cost, saved))
+    } else {
+        None
+    }
+}
+
+fn is_compaction_checkpoint(payload: Option<&[u8]>, status: Option<i64>, has_status: bool, has_payload: bool) -> bool {
+    if !has_payload {
+        return !has_status || matches!(status, Some(3 | 5));
+    }
+    if let Some(bytes) = payload.filter(|b| !b.is_empty()) {
+        if let Some(cp) = pb_bytes(bytes, 30) {
+            return pb_str(cp, 5).is_some();
+        }
+        return has_status && status == Some(5);
+    }
+    has_status && status == Some(5)
+}
+
+fn decode_checkpoint_step_usage(metadata: &[u8]) -> Option<(Option<String>, u64, u64, u64, u64, u64, AiTokenUsage)> {
+    let usage9 = pb_bytes(metadata, 9).filter(|u| pb_num(u, 2) > 0 || pb_num(u, 3) > 0 || pb_num(u, 5) > 0);
+    let usage = usage9.or_else(|| pb_bytes(metadata, 28).and_then(|m| pb_bytes(m, 2)))?;
+    let model_enum = pb_num(usage, 1);
+    let fresh = pb_num(usage, 2);
+    let thinking = pb_num(usage, 9);
+    let response_out = pb_num(usage, 10);
+    let raw_output = pb_num(usage, 3);
+    let output = if raw_output > 0 { raw_output } else { thinking.saturating_add(response_out) };
+    let cache_write = pb_num(usage, 4);
+    let cache_read = pb_num(usage, 5);
+    if fresh == 0 && output == 0 && cache_read == 0 && cache_write == 0 {
+        return None;
+    }
+    let request_id = pb_str(usage, 7)
+        .or_else(|| pb_str(usage, 11))
+        .or_else(|| pb_str(metadata, 35));
+    let total_input = fresh.saturating_add(cache_read).saturating_add(cache_write);
+    let tokens = AiTokenUsage {
+        input_tokens: Some(total_input),
+        output_tokens: Some(output),
+        cache_read_input_tokens: Some(cache_read),
+        cache_creation_input_tokens: (cache_write > 0).then_some(cache_write),
+        reasoning_output_tokens: (thinking > 0).then_some(thinking),
+    };
+    Some((request_id, model_enum, fresh, cache_read, cache_write, output, tokens))
 }
 
 fn is_uuid_like(value: &str) -> bool {
@@ -695,8 +1007,6 @@ fn open_readonly_sqlite(path: &Path) -> Option<Connection> {
     let conn = match Connection::open_with_flags(path, flags) {
         Ok(conn) => Some(conn),
         Err(_) => {
-            // 已关闭的 WAL 数据库在缺少 -wal/-shm 时，SQLite 只读模式无法创建 -shm；
-            // 当 -wal 不存在或为空时，用 immutable=1 只读打开是安全的。
             if !is_wal_database(path) {
                 return None;
             }
@@ -737,37 +1047,222 @@ fn parse_antigravity_conversation_db(db_path: &Path) -> Option<ParsedUsage> {
         .ok()?;
 
     let mut by_id: HashMap<String, AiTokenUsage> = HashMap::new();
-    let mut last_input: Option<u64> = None;
+    let mut covered_steps: HashSet<u64> = HashSet::new();
+    let mut covered_request_ids: HashSet<String> = HashSet::new();
+    let mut latest_model: Option<String> = None;
+    let mut latest_context_used: Option<u64> = None;
+    let mut latest_context_max: Option<u64> = None;
+    let mut latest_gen_max_step: Option<u64> = None;
+    let mut prev_landed_used: Option<u64> = None;
+    let mut detected_compactions: u64 = 0;
+
+    let mut latest_tps: Option<f64> = None;
+    let mut speed_out_sum: f64 = 0.0;
+    let mut speed_dur_sum_ms: f64 = 0.0;
+    let mut ttft_sum_ms: f64 = 0.0;
+    let mut ttft_count: u64 = 0;
+    let mut cost_sum_usd: f64 = 0.0;
+    let mut saved_sum_usd: f64 = 0.0;
+    let mut has_cost = false;
     let mut row_idx: usize = 0;
 
     for row in rows {
         let Ok(blob) = row else {
             continue;
         };
-        if let Some((dedup_id, tokens)) = parse_antigravity_gen_metadata_blob(&blob) {
-            if let Some(used) = tokens.input_tokens.filter(|used| *used > 0) {
-                last_input = Some(used);
+        if let Some(gen) = decode_antigravity_generation(&blob) {
+            let key = gen.dedup_id.clone().unwrap_or_else(|| format!("row-{row_idx}"));
+            let is_new = !by_id.contains_key(&key);
+            merge_max(by_id.entry(key).or_default(), &gen.tokens);
+
+            for &step_idx in &gen.step_indices {
+                covered_steps.insert(step_idx);
             }
-            let key = dedup_id.unwrap_or_else(|| format!("row-{row_idx}"));
-            merge_max(by_id.entry(key).or_default(), &tokens);
+            if let Some(req_id) = &gen.request_id {
+                covered_request_ids.insert(req_id.clone());
+            }
+
+            let provider_in = gen.fresh_input.saturating_add(gen.cache_read).saturating_add(gen.cache_write);
+            let is_landed = provider_in > 0 || (gen.context_max_meta.is_some() && !gen.step_indices.is_empty());
+            if is_landed {
+                if let Some(name) = &gen.model_name {
+                    latest_model = Some(name.clone());
+                }
+                let used = if provider_in > 0 { Some(provider_in) } else { gen.context_used_meta };
+                if let Some(u) = used {
+                    if let Some(prev) = prev_landed_used {
+                        if prev > 0 && (u as f64) < (prev as f64) * 0.72 && prev.saturating_sub(u) > 30_000 {
+                            detected_compactions += 1;
+                        }
+                    }
+                    prev_landed_used = Some(u);
+                    latest_context_used = Some(u);
+                }
+                if let Some(max_t) = gen.context_max_meta {
+                    if latest_context_used.map_or(true, |u| u <= max_t) {
+                        latest_context_max = Some(max_t);
+                    }
+                }
+                if let Some(&max_step) = gen.step_indices.iter().max() {
+                    latest_gen_max_step = Some(latest_gen_max_step.map_or(max_step, |old| old.max(max_step)));
+                }
+            }
+
+            if is_new {
+                if let Some((tps, tps_dur_ms)) = resolve_request_speed(gen.output, gen.ttft_ms, gen.streaming_ms) {
+                    latest_tps = Some((tps * 10.0).round() / 10.0);
+                    speed_out_sum += gen.output as f64;
+                    speed_dur_sum_ms += tps_dur_ms;
+                }
+                if let Some(ttft) = gen.ttft_ms {
+                    if gen.output > 0 && ttft < 300_000.0 {
+                        ttft_sum_ms += ttft;
+                        ttft_count += 1;
+                    }
+                }
+                let rate_model = gen.model_name.as_deref().or(latest_model.as_deref());
+                if let Some((cost, saved)) = estimate_turn_cost_usd(
+                    rate_model,
+                    gen.fresh_input,
+                    gen.cache_read,
+                    gen.cache_write,
+                    gen.output,
+                ) {
+                    cost_sum_usd += cost;
+                    saved_sum_usd += saved;
+                    has_cost = true;
+                }
+            }
         }
         row_idx += 1;
     }
 
-    if by_id.is_empty() {
+    // 补充扫描 `steps` 表中 `step_type = 23`（CHECKPOINT），补齐压缩次数与压缩 LLM Token 消耗。
+    let mut checkpoint_compactions: u64 = 0;
+    let mut latest_checkpoint_step: Option<u64> = None;
+    let mut checkpoint_request_count: u64 = 0;
+    let mut checkpoint_total = AiTokenUsage::default();
+
+    if let Ok(mut col_stmt) = conn.prepare("PRAGMA table_info(steps)") {
+        let cols: Vec<String> = col_stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .collect();
+        let has_step_type = cols.iter().any(|c| c == "step_type");
+        let has_status = cols.iter().any(|c| c == "status");
+        let has_payload = cols.iter().any(|c| c == "step_payload");
+        if has_step_type {
+            let query = format!(
+                "SELECT idx, {}, metadata, {} FROM steps WHERE step_type = 23 ORDER BY idx ASC",
+                if has_status { "status" } else { "NULL" },
+                if has_payload { "step_payload" } else { "NULL" }
+            );
+            if let Ok(mut cp_stmt) = conn.prepare(&query) {
+                if let Ok(cp_rows) = cp_stmt.query_map([], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, Option<Vec<u8>>>(2)?,
+                        row.get::<_, Option<Vec<u8>>>(3)?,
+                    ))
+                }) {
+                    for cp in cp_rows.flatten() {
+                        let (idx_i64, status, metadata, payload) = cp;
+                        if idx_i64 < 0 {
+                            continue;
+                        }
+                        let step_idx = idx_i64 as u64;
+                        let is_compaction = is_compaction_checkpoint(
+                            payload.as_deref(),
+                            status,
+                            has_status,
+                            has_payload,
+                        );
+                        if is_compaction {
+                            checkpoint_compactions += 1;
+                            if !has_status || status == Some(3) {
+                                latest_checkpoint_step = Some(step_idx);
+                            }
+                        }
+                        if covered_steps.contains(&step_idx) {
+                            continue;
+                        }
+                        if let Some(meta_bytes) = metadata.as_deref() {
+                            if let Some((req_id, model_enum, fresh, cache_read, cache_write, output, tokens)) =
+                                decode_checkpoint_step_usage(meta_bytes)
+                            {
+                                if let Some(ref rid) = req_id {
+                                    if covered_request_ids.contains(rid) {
+                                        continue;
+                                    }
+                                    covered_request_ids.insert(rid.clone());
+                                }
+                                checkpoint_request_count += 1;
+                                checkpoint_total = plus(&checkpoint_total, &tokens);
+                                let cp_model = known_antigravity_model_name(model_enum)
+                                    .or(latest_model.as_deref());
+                                if let Some((cost, saved)) = estimate_turn_cost_usd(
+                                    cp_model,
+                                    fresh,
+                                    cache_read,
+                                    cache_write,
+                                    output,
+                                ) {
+                                    cost_sum_usd += cost;
+                                    saved_sum_usd += saved;
+                                    has_cost = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if by_id.is_empty() && checkpoint_request_count == 0 {
         return None;
     }
 
-    let mut total = AiTokenUsage::default();
+    let mut total = checkpoint_total;
     for tokens in by_id.values() {
         total = plus(&total, tokens);
     }
 
+    let avg_tps = if speed_dur_sum_ms >= 100.0 && speed_out_sum > 0.0 {
+        let v = speed_out_sum * 1000.0 / speed_dur_sum_ms;
+        (v > 0.0 && v < 1500.0).then_some((v * 10.0).round() / 10.0)
+    } else {
+        None
+    };
+    let avg_ttft_ms = (ttft_count > 0).then_some((ttft_sum_ms / (ttft_count as f64)).round() as u64);
+    let compaction_count = checkpoint_compactions.max(detected_compactions);
+    let compacted_pending = match (latest_checkpoint_step, latest_gen_max_step) {
+        (Some(cp_step), Some(gen_step)) if cp_step > gen_step => Some(true),
+        _ => None,
+    };
+
+    let telemetry = AgentTelemetry {
+        latest_tps,
+        avg_tps,
+        avg_ttft_ms,
+        request_count: (by_id.len() as u64).saturating_add(checkpoint_request_count),
+        compaction_count,
+        estimated_cost_usd: has_cost.then_some((cost_sum_usd * 10_000.0).round() / 10_000.0),
+        cache_saved_usd: (has_cost && saved_sum_usd > 0.0)
+            .then_some((saved_sum_usd * 10_000.0).round() / 10_000.0),
+        compacted_pending,
+    };
+
     let parsed = ParsedUsage {
-        model: None,
-        context_used: last_input,
-        context_window: None,
+        model: latest_model,
+        context_used: latest_context_used,
+        context_window: latest_context_max,
         total,
+        telemetry: Some(telemetry),
     };
 
     if let Ok(mut map) = gen_db_cache().lock() {
@@ -953,13 +1448,19 @@ pub fn usage(terminal_id: &str) -> Result<Option<TerminalAgentUsage>, String> {
     let mut parsed = parse_file(&location.path, &location.provider)?;
     let is_antigravity = location.provider == "antigravity";
     if is_antigravity {
-        // 对话库 `gen_metadata` 包含完整的 CHECKPOINT 压缩、缓存写入与推理输出统计，
-        // 优先作为本会话累计主源；上下文占用仍优先保留主线程 transcript 最新步。
+        // 对话库 `gen_metadata` + `steps(CHECKPOINT)` 包含完整 Token、真实上下文上限、解码速度与 TTFT。
         if let Some(db_path) = derive_antigravity_conversation_db(&location.path) {
             if let Some(db_usage) = parse_antigravity_conversation_db(&db_path) {
                 parsed.total = db_usage.total;
+                parsed.telemetry = db_usage.telemetry;
+                if db_usage.context_window.is_some() {
+                    parsed.context_window = db_usage.context_window;
+                }
                 if parsed.context_used.is_none() {
                     parsed.context_used = db_usage.context_used;
+                }
+                if parsed.model.is_none() {
+                    parsed.model = db_usage.model;
                 }
             }
         }
@@ -1007,6 +1508,7 @@ pub fn usage(terminal_id: &str) -> Result<Option<TerminalAgentUsage>, String> {
         context_used_tokens: parsed.context_used,
         context_window_tokens: context_window,
         total: parsed.total,
+        telemetry: parsed.telemetry,
         updated_at: chrono::Utc::now().timestamp_millis(),
     }))
 }

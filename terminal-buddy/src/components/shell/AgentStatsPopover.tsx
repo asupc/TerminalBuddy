@@ -34,6 +34,17 @@ function formatClock(millis: number): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+function formatLatency(ms: number): string {
+  if (ms >= 1000) return `${(ms / 1000).toFixed(ms >= 10_000 ? 1 : 2)}s`;
+  return `${Math.round(ms)}ms`;
+}
+
+function formatUsd(usd: number): string {
+  if (usd >= 0.01) return `$${usd.toFixed(2)}`;
+  if (usd > 0) return `$${usd.toFixed(4)}`;
+  return '$0.00';
+}
+
 function hasTokens(tokens: AiTokenUsage | null): tokens is AiTokenUsage {
   if (!tokens) return false;
   return tokens.inputTokens != null
@@ -205,7 +216,14 @@ export function AgentStatsPopover({ view, anchor, anchorRef, onClose, agyQuota, 
         )}
 
         <section className="agent-stats-section">
-          <h4 className="agent-stats-section-title">上下文</h4>
+          <h4 className="agent-stats-section-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>上下文</span>
+            {view.telemetry?.compactedPending ? (
+              <span className="agent-stats-row-hint" style={{ fontWeight: 400 }}>已压缩 · 待更新</span>
+            ) : view.telemetry && view.telemetry.compactionCount > 0 ? (
+              <span className="agent-stats-row-hint" style={{ fontWeight: 400 }}>已压缩 {view.telemetry.compactionCount} 次</span>
+            ) : null}
+          </h4>
           {percent != null ? (
             <>
               <div className="agent-stats-context-head">
@@ -273,6 +291,46 @@ export function AgentStatsPopover({ view, anchor, anchorRef, onClose, agyQuota, 
               title={total.cacheCreationInputTokens != null ? `${precise(total.cacheCreationInputTokens)} token` : undefined}
             />
             <StatRow label="缓存命中率" value={cacheHitRate(total)} hint="缓存读取 ÷ 输入" />
+          </section>
+        )}
+
+        {view.telemetry && (
+          view.telemetry.latestTps != null
+          || view.telemetry.avgTps != null
+          || view.telemetry.avgTtftMs != null
+          || view.telemetry.requestCount > 0
+          || view.telemetry.estimatedCostUsd != null
+        ) && (
+          <section className="agent-stats-section">
+            <h4 className="agent-stats-section-title">性能与开销</h4>
+            {(view.telemetry.latestTps != null || view.telemetry.avgTps != null) && (
+              <StatRow
+                label="解码速度"
+                value={`${Math.round(view.telemetry.latestTps ?? view.telemetry.avgTps ?? 0)} tok/s`}
+                hint={view.telemetry.latestTps != null && view.telemetry.avgTps != null
+                  ? `均速 ${Math.round(view.telemetry.avgTps)} tok/s`
+                  : undefined}
+              />
+            )}
+            {view.telemetry.avgTtftMs != null && (
+              <StatRow label="平均首字延迟" value={formatLatency(view.telemetry.avgTtftMs)} />
+            )}
+            {view.telemetry.requestCount > 0 && (
+              <StatRow
+                label="模型请求"
+                value={`${view.telemetry.requestCount} 次`}
+                hint={view.telemetry.compactionCount > 0 ? `含压缩 ${view.telemetry.compactionCount} 次` : undefined}
+              />
+            )}
+            {view.telemetry.estimatedCostUsd != null && (
+              <StatRow
+                label="参考费用"
+                value={formatUsd(view.telemetry.estimatedCostUsd)}
+                hint={view.telemetry.cacheSavedUsd != null && view.telemetry.cacheSavedUsd >= 0.001
+                  ? `缓存省 ${formatUsd(view.telemetry.cacheSavedUsd)}`
+                  : '按标准 API 单价'}
+              />
+            )}
           </section>
         )}
       </div>

@@ -28,7 +28,19 @@ export async function getAgentSessionsForTerminals(
   return invoke('get_agent_sessions_for_terminals', { terminalIds });
 }
 
-/** 终端内 Agent 的实时用量快照（来自 CLI transcript）；终端没有绑定 Agent 时返回 null。 */
+/** 终端内 Agent 的会话性能与开销遥测（来自对话库 gen_metadata 与 steps）。 */
+export interface AgentTelemetry {
+  latestTps?: number | null;
+  avgTps?: number | null;
+  avgTtftMs?: number | null;
+  requestCount: number;
+  compactionCount: number;
+  estimatedCostUsd?: number | null;
+  cacheSavedUsd?: number | null;
+  compactedPending?: boolean | null;
+}
+
+/** 终端内 Agent 的实时用量快照（来自 CLI 对话库与 transcript）；终端没有绑定 Agent 时返回 null。 */
 export interface TerminalAgentUsage {
   provider: 'claude' | 'codex' | string;
   model: string | null;
@@ -36,6 +48,7 @@ export interface TerminalAgentUsage {
   contextUsedTokens: number | null;
   contextWindowTokens: number | null;
   total: AiTokenUsage;
+  telemetry?: AgentTelemetry | null;
   updatedAt: number;
 }
 

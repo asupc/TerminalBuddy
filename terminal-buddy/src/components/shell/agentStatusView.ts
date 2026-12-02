@@ -1,4 +1,4 @@
-import type { AiContextUsage, AiTokenUsage } from '../../services/tauri';
+import type { AgentTelemetry, AiContextUsage, AiTokenUsage } from '../../services/tauri';
 
 /**
  * 状态栏 Agent 条目的统一视图：原生会话与终端里启动的 Agent 共用同一份数据口径，
@@ -22,6 +22,8 @@ export interface AgentStatusView {
   accountId?: string | null;
   /** Antigravity 当前使用的账号别名。 */
   accountAlias?: string | null;
+  /** 终端会话性能与开销遥测（解码速度、TTFT、压缩次数、参考费用）。 */
+  telemetry?: AgentTelemetry | null;
 }
 
 /** 思考强度保持 CLI 原始英文枚举，避免不同来源的档位被二次翻译。 */
