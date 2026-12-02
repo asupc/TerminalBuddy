@@ -217,7 +217,9 @@ fn user_settings_context_window() -> Option<u64> {
 /// （供应商模型配置 → 供应商 settings 的 env → 用户级 settings / 进程环境变量），
 /// 与真正启动 CLI 时的取值保持一致，不必等第一份用量报告。
 pub(crate) fn configured_context_window(agent: &str, provider_id: Option<&str>, model: Option<&str>) -> Option<u64> {
-    prepare(agent, provider_id, model).ok().and_then(|launch| launch.context_window)
+    prepare(agent, provider_id, model, None)
+        .ok()
+        .and_then(|launch| launch.context_window)
 }
 
 #[cfg(test)]
