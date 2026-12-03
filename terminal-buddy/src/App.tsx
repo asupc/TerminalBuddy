@@ -9,7 +9,6 @@ import { TitleBar } from "./components/shell/TitleBar";
 import { AppStatusBar } from "./components/shell/AppStatusBar";
 import { ConfigNav } from "./components/profile-config/ConfigNav";
 import { TerminalPanel } from "./components/terminal/TerminalPanel";
-import { FileNav } from "./components/file-explorer/FileNav";
 import { TabNav } from "./components/shell/TabNav";
 import { ActivityBar, type SidebarPanel } from "./components/shell/ActivityBar";
 import { effectiveProfilePath } from './utils/projectPath';
@@ -18,7 +17,7 @@ import { ClaudeDecisionDialog } from "./components/shared/ClaudeDecisionDialog";
 import { ConfirmDialog } from "./components/shared/Dialog";
 import { GlobalDialogHost } from "./components/shared/GlobalDialogHost";
 import { Toast } from "./components/shared/Toast";
-import { initTheme, applyTheme, getAppSettings, initAppSettings, saveAppSettings, applyListSelectionStyle } from './utils/settings';
+import { initTheme, applyTheme, getAppSettings, initAppSettings, saveAppSettings, flushPendingAppSettings, applyListSelectionStyle } from './utils/settings';
 import { useAppStore, initFileTreeNav } from './stores/appStore';
 import { flushPendingSaveTabs } from './stores/slices/sessionsSlice';
 import { defaultShellType } from './services/platform';
@@ -36,6 +35,7 @@ import { useExitConfirm } from './hooks/useExitConfirm';
 import { clientTerminalOwner, isBrowserClient, isWebBackend } from './services/platform';
 
 const SettingsPage = lazy(() => import('./components/settings/SettingsPage').then(module => ({ default: module.SettingsPage })));
+const FileNav = lazy(() => import('./components/file-explorer/FileNav').then(module => ({ default: module.FileNav })));
 const HistoryPanel = lazy(() => import('./components/claude-history/HistoryPanel').then(module => ({ default: module.HistoryPanel })));
 const ConfigEditDialog = lazy(() => import('./components/profile-config/ConfigEditDialog').then(module => ({ default: module.ConfigEditDialog })));
 
@@ -95,12 +95,31 @@ function App() {
   const [experimentalProjectTasks, setExperimentalProjectTasks] = useState(() => getAppSettings().experimentalProjectTasks);
   const [showProjectConfigs, setShowProjectConfigs] = useState(() => getAppSettings().showProjectConfigs);
   const [startupRestoreComplete, setStartupRestoreComplete] = useState(false);
+  const [panelSettingsReady, setPanelSettingsReady] = useState(false);
   const [uiStyle, setUiStyle] = useState(() => getAppSettings().uiStyle);
   const [showStatusBar, setShowStatusBar] = useState(() => getAppSettings().showStatusBar);
-  const [sidebarPanel, setSidebarPanel] = useState<SidebarPanel | null>('config');
-  // 侧栏风格下面板互斥：历史 / Claude 面板首次点开才挂载（挂载后常驻，保留编辑态）。
-  // 两者一挂载就会扫 ~/.claude 与历史索引库，不该压在启动路径上。
-  const [everOpened, setEverOpened] = useState({ history: false });
+  const [sidebarPanel, setSidebarPanel] = useState<SidebarPanel | null>(() => getAppSettings().sidebarPanel);
+  // 文件与历史面板首次可见才挂载，之后保留组件状态，隐藏时暂停目录读取与历史刷新。
+  const [everOpened, setEverOpened] = useState({ files: false, history: false });
+  const filePanelActive = panelSettingsReady && windowMode !== 'panels-hidden'
+    && (uiStyle === 'sidebar' ? sidebarPanel === 'files' : fileTreeVisible);
+  const historyPanelActive = panelSettingsReady && windowMode !== 'panels-hidden'
+    && (uiStyle === 'sidebar' ? sidebarPanel === 'history' : historyPanelVisible);
+
+  useEffect(() => {
+    if (!filePanelActive && !historyPanelActive) return;
+    setEverOpened(prev => {
+      const files = prev.files || filePanelActive;
+      const history = prev.history || historyPanelActive;
+      return files === prev.files && history === prev.history ? prev : { files, history };
+    });
+  }, [filePanelActive, historyPanelActive]);
+
+  useEffect(() => {
+    if (!panelSettingsReady) return;
+    const settings = getAppSettings();
+    if (settings.sidebarPanel !== sidebarPanel) saveAppSettings({ ...settings, sidebarPanel });
+  }, [panelSettingsReady, sidebarPanel]);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(() => {
     const v = localStorage.getItem('appUpdate.lastCheckedAt');
@@ -252,9 +271,25 @@ function App() {
     void (async () => {
       await migrateLocalStorageToBackend();
 
-      const theme = await initTheme();
+      const [theme] = await Promise.all([initTheme(), initAppSettings()]);
       applyTheme(theme);
-      await initAppSettings();
+      // 先恢复布局再挂载面板，避免冷启动或工作区切换时短暂全部展开并触发历史扫描。
+      const settings = getAppSettings();
+      setUiStyle(settings.uiStyle);
+      setShowStatusBar(settings.showStatusBar);
+      setExperimentalProjectTasks(settings.experimentalProjectTasks);
+      setShowProjectConfigs(settings.showProjectConfigs);
+      setEnableTabNav(settings.enableTabNavigation);
+      setSidebarPanel(settings.sidebarPanel === 'tabs'
+        && (settings.experimentalProjectTasks || !settings.enableTabNavigation)
+        ? 'config' : settings.sidebarPanel);
+      useAppStore.setState({
+        configPanelVisible: settings.configPanelAutoExpand,
+        fileTreeVisible: settings.fileTreeAutoExpand,
+        historyPanelVisible: settings.historyPanelAutoExpand,
+      });
+      setPanelSettingsReady(true);
+
       await initFileTreeNav();
       await initCmdOverrides();
       await initCustomCommands();
@@ -272,19 +307,18 @@ function App() {
         }
       } catch { /* 保持默认规则 */ }
 
-      const settings = getAppSettings();
-
       // Sync backend settings (source of truth) into frontend cache
       try {
         const backend = await getBackendAppSettings();
+        const currentSettings = getAppSettings();
         const synced = {
-          ...settings,
+          ...currentSettings,
           closeBehavior: backend.closeBehavior,
           launchWindowMode: backend.launchWindowMode,
           enableTabNavigation: backend.enableTabNavigation,
           singleInstance: backend.singleInstance,
-          agentIdleRecycleEnabled: backend.agentIdleRecycleEnabled ?? settings.agentIdleRecycleEnabled,
-          agentIdleRecycleHours: backend.agentIdleRecycleHours ?? settings.agentIdleRecycleHours,
+          agentIdleRecycleEnabled: backend.agentIdleRecycleEnabled ?? currentSettings.agentIdleRecycleEnabled,
+          agentIdleRecycleHours: backend.agentIdleRecycleHours ?? currentSettings.agentIdleRecycleHours,
         };
         // Agent 基础启动命令（后端为数据源；浏览器模式在 WebEntry 里经 /api/runtime 提前写入）
         const commands = backend.agentCommands ?? { claude: '', codex: '', antigravity: '' };
@@ -295,18 +329,8 @@ function App() {
         });
         saveAppSettings(synced);
         setEnableTabNav(synced.enableTabNavigation);
-        useAppStore.setState({
-          configPanelVisible: synced.configPanelAutoExpand,
-          fileTreeVisible: synced.fileTreeAutoExpand,
-          historyPanelVisible: synced.historyPanelAutoExpand,
-        });
       } catch {
-        setEnableTabNav(settings.enableTabNavigation);
-        useAppStore.setState({
-          configPanelVisible: settings.configPanelAutoExpand,
-          fileTreeVisible: settings.fileTreeAutoExpand,
-          historyPanelVisible: settings.historyPanelAutoExpand,
-        });
+        setEnableTabNav(getAppSettings().enableTabNavigation);
       }
 
       initPersistedTemplates();
@@ -314,7 +338,7 @@ function App() {
 
       // dev（Vite 开发服务器）下不自动恢复：改代码重启频繁，恢复会连带拉起一堆
       // claude --resume 会话。设置项语义不变，发布版照旧按开关执行。
-      if (settings.restoreTabsOnStartup && !import.meta.env.DEV) {
+      if (getAppSettings().restoreTabsOnStartup && !import.meta.env.DEV) {
         await restoreTabsOnce();
         await useAppStore.getState().restoreDraftTabs();
       } else {
@@ -398,6 +422,7 @@ function App() {
     } catch (error) {
       console.error('Failed to flush tabs before exit:', error);
     }
+    await flushPendingAppSettings().catch(() => {});
     windowExitApp();
   });
 
@@ -449,6 +474,7 @@ function App() {
   // 且保证面板可见；同时触发终端重新布局 fit。
   const projectTasksMountedRef = useRef(false);
   useEffect(() => {
+    if (!panelSettingsReady) return;
     if (!projectTasksMountedRef.current) {
       projectTasksMountedRef.current = true;
       if (experimentalProjectTasks) {
@@ -463,7 +489,7 @@ function App() {
       }
     }
     useAppStore.getState().bumpTerminalLayout();
-  }, [experimentalProjectTasks]);
+  }, [experimentalProjectTasks, panelSettingsReady]);
 
   // Listen for terminals created/closed via Web API to sync with desktop UI
   useEffect(() => {
@@ -741,9 +767,6 @@ function App() {
   }, []);
 
   const handleSidebarPanel = useCallback((panel: SidebarPanel) => {
-    if (panel === 'history') {
-      setEverOpened(prev => (prev[panel] ? prev : { ...prev, [panel]: true }));
-    }
     if (panel === 'config' || panel === 'tabs') {
       useAppStore.getState().setLastClickRegion(panel === 'config' ? 'config' : 'tab');
     } else if (panel === 'history') {
@@ -772,8 +795,7 @@ function App() {
     });
   }, []);
 
-  // 默认风格下 Claude Code 会话是常驻列，没有「点开」这一步，因此照旧立即挂载。
-  const slowPanelMounted = () => uiStyle !== 'sidebar' || everOpened.history;
+  if (!panelSettingsReady) return <div className="app-container" aria-busy="true" />;
 
   return (
     <div className={`app-container ui-style-${uiStyle}${windowMode === 'panels-hidden' ? ' panels-hidden' : ''}`} tabIndex={0}>
@@ -820,15 +842,18 @@ function App() {
             />
         </div>
         <div className={`nav-panel-slot nav-panel-files${sidebarPanel === 'files' ? ' active' : ''}`}>
-          <FileNav isSidebarMode={uiStyle === 'sidebar'} />
+          {(filePanelActive || everOpened.files) && (
+            <Suspense fallback={null}>
+              <FileNav isSidebarMode={uiStyle === 'sidebar'} isActive={filePanelActive} />
+            </Suspense>
+          )}
         </div>
         <div className={`nav-panel-slot nav-panel-history${sidebarPanel === 'history' ? ' active' : ''}`}>
-          {slowPanelMounted() && (
+          {(historyPanelActive || everOpened.history) && (
             <Suspense fallback={null}>
               <HistoryPanel
                 isSidebarMode={uiStyle === 'sidebar'}
-                isActive={windowMode !== 'panels-hidden'
-                  && (uiStyle === 'sidebar' ? sidebarPanel === 'history' : historyPanelVisible)}
+                isActive={historyPanelActive}
               />
             </Suspense>
           )}

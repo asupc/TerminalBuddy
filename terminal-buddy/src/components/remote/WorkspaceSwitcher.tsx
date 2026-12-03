@@ -25,6 +25,7 @@ import {
 } from '../../services/remoteWorkspace/session';
 import { flushPendingSaveTabsIfAny } from '../../stores/slices/sessionsSlice';
 import { useAppStore } from '../../stores/appStore';
+import { flushPendingAppSettings } from '../../utils/settings';
 import './WorkspaceSwitcher.css';
 
 type Busy = null | 'enter' | 'local' | 'add' | 'remove';
@@ -89,6 +90,7 @@ export function WorkspaceSwitcher() {
     setError('');
     try {
       await flushPendingSaveTabsIfAny().catch(() => {});
+      await flushPendingAppSettings().catch(() => {});
       if (await action() === 'keep-open') { setBusy(null); return; }
       window.location.reload();
     } catch (reason) {

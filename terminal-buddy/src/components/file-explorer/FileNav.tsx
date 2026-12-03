@@ -28,6 +28,7 @@ import { sortLabel, directoryName, normalizeConfiguredPath, isPathEqualOrInside,
 
 interface FileNavProps {
   isSidebarMode: boolean;
+  isActive: boolean;
 }
 
 function parentDirectoryPath(path: string): string {
@@ -38,7 +39,7 @@ function parentDirectoryPath(path: string): string {
   return normalized.slice(0, separator) || (normalized.startsWith('/') ? '/' : '\\');
 }
 
-export const FileNav: FC<FileNavProps> = ({ isSidebarMode }) => {
+export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
   const currentDirectory = useAppStore(s => s.currentDirectory);
   const fileSortBy = useAppStore(s => s.fileSortBy);
   const fileSortDir = useAppStore(s => s.fileSortDir);
@@ -135,10 +136,10 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode }) => {
 
   useEffect(() => {
     // 未进入过的目录兜底检测一次；已缓存的仓库和非仓库都不发起请求。
-    if (!gitContextTarget || contextGitEntry) return;
+    if (!isActive || !gitContextTarget || contextGitEntry) return;
     void loadGitRepositoryStatus(gitContextTarget, { exact: true })
       .catch(error => console.error('Failed to inspect Git context menu target:', error));
-  }, [gitContextTarget, contextGitEntry]);
+  }, [gitContextTarget, contextGitEntry, isActive]);
 
   useEffect(() => {
     setFocusedRootPath(activeProjectRoot || null);
@@ -188,7 +189,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode }) => {
     return focusedRoot ? [focusedRoot] : visibleConfiguredDirectories;
   }, [focusedRootPath, rootDirectories, visibleConfiguredDirectories]);
   useEffect(() => {
-    if (!fileTreeVisible || isSsh) return;
+    if (!isActive || isSsh) return;
     let cancelled = false;
     // 可见根目录提前检测，串行预热避免大量项目同时创建 git.exe 进程。
     void (async () => {
@@ -202,7 +203,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode }) => {
       }
     })();
     return () => { cancelled = true; };
-  }, [displayedRootDirectories, fileTreeVisible, isSsh]);
+  }, [displayedRootDirectories, isActive, isSsh]);
 
   const selectedVisibleRoot = useMemo(() => {
     if (!selectedPath) return null;
@@ -221,11 +222,11 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode }) => {
   }, [rootDirectories]);
 
   useEffect(() => {
-    if (!fileTreeVisible || isSsh) {
+    if (!isActive || isSsh) {
       setShowRootPicker(false);
       setCtxMenu(null);
     }
-  }, [fileTreeVisible, isSsh]);
+  }, [isActive, isSsh]);
 
   // 启动时从后端恢复宽度
   useEffect(() => {
@@ -690,7 +691,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode }) => {
       {/* Git 操作已平铺到底部状态栏；这里只保留按仓库常驻的控制器，供文件右键菜单继续复用。 */}
       <GitOperationsHost
         ref={gitNavRef}
-        currentDirectory={isSsh ? '' : gitTargetDirectory}
+        currentDirectory={!isActive || isSsh ? '' : gitTargetDirectory}
         visible={false}
         onRepositoryChanged={handleRefresh}
       />
@@ -735,6 +736,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode }) => {
           <ConfiguredFileRoot
             key={rootKey(path)}
             path={path}
+            isActive={isActive && !isSsh}
             initiallyExpanded={isAutoExpanded}
             autoExpandToken={isAutoExpanded
               ? `${activeSpecialTab ?? activeSessionId}:${claudeReplayTab?.sessionId ?? ''}` : undefined}
@@ -854,7 +856,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode }) => {
         />
       )}
     </div>
-    {isSsh && activeSessionId && <RemoteFileTree terminalId={activeSessionId} />}
+    {isActive && isSsh && activeSessionId && <RemoteFileTree terminalId={activeSessionId} />}
     </>
   );
 };

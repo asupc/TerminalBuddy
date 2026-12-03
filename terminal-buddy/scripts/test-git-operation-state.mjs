@@ -305,7 +305,7 @@ const tests = [
       host.props.ref.current = { runAction: (path, action) => dispatched.push({ path, action }) };
     };
     const event = { preventDefault() {}, stopPropagation() {}, clientX: 100, clientY: 100 };
-    runner.mount(() => Component({ isSidebarMode: false }), commit); await runner.settle(commit);
+    runner.mount(() => Component({ isSidebarMode: false, isActive: true }), commit); await runner.settle(commit);
     find(runner.tree, item => item.type === fakeRoot).props.onRootContextMenu(event, root); await runner.settle(commit);
     const token = operations.tryBeginGitOperation(root, 'pull'); await runner.settle(commit);
     assert.equal(find(runner.tree, item => item.props.children === '拉取最新代码').props.disabled, true);
@@ -315,7 +315,7 @@ const tests = [
     const pull = find(runner.tree, item => item.props.children === '拉取最新代码');
     assert.equal(pull.props.disabled, false); pull.props.onClick();
     assert.equal(dispatched.at(-1).path, otherRoot);
-    store.fileTreeVisible = false; runner.mount(() => Component({ isSidebarMode: false }), commit); await runner.settle(commit);
+    store.fileTreeVisible = false; runner.mount(() => Component({ isSidebarMode: false, isActive: false }), commit); await runner.settle(commit);
     assert.ok(find(runner.tree, item => item.type === fakeHost));
     assert.equal(find(runner.tree, item => item.type === fakeHost).props.visible, false);
     operations.finishGitOperation(token); runner.dispose();

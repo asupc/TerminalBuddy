@@ -34,8 +34,8 @@ export const createProfilesSlice = (
 
 	// UI State
 	configPanelVisible: true,
-	fileTreeVisible: true,
-	historyPanelVisible: true,
+	fileTreeVisible: false,
+	historyPanelVisible: false,
 	// 从状态栏 Agent 历史入口等位置请求打开会话历史时，指定要展示的来源；
 	// focusToken 每次请求自增，侧栏风格据此把隐藏的历史面板切到前台。
 	historyPanelProvider: null,

@@ -8,6 +8,7 @@ import { useAppStore } from '../../stores/appStore';
 
 export interface ConfiguredFileRootProps {
   path: string;
+  isActive: boolean;
   initiallyExpanded?: boolean;
   autoExpandToken?: string;
   refreshVersion: number;
@@ -28,6 +29,7 @@ export interface ConfiguredFileRootProps {
 
 export const ConfiguredFileRoot: FC<ConfiguredFileRootProps> = memo(({
   path,
+  isActive,
   initiallyExpanded = false,
   autoExpandToken,
   refreshVersion,
@@ -100,7 +102,7 @@ export const ConfiguredFileRoot: FC<ConfiguredFileRootProps> = memo(({
   }, [autoExpandToken]);
 
   useEffect(() => {
-    if (!expanded) {
+    if (!isActive || !expanded) {
       setLoading(false);
       return;
     }
@@ -126,7 +128,7 @@ export const ConfiguredFileRoot: FC<ConfiguredFileRootProps> = memo(({
       });
 
     return () => { cancelled = true; };
-  }, [path, exclusionPatterns, refreshVersion, expanded]);
+  }, [path, exclusionPatterns, refreshVersion, expanded, isActive]);
 
   useLayoutEffect(() => {
     if (!expanded || loading || !pinToTopAfterLoadRef.current) return;
@@ -201,7 +203,7 @@ export const ConfiguredFileRoot: FC<ConfiguredFileRootProps> = memo(({
         </span>
         {pathError && <span className="path-error" role="alert" aria-label="路径不存在" title="路径不存在">!</span>}
       </div>
-      {expanded && (
+      {isActive && expanded && (
         <div className="file-nav-root-children">
           {loading && nodes.length === 0 && <div className="tree-loading file-nav-root-loading">加载中...</div>}
           {!loading && !pathError && sortedNodes.length === 0 && (

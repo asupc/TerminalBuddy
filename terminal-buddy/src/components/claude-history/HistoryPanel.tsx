@@ -230,6 +230,8 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   // 指针最后一次按下是否落在本面板内：快捷键只认这个，不认面板是否可见
   const pointerInPanelRef = useRef(false);
   const initialLoadRef = useRef(false);
+  const activeRef = useRef(isActive);
+  activeRef.current = isActive;
   const scanPromiseRef = useRef<Promise<ClaudeHistoryScanResult> | null>(null);
   const loadRequestRef = useRef(0);
   const searchRequestRef = useRef(0);
@@ -243,11 +245,12 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     setScopeDismissed(false);
   }, [focusToken]);
 
-  // 模型菜单数据源：挂载时加载，右键打开时用缓存。
+  // 模型菜单数据源：面板可见时加载，右键打开时用缓存。
   useEffect(() => {
+    if (!isActive) return;
     if (provider === 'claude') void refreshClaudeLaunchTargets();
     else if (provider === 'codex') void refreshCodexLaunchTargets();
-  }, [provider, refreshClaudeLaunchTargets, refreshCodexLaunchTargets]);
+  }, [provider, refreshClaudeLaunchTargets, refreshCodexLaunchTargets, isActive]);
 
   useEffect(() => {
     searchRequestRef.current += 1;
@@ -312,6 +315,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   }, [activeScope]);
 
   const load = useCallback(async (withRescan: boolean) => {
+    if (!activeRef.current) return;
     const request = ++loadRequestRef.current;
     setLoading(true);
     try {
@@ -325,6 +329,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
           if (scanPromiseRef.current === scanPromise) scanPromiseRef.current = null;
         }
       }
+      if (!activeRef.current || request !== loadRequestRef.current) return;
       const nextItems = await history.list(includeArchived, activeScope);
       if (request !== loadRequestRef.current) return;
       setItems(nextItems);
@@ -336,15 +341,18 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     }
   }, [history, includeArchived, activeScope, showToast]);
 
-  // 首次进入扫描 + 索引；之后（如切换归档开关）只重取列表，不重扫
+  // 首次可见才扫描；隐藏期间不读取历史，再次展开只刷新列表。
   useEffect(() => {
+    if (!isActive) return;
     void load(!initialLoadRef.current);
     initialLoadRef.current = true;
-  }, [load]);
+    return () => { loadRequestRef.current += 1; };
+  }, [load, isActive]);
 
   // 扫描只处理最近一批，剩余由后台补齐任务分批索引；每批完成广播一次，
   // 这里跟着重取列表即可，绝不能再触发 rescan（否则补齐任务层层叠加）。
   useEffect(() => {
+    if (!isActive) return;
     const unlisten = listen<ClaudeHistoryScanResult>(history.indexedEvent, event => {
       setPendingCount(event.payload.pending);
       void load(false);
@@ -352,17 +360,18 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     return () => {
       void unlisten.then(fn => fn());
     };
-  }, [history, load]);
+  }, [history, load, isActive]);
 
   // 服务端自动归档完成后重取列表：两个 Agent 的会话都可能被归档，与当前面板无关。
   useEffect(() => {
+    if (!isActive) return;
     const unlisten = listen(AGENT_HISTORY_AUTO_ARCHIVED_EVENT, () => {
       void load(false);
     });
     return () => {
       void unlisten.then(fn => fn());
     };
-  }, [load]);
+  }, [load, isActive]);
 
   // 点击空白关闭右键菜单
   useEffect(() => {

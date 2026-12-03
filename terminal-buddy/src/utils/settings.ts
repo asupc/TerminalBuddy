@@ -61,6 +61,8 @@ export const getMarkdownDefaultViewMode = (): MarkdownDefaultViewMode => {
 
 export interface AppSettings {
   uiStyle: UiStyle;
+  /** 侧栏风格下上次选中的面板，null 表示全部收起。 */
+  sidebarPanel: 'config' | 'files' | 'tabs' | 'history' | null;
   showStatusBar: boolean;
   restoreTabsOnStartup: boolean;
   configPanelAutoExpand: boolean;
@@ -120,11 +122,12 @@ export interface AppSettings {
 
 const DEFAULT_SETTINGS: AppSettings = {
   uiStyle: 'default',
+  sidebarPanel: 'config',
   showStatusBar: true,
   restoreTabsOnStartup: true,
   configPanelAutoExpand: true,
-  fileTreeAutoExpand: true,
-  historyPanelAutoExpand: true,
+  fileTreeAutoExpand: false,
+  historyPanelAutoExpand: false,
   closeBehavior: 'exit',
   launchWindowMode: 'windowed',
   terminalLoadingMode: 'default',
@@ -177,6 +180,10 @@ const DEFAULT_SETTINGS: AppSettings = {
 };
 
 let _cachedSettings: AppSettings | null = null;
+let _pendingSettingsSave: Promise<void> = Promise.resolve();
+
+/** 切换工作区或退出前等待设置落盘，避免整页重载丢失最后一次面板操作。 */
+export const flushPendingAppSettings = (): Promise<void> => _pendingSettingsSave;
 
 export const getAppSettings = (): AppSettings => {
   if (_cachedSettings) return { ...DEFAULT_SETTINGS, ..._cachedSettings };
@@ -255,6 +262,13 @@ export const initAppSettings = async (): Promise<void> => {
         parsed.claudeDecisionNotifications = false;
         parsed.claudeCompletionNotifications = false;
       }
+      if (parsed.sidebarPanel !== null
+        && parsed.sidebarPanel !== 'config'
+        && parsed.sidebarPanel !== 'files'
+        && parsed.sidebarPanel !== 'tabs'
+        && parsed.sidebarPanel !== 'history') {
+        parsed.sidebarPanel = DEFAULT_SETTINGS.sidebarPanel;
+      }
       _cachedSettings = parsed as AppSettings;
       applyAppOpacity(getAppSettings());
       window.dispatchEvent(new CustomEvent('app-settings-changed'));
@@ -273,7 +287,11 @@ export const saveAppSettings = (settings: AppSettings) => {
   };
   _cachedSettings = normalizedSettings;
   applyAppOpacity(normalizedSettings);
-  writeClientData('settings', JSON.stringify(normalizedSettings)).catch(() => {});
+  // 串行写入，避免快速切换面板时较早的请求最后完成、覆盖最新布局。
+  const content = JSON.stringify(normalizedSettings);
+  _pendingSettingsSave = _pendingSettingsSave.catch(() => {})
+    .then(() => writeClientData('settings', content));
+  void _pendingSettingsSave.catch(() => {});
   window.dispatchEvent(new CustomEvent('app-settings-changed'));
 };
 
