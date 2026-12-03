@@ -25,6 +25,7 @@ import { showAlert } from '../../services/dialog';
 import { GitPopover, GitAction, PullDialogState, PushDialogState, GitNavBarProps, GitToolbarIcon, compactOutput, buildStatusTitle, parseUpstream, buildPushCommandPreview } from './navbar-utils';
 import { CommitDialog, PullDialog, PushDialog } from "./GitDialogs";
 import { finishGitOperation, getGitOperation, gitRepositoryKey, subscribeGitOperations, tryBeginGitOperation } from '../../services/gitOperationState';
+import './GitNavBar.css';
 
 /** 状态栏兜底校对间隔：终端外部（其他工具、另一台机器）切换分支时也能跟上。 */
 const STATUS_BAR_REFRESH_MS = 10_000;
