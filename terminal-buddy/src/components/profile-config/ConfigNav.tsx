@@ -1,7 +1,7 @@
 import React, { FC, useMemo, useState, useCallback, useRef, useEffect, useLayoutEffect } from 'react';
 import { Plus } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
-import { buildClaudeRefCommand, deleteProfile as deleteProfileCmd, getAllProfiles, updateProfile, saveConfigNavWidth, getBackendAppSettings, openInExplorer } from '../../services/tauri';
+import { buildClaudeRefCommand, deleteProfile as deleteProfileCmd, getAllProfiles, updateProfile, saveConfigNavWidth, getBackendAppSettings, openInExplorer, saveProjects } from '../../services/tauri';
 import { openTerminalInDir } from '../../utils/openTerminalInDir';
 import { fitContextMenuToViewport } from '../../utils/contextMenu';
 import { notifyTerminalPanelResize } from '../../utils/terminalResizeEvent';
@@ -404,6 +404,19 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
     }
   };
 
+  const handleToggleProjectPin = async (groupName: string) => {
+    const currentProjects = useAppStore.getState().projects;
+    const project = currentProjects.find(item => item.name === groupName);
+    if (!project?.path.trim()) return;
+    const updated = currentProjects.map(item => item.name === groupName ? { ...item, pinned: !item.pinned } : item);
+    try {
+      await saveProjects(updated.filter(item => item.path.trim()));
+      useAppStore.getState().setProjects(updated);
+    } catch (error) {
+      useAppStore.getState().showToast(`保存项目置顶状态失败：${String(error)}`, 'error');
+    }
+  };
+
   const handleResizeMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     setIsResizing(true);
@@ -717,6 +730,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
           onDeleteProject={setConfirmDeleteProject}
           onClose={closeContextMenu}
           onAgentLaunch={experimentalProjectTasks ? trackRecentAgentLaunch : undefined}
+          onTogglePin={experimentalProjectTasks ? handleToggleProjectPin : undefined}
         />
       )}
 

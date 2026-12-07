@@ -2020,6 +2020,7 @@ mod tests {
         let projects = vec![crate::commands::profile::Project {
             name: "TerminalBuddy".into(),
             path: dir.to_string_lossy().to_string(),
+            pinned: false,
             startup_command: String::new(),
             enabled_agents: Default::default(),
         }];

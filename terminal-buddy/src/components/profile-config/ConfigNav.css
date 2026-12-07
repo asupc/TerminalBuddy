@@ -328,6 +328,14 @@
   border-left: 1px solid var(--border);
 }
 
+.project-tasks-tree .project-tasks-pinned-project > .project-tasks-project-header {
+  padding-left: 22px;
+}
+
+.project-tasks-tree .project-tasks-pinned-project .project-tasks-project-children {
+  margin-left: 29px;
+}
+
 .project-tasks-config-children {
   margin: var(--project-tasks-section-gap) 0 0 12px;
   padding-left: 4px;

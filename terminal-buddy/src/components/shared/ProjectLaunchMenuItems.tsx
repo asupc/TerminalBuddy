@@ -1,4 +1,4 @@
-import { FC } from 'react';
+import { FC, type ReactNode } from 'react';
 import { useAppStore } from '../../stores/appStore';
 import { openTerminalInDir } from '../../utils/openTerminalInDir';
 import { openNewAgentSession } from '../../utils/openAgentChat';
@@ -15,6 +15,8 @@ interface ProjectLaunchMenuItemsProps {
   /** 任一启动项被点击后的回调，外层负责关闭菜单。 */
   onLaunched: () => void;
   onAgentLaunch?: TrackProjectAgentLaunch;
+  /** 紧接命令行入口展示的菜单项。 */
+  afterCommandLine?: ReactNode;
 }
 
 /**
@@ -23,7 +25,7 @@ interface ProjectLaunchMenuItemsProps {
  * 保证两处的启动行为与菜单内容始终同步。
  * 已有的原生会话不在这里列出：聊天标签会持久化并归在项目的标签分组下。
  */
-export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ project, onLaunched, onAgentLaunch }) => {
+export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ project, onLaunched, onAgentLaunch, afterCommandLine }) => {
   // 直接读取启动时加载的环境缓存；尚未确认可用时隐藏反重力入口。
   const agentAvailability = useAgentAvailability();
   const showAntigravity = projectEnabledAgents(project).antigravity && agentAvailability?.antigravity === true;
@@ -58,6 +60,7 @@ export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ projec
         onLaunched();
         void openTerminalInDir(project.path, { groupName: project.name }).catch(console.error);
       }}>命令行</div>
+      {afterCommandLine}
       {projectModelSources(project)
         .filter(source => agentAvailability?.[source] ?? true)
         .map(source => (

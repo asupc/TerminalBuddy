@@ -20,6 +20,7 @@ interface ProjectContextMenuProps {
   onDeleteProject: (groupName: string) => void;
   onClose: () => void;
   onAgentLaunch?: TrackProjectAgentLaunch;
+  onTogglePin?: (groupName: string) => void;
 }
 
 /**
@@ -36,6 +37,7 @@ export const ProjectContextMenu: FC<ProjectContextMenuProps> = ({
   onDeleteProject,
   onClose,
   onAgentLaunch,
+  onTogglePin,
 }) => {
   const projects = useAppStore(s => s.projects);
   const profiles = useAppStore(s => s.profiles);
@@ -82,7 +84,16 @@ export const ProjectContextMenu: FC<ProjectContextMenuProps> = ({
   return (
     <div ref={menuRef} className="context-menu" style={{ left: pos.x, top: pos.y }} onMouseDown={(e) => e.stopPropagation()}>
       {project && projectPath && (
-        <ProjectLaunchMenuItems project={project} onLaunched={onClose} onAgentLaunch={onAgentLaunch} />
+        <ProjectLaunchMenuItems
+          project={project}
+          onLaunched={onClose}
+          onAgentLaunch={onAgentLaunch}
+          afterCommandLine={onTogglePin && (
+            <div className="context-menu-item" onClick={() => { onTogglePin(groupName); onClose(); }}>
+              {project.pinned ? '取消置顶' : '置顶'}
+            </div>
+          )}
+        />
       )}
       {groupProfiles.length > 0 && (
         <>

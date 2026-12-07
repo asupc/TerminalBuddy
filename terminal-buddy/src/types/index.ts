@@ -26,6 +26,7 @@ export interface EnabledAgents {
 export interface Project {
   name: string;
   path: string;
+  pinned?: boolean;
   enabledAgents?: EnabledAgents;
 }
 

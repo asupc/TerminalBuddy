@@ -42,7 +42,7 @@ export const ProjectEditDialog: FC<ProjectEditDialogProps> = ({ targetName, onCl
     if (projects.some(p => p.name.toLowerCase() === name.toLowerCase() && p.name !== editingProject?.name)) {
       setProjectError('项目名称已存在'); return;
     }
-    const updated = [...projects.filter(p => p.name !== editingProject?.name), { name, path, enabledAgents: { ...projectAgents } }];
+    const updated = [...projects.filter(p => p.name !== editingProject?.name), { ...editingProject, name, path, enabledAgents: { ...projectAgents } }];
     // Legacy projects with no inferred path remain visible until edited; only persist valid paths.
     try {
       await saveProjects(updated.filter(p => p.path.trim()));

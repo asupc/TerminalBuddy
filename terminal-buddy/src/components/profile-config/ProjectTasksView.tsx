@@ -28,7 +28,7 @@ const TYPE_ICONS: Record<string, string> = {
   powershell: 'PS', pwsh: 'PS7', cmd: 'CMD', ssh: 'SSH', docker: 'DK', k8s: 'K8S', mstsc: 'RDP',
 };
 
-type TaskSection = 'projects' | 'recent' | 'pinned';
+type TaskSection = 'projects' | 'recent' | 'pinned' | 'pinned-projects';
 
 interface ProjectTasksViewState {
   expandedIds: string[];
@@ -160,6 +160,7 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
   const [renameValue, setRenameValue] = useState('');
   const [renameBaseline, setRenameBaseline] = useState('');
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const previousPinnedProjectIdsRef = useRef<Set<string> | null>(null);
   const previousSessionsRef = useRef<{
     restoreComplete: boolean;
     locations: Map<string, ProjectSessionLocation>;
@@ -205,6 +206,17 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
       console.error('保存项目与任务展开状态失败：', error);
     });
   }, [viewStateLoaded, expandedIds, expandedConfigIds, toolsCollapsed, projectsCollapsed, recentCollapsed, relayCollapsed, replayCollapsed]);
+
+  useEffect(() => {
+    if (!viewStateLoaded) return;
+    const pinnedIds = new Set(projects.filter(project => project.pinned).map(project => project.name));
+    const previousIds = previousPinnedProjectIdsRef.current;
+    previousPinnedProjectIdsRef.current = pinnedIds;
+    // 新置顶项目后展开置顶分组；启动恢复时保留用户上次的展开状态。
+    if (previousIds && [...pinnedIds].some(id => !previousIds.has(id))) {
+      setExpandedIds(ids => new Set(ids).add(PINNED_GROUP_ID));
+    }
+  }, [projects, viewStateLoaded]);
 
   // 终端运行时长后缀每 60s 刷新一次（页面隐藏时暂停）
   const [, setUptimeTick] = useState(0);
@@ -398,7 +410,7 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
   const relayAgentTabs = agentTabs.filter(tab => tab.shape === 'relay');
   const hasTopSpecialSections = scheduledTasksTabOpen || relayAgentTabs.length > 0 || claudeReplayTabs.length > 0;
   const hasMainSections =
-    model.pinnedProfiles.length > 0 || model.pinnedSessions.length > 0 || model.groups.length > 0;
+    model.pinnedProfiles.length > 0 || model.pinnedSessions.length > 0 || model.pinnedProjects.length > 0 || model.groups.length > 0;
 
   const activateTerminalSession = (sessionId: string) => {
     const store = useAppStore.getState();
@@ -812,11 +824,11 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
     }
   };
 
-  const renderProjectGroup = (group: ProjectTasksGroup) => {
+  const renderProjectGroup = (group: ProjectTasksGroup, section: TaskSection = 'projects') => {
     const hasConfigs = showProjectConfigs && group.profiles.length > 0;
     const hasChildren = hasConfigs || group.sessions.length > 0;
     const isExpanded = isNodeExpanded(group.id, hasChildren);
-    const isSelected = selectionSection === 'projects' && lastClickRegion === 'config' && selectedProfileId === group.id;
+    const isSelected = selectionSection === section && lastClickRegion === 'config' && selectedProfileId === group.id;
 
     const groupTerminalSessions = group.sessions
       .filter((leaf): leaf is { kind: 'terminal'; session: TerminalSession } => leaf.kind === 'terminal')
@@ -833,7 +845,11 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
     const isConfigExpanded = hasMatchedProfilesInSearch || expandedConfigIds.has(group.configGroupId);
 
     return (
-      <div key={group.id} className="tree-node project-tasks-project">
+      <div
+        key={group.id}
+        className={`tree-node project-tasks-project${section === 'pinned-projects' ? ' project-tasks-pinned-project' : ''}`}
+        data-task-section={section}
+      >
         <div
           className={`tree-item tree-group-item project-tasks-project-header${isSelected ? ' selected' : ''}`}
           onMouseDown={(e) => {
@@ -920,12 +936,12 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
                     </div>
                     {isConfigExpanded && (
                       <div className="tree-children project-tasks-config-children">
-                        {group.profiles.map(profile => renderProfileLeaf(profile, 9))}
+                        {group.profiles.map(profile => renderProfileLeaf(profile, 9, section))}
                       </div>
                     )}
                   </div>
                 )}
-                {group.sessions.map(leaf => renderSessionLeaf(leaf, 9))}
+                {group.sessions.map(leaf => renderSessionLeaf(leaf, 9, section))}
               </div>
             </div>
           </div>
@@ -1094,7 +1110,7 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
 
       {hasTopSpecialSections && hasMainSections && <div className="project-tasks-section-sep" />}
 
-      {(model.pinnedProfiles.length > 0 || model.pinnedSessions.length > 0) && (() => {
+      {(model.pinnedProfiles.length > 0 || model.pinnedSessions.length > 0 || model.pinnedProjects.length > 0) && (() => {
         const pinnedExpanded = isNodeExpanded(PINNED_GROUP_ID, true);
         return (
           <div className="tree-node project-tasks-section" data-task-section="pinned">
@@ -1124,8 +1140,9 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
               inert={!pinnedExpanded}
             >
               <div className="tree-children project-tasks-collapse-content">
-                {model.pinnedProfiles.map(profile => renderProfileLeaf(profile, 22, 'pinned'))}
                 {model.pinnedSessions.map(leaf => renderSessionLeaf(leaf, 22, 'pinned'))}
+                {model.pinnedProjects.map(group => renderProjectGroup(group, 'pinned-projects'))}
+                {model.pinnedProfiles.map(profile => renderProfileLeaf(profile, 22, 'pinned'))}
               </div>
             </div>
           </div>
@@ -1152,7 +1169,7 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
           inert={projectsCollapsed}
         >
           <div className="project-tasks-collapse-content">
-            {model.groups.map(renderProjectGroup)}
+            {model.groups.map(group => renderProjectGroup(group))}
           </div>
         </div>
       </section>

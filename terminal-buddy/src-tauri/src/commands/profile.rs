@@ -54,6 +54,9 @@ pub fn import_all_profiles(path: String) -> Result<Vec<Profile>, String> {
 pub struct Project {
     pub name: String,
     pub path: String,
+    /// 在「项目与任务」视图的置顶分组中展示，旧项目默认不置顶。
+    #[serde(default)]
+    pub pinned: bool,
     /// 旧版项目的启动命令：仅用于兼容读取旧 projects.json，保存时空值不落盘。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub startup_command: String,
@@ -102,6 +105,7 @@ pub fn get_projects() -> Result<Vec<Project>, String> {
         if !projects.iter().any(|p| p.name == name) {
             projects.push(Project {
                 name: name.to_string(),
+                pinned: false,
                 startup_command: String::new(),
                 enabled_agents: EnabledAgents::default(),
                 path: if Path::new(&profile.startup_path).is_absolute() {
@@ -157,6 +161,7 @@ mod tests {
         let project = Project {
             name: "demo".into(),
             path: "/demo".into(),
+            pinned: false,
             startup_command: String::new(),
             enabled_agents: EnabledAgents { claude: false, codex: true, antigravity: false },
         };

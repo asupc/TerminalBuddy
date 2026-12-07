@@ -444,6 +444,7 @@ mod tests {
         vec![Project {
             name: "TerminalBuddy".into(),
             path: "D:/terminal-buddy".into(),
+            pinned: false,
             startup_command: String::new(),
             enabled_agents: EnabledAgents::default(),
         }]

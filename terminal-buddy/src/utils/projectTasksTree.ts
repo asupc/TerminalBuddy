@@ -27,6 +27,7 @@ export interface ProjectTasksGroup {
 export interface ProjectTasksTreeModel {
   pinnedProfiles: Profile[];
   pinnedSessions: SessionLeaf[];
+  pinnedProjects: ProjectTasksGroup[];
   groups: ProjectTasksGroup[];
   /** 按创建／打开时间倒序列出终端、文件编辑器与原生 AI 会话。 */
   recentItems: RecentProjectTask[];
@@ -98,7 +99,7 @@ function sessionLeafMatchesQuery(
 
 /**
  * 构建「项目与任务」树模型：
- * - 置顶配置在顶层「置顶」分组展示，同时保留所属项目的配置入口；
+ * - 置顶分组依次展示置顶会话、项目与配置，并保留各自原有入口；
  * - 项目节点直接承载该项目下所有已打开会话（终端 / 文件编辑器 / 原生 AI / Git 视图），
  *   该项目下的命令配置统一收纳到「配置」子分组（仅当存在配置时展示）。
  */
@@ -197,6 +198,9 @@ export function buildProjectTasksTree({
 
   groups.sort((a, b) => a.label.localeCompare(b.label, 'zh-CN', { numeric: true, sensitivity: 'base' }));
 
+  const pinnedProjectIds = new Set(projects.filter(project => project.pinned).map(project => project.name));
+  const pinnedProjects = groups.filter(group => pinnedProjectIds.has(group.id));
+
   const recentItems: RecentProjectTask[] = [];
   for (const group of groups) {
     for (const leaf of group.sessions) {
@@ -212,6 +216,7 @@ export function buildProjectTasksTree({
   return {
     pinnedProfiles,
     pinnedSessions,
+    pinnedProjects,
     groups,
     recentItems,
     openSessionCount: sessions.length + nativeTabs.length,
