@@ -847,7 +847,7 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
     return (
       <div
         key={group.id}
-        className={`tree-node project-tasks-project${section === 'pinned-projects' ? ' project-tasks-pinned-project' : ''}`}
+        className="tree-node project-tasks-project"
         data-task-section={section}
       >
         <div
@@ -1116,7 +1116,6 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
           <div className="tree-node project-tasks-section" data-task-section="pinned">
             <div
               className="tree-item tree-group-item project-tasks-pinned-header"
-              style={{ paddingLeft: '8px' }}
               onClick={() => toggleExpand(PINNED_GROUP_ID)}
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -1140,9 +1139,9 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
               inert={!pinnedExpanded}
             >
               <div className="tree-children project-tasks-collapse-content">
-                {model.pinnedSessions.map(leaf => renderSessionLeaf(leaf, 22, 'pinned'))}
+                {model.pinnedSessions.map(leaf => renderSessionLeaf(leaf, 10, 'pinned'))}
                 {model.pinnedProjects.map(group => renderProjectGroup(group, 'pinned-projects'))}
-                {model.pinnedProfiles.map(profile => renderProfileLeaf(profile, 22, 'pinned'))}
+                {model.pinnedProfiles.map(profile => renderProfileLeaf(profile, 10, 'pinned'))}
               </div>
             </div>
           </div>
