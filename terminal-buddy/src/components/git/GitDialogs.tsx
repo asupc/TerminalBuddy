@@ -2,6 +2,7 @@ import type { FC, FormEvent } from "react";
 import type { GitChangedFile, GitRepositoryStatus } from "../../services/tauri";
 import { Dialog } from "../shared/Dialog";
 import { shortHash, type PullDialogState, type PushDialogState, type GitAction } from "./navbar-utils";
+import "./GitDialogs.css";
 
 // ===== 提交对话框 =====
 interface CommitDialogProps {
