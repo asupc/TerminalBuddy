@@ -1,5 +1,26 @@
-import { FC, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import { Copy, GitBranchPlus, GitCommitVertical, RotateCcw, Search, Undo2, X } from 'lucide-react';
+import {
+  FC,
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
+import {
+  Copy,
+  Crosshair,
+  GitBranchPlus,
+  GitCommitVertical,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Undo2,
+  X,
+} from 'lucide-react';
 import {
   gitCherryPick,
   gitGetHistory,
@@ -49,75 +70,8 @@ interface HistoryFilesState {
   files: GitHistoryFile[];
 }
 
-interface SelectedHistoryFile {
-  range: HistoryRange;
-  file: GitHistoryFile;
-}
-
-function GitHistoryToolbarIcon({ name }: { name: 'branch' | 'target' | 'refresh' }) {
-  if (name === 'branch') {
-    return (
-      <svg className="git-history-toolbar-icon" viewBox="0 0 16 16" aria-hidden="true">
-        <circle cx="4" cy="3.5" r="1.4" />
-        <circle cx="4" cy="12.5" r="1.4" />
-        <circle cx="12" cy="6.5" r="1.4" />
-        <path d="M4 4.9v6.2M5.2 11.8C9.1 11.8 12 9.9 12 7.9" />
-      </svg>
-    );
-  }
-
-  if (name === 'target') {
-    return (
-      <svg className="git-history-toolbar-icon" viewBox="0 0 16 16" aria-hidden="true">
-        <circle cx="8" cy="8" r="5.5" />
-        <circle cx="8" cy="8" r="2" />
-      </svg>
-    );
-  }
-
-  return (
-    <svg className="git-history-toolbar-icon" viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M13 4.5A5.3 5.3 0 1 0 14 8" />
-      <path d="M13 2.2v2.9h-2.9" />
-    </svg>
-  );
-}
-
-function GitHistoryRefIcon({ historyRef }: { historyRef: GitHistoryRef }) {
-  if (historyRef.isUpstream || historyRef.kind === 'remote') {
-    return (
-      <svg className="git-history-ref-icon" viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M5.2 11.2H12a2.2 2.2 0 0 0 .2-4.4 3.6 3.6 0 0 0-6.8-1.4A2.9 2.9 0 0 0 5.2 11.2Z" />
-      </svg>
-    );
-  }
-
-  if (historyRef.isBase || historyRef.kind === 'base') {
-    return (
-      <svg className="git-history-ref-icon" viewBox="0 0 16 16" aria-hidden="true">
-        <circle cx="8" cy="8" r="5.2" />
-        <circle cx="8" cy="8" r="1.7" />
-      </svg>
-    );
-  }
-
-  if (historyRef.kind === 'tag') {
-    return (
-      <svg className="git-history-ref-icon" viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M2.8 3.2h4.6l5.8 5.8-4.2 4.2-5.8-5.8V3.2Z" />
-        <circle cx="5.4" cy="5.8" r="0.9" />
-      </svg>
-    );
-  }
-
-  return (
-    <svg className="git-history-ref-icon" viewBox="0 0 16 16" aria-hidden="true">
-      <circle cx="4" cy="3.5" r="1.5" />
-      <circle cx="4" cy="12.5" r="1.5" />
-      <circle cx="12" cy="6.5" r="1.5" />
-      <path d="M4 5v6M5.2 11.5c3.9 0 6.8-1.8 6.8-4" />
-    </svg>
-  );
+function isSyntheticCommit(hash: string): boolean {
+  return hash === OUTGOING_HISTORY_ITEM_ID || hash === INCOMING_HISTORY_ITEM_ID;
 }
 
 function refBadgeClass(ref: GitHistoryRef): string {
@@ -129,8 +83,9 @@ function refBadgeClass(ref: GitHistoryRef): string {
   return 'local';
 }
 
-function refsTitle(refs: GitHistoryRef[]): string {
-  return refs.map((ref) => `${ref.name} (${ref.fullName})`).join('\n');
+function refDisplayLabel(ref: GitHistoryRef): string {
+  if (ref.isCurrent) return `HEAD → ${ref.name}`;
+  return ref.name;
 }
 
 function historyRowTitle(commit: GitCommit, refs: GitHistoryRef[]): string {
@@ -159,146 +114,77 @@ function historyRangeForCommit(commit: GitCommit, result: GitHistoryResult | nul
   };
 }
 
-function historyFileStats(file: GitHistoryFile): string {
-  if (file.binary) return '二进制';
-  if (file.additions === 0 && file.deletions === 0) return '';
-  return `+${file.additions} -${file.deletions}`;
+function splitFilePath(fullPath: string): { name: string; dir: string } {
+  const normalized = fullPath.replace(/\\/g, '/');
+  const idx = normalized.lastIndexOf('/');
+  if (idx < 0) return { name: normalized, dir: '' };
+  return { name: normalized.slice(idx + 1), dir: normalized };
 }
 
-function historyFileTitle(file: GitHistoryFile): string {
-  const path = file.oldPath && file.oldPath !== file.path ? `${file.oldPath} -> ${file.path}` : file.path;
-  return [path, file.status, historyFileStats(file)].filter(Boolean).join('\n');
-}
-
-function historyFileIndent(viewModel: HistoryGraphViewModel): number {
-  const laneCount = Math.max(
-    viewModel.inputSwimlanes.length,
-    viewModel.outputSwimlanes.length,
-    getHistoryItemIndex(viewModel) + 1,
-    1,
-  );
-  return 10 + SWIMLANE_WIDTH * (laneCount + 1) + 20;
-}
-
-interface GitHistoryRowProps {
+interface GitLogRowProps {
   viewModel: HistoryGraphViewModel;
   refs: GitHistoryRef[];
-  range: HistoryRange | null;
-  fileState: HistoryFilesState | undefined;
-  fileIndent: number;
-  isExpanded: boolean;
+  graphColWidth: number;
   isSelected: boolean;
-  selectedFile: GitHistoryFile | null;
-  onSelectCommit: (hash: string) => void;
-  onToggleFiles: (commit: GitCommit) => void;
-  onSelectFile: (commit: GitCommit, file: GitHistoryFile) => void;
-  onOpenFile: (commit: GitCommit, file: GitHistoryFile) => void;
+  isCompareTarget: boolean;
+  onRowClick: (event: ReactMouseEvent<HTMLDivElement>, commit: GitCommit) => void;
   onContextMenu: (event: ReactMouseEvent<HTMLDivElement>, commit: GitCommit) => void;
 }
 
-const GitHistoryRow = memo(function GitHistoryRow({
+const GitLogRow = memo(function GitLogRow({
   viewModel,
   refs,
-  range,
-  fileState,
-  fileIndent,
-  isExpanded,
+  graphColWidth,
   isSelected,
-  selectedFile,
-  onSelectCommit,
-  onToggleFiles,
-  onSelectFile,
-  onOpenFile,
+  isCompareTarget,
+  onRowClick,
   onContextMenu,
-}: GitHistoryRowProps) {
+}: GitLogRowProps) {
   const { commit } = viewModel;
-  const visibleRefs = refs.slice(0, 3);
-  const hiddenRefs = refs.slice(3);
+  const visibleRefs = refs.slice(0, 4);
+  const hiddenCount = refs.length - visibleRefs.length;
+
   const rowClassName = [
-    'git-history-graph-row',
+    'git-log-row',
     viewModel.kind,
     isSelected ? 'selected' : '',
+    isCompareTarget ? 'compare-target' : '',
     commit.parents.length > 1 ? 'merge' : '',
   ].filter(Boolean).join(' ');
 
   return (
-    <div className="git-history-entry">
-      <div
-        className={rowClassName}
-        data-commit-hash={commit.hash}
-        onClick={() => onSelectCommit(commit.hash)}
-        onDoubleClick={() => onToggleFiles(commit)}
-        onContextMenu={(event) => onContextMenu(event, commit)}
-        title={historyRowTitle(commit, refs)}
-      >
-        <div className={`git-history-graph-cell ${viewModel.kind}`}>
-          <HistoryGraphSvg viewModel={viewModel} />
-        </div>
-        <button
-          type="button"
-          className={`git-history-expand ${isExpanded ? 'expanded' : ''}`}
-          onClick={(event) => {
-            event.stopPropagation();
-            onToggleFiles(commit);
-          }}
-          title={isExpanded ? '收起文件' : '展开文件'}
-          aria-label={isExpanded ? '收起文件' : '展开文件'}
-        >
-          &gt;
-        </button>
-        <div className="git-history-row-main">
-          <span className="git-history-row-subject">{commit.subject}</span>
-          {commit.author && <span className="git-history-row-author">{commit.author}</span>}
-        </div>
-        <div className="git-history-row-refs" title={refsTitle(refs)}>
-          {visibleRefs.map((ref, index) => (
-            <span
-              key={`${ref.fullName}:${ref.revision}`}
-              className={`git-history-ref ${refBadgeClass(ref)} ${index === 0 ? 'primary' : 'icon-only'}`}
-              title={`${ref.fullName}\n${ref.revision}`}
-            >
-              <GitHistoryRefIcon historyRef={ref} />
-              {index === 0 && <span className="git-history-ref-label">{ref.name}</span>}
-            </span>
-          ))}
-          {hiddenRefs.length > 0 && <span className="git-history-ref more" title={refsTitle(hiddenRefs)}>+{hiddenRefs.length}</span>}
-        </div>
+    <div
+      className={rowClassName}
+      data-commit-hash={commit.hash}
+      onClick={(event) => onRowClick(event, commit)}
+      onContextMenu={(event) => onContextMenu(event, commit)}
+      title={historyRowTitle(commit, refs)}
+    >
+      <div className="git-log-col-graph" style={{ width: graphColWidth, flexBasis: graphColWidth }}>
+        <HistoryGraphSvg viewModel={viewModel} />
       </div>
-      {isExpanded && (
-        <div className="git-history-files">
-          {fileState?.loading && <div className="git-history-file-message" style={{ paddingLeft: fileIndent }}>加载文件中...</div>}
-          {fileState?.error && <div className="git-history-file-message error" style={{ paddingLeft: fileIndent }}>{fileState.error}</div>}
-          {fileState && !fileState.loading && !fileState.error && fileState.files.length === 0 && (
-            <div className="git-history-file-message" style={{ paddingLeft: fileIndent }}>没有文件变更</div>
-          )}
-          {range && fileState?.files.map((file) => {
-            const isFileSelected = selectedFile !== null
-              && selectedFile.path === file.path
-              && selectedFile.oldPath === file.oldPath;
-            return (
-              <button
-                key={`${file.oldPath ?? ''}:${file.path}:${file.statusCode}`}
-                type="button"
-                className={`git-history-file-row ${isFileSelected ? 'selected' : ''}`}
-                style={{ paddingLeft: fileIndent }}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onSelectFile(commit, file);
-                }}
-                onDoubleClick={(event) => {
-                  event.stopPropagation();
-                  void onOpenFile(commit, file);
-                }}
-                title={historyFileTitle(file)}
-              >
-                <span className={`git-history-file-status ${file.statusCode}`}>{file.statusCode}</span>
-                <span className="git-history-file-path">{file.path}</span>
-                <span className="git-history-file-stat">{historyFileStats(file)}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+      <div className="git-log-col-subject">
+        {visibleRefs.map((ref) => (
+          <span
+            key={`${ref.fullName}:${ref.revision}`}
+            className={`git-log-ref ${refBadgeClass(ref)}`}
+            title={`${ref.fullName}\n${ref.revision}`}
+          >
+            {refDisplayLabel(ref)}
+          </span>
+        ))}
+        {hiddenCount > 0 && <span className="git-log-ref more">+{hiddenCount}</span>}
+        <span className="git-log-subject-text">{commit.subject}</span>
+      </div>
+      <div className="git-log-col-author" title={commit.author || undefined}>
+        {commit.author || '—'}
+      </div>
+      <div className="git-log-col-date" title={commit.date || undefined}>
+        {commit.date || '—'}
+      </div>
+      <div className="git-log-col-hash">
+        {commit.shortHash || '—'}
+      </div>
     </div>
   );
 });
@@ -306,39 +192,48 @@ const GitHistoryRow = memo(function GitHistoryRow({
 export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) => {
   const showToast = useAppStore((s) => s.showToast);
   const [historyResult, setHistoryResult] = useState<GitHistoryResult | null>(null);
-  const [historySearch, setHistorySearch] = useState('');
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; commit: GitCommit } | null>(null);
-  const [branchDialogCommit, setBranchDialogCommit] = useState<GitCommit | null>(null);
-  const [resetDialogCommit, setResetDialogCommit] = useState<GitCommit | null>(null);
-  const [actionBusy, setActionBusy] = useState(false);
-  const [selectedHistoryHash, setSelectedHistoryHash] = useState<string | null>(null);
+  const [selectedHash, setSelectedHash] = useState<string | null>(null);
+  const [compareHash, setCompareHash] = useState<string | null>(null);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState('');
   const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
   const [historyHasMore, setHistoryHasMore] = useState(true);
-  const [expandedHistoryKeys, setExpandedHistoryKeys] = useState<Set<string>>(new Set());
-  const [historyFilesByKey, setHistoryFilesByKey] = useState<Record<string, HistoryFilesState>>({});
-  const [selectedHistoryFile, setSelectedHistoryFile] = useState<SelectedHistoryFile | null>(null);
-  const [historyPreviewOpen, setHistoryPreviewOpen] = useState(false);
-  const [historyGraphWidth, setHistoryGraphWidth] = useState<number | null>(null);
-  const [isHistoryDividerDragging, setIsHistoryDividerDragging] = useState(false);
+
+  const [historySearch, setHistorySearch] = useState('');
+  const [onlyMyCommits, setOnlyMyCommits] = useState(false);
+
+  const [filesByKey, setFilesByKey] = useState<Record<string, HistoryFilesState>>({});
+  const [selectedFile, setSelectedFile] = useState<GitHistoryFile | null>(null);
   const [historyDiff, setHistoryDiff] = useState<GitHistoryFileDiff | null>(null);
   const [historyDiffLoading, setHistoryDiffLoading] = useState(false);
   const [historyDiffError, setHistoryDiffError] = useState('');
-  const historyGraphRef = useRef<HTMLDivElement>(null);
-  const historyBodyRef = useRef<HTMLDivElement>(null);
+  const [sideBySide, setSideBySide] = useState(true);
+
+  // 三栏尺寸拖拽：上下分割（下方面板高度）+ 下方左右分割（文件列表宽度）
+  const [lowerHeight, setLowerHeight] = useState(310);
+  const [filesPaneWidth, setFilesPaneWidth] = useState(300);
+  const [draggingSplit, setDraggingSplit] = useState<'horizontal' | 'vertical' | null>(null);
+  const dragStartRef = useRef({ x: 0, y: 0, width: 300, height: 310 });
+
+  // 右键菜单与 TortoiseGit 操作弹窗
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; commit: GitCommit } | null>(null);
+  const [branchDialogCommit, setBranchDialogCommit] = useState<GitCommit | null>(null);
+  const [resetDialogCommit, setResetDialogCommit] = useState<GitCommit | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+
+  const pageBodyRef = useRef<HTMLDivElement>(null);
+  const tableBodyRef = useRef<HTMLDivElement>(null);
+  const lowerPaneRef = useRef<HTMLDivElement>(null);
   const historyLoadRequestRef = useRef(0);
   const historyDiffRequestRef = useRef('');
-  const historyResizeStartRef = useRef({ x: 0, width: 0 });
 
   const loadHistory = useCallback(async () => {
     const requestId = ++historyLoadRequestRef.current;
     setHistoryLoading(true);
     setHistoryError('');
-    setExpandedHistoryKeys(new Set());
-    setHistoryFilesByKey({});
-    setSelectedHistoryFile(null);
-    setHistoryPreviewOpen(false);
+    setFilesByKey({});
+    setSelectedFile(null);
+    setCompareHash(null);
     setHistoryDiff(null);
     setHistoryDiffError('');
     setHistoryDiffLoading(false);
@@ -350,16 +245,12 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
       if (historyLoadRequestRef.current !== requestId) return;
       setHistoryResult(result);
       setHistoryHasMore(result.commits.length >= 200);
-      setSelectedHistoryHash(
-        result.ahead > 0 && result.currentRef?.revision && result.currentRef.revision !== result.mergeBase
-          ? OUTGOING_HISTORY_ITEM_ID
-          : result.currentRef?.revision ?? result.commits[0]?.hash ?? null,
-      );
+      setSelectedHash(result.currentRef?.revision ?? result.commits[0]?.hash ?? null);
     } catch (err) {
       if (historyLoadRequestRef.current !== requestId) return;
       setHistoryError(`读取历史记录失败：${String(err)}`);
       setHistoryResult(null);
-      setSelectedHistoryHash(null);
+      setSelectedHash(null);
     } finally {
       if (historyLoadRequestRef.current === requestId) setHistoryLoading(false);
     }
@@ -369,8 +260,6 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
     if (!historyResult || historyLoading || historyLoadingMore || !historyHasMore) return;
 
     const skip = historyResult.commits.length;
-    // 记录当前加载代次：期间若发生刷新（loadHistory 会递增 ref），旧分页结果必须丢弃，
-    // 否则会把旧仓库/旧范围的历史片段追加进新列表。
     const requestId = historyLoadRequestRef.current;
     setHistoryLoadingMore(true);
     try {
@@ -402,9 +291,8 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
   }, [loadHistory]);
 
   useEffect(() => {
-    const element = historyGraphRef.current;
+    const element = tableBodyRef.current;
     if (!element) return;
-
     const handleScroll = () => {
       if (element.scrollTop + element.clientHeight >= element.scrollHeight - 80) {
         void loadMoreHistory();
@@ -415,20 +303,47 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
   }, [loadMoreHistory]);
 
   const historyGraph = useMemo(() => buildHistoryGraph(historyResult), [historyResult]);
+
+  // 推断当前用户的作者名（优先 HEAD 提交作者）
+  const myAuthorName = useMemo(() => {
+    const headHash = historyResult?.currentRef?.revision;
+    const headCommit = headHash
+      ? historyResult?.commits.find((c) => c.hash === headHash)
+      : historyResult?.commits[0];
+    return headCommit?.author?.trim() || '';
+  }, [historyResult]);
+
   const historyRows = useMemo(
     () => historyGraph.viewModels.map((viewModel) => ({
       viewModel,
       refs: sortHistoryRefs(viewModel.commit.refs),
-      range: historyRangeForCommit(viewModel.commit, historyResult),
-      fileIndent: historyFileIndent(viewModel),
     })),
-    [historyGraph, historyResult],
+    [historyGraph],
   );
-  const filteredHistoryRows = useMemo(() => {
+
+  const graphColWidth = useMemo(() => {
+    let maxLanes = 2;
+    for (const { viewModel } of historyRows) {
+      const lanes = Math.max(
+        viewModel.inputSwimlanes.length,
+        viewModel.outputSwimlanes.length,
+        getHistoryItemIndex(viewModel) + 1,
+      );
+      if (lanes > maxLanes) maxLanes = lanes;
+    }
+    return Math.min(200, Math.max(76, 20 + maxLanes * SWIMLANE_WIDTH));
+  }, [historyRows]);
+
+  const filteredRows = useMemo(() => {
     const query = historySearch.trim().toLowerCase();
-    if (!query) return historyRows;
     return historyRows.filter(({ viewModel, refs }) => {
       const { commit } = viewModel;
+      if (onlyMyCommits && myAuthorName) {
+        if (isSyntheticCommit(commit.hash) || commit.author.trim().toLowerCase() !== myAuthorName.toLowerCase()) {
+          return false;
+        }
+      }
+      if (!query) return true;
       return (
         commit.subject.toLowerCase().includes(query)
         || commit.author.toLowerCase().includes(query)
@@ -437,106 +352,44 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
         || refs.some((ref) => ref.name.toLowerCase().includes(query))
       );
     });
-  }, [historyRows, historySearch]);
-  const expandedHistoryKeysRef = useRef(expandedHistoryKeys);
-  expandedHistoryKeysRef.current = expandedHistoryKeys;
+  }, [historyRows, historySearch, myAuthorName, onlyMyCommits]);
 
-  useEffect(() => {
-    if (!isHistoryDividerDragging) return;
-
-    const handleMouseMove = (event: MouseEvent) => {
-      const body = historyBodyRef.current;
-      if (!body) return;
-
-      const minimumGraphWidth = 280;
-      const minimumPreviewWidth = 360;
-      const maximumGraphWidth = Math.max(minimumGraphWidth, body.clientWidth - minimumPreviewWidth - 6);
-      const nextWidth = historyResizeStartRef.current.width + event.clientX - historyResizeStartRef.current.x;
-      setHistoryGraphWidth(Math.max(minimumGraphWidth, Math.min(maximumGraphWidth, nextWidth)));
-    };
-
-    const handleMouseUp = () => setIsHistoryDividerDragging(false);
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-    };
-  }, [isHistoryDividerDragging]);
-
-  const startHistoryDividerResize = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || !historyGraphRef.current) return;
-    event.preventDefault();
-    historyResizeStartRef.current = {
-      x: event.clientX,
-      width: historyGraphRef.current.getBoundingClientRect().width,
-    };
-    setIsHistoryDividerDragging(true);
-  }, []);
-
-  const ensureHistoryFiles = useCallback(async (range: HistoryRange) => {
-    const existing = historyFilesByKey[range.key];
-    if (existing?.loading || (existing && !existing.error)) return;
-    const requestId = historyLoadRequestRef.current;
-
-    setHistoryFilesByKey((current) => ({
-      ...current,
-      [range.key]: { loading: true, error: '', files: current[range.key]?.files ?? [] },
-    }));
-
-    try {
-      const files = await gitGetHistoryFiles(repoRoot, range.fromRevision, range.toRevision);
-      if (historyLoadRequestRef.current !== requestId) return;
-      setHistoryFilesByKey((current) => ({
-        ...current,
-        [range.key]: { loading: false, error: '', files },
-      }));
-    } catch (err) {
-      if (historyLoadRequestRef.current !== requestId) return;
-      setHistoryFilesByKey((current) => ({
-        ...current,
-        [range.key]: { loading: false, error: String(err), files: [] },
-      }));
+  const commitByHash = useMemo(() => {
+    const map = new Map<string, GitCommit>();
+    for (const { viewModel } of historyRows) {
+      map.set(viewModel.commit.hash, viewModel.commit);
     }
-  }, [historyFilesByKey, repoRoot]);
+    return map;
+  }, [historyRows]);
 
-  const toggleHistoryFiles = useCallback((commit: GitCommit) => {
-    const range = historyRangeForCommit(commit, historyResult);
-    if (!range) return;
+  const selectedCommit = selectedHash ? commitByHash.get(selectedHash) ?? null : null;
+  const compareCommit = compareHash ? commitByHash.get(compareHash) ?? null : null;
 
-    setSelectedHistoryHash(commit.hash);
-    const shouldLoad = !expandedHistoryKeysRef.current.has(range.key);
-    setExpandedHistoryKeys((current) => {
-      const next = new Set(current);
-      if (shouldLoad) next.add(range.key);
-      else next.delete(range.key);
-      return next;
-    });
+  // 计算当前下方详情区要展示的对比区间（单提交 或 Ctrl+点击跨版本对比）
+  const activeRange = useMemo<HistoryRange | null>(() => {
+    if (!selectedCommit) return null;
+    if (compareCommit && !isSyntheticCommit(selectedCommit.hash) && !isSyntheticCommit(compareCommit.hash)) {
+      const idxA = historyResult?.commits.findIndex((c) => c.hash === selectedCommit.hash) ?? -1;
+      const idxB = historyResult?.commits.findIndex((c) => c.hash === compareCommit.hash) ?? -1;
+      // 列表中索引更大的是更旧的提交，作为 fromRevision
+      const older = idxA > idxB ? selectedCommit : compareCommit;
+      const newer = idxA > idxB ? compareCommit : selectedCommit;
+      return {
+        key: `${older.hash}..${newer.hash}`,
+        fromRevision: older.hash,
+        toRevision: newer.hash,
+      };
+    }
+    return historyRangeForCommit(selectedCommit, historyResult);
+  }, [compareCommit, historyResult, selectedCommit]);
 
-    if (shouldLoad) void ensureHistoryFiles(range);
-  }, [ensureHistoryFiles, historyResult]);
+  const activeFileState = activeRange ? filesByKey[activeRange.key] : undefined;
 
-  const selectHistoryFile = useCallback((commit: GitCommit, file: GitHistoryFile) => {
-    const range = historyRangeForCommit(commit, historyResult);
-    if (!range) return;
-
-    historyDiffRequestRef.current = '';
-    setSelectedHistoryHash(commit.hash);
-    setSelectedHistoryFile({ range, file });
-    setHistoryDiff(null);
-    setHistoryDiffError('');
-    setHistoryDiffLoading(false);
-  }, [historyResult]);
-
-  const openHistoryFile = useCallback(async (commit: GitCommit, file: GitHistoryFile) => {
-    const range = historyRangeForCommit(commit, historyResult);
-    if (!range) return;
-
+  // 加载差异内容
+  const loadFileDiff = useCallback(async (range: HistoryRange, file: GitHistoryFile) => {
     const requestKey = `${range.key}:${file.oldPath ?? ''}:${file.path}`;
     historyDiffRequestRef.current = requestKey;
-    setSelectedHistoryHash(commit.hash);
-    setSelectedHistoryFile({ range, file });
-    setHistoryPreviewOpen(true);
+    setSelectedFile(file);
     setHistoryDiff(null);
     setHistoryDiffError('');
 
@@ -579,27 +432,102 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
     } finally {
       if (historyDiffRequestRef.current === requestKey) setHistoryDiffLoading(false);
     }
-  }, [historyResult, repoRoot]);
+  }, [repoRoot]);
 
-  const closeHistoryPreview = useCallback(() => {
-    historyDiffRequestRef.current = '';
-    setHistoryPreviewOpen(false);
+  // 选中提交或跨版本区间变化时，自动拉取变更文件列表并默认预览第一个文件
+  useEffect(() => {
+    if (!activeRange) {
+      setSelectedFile(null);
+      setHistoryDiff(null);
+      setHistoryDiffError('');
+      return;
+    }
+
+    const existing = filesByKey[activeRange.key];
+    if (existing && !existing.loading && !existing.error) {
+      const first = existing.files[0] ?? null;
+      if (first) {
+        void loadFileDiff(activeRange, first);
+      } else {
+        setSelectedFile(null);
+        setHistoryDiff(null);
+      }
+      return;
+    }
+    if (existing?.loading) return;
+
+    const requestId = historyLoadRequestRef.current;
+    const targetRange = activeRange;
+    setSelectedFile(null);
     setHistoryDiff(null);
     setHistoryDiffError('');
-    setHistoryDiffLoading(false);
-  }, []);
+    setFilesByKey((current) => ({
+      ...current,
+      [targetRange.key]: { loading: true, error: '', files: current[targetRange.key]?.files ?? [] },
+    }));
 
-  const locateCurrentHistory = useCallback(() => {
-    const targetHash = historyResult?.currentRef?.revision ?? historyResult?.commits[0]?.hash;
-    if (!targetHash) return;
-    setSelectedHistoryHash(targetHash);
-    window.requestAnimationFrame(() => {
-      historyGraphRef.current
-        ?.querySelector<HTMLElement>(`[data-commit-hash="${targetHash}"]`)
-        ?.scrollIntoView({ block: 'center' });
-    });
-  }, [historyResult]);
+    gitGetHistoryFiles(repoRoot, targetRange.fromRevision, targetRange.toRevision)
+      .then((files) => {
+        if (historyLoadRequestRef.current !== requestId) return;
+        setFilesByKey((current) => ({
+          ...current,
+          [targetRange.key]: { loading: false, error: '', files },
+        }));
+        if (files.length > 0) {
+          void loadFileDiff(targetRange, files[0]);
+        }
+      })
+      .catch((err) => {
+        if (historyLoadRequestRef.current !== requestId) return;
+        setFilesByKey((current) => ({
+          ...current,
+          [targetRange.key]: { loading: false, error: String(err), files: [] },
+        }));
+      });
+  }, [activeRange, filesByKey, loadFileDiff, repoRoot]);
 
+  // 分割条拖拽逻辑
+  useEffect(() => {
+    if (!draggingSplit) return;
+    const onMouseMove = (event: MouseEvent) => {
+      if (draggingSplit === 'horizontal') {
+        const body = pageBodyRef.current;
+        if (!body) return;
+        const deltaY = dragStartRef.current.y - event.clientY;
+        const maxLower = Math.max(180, body.clientHeight - 160);
+        setLowerHeight(Math.max(160, Math.min(maxLower, dragStartRef.current.height + deltaY)));
+      } else {
+        const lower = lowerPaneRef.current;
+        if (!lower) return;
+        const deltaX = event.clientX - dragStartRef.current.x;
+        const maxWidth = Math.max(220, lower.clientWidth - 320);
+        setFilesPaneWidth(Math.max(200, Math.min(maxWidth, dragStartRef.current.width + deltaX)));
+      }
+    };
+    const onMouseUp = () => setDraggingSplit(null);
+    document.addEventListener('mousemove', onMouseMove);
+    document.addEventListener('mouseup', onMouseUp);
+    return () => {
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [draggingSplit]);
+
+  const startHorizontalDrag = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    dragStartRef.current = { x: event.clientX, y: event.clientY, width: filesPaneWidth, height: lowerHeight };
+    setDraggingSplit('horizontal');
+  }, [filesPaneWidth, lowerHeight]);
+
+  const startVerticalDrag = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    dragStartRef.current = { x: event.clientX, y: event.clientY, width: filesPaneWidth, height: lowerHeight };
+    setDraggingSplit('vertical');
+  }, [filesPaneWidth, lowerHeight]);
+
+  // 关闭右键菜单
   useEffect(() => {
     if (!contextMenu) return;
     const dismiss = () => setContextMenu(null);
@@ -614,16 +542,38 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
     };
   }, [contextMenu]);
 
-  const handleRowContextMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>, commit: GitCommit) => {
-    if (commit.hash === OUTGOING_HISTORY_ITEM_ID || commit.hash === INCOMING_HISTORY_ITEM_ID) {
-      return;
+  const handleRowClick = useCallback((event: ReactMouseEvent<HTMLDivElement>, commit: GitCommit) => {
+    if ((event.ctrlKey || event.metaKey) && selectedHash && selectedHash !== commit.hash) {
+      if (!isSyntheticCommit(selectedHash) && !isSyntheticCommit(commit.hash)) {
+        setCompareHash((prev) => (prev === commit.hash ? null : commit.hash));
+        return;
+      }
     }
+    setSelectedHash(commit.hash);
+    setCompareHash(null);
+  }, [selectedHash]);
+
+  const handleRowContextMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>, commit: GitCommit) => {
+    if (isSyntheticCommit(commit.hash)) return;
     event.preventDefault();
-    setSelectedHistoryHash(commit.hash);
+    setSelectedHash(commit.hash);
+    setCompareHash(null);
     const x = Math.max(8, Math.min(event.clientX, window.innerWidth - 224));
     const y = Math.max(8, Math.min(event.clientY, window.innerHeight - 216));
     setContextMenu({ x, y, commit });
   }, []);
+
+  const locateCurrentHistory = useCallback(() => {
+    const targetHash = historyResult?.currentRef?.revision ?? historyResult?.commits[0]?.hash;
+    if (!targetHash) return;
+    setSelectedHash(targetHash);
+    setCompareHash(null);
+    window.requestAnimationFrame(() => {
+      tableBodyRef.current
+        ?.querySelector<HTMLElement>(`[data-commit-hash="${targetHash}"]`)
+        ?.scrollIntoView({ block: 'center' });
+    });
+  }, [historyResult]);
 
   const refreshAfterMutation = useCallback(async () => {
     await Promise.all([
@@ -681,139 +631,241 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
   }, [showToast]);
 
   return (
-    <div className="git-history-page" aria-label="Git 历史记录">
-      <div className="git-history-titlebar">
-        <div className="git-history-title">{repoRoot} - 历史记录</div>
-      </div>
-
-      <div className="git-history-toolbar">
-        <div className="git-history-heading">
-          <span className="git-history-chevron">v</span>
-          <span>GRAPH</span>
-        </div>
-        <div className="git-history-search">
-          <Search className="git-history-search-icon" aria-hidden="true" />
-          <input
-            type="text"
-            className="git-history-search-input"
-            placeholder="过滤提交信息、作者、Hash 或分支…"
-            value={historySearch}
-            onChange={(e) => setHistorySearch(e.target.value)}
-          />
-          {historySearch && (
-            <button
-              type="button"
-              className="git-history-search-clear"
-              onClick={() => setHistorySearch('')}
-              title="清除过滤"
-              aria-label="清除过滤"
-            >
-              <X size={12} />
-            </button>
+    <div className="git-history-page" aria-label="Git 提交日志">
+      {/* 顶部过滤与操作工具栏 */}
+      <div className="git-log-toolbar">
+        <div className="git-log-toolbar-left">
+          <div className="git-history-search">
+            <Search className="git-history-search-icon" aria-hidden="true" />
+            <input
+              type="text"
+              className="git-history-search-input"
+              placeholder="搜索提交信息 / 作者 / Hash / 分支…"
+              value={historySearch}
+              onChange={(e) => setHistorySearch(e.target.value)}
+            />
+            {historySearch && (
+              <button
+                type="button"
+                className="git-history-search-clear"
+                onClick={() => setHistorySearch('')}
+                title="清除搜索"
+                aria-label="清除搜索"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+          {myAuthorName && (
+            <label className="git-log-filter-check" title={`仅显示作者为 ${myAuthorName} 的提交`}>
+              <input
+                type="checkbox"
+                checked={onlyMyCommits}
+                onChange={(e) => setOnlyMyCommits(e.target.checked)}
+              />
+              <span>仅看我的提交</span>
+            </label>
           )}
         </div>
-        <div className="git-history-toolbar-actions">
-          <span className="git-history-auto">
-            <GitHistoryToolbarIcon name="branch" />
-            <span>Auto</span>
-          </span>
-          <button onClick={locateCurrentHistory} disabled={historyLoading || historyGraph.viewModels.length === 0} title="定位当前 HEAD" aria-label="定位当前 HEAD">
-            <GitHistoryToolbarIcon name="target" />
+        <div className="git-log-toolbar-right">
+          <span className="git-log-hint">Ctrl+点击两条可跨版本对比 · 右键支持 Reset / Cherry-Pick</span>
+          <button
+            type="button"
+            className="git-log-icon-btn"
+            onClick={locateCurrentHistory}
+            disabled={historyLoading || historyGraph.viewModels.length === 0}
+            title="定位当前 HEAD"
+            aria-label="定位当前 HEAD"
+          >
+            <Crosshair size={14} />
           </button>
-          <button onClick={() => void loadHistory()} disabled={historyLoading} title="刷新" aria-label="刷新历史记录">
-            <GitHistoryToolbarIcon name="refresh" />
+          <button
+            type="button"
+            className="git-log-icon-btn"
+            onClick={() => void loadHistory()}
+            disabled={historyLoading}
+            title="刷新提交日志"
+            aria-label="刷新提交日志"
+          >
+            <RefreshCw size={14} />
           </button>
         </div>
       </div>
 
-      <div className={`git-history-body${historyPreviewOpen ? ' with-preview' : ''}`} ref={historyBodyRef}>
-        <div
-          className="git-history-graph"
-          ref={historyGraphRef}
-          style={historyPreviewOpen && historyGraphWidth !== null
-            ? { width: historyGraphWidth, flexBasis: historyGraphWidth }
-            : undefined}
-        >
-          {historyLoading && <div className="git-history-empty">加载中...</div>}
-          {!historyLoading && historyError && <div className="git-history-empty error">{historyError}</div>}
-          {!historyLoading && !historyError && historyGraph.viewModels.length === 0 && <div className="git-history-empty">暂无历史记录</div>}
-          {!historyLoading && !historyError && historyRows.length > 0 && filteredHistoryRows.length === 0 && (
-            <div className="git-history-empty">没有匹配「{historySearch.trim()}」的提交</div>
-          )}
-          {!historyLoading && !historyError && filteredHistoryRows.map(({ viewModel, refs, range, fileIndent }) => {
-            const { commit } = viewModel;
-            const fileState = range ? historyFilesByKey[range.key] : undefined;
-            const isExpanded = Boolean(range && expandedHistoryKeys.has(range.key));
-            const isSelected = selectedHistoryHash === commit.hash;
-            return (
-              <GitHistoryRow
-                key={commit.hash}
+      {/* 主体：上方提交表格 + 可拖拽分割线 + 下方文件与差异对比 */}
+      <div className="git-log-main" ref={pageBodyRef}>
+        <div className="git-log-upper">
+          <div className="git-log-table-header">
+            <div className="git-log-col-graph" style={{ width: graphColWidth, flexBasis: graphColWidth }}>分支图</div>
+            <div className="git-log-col-subject">提交说明</div>
+            <div className="git-log-col-author">作者</div>
+            <div className="git-log-col-date">时间</div>
+            <div className="git-log-col-hash">Hash</div>
+          </div>
+
+          <div className="git-log-table-body" ref={tableBodyRef}>
+            {historyLoading && <div className="git-history-empty">加载提交日志中…</div>}
+            {!historyLoading && historyError && <div className="git-history-empty error">{historyError}</div>}
+            {!historyLoading && !historyError && historyRows.length === 0 && (
+              <div className="git-history-empty">暂无历史提交</div>
+            )}
+            {!historyLoading && !historyError && historyRows.length > 0 && filteredRows.length === 0 && (
+              <div className="git-history-empty">没有符合当前筛选条件的提交</div>
+            )}
+            {!historyLoading && !historyError && filteredRows.map(({ viewModel, refs }) => (
+              <GitLogRow
+                key={viewModel.commit.hash}
                 viewModel={viewModel}
                 refs={refs}
-                range={range}
-                fileState={fileState}
-                fileIndent={fileIndent}
-                isExpanded={isExpanded}
-                isSelected={isSelected}
-                selectedFile={selectedHistoryFile?.range.key === range?.key ? selectedHistoryFile?.file ?? null : null}
-                onSelectCommit={setSelectedHistoryHash}
-                onToggleFiles={toggleHistoryFiles}
-                onSelectFile={selectHistoryFile}
-                onOpenFile={openHistoryFile}
+                graphColWidth={graphColWidth}
+                isSelected={selectedHash === viewModel.commit.hash}
+                isCompareTarget={compareHash === viewModel.commit.hash}
+                onRowClick={handleRowClick}
                 onContextMenu={handleRowContextMenu}
               />
-            );
-          })}
-          {!historyLoading && !historyError && historyGraph.viewModels.length > 0 && (
-            <div className="git-history-load-more">
-              {historyLoadingMore ? '加载中...' : historyHasMore ? '向下滚动加载更多' : '已加载全部历史'}
-            </div>
-          )}
+            ))}
+            {!historyLoading && !historyError && filteredRows.length > 0 && (
+              <div className="git-history-load-more">
+                {historyLoadingMore ? '加载更多提交中…' : historyHasMore ? '向下滚动加载更多' : `已加载全部 ${historyResult?.commits.length ?? 0} 条提交`}
+              </div>
+            )}
+          </div>
         </div>
 
-        {historyPreviewOpen && (
+        {/* 上下分割条 */}
+        <div
+          className={`git-log-h-splitter${draggingSplit === 'horizontal' ? ' dragging' : ''}`}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="调整提交列表与详情区域高度"
+          onMouseDown={startHorizontalDrag}
+        />
+
+        {/* 下方 TortoiseGit 风格提交详情区：左文件列表 + 右差异预览 */}
+        <div
+          className="git-log-lower"
+          ref={lowerPaneRef}
+          style={{ height: lowerHeight, flexBasis: lowerHeight }}
+        >
+          <div className="git-log-files-pane" style={{ width: filesPaneWidth, flexBasis: filesPaneWidth }}>
+            <div className="git-log-detail-header">
+              {compareCommit && selectedCommit ? (
+                <>
+                  <div className="git-log-detail-title-row">
+                    <span className="git-log-compare-pill">跨版本对比</span>
+                    <span className="git-log-detail-title">
+                      {activeRange?.fromRevision?.slice(0, 8)} → {activeRange?.toRevision.slice(0, 8)}
+                    </span>
+                    <button
+                      type="button"
+                      className="git-log-clear-compare"
+                      onClick={() => setCompareHash(null)}
+                      title="退出跨版本对比"
+                    >
+                      退出
+                    </button>
+                  </div>
+                  <div className="git-log-detail-meta">
+                    {activeFileState && !activeFileState.loading ? `${activeFileState.files.length} 个变更文件` : '加载中…'}
+                  </div>
+                </>
+              ) : selectedCommit ? (
+                <>
+                  <div className="git-log-detail-title" title={selectedCommit.subject}>
+                    {selectedCommit.subject}
+                  </div>
+                  <div className="git-log-detail-meta">
+                    {selectedCommit.shortHash && <code>{selectedCommit.shortHash}</code>}
+                    {selectedCommit.author && <span>· {selectedCommit.author}</span>}
+                    {selectedCommit.date && <span>· {selectedCommit.date}</span>}
+                    {activeFileState && !activeFileState.loading && (
+                      <span>· {activeFileState.files.length} 个文件</span>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="git-log-detail-meta">选择一条提交以查看变更文件与差异</div>
+              )}
+            </div>
+
+            <div className="git-log-files-list">
+              {activeFileState?.loading && <div className="git-log-files-empty">加载文件列表…</div>}
+              {activeFileState?.error && <div className="git-log-files-empty error">{activeFileState.error}</div>}
+              {activeFileState && !activeFileState.loading && !activeFileState.error && activeFileState.files.length === 0 && (
+                <div className="git-log-files-empty">此提交没有文件变更</div>
+              )}
+              {activeRange && activeFileState?.files.map((file) => {
+                const isFileSelected = selectedFile !== null
+                  && selectedFile.path === file.path
+                  && selectedFile.oldPath === file.oldPath;
+                const { name, dir } = splitFilePath(file.path);
+                return (
+                  <button
+                    key={`${file.oldPath ?? ''}:${file.path}:${file.statusCode}`}
+                    type="button"
+                    className={`git-log-file-item${isFileSelected ? ' selected' : ''}`}
+                    onClick={() => void loadFileDiff(activeRange, file)}
+                    title={file.oldPath && file.oldPath !== file.path ? `${file.oldPath} → ${file.path}` : file.path}
+                  >
+                    <span className={`git-history-file-status ${file.statusCode}`}>{file.statusCode}</span>
+                    <div className="git-log-file-text">
+                      <div className="git-log-file-name">{name}</div>
+                      {dir !== name && <div className="git-log-file-dir">{dir}</div>}
+                    </div>
+                    <div className="git-log-file-stats">
+                      {file.binary ? (
+                        <span className="bin">二进制</span>
+                      ) : (
+                        <>
+                          {file.additions > 0 && <span className="add">+{file.additions}</span>}
+                          {file.deletions > 0 && <span className="del">-{file.deletions}</span>}
+                        </>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div
-            className={`git-history-divider${isHistoryDividerDragging ? ' dragging' : ''}`}
+            className={`git-log-v-splitter${draggingSplit === 'vertical' ? ' dragging' : ''}`}
             role="separator"
             aria-orientation="vertical"
-            aria-label="调整历史列表与差异预览宽度"
-            onMouseDown={startHistoryDividerResize}
+            aria-label="调整变更文件列表与差异预览宽度"
+            onMouseDown={startVerticalDrag}
           />
-        )}
-        {historyPreviewOpen && (
-          <div className="git-history-preview">
-            <button
-              type="button"
-              className="git-history-preview-close"
-              onClick={closeHistoryPreview}
-              title="关闭差异预览"
-              aria-label="关闭差异预览"
-            >
-              <X aria-hidden="true" />
-            </button>
-            <Suspense fallback={<div className="git-history-diff-empty">加载中...</div>}>
+
+          <div className="git-log-diff-pane">
+            <Suspense fallback={<div className="git-history-diff-empty">加载差异视图…</div>}>
               <GitHistoryDiffPreview
-                selectedFile={selectedHistoryFile?.file ?? null}
+                selectedFile={selectedFile}
                 diff={historyDiff}
                 loading={historyDiffLoading}
                 error={historyDiffError}
+                sideBySide={sideBySide}
+                onToggleSideBySide={() => setSideBySide((prev) => !prev)}
               />
             </Suspense>
           </div>
-        )}
+        </div>
       </div>
 
+      {/* 底部状态条 */}
       <div className="git-history-footer">
         <span>
-          {historySearch.trim()
-            ? `匹配 ${filteredHistoryRows.length} / ${historyResult?.commits.length ?? 0} 个提交`
-            : `${historyResult?.commits.length ?? 0} 个提交 · 右键提交可执行分支 / Cherry-Pick / Revert / Reset`}
+          {historySearch.trim() || onlyMyCommits
+            ? `匹配 ${filteredRows.length} / ${historyResult?.commits.length ?? 0} 个提交`
+            : `${repoRoot} · 共 ${historyResult?.commits.length ?? 0} 个提交`}
         </span>
         <span>
-          {historyResult ? `${branch}${historyResult.ahead > 0 ? ` ↑${historyResult.ahead}` : ''}${historyResult.behind > 0 ? ` ↓${historyResult.behind}` : ''}` : branch}
+          {historyResult
+            ? `${branch}${historyResult.ahead > 0 ? ` ↑${historyResult.ahead}` : ''}${historyResult.behind > 0 ? ` ↓${historyResult.behind}` : ''}`
+            : branch}
         </span>
       </div>
 
+      {/* 右键菜单 */}
       {contextMenu && (
         <div
           className="git-history-context-menu"

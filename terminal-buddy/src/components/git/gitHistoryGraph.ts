@@ -1,6 +1,6 @@
 import type { GitCommit, GitHistoryRef, GitHistoryResult } from '../../services/tauri';
 
-export const SWIMLANE_HEIGHT = 22;
+export const SWIMLANE_HEIGHT = 28;
 export const SWIMLANE_WIDTH = 11;
 export const SWIMLANE_CURVE_RADIUS = 5;
 export const CIRCLE_RADIUS = 4;
