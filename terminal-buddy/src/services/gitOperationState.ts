@@ -1,5 +1,5 @@
 /** 同一仓库的写操作必须互斥；状态只在本次应用运行期间保留，不写入磁盘。 */
-export type GitMutationKind = 'checkout' | 'commit' | 'pull' | 'push';
+export type GitMutationKind = 'checkout' | 'commit' | 'pull' | 'push' | 'fetch' | 'revert';
 
 export interface GitOperationToken {
   readonly repoKey: string;

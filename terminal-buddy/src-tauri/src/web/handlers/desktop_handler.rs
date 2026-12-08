@@ -278,7 +278,7 @@ pub async fn invoke(State(state): State<AppState>, claims: ClaimsFromRequest, he
     tokio::task::spawn_blocking(move || check_arguments(&check_cmd, &check_args, &check_app))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))??;
-    let git_mutation = matches!(command.as_str(), "git_pull" | "git_push_with_options" | "git_checkout_branch" | "git_commit_paths");
+    let git_mutation = matches!(command.as_str(), "git_pull" | "git_pull_with_options" | "git_fetch" | "git_push_with_options" | "git_checkout_branch" | "git_create_branch" | "git_commit_paths" | "git_commit_paths_with_options" | "git_revert_paths" | "git_reset" | "git_cherry_pick" | "git_revert_commit" | "git_stash_save" | "git_stash_action");
     let long_operation = git_mutation || matches!(
         command.as_str(),
         "probe_claude_mcp"

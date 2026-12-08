@@ -8,7 +8,7 @@ import {
 import type { GitRepositoryStatus, GitPullResult, GitPushResult, GitPushPreview } from '../../services/tauri';
 
 export type GitPopover = 'branches' | null;
-export type GitAction = 'checkout' | 'commit' | 'pull' | 'push' | null;
+export type GitAction = 'checkout' | 'commit' | 'pull' | 'push' | 'fetch' | 'revert' | null;
 export type PullDialogTab = 'log' | 'commits' | 'refs';
 export type GitToolbarIconName = 'pull' | 'commit' | 'push' | 'history';
 export type PullDialogState = {

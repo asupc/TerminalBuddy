@@ -1,0 +1,237 @@
+/* TortoiseGit 风格共享弹窗样式（Pull 选项 / 新建分支 / Reset / Stash） */
+.git-tortoise-dialog {
+  width: min(480px, calc(100vw - 32px));
+}
+
+.git-tortoise-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.git-tortoise-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 7px 10px;
+  border-radius: 4px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.git-tortoise-meta strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.git-tortoise-meta code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+}
+
+.git-tortoise-label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.git-tortoise-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.git-tortoise-input:focus {
+  border-color: var(--accent);
+}
+
+.git-tortoise-input:disabled {
+  opacity: 0.55;
+}
+
+.git-tortoise-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+  line-height: 1.45;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.git-tortoise-check input[type='checkbox'] {
+  margin-top: 2px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.git-tortoise-cmd {
+  padding: 6px 9px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-tertiary, var(--bg-secondary));
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.git-tortoise-error {
+  padding: 7px 9px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.git-tortoise-radios {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.git-tortoise-radio {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.git-tortoise-radio:hover {
+  border-color: var(--border);
+}
+
+.git-tortoise-radio.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-secondary));
+}
+
+.git-tortoise-radio.danger.active {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg-secondary));
+}
+
+.git-tortoise-radio input[type='radio'] {
+  margin-top: 2px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.git-tortoise-radio.danger input[type='radio'] {
+  accent-color: var(--danger);
+}
+
+.git-tortoise-radio-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.git-tortoise-radio.danger .git-tortoise-radio-title {
+  color: var(--danger);
+}
+
+.git-tortoise-radio-desc {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.git-tortoise-stash-create {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.git-tortoise-stash-create .btn-primary {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.git-tortoise-stash-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.git-tortoise-stash-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+}
+
+.git-tortoise-stash-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.git-tortoise-stash-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.git-tortoise-stash-head code {
+  color: var(--accent);
+  font-family: var(--font-mono, monospace);
+  font-weight: 600;
+}
+
+.git-tortoise-stash-msg {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-tortoise-stash-btns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.git-tortoise-stash-btns button {
+  padding: 3px 8px;
+  font-size: 11px;
+}

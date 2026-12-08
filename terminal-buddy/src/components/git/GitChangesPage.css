@@ -271,3 +271,261 @@
     flex-basis: 55%;
   }
 }
+
+/* ── TortoiseGit 风格变更与提交一体化工作台扩展样式 ── */
+.git-changes-meta-inline {
+  margin-left: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.git-changes-meta-inline .add { color: var(--success); }
+.git-changes-meta-inline .del { color: var(--danger); }
+
+.git-changes-left {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex-shrink: 0;
+  background: var(--bg-secondary);
+}
+
+.git-changes-left .git-changes-list {
+  flex: 1;
+  width: auto !important;
+  flex-basis: auto !important;
+  overflow-y: auto;
+}
+
+.git-changes-toolbar,
+.git-changes-filterbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.git-changes-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.git-changes-checkbox {
+  width: 13px;
+  height: 13px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.git-changes-toolbar-right,
+.git-changes-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.git-changes-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.git-changes-mini-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.git-changes-mini-btn.danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+.git-changes-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.git-changes-chip {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.git-changes-chip.active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.git-changes-search {
+  flex: 1;
+  min-width: 90px;
+  max-width: 160px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  outline: none;
+}
+.git-changes-search:focus { border-color: var(--accent); }
+
+.git-changes-path-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.git-changes-subpath {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-changes-row-revert {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--danger);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.git-changes-row:hover .git-changes-row-revert { display: inline-flex; }
+.git-changes-row:hover .git-changes-counts { display: none; }
+.git-changes-row-revert:hover { background: color-mix(in srgb, var(--danger) 16%, transparent); }
+
+.git-changes-commit-box {
+  border-top: 1px solid var(--border);
+  padding: 8px 10px 10px;
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.git-changes-commit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.git-changes-prefixes {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.git-changes-prefix-btn {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.git-changes-prefix-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.git-changes-recent-select {
+  height: 21px;
+  max-width: 120px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.git-changes-commit-input {
+  width: 100%;
+  min-height: 64px;
+  max-height: 140px;
+  resize: vertical;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+  outline: none;
+}
+.git-changes-commit-input:focus { border-color: var(--accent); }
+
+.git-changes-commit-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.git-changes-char-count {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.git-changes-commit-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.git-changes-commit-btn {
+  flex: 1;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.git-changes-commit-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.git-changes-commit-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 500;
+}
+.git-changes-commit-btn.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+.git-changes-commit-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

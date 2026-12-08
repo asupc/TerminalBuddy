@@ -76,3 +76,139 @@
   width: 14px;
   height: 14px;
 }
+
+/* 历史搜索过滤与提交右键菜单 */
+.git-history-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  max-width: 340px;
+  min-width: 140px;
+  margin: 0 10px;
+}
+
+.git-history-search-icon {
+  position: absolute;
+  left: 7px;
+  width: 12px;
+  height: 12px;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.git-history-search-input {
+  width: 100%;
+  height: 22px;
+  padding: 0 22px 0 24px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 11px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.git-history-search-input:focus {
+  border-color: var(--accent);
+}
+
+.git-history-search-clear {
+  position: absolute;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 0;
+}
+
+.git-history-search-clear:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--text-primary);
+}
+
+.git-history-context-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 212px;
+  max-width: 280px;
+  padding: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.git-history-context-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+}
+
+.git-history-context-header code {
+  flex-shrink: 0;
+  color: var(--accent);
+  font-family: var(--font-mono, monospace);
+  font-weight: 600;
+}
+
+.git-history-context-header span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-history-context-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.git-history-context-menu button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.git-history-context-menu button.danger {
+  color: var(--danger);
+}
+
+.git-history-context-menu button.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.git-history-context-menu button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.git-history-context-sep {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--border-subtle);
+}

@@ -275,3 +275,209 @@
 	text-align: center;
 }
 
+
+/* TortoiseGit 底部状态栏快捷中心浮层 */
+.git-popover-header-flex {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.git-popover.git-hub-popover {
+	width: 308px;
+	max-width: calc(100vw - 16px);
+	border-radius: 6px;
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+}
+
+.git-hub-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 10px;
+	border-bottom: 1px solid var(--border);
+	background: var(--bg-secondary);
+}
+
+.git-hub-header-main {
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.git-hub-header-icon {
+	width: 14px;
+	height: 14px;
+	color: var(--accent);
+	flex-shrink: 0;
+}
+
+.git-hub-header-branch {
+	min-width: 0;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--text-primary);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.git-hub-header-sync {
+	flex-shrink: 0;
+	padding: 1px 5px;
+	border-radius: 3px;
+	background: color-mix(in srgb, var(--accent) 14%, transparent);
+	color: var(--accent);
+	font-size: 10px;
+	font-weight: 600;
+}
+
+.git-hub-icon-btn {
+	width: 24px;
+	height: 24px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border: none;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--text-secondary);
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.git-hub-icon-btn:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+	color: var(--text-primary);
+}
+
+.git-hub-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 6px;
+	padding: 8px 10px;
+	border-bottom: 1px solid var(--border);
+}
+
+.git-hub-tile {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	padding: 7px 9px;
+	border-radius: 5px;
+	border: 1px solid var(--border-subtle);
+	background: var(--bg-secondary);
+	color: var(--text-primary);
+	font-size: 11px;
+	font-weight: 500;
+	cursor: pointer;
+	text-align: left;
+	transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.git-hub-tile:hover:not(:disabled) {
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+	background: color-mix(in srgb, var(--accent) 10%, var(--bg-secondary));
+}
+
+.git-hub-tile:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.git-hub-tile svg {
+	flex-shrink: 0;
+}
+
+.git-hub-tile.commit svg { color: #f0b44c; }
+.git-hub-tile.history svg { color: #9aa0a6; }
+.git-hub-tile.pull svg { color: #43a7ff; }
+.git-hub-tile.push svg { color: #57c76b; }
+.git-hub-tile.fetch svg { color: #67c2ff; }
+.git-hub-tile.stash svg { color: #b58cff; }
+
+.git-hub-badge {
+	margin-left: auto;
+	padding: 1px 5px;
+	border-radius: 99px;
+	font-style: normal;
+	font-size: 10px;
+	font-weight: 600;
+	line-height: 1.2;
+}
+
+.git-hub-badge.warn {
+	background: rgba(240, 160, 0, 0.2);
+	color: #f0b44c;
+}
+
+.git-hub-badge.info {
+	background: rgba(67, 167, 255, 0.2);
+	color: #63b8ff;
+}
+
+.git-hub-badge.ok {
+	background: rgba(87, 199, 107, 0.2);
+	color: #65d978;
+}
+
+.git-hub-section-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--border-subtle);
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--text-secondary);
+}
+
+.git-hub-new-branch {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	padding: 2px 6px;
+	border-radius: 3px;
+	border: 1px solid transparent;
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+	color: var(--accent);
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.git-hub-new-branch:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.git-hub-branches {
+	max-height: 180px;
+}
+
+.git-hub-footer {
+	padding: 6px 10px;
+	border-top: 1px solid var(--border);
+	background: var(--bg-secondary);
+}
+
+.git-hub-danger-btn {
+	width: 100%;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 5px 8px;
+	border-radius: 4px;
+	border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+	background: color-mix(in srgb, var(--danger) 10%, transparent);
+	color: var(--danger);
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.git-hub-danger-btn:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--danger) 18%, transparent);
+}

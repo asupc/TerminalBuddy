@@ -1,15 +1,21 @@
-import { FC, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { FC, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { Copy, GitBranchPlus, GitCommitVertical, RotateCcw, Search, Undo2, X } from 'lucide-react';
 import {
+  gitCherryPick,
   gitGetHistory,
   gitGetHistoryFileDiff,
   gitGetHistoryFiles,
+  gitRevertCommit,
   type GitCommit,
   type GitHistoryFile,
   type GitHistoryFileDiff,
   type GitHistoryRef,
   type GitHistoryResult,
 } from '../../services/tauri';
+import { loadGitRepositoryStatus } from '../../services/gitStatusCache';
+import { showAlert, showConfirm } from '../../services/dialog';
+import { useAppStore } from '../../stores/appStore';
+import { GitCreateBranchDialog, GitResetDialog } from './GitTortoiseDialogs';
 import { HistoryGraphSvg } from './HistoryGraphSvg';
 import {
   INCOMING_HISTORY_ITEM_ID,
@@ -187,6 +193,7 @@ interface GitHistoryRowProps {
   onToggleFiles: (commit: GitCommit) => void;
   onSelectFile: (commit: GitCommit, file: GitHistoryFile) => void;
   onOpenFile: (commit: GitCommit, file: GitHistoryFile) => void;
+  onContextMenu: (event: ReactMouseEvent<HTMLDivElement>, commit: GitCommit) => void;
 }
 
 const GitHistoryRow = memo(function GitHistoryRow({
@@ -202,6 +209,7 @@ const GitHistoryRow = memo(function GitHistoryRow({
   onToggleFiles,
   onSelectFile,
   onOpenFile,
+  onContextMenu,
 }: GitHistoryRowProps) {
   const { commit } = viewModel;
   const visibleRefs = refs.slice(0, 3);
@@ -220,6 +228,7 @@ const GitHistoryRow = memo(function GitHistoryRow({
         data-commit-hash={commit.hash}
         onClick={() => onSelectCommit(commit.hash)}
         onDoubleClick={() => onToggleFiles(commit)}
+        onContextMenu={(event) => onContextMenu(event, commit)}
         title={historyRowTitle(commit, refs)}
       >
         <div className={`git-history-graph-cell ${viewModel.kind}`}>
@@ -295,7 +304,13 @@ const GitHistoryRow = memo(function GitHistoryRow({
 });
 
 export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) => {
+  const showToast = useAppStore((s) => s.showToast);
   const [historyResult, setHistoryResult] = useState<GitHistoryResult | null>(null);
+  const [historySearch, setHistorySearch] = useState('');
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; commit: GitCommit } | null>(null);
+  const [branchDialogCommit, setBranchDialogCommit] = useState<GitCommit | null>(null);
+  const [resetDialogCommit, setResetDialogCommit] = useState<GitCommit | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
   const [selectedHistoryHash, setSelectedHistoryHash] = useState<string | null>(null);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState('');
@@ -409,6 +424,20 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
     })),
     [historyGraph, historyResult],
   );
+  const filteredHistoryRows = useMemo(() => {
+    const query = historySearch.trim().toLowerCase();
+    if (!query) return historyRows;
+    return historyRows.filter(({ viewModel, refs }) => {
+      const { commit } = viewModel;
+      return (
+        commit.subject.toLowerCase().includes(query)
+        || commit.author.toLowerCase().includes(query)
+        || commit.shortHash.toLowerCase().includes(query)
+        || commit.hash.toLowerCase().includes(query)
+        || refs.some((ref) => ref.name.toLowerCase().includes(query))
+      );
+    });
+  }, [historyRows, historySearch]);
   const expandedHistoryKeysRef = useRef(expandedHistoryKeys);
   expandedHistoryKeysRef.current = expandedHistoryKeys;
 
@@ -571,6 +600,86 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
     });
   }, [historyResult]);
 
+  useEffect(() => {
+    if (!contextMenu) return;
+    const dismiss = () => setContextMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('click', dismiss);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('click', dismiss);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [contextMenu]);
+
+  const handleRowContextMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>, commit: GitCommit) => {
+    if (commit.hash === OUTGOING_HISTORY_ITEM_ID || commit.hash === INCOMING_HISTORY_ITEM_ID) {
+      return;
+    }
+    event.preventDefault();
+    setSelectedHistoryHash(commit.hash);
+    const x = Math.max(8, Math.min(event.clientX, window.innerWidth - 224));
+    const y = Math.max(8, Math.min(event.clientY, window.innerHeight - 216));
+    setContextMenu({ x, y, commit });
+  }, []);
+
+  const refreshAfterMutation = useCallback(async () => {
+    await Promise.all([
+      loadHistory(),
+      loadGitRepositoryStatus(repoRoot, { force: true, exact: true }),
+    ]);
+  }, [loadHistory, repoRoot]);
+
+  const handleCherryPick = useCallback(async (commit: GitCommit) => {
+    setContextMenu(null);
+    const ok = await showConfirm(
+      `确定将提交 ${commit.shortHash}（${commit.subject}）拣选 (Cherry-Pick) 到当前分支「${branch}」吗？`,
+      { title: 'Cherry-Pick 拣选提交', confirmText: '执行 Cherry-Pick', cancelText: '取消' },
+    );
+    if (!ok) return;
+    setActionBusy(true);
+    try {
+      await gitCherryPick(repoRoot, commit.hash);
+      showToast(`已拣选提交 ${commit.shortHash}`, 'success');
+      await refreshAfterMutation();
+    } catch (err) {
+      void showAlert(`Cherry-Pick 失败：${String(err)}`, 'Cherry-Pick 失败');
+    } finally {
+      setActionBusy(false);
+    }
+  }, [branch, refreshAfterMutation, repoRoot, showToast]);
+
+  const handleRevertCommit = useCallback(async (commit: GitCommit) => {
+    setContextMenu(null);
+    const ok = await showConfirm(
+      `确定在当前分支「${branch}」创建一个反向提交以撤销 ${commit.shortHash}（${commit.subject}）吗？`,
+      { title: 'Revert 撤销提交', confirmText: '执行 Revert', cancelText: '取消' },
+    );
+    if (!ok) return;
+    setActionBusy(true);
+    try {
+      await gitRevertCommit(repoRoot, commit.hash);
+      showToast(`已生成撤销提交（Revert ${commit.shortHash}）`, 'success');
+      await refreshAfterMutation();
+    } catch (err) {
+      void showAlert(`Revert 提交失败：${String(err)}`, 'Revert 失败');
+    } finally {
+      setActionBusy(false);
+    }
+  }, [branch, refreshAfterMutation, repoRoot, showToast]);
+
+  const handleCopyHash = useCallback(async (commit: GitCommit) => {
+    setContextMenu(null);
+    try {
+      await navigator.clipboard.writeText(commit.hash);
+      showToast(`已复制提交哈希 ${commit.shortHash}`, 'success');
+    } catch (err) {
+      void showAlert(`复制失败：${String(err)}`, '复制失败');
+    }
+  }, [showToast]);
+
   return (
     <div className="git-history-page" aria-label="Git 历史记录">
       <div className="git-history-titlebar">
@@ -581,6 +690,27 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
         <div className="git-history-heading">
           <span className="git-history-chevron">v</span>
           <span>GRAPH</span>
+        </div>
+        <div className="git-history-search">
+          <Search className="git-history-search-icon" aria-hidden="true" />
+          <input
+            type="text"
+            className="git-history-search-input"
+            placeholder="过滤提交信息、作者、Hash 或分支…"
+            value={historySearch}
+            onChange={(e) => setHistorySearch(e.target.value)}
+          />
+          {historySearch && (
+            <button
+              type="button"
+              className="git-history-search-clear"
+              onClick={() => setHistorySearch('')}
+              title="清除过滤"
+              aria-label="清除过滤"
+            >
+              <X size={12} />
+            </button>
+          )}
         </div>
         <div className="git-history-toolbar-actions">
           <span className="git-history-auto">
@@ -607,7 +737,10 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
           {historyLoading && <div className="git-history-empty">加载中...</div>}
           {!historyLoading && historyError && <div className="git-history-empty error">{historyError}</div>}
           {!historyLoading && !historyError && historyGraph.viewModels.length === 0 && <div className="git-history-empty">暂无历史记录</div>}
-          {!historyLoading && !historyError && historyRows.map(({ viewModel, refs, range, fileIndent }) => {
+          {!historyLoading && !historyError && historyRows.length > 0 && filteredHistoryRows.length === 0 && (
+            <div className="git-history-empty">没有匹配「{historySearch.trim()}」的提交</div>
+          )}
+          {!historyLoading && !historyError && filteredHistoryRows.map(({ viewModel, refs, range, fileIndent }) => {
             const { commit } = viewModel;
             const fileState = range ? historyFilesByKey[range.key] : undefined;
             const isExpanded = Boolean(range && expandedHistoryKeys.has(range.key));
@@ -627,6 +760,7 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
                 onToggleFiles={toggleHistoryFiles}
                 onSelectFile={selectHistoryFile}
                 onOpenFile={openHistoryFile}
+                onContextMenu={handleRowContextMenu}
               />
             );
           })}
@@ -670,11 +804,100 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
       </div>
 
       <div className="git-history-footer">
-        <span>{historyResult?.commits.length ?? 0} 个提交</span>
+        <span>
+          {historySearch.trim()
+            ? `匹配 ${filteredHistoryRows.length} / ${historyResult?.commits.length ?? 0} 个提交`
+            : `${historyResult?.commits.length ?? 0} 个提交 · 右键提交可执行分支 / Cherry-Pick / Revert / Reset`}
+        </span>
         <span>
           {historyResult ? `${branch}${historyResult.ahead > 0 ? ` ↑${historyResult.ahead}` : ''}${historyResult.behind > 0 ? ` ↓${historyResult.behind}` : ''}` : branch}
         </span>
       </div>
+
+      {contextMenu && (
+        <div
+          className="git-history-context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="git-history-context-header">
+            <code>{contextMenu.commit.shortHash}</code>
+            <span>{contextMenu.commit.subject}</span>
+          </div>
+          <button
+            type="button"
+            disabled={actionBusy}
+            onClick={() => {
+              const target = contextMenu.commit;
+              setContextMenu(null);
+              setBranchDialogCommit(target);
+            }}
+          >
+            <GitBranchPlus size={13} />
+            <span>基于此提交创建分支…</span>
+          </button>
+          <button
+            type="button"
+            disabled={actionBusy}
+            onClick={() => void handleCherryPick(contextMenu.commit)}
+          >
+            <GitCommitVertical size={13} />
+            <span>Cherry-Pick 拣选此提交</span>
+          </button>
+          <button
+            type="button"
+            disabled={actionBusy}
+            onClick={() => void handleRevertCommit(contextMenu.commit)}
+          >
+            <Undo2 size={13} />
+            <span>Revert 撤销此提交</span>
+          </button>
+          <div className="git-history-context-sep" />
+          <button
+            type="button"
+            className="danger"
+            disabled={actionBusy}
+            onClick={() => {
+              const target = contextMenu.commit;
+              setContextMenu(null);
+              setResetDialogCommit(target);
+            }}
+          >
+            <RotateCcw size={13} />
+            <span>Reset 当前分支到此提交…</span>
+          </button>
+          <div className="git-history-context-sep" />
+          <button
+            type="button"
+            onClick={() => void handleCopyHash(contextMenu.commit)}
+          >
+            <Copy size={13} />
+            <span>复制 Commit Hash</span>
+          </button>
+        </div>
+      )}
+
+      {branchDialogCommit && (
+        <GitCreateBranchDialog
+          repoRoot={repoRoot}
+          startPoint={branchDialogCommit.hash}
+          startLabel={branchDialogCommit.shortHash}
+          onCreated={() => void refreshAfterMutation()}
+          onClose={() => setBranchDialogCommit(null)}
+        />
+      )}
+
+      {resetDialogCommit && (
+        <GitResetDialog
+          repoRoot={repoRoot}
+          branch={branch}
+          revision={resetDialogCommit.hash}
+          shortHash={resetDialogCommit.shortHash}
+          subject={resetDialogCommit.subject}
+          onResetDone={() => void refreshAfterMutation()}
+          onClose={() => setResetDialogCommit(null)}
+        />
+      )}
     </div>
   );
 };

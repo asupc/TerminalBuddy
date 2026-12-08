@@ -189,3 +189,41 @@ export const gitGetHistoryFileDiff = (
 /** 未提交文件的完整内容对比：旧内容取 HEAD，新内容取工作区。 */
 export const gitGetWorktreeFileDiff = (path: string, filePath: string, oldPath: string | null) =>
   invoke<GitWorktreeFileDiff>('git_get_worktree_file_diff', { path, filePath, oldPath });
+
+export interface GitStashItem {
+  id: string;
+  date: string;
+  message: string;
+}
+
+export type GitResetMode = 'soft' | 'mixed' | 'hard';
+export type GitStashAction = 'apply' | 'pop' | 'drop';
+
+export const gitFetch = (path: string) =>
+  invoke<string>('git_fetch', { path });
+export const gitPullWithOptions = (
+  path: string,
+  options: { rebase: boolean; autostash: boolean; prune: boolean },
+) => invoke<GitPullResult>('git_pull_with_options', { path, ...options });
+export const gitCreateBranch = (path: string, branch: string, startPoint?: string | null) =>
+  invoke<string>('git_create_branch', { path, branch, startPoint: startPoint ?? null });
+export const gitCommitPathsWithOptions = (
+  path: string,
+  message: string,
+  paths: string[],
+  amend: boolean,
+) => invoke<string>('git_commit_paths_with_options', { path, message, paths, amend });
+export const gitRevertPaths = (path: string, paths: string[]) =>
+  invoke<string>('git_revert_paths', { path, paths });
+export const gitReset = (path: string, revision: string, mode: GitResetMode) =>
+  invoke<string>('git_reset', { path, revision, mode });
+export const gitCherryPick = (path: string, revision: string) =>
+  invoke<string>('git_cherry_pick', { path, revision });
+export const gitRevertCommit = (path: string, revision: string) =>
+  invoke<string>('git_revert_commit', { path, revision });
+export const gitListStashes = (path: string) =>
+  invoke<GitStashItem[]>('git_list_stashes', { path });
+export const gitStashSave = (path: string, message?: string | null, includeUntracked = true) =>
+  invoke<string>('git_stash_save', { path, message: message ?? null, includeUntracked });
+export const gitStashAction = (path: string, stashId: string, action: GitStashAction) =>
+  invoke<string>('git_stash_action', { path, stashId, action });
