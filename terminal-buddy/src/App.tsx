@@ -94,7 +94,6 @@ function App() {
   const [enableTabNav, setEnableTabNav] = useState(true);
   const [experimentalProjectTasks, setExperimentalProjectTasks] = useState(() => getAppSettings().experimentalProjectTasks);
   const [showProjectConfigs, setShowProjectConfigs] = useState(() => getAppSettings().showProjectConfigs);
-  const [startupRestoreComplete, setStartupRestoreComplete] = useState(false);
   const [panelSettingsReady, setPanelSettingsReady] = useState(false);
   const [uiStyle, setUiStyle] = useState(() => getAppSettings().uiStyle);
   const [showStatusBar, setShowStatusBar] = useState(() => getAppSettings().showStatusBar);
@@ -351,7 +350,6 @@ function App() {
     })().finally(() => {
       // 启动流程结束（成功或失败）后才允许 web-resync 走重启恢复，避免与初始恢复并发。
       markStartupRestoreComplete();
-      setStartupRestoreComplete(true);
     });
   }, []);
 
@@ -832,7 +830,6 @@ function App() {
               isSidebarMode={uiStyle === 'sidebar'}
               experimentalProjectTasks={experimentalProjectTasks}
               showProjectConfigs={showProjectConfigs}
-              startupRestoreComplete={startupRestoreComplete}
               onStartTerminal={handleStartTerminal}
               onStartBlankTerminal={handleStartBlankTerminal}
               onStartTextEditor={handleStartTextEditor}

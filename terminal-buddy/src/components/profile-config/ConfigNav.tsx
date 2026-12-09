@@ -35,7 +35,6 @@ interface ConfigPanelProps {
   isSidebarMode: boolean;
   experimentalProjectTasks?: boolean;
   showProjectConfigs: boolean;
-  startupRestoreComplete: boolean;
   onStartTerminal: (profile: Profile, extraParams?: string, tabName?: string, extraParamMode?: ExtraParamMode) => void;
   onStartBlankTerminal?: (terminalType: 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'sh' | 'zsh') => void;
   onStartTextEditor?: () => void;
@@ -49,7 +48,6 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
   isSidebarMode,
   experimentalProjectTasks = false,
   showProjectConfigs,
-  startupRestoreComplete,
   onStartTerminal,
   onStartBlankTerminal,
   onStartTextEditor,
@@ -584,7 +582,6 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
             <ProjectTasksView
               isActive={isActive}
               showProjectConfigs={showProjectConfigs}
-              startupRestoreComplete={startupRestoreComplete}
               searchQuery=""
               recentAgentLaunches={recentAgentLaunches}
               onRecentAgentLaunchesHandled={consumeRecentAgentLaunches}

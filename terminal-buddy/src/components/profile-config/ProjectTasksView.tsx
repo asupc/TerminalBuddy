@@ -45,15 +45,9 @@ export interface RecentAgentLaunch {
   tabKey: string | null;
 }
 
-interface ProjectSessionLocation {
-  groupId: string;
-  openedInRecent: boolean;
-}
-
 interface ProjectTasksViewProps {
   isActive: boolean;
   showProjectConfigs: boolean;
-  startupRestoreComplete: boolean;
   searchQuery: string;
   recentAgentLaunches: RecentAgentLaunch[];
   onRecentAgentLaunchesHandled: (ids: ReadonlySet<symbol>) => void;
@@ -91,7 +85,6 @@ function sessionLeafKey(leaf: SessionLeaf): string {
 export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
   isActive,
   showProjectConfigs,
-  startupRestoreComplete,
   searchQuery,
   recentAgentLaunches,
   onRecentAgentLaunchesHandled,
@@ -161,10 +154,6 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
   const [renameBaseline, setRenameBaseline] = useState('');
   const renameInputRef = useRef<HTMLInputElement>(null);
   const previousPinnedProjectIdsRef = useRef<Set<string> | null>(null);
-  const previousSessionsRef = useRef<{
-    restoreComplete: boolean;
-    locations: Map<string, ProjectSessionLocation>;
-  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -243,7 +232,7 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
     searchQuery,
   }), [projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries, searchQuery]);
 
-  // 启动恢复的旧会话只建立快照，之后按新会话的启动入口决定是否展开所属项目。
+  // 会话启动后的定位使用完整树模型，避免搜索过滤影响会话识别。
   const fullModel = useMemo(() => (
     searchQuery.trim()
       ? buildProjectTasksTree({
@@ -261,64 +250,24 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
   ), [searchQuery, model, projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries]);
 
   useEffect(() => {
-    if (!viewStateLoaded) return;
-    const recentLaunchIds = new Map<string, symbol>();
-    let launchPending = false;
-    for (const launch of recentAgentLaunches) {
-      if (launch.tabKey) {
-        recentLaunchIds.set(launch.tabKey, launch.id);
-      } else {
-        launchPending = true;
-      }
-    }
-
-    const previousSessions = previousSessionsRef.current;
-    const locations = new Map<string, ProjectSessionLocation>();
+    if (!viewStateLoaded || recentAgentLaunches.length === 0) return;
+    const sessionKeys = new Set(fullModel.groups.flatMap(group => group.sessions.map(sessionLeafKey)));
     const handledIds = new Set<symbol>();
-    const newlyActiveGroups = new Set<string>();
-    for (const group of fullModel.groups) {
-      for (const leaf of group.sessions) {
-        const tabKey = sessionLeafKey(leaf);
-        const previousLocation = previousSessions?.locations.get(tabKey);
-        const recentLaunchId = recentLaunchIds.get(tabKey);
-        const canBeAgentLaunch = leaf.kind === 'agent'
-          || (leaf.kind === 'terminal' && leaf.session.sessionType !== 'editor');
-        // 同步事件可能先于启动响应到达，且分组随后才补齐。等拿到标签标识再决定是否展开项目。
-        if (!previousLocation && recentLaunchId === undefined && launchPending && canBeAgentLaunch) continue;
-
-        // 记录跟随标签而非分组，避免后续分组变动时重新展开项目。
-        const openedInRecent = recentLaunchId !== undefined || previousLocation?.openedInRecent === true;
-        locations.set(tabKey, { groupId: group.id, openedInRecent });
-        if (recentLaunchId !== undefined) handledIds.add(recentLaunchId);
-        if (startupRestoreComplete && previousSessions?.restoreComplete
-          && previousLocation?.groupId !== group.id && !openedInRecent) {
-          newlyActiveGroups.add(group.id);
-        }
-      }
-    }
-    previousSessionsRef.current = { restoreComplete: startupRestoreComplete, locations };
-
-    if (newlyActiveGroups.size > 0) {
-      setExpandedIds(prev => {
-        let changed = false;
-        const next = new Set(prev);
-        for (const id of newlyActiveGroups) {
-          if (!next.has(id)) {
-            next.add(id);
-            changed = true;
-          }
-        }
-        return changed ? next : prev;
-      });
+    let revealRecentSession = false;
+    // 启动会话时保留项目原有展开状态，仅定位从项目菜单启动的 AI 会话。
+    for (const launch of recentAgentLaunches) {
+      if (!launch.tabKey || !sessionKeys.has(launch.tabKey)) continue;
+      handledIds.add(launch.id);
+      if (launch.tabKey === activeTabKey) revealRecentSession = true;
     }
 
-    if (activeTabKey && lastClickRegion !== 'config' && locations.has(activeTabKey) && recentLaunchIds.has(activeTabKey)) {
+    if (revealRecentSession && lastClickRegion !== 'config') {
       setRecentCollapsed(false);
       setSelectionSection('recent');
       setRecentRevealKey(activeTabKey);
     }
     if (handledIds.size > 0) onRecentAgentLaunchesHandled(handledIds);
-  }, [fullModel, viewStateLoaded, startupRestoreComplete, recentAgentLaunches, activeTabKey, lastClickRegion, onRecentAgentLaunchesHandled]);
+  }, [fullModel, viewStateLoaded, recentAgentLaunches, activeTabKey, lastClickRegion, onRecentAgentLaunchesHandled]);
 
   useEffect(() => {
     const list = recentListRef.current;
