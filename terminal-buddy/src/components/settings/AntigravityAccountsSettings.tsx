@@ -48,6 +48,18 @@ const AUTH_SOURCE_LABEL: Record<string, string> = {
   local_import: '本机导入',
 };
 
+function formatQuotaFetchedAt(fetchedAt?: number | null): string {
+  if (!fetchedAt) return '';
+  const ms = fetchedAt < 1e12 ? fetchedAt * 1000 : fetchedAt;
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const now = new Date();
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  if (date.toDateString() === now.toDateString()) return time;
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function normalizeTierLabel(raw?: string | null): 'Plus' | 'Pro' | 'Ultra' | null {
   if (!raw) return null;
   const lower = raw.trim().toLowerCase();
@@ -318,7 +330,17 @@ export const AntigravityAccountsSettings: FC<{ active: boolean }> = ({ active })
               return (
                 <div className="ag-account-quota">
                   <div className="ag-account-quota-head">
-                    <span className="ag-account-quota-title">Gemini 额度</span>
+                    <span className="ag-account-quota-title-group">
+                      <span className="ag-account-quota-title">Gemini 额度</span>
+                      {q?.data?.fetchedAt ? (
+                        <span
+                          className="ag-account-quota-time"
+                          title={`刷新于 ${new Date(q.data.fetchedAt < 1e12 ? q.data.fetchedAt * 1000 : q.data.fetchedAt).toLocaleString('zh-CN', { hour12: false })}`}
+                        >
+                          刷新于 {formatQuotaFetchedAt(q.data.fetchedAt)}
+                        </span>
+                      ) : null}
+                    </span>
                     <button
                       type="button"
                       className={`ag-account-quota-refresh${q?.loading ? ' is-spinning' : ''}`}

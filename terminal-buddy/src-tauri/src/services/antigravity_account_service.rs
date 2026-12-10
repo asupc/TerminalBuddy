@@ -1814,9 +1814,13 @@ pub fn get_account_quota(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
+    #[cfg(all(feature = "desktop", windows))]
+    let mut _handoff_guard = super::handoff_server::HandoffSuppressGuard::enter();
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("启动 agy 查询用量失败：{e}"))?;
+    #[cfg(all(feature = "desktop", windows))]
+    _handoff_guard.track_pid(child.id());
     let deadline = Instant::now() + Duration::from_secs(25);
     loop {
         if child

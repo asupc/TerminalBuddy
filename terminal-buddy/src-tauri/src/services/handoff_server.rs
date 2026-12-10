@@ -15,12 +15,12 @@
 use super::default_terminal_protocol as proto;
 use crate::commands::TerminalService;
 use std::ffi::c_void;
+use std::collections::HashSet;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 use crate::runtime::{AppHandle, Manager};
@@ -220,6 +220,51 @@ struct ComObject {
 
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 static COM_REGISTERED: AtomicBool = AtomicBool::new(false);
+static SUPPRESSED_SPAWN_COUNT: AtomicUsize = AtomicUsize::new(0);
+static SUPPRESSED_PIDS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
+
+fn suppressed_pids() -> &'static Mutex<HashSet<u32>> {
+    SUPPRESSED_PIDS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// 后台静默子进程（如 `agy -p /usage` 额度查询、`agy acp --login`）的默认终端接管抑制守卫。
+/// 创建时立即递增进行中计数（覆盖 `spawn()` 返回 PID 前的窗口），拿到子进程 PID 后调
+/// `track_pid` 登记；离开作用域时自动清理。
+pub struct HandoffSuppressGuard {
+    pid: Option<u32>,
+}
+
+impl HandoffSuppressGuard {
+    pub fn enter() -> Self {
+        SUPPRESSED_SPAWN_COUNT.fetch_add(1, Ordering::SeqCst);
+        Self { pid: None }
+    }
+
+    pub fn track_pid(&mut self, pid: u32) {
+        if pid == 0 {
+            return;
+        }
+        if let Some(prev) = self.pid.replace(pid) {
+            if let Ok(mut set) = suppressed_pids().lock() {
+                set.remove(&prev);
+            }
+        }
+        if let Ok(mut set) = suppressed_pids().lock() {
+            set.insert(pid);
+        }
+    }
+}
+
+impl Drop for HandoffSuppressGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            if let Ok(mut set) = suppressed_pids().lock() {
+                set.remove(&pid);
+            }
+        }
+        SUPPRESSED_SPAWN_COUNT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// setup 时注入 AppHandle（`EstablishPtyHandoff` 建会话要用）。
 pub fn set_app_handle(app: AppHandle) {
@@ -550,6 +595,86 @@ unsafe fn command_line_from_handle(handle: RawHandle) -> Option<String> {
     Some(proto::decode_utf16_lossy(&units))
 }
 
+fn query_parent_pid(pid: u32) -> Option<u32> {
+    if pid == 0 {
+        return None;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut info = ProcessBasicInformation {
+        exit_status: 0,
+        _padding: 0,
+        peb_base_address: std::ptr::null_mut(),
+        affinity_mask: 0,
+        base_priority: 0,
+        unique_process_id: 0,
+        parent_process_id: 0,
+    };
+    let mut returned = 0u32;
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle,
+            PROCESS_BASIC_INFORMATION_CLASS,
+            &mut info as *mut _ as *mut c_void,
+            std::mem::size_of::<ProcessBasicInformation>() as u32,
+            &mut returned,
+        )
+    };
+    unsafe { CloseHandle(handle) };
+    if status == 0 && info.parent_process_id != 0 {
+        Some(info.parent_process_id as u32)
+    } else {
+        None
+    }
+}
+
+fn is_internal_background_agy_cmdline(cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    let is_agy = lower.contains("agy") || lower.contains("antigravity");
+    if !is_agy {
+        return false;
+    }
+    (lower.contains("/usage") && lower.contains("--output-format"))
+        || (lower.contains("acp") && lower.contains("--login"))
+}
+
+fn should_absorb_handoff_silently(client_pid: u32, command_line: Option<&str>) -> bool {
+    if let Some(cmd) = command_line {
+        if is_internal_background_agy_cmdline(cmd) {
+            return true;
+        }
+    }
+    let self_pid = std::process::id();
+    let active_suppressed = SUPPRESSED_SPAWN_COUNT.load(Ordering::SeqCst) > 0;
+    let tracked = suppressed_pids()
+        .lock()
+        .ok()
+        .map(|set| set.clone())
+        .unwrap_or_default();
+    if tracked.is_empty() && !active_suppressed {
+        return false;
+    }
+    let mut cur = client_pid;
+    for _ in 0..8 {
+        if cur == 0 {
+            break;
+        }
+        if tracked.contains(&cur) {
+            return true;
+        }
+        if active_suppressed && cur == self_pid {
+            return true;
+        }
+        match query_parent_pid(cur) {
+            Some(parent) if parent != cur => cur = parent,
+            _ => break,
+        }
+    }
+    false
+}
+
 unsafe extern "system" fn establish_pty_handoff(
     _this: *mut c_void,
     pin: *mut RawHandle,
@@ -626,7 +751,36 @@ unsafe fn do_establish_pty_handoff(
     let (rows, cols) = startup.resolve_size();
     let client_raw = client.0.ok_or_else(|| "client 句柄缺失".to_string())?;
     let client_pid = GetProcessId(client_raw);
-    let script_name = query_command_line(client_pid)
+    let client_cmdline = query_command_line(client_pid);
+    if should_absorb_handoff_silently(client_pid, client_cmdline.as_deref()) {
+        // 内部后台进程（如 agy 额度查询）被默认终端委派命中时，静默完成 ConPTY 交接并后台抽干输出：
+        // 既不新建可见终端页签、不唤起主窗口，也不返回 E_FAIL（避免 OpenConsole 退回弹出黑色 conhost 窗口）。
+        let mut reader = File::from_raw_handle(our_out.into_inner());
+        let writer = File::from_raw_handle(our_in.into_inner());
+        let signal_file = File::from_raw_handle(signal.into_inner());
+        let server_handle = OwnedHandle::from_raw_handle(server.into_inner());
+        let client_handle = OwnedHandle::from_raw_handle(client.into_inner());
+        // 立即释放 \Reference，让 OpenConsole 在客户端退出后自动关闭管道并结束。
+        drop(reference);
+        let _ = thread::Builder::new()
+            .name(format!("handoff-silent-{}", client_pid))
+            .spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                }
+                drop(writer);
+                drop(signal_file);
+                drop(server_handle);
+                drop(client_handle);
+            });
+        *pin = console_in.into_inner();
+        *pout = console_out.into_inner();
+        return Ok(format!("silent-{}", client_pid));
+    }
+    let script_name = client_cmdline
         .as_deref()
         .and_then(proto::script_name_from_command_line);
     let image_name = query_image_name(client_raw)
