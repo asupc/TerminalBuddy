@@ -4,6 +4,7 @@ import { sessionHistory } from '../../services/sessionHistory';
 import type { SessionHistoryProvider } from '../../types';
 import { useAppStore } from '../../stores/appStore';
 import { Dialog } from '../shared/Dialog';
+import './ClaudeExportDialog.css';
 
 interface ClaudeExportDialogProps {
   provider?: SessionHistoryProvider;

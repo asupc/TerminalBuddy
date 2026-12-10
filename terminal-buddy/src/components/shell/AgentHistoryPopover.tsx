@@ -1,17 +1,45 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FC,
+  type RefObject,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { listen } from './../../services/remoteWorkspace/events';
-import { Play, RefreshCw, Star, X } from 'lucide-react';
+import {
+  Archive,
+  ArchiveRestore,
+  Copy,
+  Download,
+  Eye,
+  FolderOpen,
+  Pencil,
+  Play,
+  RefreshCw,
+  Star,
+  StarOff,
+  Trash2,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
 import { AgentIcon } from '../agent-chat/AgentIcon';
 import { ClaudeModelMenuSection } from '../shared/ClaudeModelMenuSection';
 import { AntigravityAccountMenuSection } from '../shared/AntigravityAccountMenuSection';
+import { ConfirmDialog } from '../shared/Dialog';
+import { ClaudeExportDialog } from '../claude-history/ClaudeExportDialog';
 import { resumeAntigravitySession } from '../claude-history/resumeAntigravitySession';
 import { AGENT_HISTORY_AUTO_ARCHIVED_EVENT, sessionHistory } from '../../services/sessionHistory';
 import {
   aiSessionResumeHistory,
+  openInExplorer,
   type ClaudeHistoryScanResult,
   type ClaudeSessionItem,
 } from '../../services/tauri';
+import { supportsSystemExplorerOpen } from '../../services/platform';
 import { useAppStore } from '../../stores/appStore';
 import { resumedAntigravitySessionId } from '../../utils/antigravityLaunch';
 import { getAppSettings } from '../../utils/settings';
@@ -40,6 +68,27 @@ interface ContextMenuState {
   item: ClaudeSessionItem;
 }
 
+interface PopoverMenuItemProps {
+  icon: LucideIcon;
+  label: string;
+  hint?: string;
+  danger?: boolean;
+  onClick: () => void;
+}
+
+const PopoverMenuItem: FC<PopoverMenuItemProps> = ({ icon: Icon, label, hint, danger, onClick }) => (
+  <div
+    className={`agent-history-context-item${danger ? ' danger' : ''}`}
+    onClick={onClick}
+  >
+    <span className="agent-history-context-icon">
+      <Icon size={14} strokeWidth={1.6} />
+    </span>
+    <span className="agent-history-context-label">{label}</span>
+    {hint && <span className="agent-history-context-hint">{hint}</span>}
+  </div>
+);
+
 function pad(value: number): string {
   return String(value).padStart(2, '0');
 }
@@ -63,6 +112,10 @@ function formatTokens(input: number, output: number): string {
   return total >= 1000 ? `${Math.round(total / 1000)}k tok` : `${total} tok`;
 }
 
+function itemTitle(item: ClaudeSessionItem): string {
+  return item.customTitle || item.title;
+}
+
 /** 浮层每次打开都会挂载一次；短时间内重复扫描同一来源没有意义。 */
 const rescanAt = new Map<string, number>();
 const RESCAN_THROTTLE_MS = 30_000;
@@ -71,7 +124,7 @@ const RECENT_LIMIT = 20;
 
 /**
  * 状态栏 Agent 历史浮层：只列当前 Agent 在当前项目下的历史会话。
- * 双击 / Enter / 播放按钮恢复会话；搜索框可在浮层内直接过滤标题。
+ * 双击 / Enter / 播放按钮恢复会话；右键菜单与侧边栏会话历史导航保持一致。
  */
 export function AgentHistoryPopover({
   provider,
@@ -87,6 +140,7 @@ export function AgentHistoryPopover({
   const agentSessionBindings = useAppStore(s => s.agentSessionBindings);
   const refreshClaudeLaunchTargets = useAppStore(s => s.refreshClaudeLaunchTargets);
   const refreshCodexLaunchTargets = useAppStore(s => s.refreshCodexLaunchTargets);
+  const openClaudeReplayTab = useAppStore(s => s.openClaudeReplayTab);
   const showToast = useAppStore(s => s.showToast);
 
   const [items, setItems] = useState<ClaudeSessionItem[]>([]);
@@ -96,10 +150,18 @@ export function AgentHistoryPopover({
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [exportTarget, setExportTarget] = useState<ClaudeSessionItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ClaudeSessionItem | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const requestRef = useRef(0);
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = Boolean(exportTarget || deleteTarget);
+  const renamingRef = useRef(false);
+  renamingRef.current = Boolean(renamingId);
 
   const projectName = projectDir
     ? projectForDirectory(projects, projectDir)?.name ?? projectDir
@@ -190,6 +252,8 @@ export function AgentHistoryPopover({
   // 点外部 / Esc / 窗口尺寸变化时关闭；点击入口按钮本身交给外层做开合切换。
   useEffect(() => {
     const handlePointerDown = (event: PointerEvent) => {
+      // 导出/删除确认弹窗打开期间不因点击弹窗内部而卸载浮层。
+      if (modalOpenRef.current) return;
       const target = event.target as Node;
       if (popoverRef.current?.contains(target) || anchorRef.current?.contains(target)) return;
       // 右键菜单及其子菜单通过 portal 挂在 body 下，不算「外部点击」。
@@ -199,6 +263,8 @@ export function AgentHistoryPopover({
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      // 模态框或行内重命名激活时把 Escape 留给它们处理。
+      if (modalOpenRef.current || renamingRef.current) return;
       // 右键菜单打开时先收菜单，再按一次才关浮层。
       if (menuRef.current) {
         setContextMenu(null);
@@ -206,7 +272,9 @@ export function AgentHistoryPopover({
       }
       onClose();
     };
-    const handleResize = () => onClose();
+    const handleResize = () => {
+      if (!modalOpenRef.current) onClose();
+    };
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
     window.addEventListener('resize', handleResize);
@@ -277,11 +345,11 @@ export function AgentHistoryPopover({
   const visibleItems = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     if (!keyword) return items;
-    return items.filter(item => (item.customTitle || item.title).toLowerCase().includes(keyword));
+    return items.filter(item => itemTitle(item).toLowerCase().includes(keyword));
   }, [items, query]);
 
   const resumeItem = useCallback(async (item: ClaudeSessionItem) => {
-    const title = item.customTitle || item.title;
+    const title = itemTitle(item);
     try {
       // 原生会话形态下优先续接 CLI 线程；会话已在终端里或 Antigravity 走终端恢复路径。
       if (provider !== 'antigravity' && !liveSessionIds.has(item.sessionId) && getAppSettings().nativeChatSessions) {
@@ -302,7 +370,7 @@ export function AgentHistoryPopover({
     item: ClaudeSessionItem,
     accountId: string | null,
   ) => {
-    const title = item.customTitle || item.title;
+    const title = itemTitle(item);
     try {
       await resumeAntigravitySession(
         { sessionId: item.sessionId, title, projectDir: item.projectDir, filePath: item.filePath },
@@ -323,7 +391,7 @@ export function AgentHistoryPopover({
     item: ClaudeSessionItem,
     vendorRef: { providerId: string; modelId: string; reasoningEffort?: string },
   ) => {
-    const title = item.customTitle || item.title;
+    const title = itemTitle(item);
     try {
       if (provider !== 'antigravity' && !liveSessionIds.has(item.sessionId) && getAppSettings().nativeChatSessions) {
         const session = await aiSessionResumeHistory(
@@ -343,8 +411,56 @@ export function AgentHistoryPopover({
     }
   }, [history, liveSessionIds, onClose, provider, showToast]);
 
-  // 上下键在行之间移动焦点，Enter 由行自身处理。
+  const handleReplay = useCallback((item: ClaudeSessionItem) => {
+    openClaudeReplayTab({
+      sessionId: item.sessionId,
+      title: itemTitle(item),
+      projectDir: item.projectDir,
+      provider,
+    });
+    useAppStore.getState().setLastClickRegion('tab');
+    onClose();
+  }, [onClose, openClaudeReplayTab, provider]);
+
+  const handleToggleFlag = useCallback(async (
+    item: ClaudeSessionItem,
+    options: { starred?: boolean; archived?: boolean },
+  ) => {
+    try {
+      await history.setFlags(item.sessionId, options);
+      await load({ silent: true });
+    } catch (flagError) {
+      showToast(`操作失败: ${String(flagError)}`, 'error');
+    }
+  }, [history, load, showToast]);
+
+  const handleRenameSubmit = useCallback(async (item: ClaudeSessionItem) => {
+    const nextTitle = renameValue.trim();
+    setRenamingId(null);
+    if (!nextTitle || nextTitle === itemTitle(item)) return;
+    try {
+      await history.rename(item.sessionId, nextTitle);
+      await load({ silent: true });
+    } catch (renameError) {
+      showToast(`重命名失败: ${String(renameError)}`, 'error');
+    }
+  }, [history, load, renameValue, showToast]);
+
+  const handleDelete = useCallback(async (target: ClaudeSessionItem) => {
+    try {
+      await history.deleteMany([target.sessionId]);
+      setDeleteTarget(null);
+      if (selectedId === target.sessionId) setSelectedId(null);
+      showToast('已删除 1 条记录', 'success');
+      await load({ silent: true });
+    } catch (deleteError) {
+      showToast(`删除失败: ${String(deleteError)}`, 'error');
+    }
+  }, [history, load, selectedId, showToast]);
+
+  // 上下键在行之间移动焦点，Enter / F2 / Delete 由行自身处理。
   const handleListKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (renamingRef.current) return;
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     const rows = Array.from(
       listRef.current?.querySelectorAll<HTMLElement>('[data-agent-history-row]') ?? [],
@@ -363,7 +479,7 @@ export function AgentHistoryPopover({
     : provider === 'antigravity'
       ? 'Antigravity CLI'
       : 'Claude Code';
-  // 索引刷新后列表对象会被替换：右键操作始终取最新条目，避免用旧数据恢复。
+  // 索引刷新后列表对象会被替换：右键操作始终取最新条目，避免用旧数据恢复或反向切换收藏/归档。
   const contextMenuItem = contextMenu
     ? items.find(item => item.sessionId === contextMenu.item.sessionId) ?? contextMenu.item
     : null;
@@ -437,13 +553,14 @@ export function AgentHistoryPopover({
           </div>
         )}
         {visibleItems.map(item => {
-          const title = item.customTitle || item.title;
+          const title = itemTitle(item);
           const tokens = formatTokens(item.inputTokens, item.outputTokens);
           const metaParts = [
             formatWhen(item.updatedAt),
             item.messageCount > 0 ? `${item.messageCount} 条` : '',
             tokens,
           ].filter(Boolean);
+          const isRenaming = renamingId === item.sessionId;
           return (
             <div
               key={item.sessionId}
@@ -452,9 +569,9 @@ export function AgentHistoryPopover({
               aria-selected={selectedId === item.sessionId}
               tabIndex={0}
               data-agent-history-row
-              title={provider === 'antigravity' ? '双击恢复会话 · Enter 恢复' : '双击恢复会话 · 右键选择供应商/模型 · Enter 恢复'}
+              title="双击恢复会话 · 右键更多操作 · F2 重命名 · Del 删除"
               onClick={() => setSelectedId(item.sessionId)}
-              onDoubleClick={() => void resumeItem(item)}
+              onDoubleClick={() => { if (!isRenaming) void resumeItem(item); }}
               onContextMenu={event => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -468,30 +585,62 @@ export function AgentHistoryPopover({
                 });
               }}
               onKeyDown={event => {
-                if (event.key !== 'Enter') return;
-                event.preventDefault();
-                void resumeItem(item);
+                if (isRenaming) return;
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  void resumeItem(item);
+                } else if (event.key === 'F2') {
+                  event.preventDefault();
+                  setRenameValue(title);
+                  setRenamingId(item.sessionId);
+                } else if (event.key === 'Delete') {
+                  event.preventDefault();
+                  setDeleteTarget(item);
+                }
               }}
             >
-              <div className="agent-history-item-title">
-                {item.starred && <Star className="agent-history-star" aria-label="已收藏" />}
-                <span className="agent-history-item-name">{title}</span>
-                {liveSessionIds.has(item.sessionId) && (
-                  <span className="agent-history-live">进行中</span>
-                )}
-                <button
-                  type="button"
-                  className="agent-history-play"
-                  title="恢复会话"
-                  aria-label={`恢复会话 ${title}`}
-                  onClick={event => {
-                    event.stopPropagation();
-                    void resumeItem(item);
+              {isRenaming ? (
+                <input
+                  className="agent-history-rename-input"
+                  value={renameValue}
+                  autoFocus
+                  onChange={event => setRenameValue(event.target.value)}
+                  onBlur={() => void handleRenameSubmit(item)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      void handleRenameSubmit(item);
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setRenamingId(null);
+                    }
                   }}
-                >
-                  <Play aria-hidden="true" />
-                </button>
-              </div>
+                  onClick={event => event.stopPropagation()}
+                />
+              ) : (
+                <div className="agent-history-item-title">
+                  {item.starred && <Star className="agent-history-star" aria-label="已收藏" />}
+                  <span className="agent-history-item-name">{title}</span>
+                  {item.archived && <span className="agent-history-archived">归档</span>}
+                  {liveSessionIds.has(item.sessionId) && (
+                    <span className="agent-history-live">进行中</span>
+                  )}
+                  <button
+                    type="button"
+                    className="agent-history-play"
+                    title="恢复会话"
+                    aria-label={`恢复会话 ${title}`}
+                    onClick={event => {
+                      event.stopPropagation();
+                      void resumeItem(item);
+                    }}
+                  >
+                    <Play aria-hidden="true" />
+                  </button>
+                </div>
+              )}
               <div className="agent-history-item-meta">
                 {!projectDir && (
                   <>
@@ -509,7 +658,7 @@ export function AgentHistoryPopover({
       </div>
 
       <div className="agent-history-footer">
-        <span>{provider === 'antigravity' ? `${visibleItems.length} 条 · 双击恢复 · 右键选账号` : `${visibleItems.length} 条 · 双击恢复 · 右键选模型`}</span>
+        <span>{`${visibleItems.length} 条 · 双击恢复 · 右键更多操作`}</span>
       </div>
 
       {contextMenu && contextMenuItem && createPortal(
@@ -520,19 +669,15 @@ export function AgentHistoryPopover({
           onClick={event => event.stopPropagation()}
           onContextMenu={event => event.preventDefault()}
         >
-          <div
-            className="agent-history-context-item"
+          <PopoverMenuItem
+            icon={Play}
+            label="恢复会话"
+            hint="（双击）"
             onClick={() => {
               setContextMenu(null);
               void resumeItem(contextMenuItem);
             }}
-          >
-            <span className="agent-history-context-icon">
-              <Play size={14} strokeWidth={1.6} />
-            </span>
-            <span className="agent-history-context-label">恢复会话</span>
-            <span className="agent-history-context-hint">默认</span>
-          </div>
+          />
           {provider !== 'antigravity' && (
             <ClaudeModelMenuSection
               source={provider}
@@ -571,8 +716,99 @@ export function AgentHistoryPopover({
               }}
             />
           )}
+          <PopoverMenuItem
+            icon={Eye}
+            label="查看详情 / 回放"
+            onClick={() => {
+              setContextMenu(null);
+              handleReplay(contextMenuItem);
+            }}
+          />
+          <PopoverMenuItem
+            icon={Download}
+            label="导出…"
+            onClick={() => {
+              setExportTarget(contextMenuItem);
+              setContextMenu(null);
+            }}
+          />
+          <div className="agent-history-context-sep" />
+          <PopoverMenuItem
+            icon={Pencil}
+            label="重命名…"
+            onClick={() => {
+              setRenameValue(itemTitle(contextMenuItem));
+              setRenamingId(contextMenuItem.sessionId);
+              setContextMenu(null);
+            }}
+          />
+          <PopoverMenuItem
+            icon={contextMenuItem.starred ? StarOff : Star}
+            label={contextMenuItem.starred ? '取消收藏' : '收藏'}
+            onClick={() => {
+              void handleToggleFlag(contextMenuItem, { starred: !contextMenuItem.starred });
+              setContextMenu(null);
+            }}
+          />
+          <PopoverMenuItem
+            icon={contextMenuItem.archived ? ArchiveRestore : Archive}
+            label={contextMenuItem.archived ? '取消归档' : '归档'}
+            onClick={() => {
+              void handleToggleFlag(contextMenuItem, { archived: !contextMenuItem.archived });
+              setContextMenu(null);
+            }}
+          />
+          <PopoverMenuItem
+            icon={Trash2}
+            label="删除记录…"
+            danger
+            onClick={() => {
+              setDeleteTarget(contextMenuItem);
+              setContextMenu(null);
+            }}
+          />
+          <div className="agent-history-context-sep" />
+          <PopoverMenuItem
+            icon={Copy}
+            label="复制会话 ID"
+            onClick={() => {
+              void navigator.clipboard.writeText(contextMenuItem.sessionId)
+                .then(() => showToast('会话 ID 已复制', 'success'))
+                .catch(copyError => showToast(`复制失败: ${String(copyError)}`, 'error'));
+              setContextMenu(null);
+            }}
+          />
+          {supportsSystemExplorerOpen() && (
+            <PopoverMenuItem
+              icon={FolderOpen}
+              label="打开所在文件夹"
+              onClick={() => {
+                void openInExplorer(contextMenuItem.filePath)
+                  .catch(openError => showToast(String(openError), 'error'));
+                setContextMenu(null);
+              }}
+            />
+          )}
         </div>,
         document.body,
+      )}
+
+      {exportTarget && (
+        <ClaudeExportDialog
+          provider={provider}
+          sessionId={exportTarget.sessionId}
+          title={itemTitle(exportTarget)}
+          onClose={() => setExportTarget(null)}
+        />
+      )}
+      {deleteTarget && (
+        <ConfirmDialog
+          title="删除会话记录"
+          message="确定删除 1 条会话记录吗？记录文件将移入回收目录。"
+          confirmText="删除"
+          onClose={() => setDeleteTarget(null)}
+          onConfirm={() => void handleDelete(deleteTarget)}
+        />
       )}
     </div>
   );

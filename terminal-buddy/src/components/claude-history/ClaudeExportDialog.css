@@ -1,0 +1,26 @@
+/* 导出对话框独立样式：避免依赖 HistoryPanel.css 按需加载 */
+.claude-export-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.claude-export-option {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.claude-export-option.selected {
+  border-color: var(--accent);
+}
+
+.claude-export-option small {
+  display: block;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}

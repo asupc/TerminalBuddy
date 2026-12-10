@@ -323,3 +323,35 @@
 @media (prefers-reduced-motion: reduce) {
   .agent-history-icon-btn.spinning svg { animation: none; }
 }
+
+.agent-history-archived {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.agent-history-rename-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 2px 6px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.agent-history-context-item.danger {
+  color: var(--danger);
+}
+
+.agent-history-context-item.danger:hover {
+  background: var(--danger);
+  color: #ffffff;
+}
