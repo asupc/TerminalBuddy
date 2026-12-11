@@ -1,7 +1,7 @@
 use crate::services::remote_workspace_service::{
     ConnectRemoteWorkspaceInput, RemoteLoginInput, RemoteWorkspaceService, RemoteWorkspaceState,
 };
-use tauri::State;
+use crate::runtime::{AppHandle, Emitter, State};
 
 #[tauri::command]
 pub fn get_remote_workspace_state(service: State<'_, RemoteWorkspaceService>) -> RemoteWorkspaceState {
@@ -63,13 +63,29 @@ pub fn get_remote_workspace_quick_access_url(service: State<'_, RemoteWorkspaceS
     service.quick_access_url()
 }
 
-/// 文件传输全程使用 tokio 异步流，不在 async 线程中做同步阻塞读写。
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteWorkspaceUploadProgress {
+    transfer_id: String,
+    total_bytes: u64,
+    uploaded_bytes: u64,
+}
+
+/// 文件传输全程使用 tokio 异步流，进度事件只在本机窗口发布。
 #[tauri::command]
 pub async fn upload_remote_workspace_files(
+    app: AppHandle,
     paths: Vec<String>,
+    transfer_id: Option<String>,
     service: State<'_, RemoteWorkspaceService>,
 ) -> Result<Vec<String>, String> {
-    service.upload(paths).await
+    service.upload(paths, move |total_bytes, uploaded_bytes| {
+        if let Some(transfer_id) = &transfer_id {
+            let _ = app.emit("remote-workspace-upload-progress", RemoteWorkspaceUploadProgress {
+                transfer_id: transfer_id.clone(), total_bytes, uploaded_bytes,
+            });
+        }
+    }).await
 }
 
 #[tauri::command]

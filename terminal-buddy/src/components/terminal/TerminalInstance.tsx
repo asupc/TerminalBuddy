@@ -37,6 +37,7 @@ import {
 import type { WebTerminalResizePayload } from './terminal-helpers';
 import { usePtyResize } from './hooks/usePtyResize';
 import { useDragDrop } from './hooks/useDragDrop';
+import { TerminalUploadProgress } from './TerminalUploadProgress';
 import { installBrowserClipboard, isTerminalCopyShortcut, isBrowserPasteShortcut } from './browser-clipboard';
 import { uploadFiles } from '../../services/browser/connection';
 
@@ -1817,7 +1818,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
 
-  const { dragOver, internalDragOver } = useDragDrop({
+  const { dragOver, internalDragOver, uploads, dismissUpload } = useDragDrop({
     terminalRef,
     isActiveRef,
     readOnly,
@@ -1834,6 +1835,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       className={`terminal-instance${dragOver || internalDragOver ? ' drag-over' : ''}`}
       style={{ backgroundColor: termBg }}
     >
+      <TerminalUploadProgress uploads={uploads} onDismiss={dismissUpload} />
       {searchVisible && (
         <div className="terminal-search-bar">
           <input

@@ -10,13 +10,13 @@ use axum::{
     response::{IntoResponse, Response},
     Router,
 };
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use std::{
     net::SocketAddr,
     path::PathBuf,
     sync::{Arc, OnceLock, RwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio_util::io::ReaderStream;
 
@@ -552,29 +552,57 @@ impl RemoteWorkspaceService {
         result
     }
 
-    pub async fn upload(&self, paths: Vec<String>) -> Result<Vec<String>, String> {
+    pub async fn upload<F>(&self, paths: Vec<String>, on_progress: F) -> Result<Vec<String>, String>
+    where
+        F: Fn(u64, u64) + Send + Sync + 'static,
+    {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
         let connection = self.require_connection()?;
-        let mut form = reqwest::multipart::Form::new();
+        let mut files = Vec::with_capacity(paths.len());
+        let mut total = 0u64;
+        // 先收集全部文件的大小，确保多文件上传从一开始就使用同一个总进度。
         for path in paths {
-            let path = PathBuf::from(&path);
-            let metadata = tokio::fs::metadata(&path).await.map_err(|error| format!("读取本机文件失败：{}", error))?;
+            let path = PathBuf::from(path);
+            let file = tokio::fs::File::open(&path).await.map_err(|error| format!("读取本机文件失败：{}", error))?;
+            let metadata = file.metadata().await.map_err(|error| format!("读取本机文件失败：{}", error))?;
             if !metadata.is_file() {
                 return Err(format!("只能上传文件，请先选择文件：{}", path.display()));
             }
+            let name = path.file_name().and_then(|value| value.to_str()).ok_or_else(|| "文件名无效".to_string())?.to_string();
             let length = metadata.len();
-            let file = tokio::fs::File::open(&path).await.map_err(|error| format!("读取本机文件失败：{}", error))?;
-            let name = path.file_name().and_then(|value| value.to_str()).ok_or_else(|| "文件名无效".to_string())?;
+            total = total.checked_add(length).ok_or_else(|| "上传文件总大小超出范围".to_string())?;
+            files.push((file, name, length));
+        }
+        on_progress(total, 0);
+        let on_progress = Arc::new(on_progress);
+        let progress = Arc::new(std::sync::Mutex::new((0u64, Instant::now())));
+        let mut form = reqwest::multipart::Form::new();
+        for (file, name, length) in files {
+            let progress = progress.clone();
+            let on_progress = on_progress.clone();
+            // 按网络消费文件流的节奏统计字节数，每秒最多推送约十次，避免刷满 IPC。
+            let stream = ReaderStream::with_capacity(file, 64 * 1024).inspect_ok(move |chunk| {
+                if let Ok(mut progress) = progress.lock() {
+                    progress.0 = progress.0.saturating_add(chunk.len() as u64).min(total);
+                    if progress.1.elapsed() >= Duration::from_millis(100) || progress.0 == total {
+                        on_progress(total, progress.0);
+                        progress.1 = Instant::now();
+                    }
+                }
+            });
             let part = reqwest::multipart::Part::stream_with_length(
-                reqwest::Body::wrap_stream(ReaderStream::new(file)), length,
-            ).file_name(name.to_string());
+                reqwest::Body::wrap_stream(stream), length,
+            ).file_name(name);
             form = form.part("files", part);
         }
         let url = endpoint(&connection.info.server, "/api/desktop/upload", None)?;
         let response = self.inner.client.post(url).bearer_auth(&connection.token).multipart(form)
             .send().await.map_err(network_error)?;
+        if response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+            return Err("远程服务拒绝接收大文件，请升级服务端或检查反向代理的上传大小限制".into());
+        }
         if !response.status().is_success() {
             return Err(response_error(response).await);
         }

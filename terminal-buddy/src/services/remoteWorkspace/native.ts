@@ -67,8 +67,32 @@ export function getRemoteWorkspaceQuickAccessUrl(): Promise<string> {
   return nativeInvoke('get_remote_workspace_quick_access_url');
 }
 
-export function uploadRemoteWorkspaceFiles(paths: string[]): Promise<string[]> {
-  return nativeInvoke('upload_remote_workspace_files', { paths });
+export interface RemoteWorkspaceUploadProgress {
+  totalBytes: number;
+  uploadedBytes: number;
+}
+
+export async function uploadRemoteWorkspaceFiles(
+  paths: string[],
+  onProgress?: (progress: RemoteWorkspaceUploadProgress) => void,
+): Promise<string[]> {
+  const transferId = crypto.randomUUID();
+  // 必须先监听再发起上传，避免小文件在监听就绪前已经完成。
+  const unlisten = onProgress
+    ? await listenNative<RemoteWorkspaceUploadProgress & { transferId: string }>(
+      'remote-workspace-upload-progress',
+      event => {
+        if (event.payload.transferId === transferId) {
+          onProgress({ totalBytes: event.payload.totalBytes, uploadedBytes: event.payload.uploadedBytes });
+        }
+      },
+    )
+    : undefined;
+  try {
+    return await nativeInvoke('upload_remote_workspace_files', { paths, transferId });
+  } finally {
+    unlisten?.();
+  }
 }
 
 export function downloadRemoteWorkspaceFile(path: string, destination: string): Promise<void> {

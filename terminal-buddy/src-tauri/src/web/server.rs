@@ -26,6 +26,8 @@ use crate::web::ws;
 /// 请求 body 上限（2MB，与 axum 默认一致，此处显式声明作为安全合同）。
 /// 登录 JSON 和命令历史同步都远小于这个值。
 const MAX_REQUEST_BODY_BYTES: usize = 2 * 1024 * 1024;
+/// 文件上传按流落盘，单次请求允许最多 1GB（包含 multipart 开销）。
+const MAX_UPLOAD_BODY_BYTES: usize = 1024 * 1024 * 1024;
 /// 单个 HTTP 请求（从收完 body 到响应头就绪）的最长处理时间。
 /// WebSocket 升级请求的 handler 立即返回，升级后的长连接不再经过 HTTP 层，
 /// 因此不受此限制影响。
@@ -83,6 +85,10 @@ pub fn build_router(state: AppState) -> Router {
     let download_router = Router::new()
         .route("/api/desktop/download", get(handlers::desktop_handler::download))
         .layer(DefaultBodyLimit::disable());
+    // 上传耗时包含接收请求体，独立合并以免慢速链路上的大文件被 30 秒超时截断。
+    let upload_router = Router::new()
+        .route("/api/desktop/upload", post(handlers::desktop_handler::upload))
+        .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES));
     let router = Router::new()
         // 认证
         .route("/api/auth/login", post(handlers::auth_handler::login))
@@ -98,11 +104,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/container/claude/providers/{id}", axum::routing::put(handlers::claude_provider_handler::update).delete(handlers::claude_provider_handler::remove))
         .route("/api/container/claude/providers/{id}/activate", post(handlers::claude_provider_handler::activate))
         // 原生对话允许随消息附带图片（base64），桌面端浏览器走统一 invoke 通道，
-        // 因此把该路由的 body 上限从普通 API 的 2MB 放宽到与上传接口一致。
+        // 因此把该路由的 body 上限从普通 API 的 2MB 放宽到 32MB。
         .route("/api/desktop/invoke/{command}", post(handlers::desktop_handler::invoke)
             .layer(DefaultBodyLimit::max(32 * 1024 * 1024)))
         .route("/api/desktop/jobs/{id}", get(handlers::desktop_handler::job))
-        .route("/api/desktop/upload", post(handlers::desktop_handler::upload).layer(DefaultBodyLimit::max(32 * 1024 * 1024)))
         .route("/api/desktop/file", get(handlers::desktop_handler::file))
         .route("/ws/events", get(handlers::desktop_handler::events))
         // App 服务端任务通知：终端完成 / 失败实时推送，决策支持快照与回答。
@@ -292,7 +297,7 @@ pub fn build_router(state: AppState) -> Router {
     };
 
     router
-        // 普通 API 继续使用请求保护，AI 路由在应用这些中间件后合并。
+        // 普通 API 继续使用请求保护，AI 与文件传输路由在应用这些中间件后合并。
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
@@ -300,6 +305,7 @@ pub fn build_router(state: AppState) -> Router {
         ))
         .merge(ai_router)
         .merge(download_router)
+        .merge(upload_router)
         .with_state(state)
         .layer(axum::middleware::from_fn(fresh_frontend_document))
         // CORS 放最外层让 408 等错误响应也带跨域头，便于开发期排查。

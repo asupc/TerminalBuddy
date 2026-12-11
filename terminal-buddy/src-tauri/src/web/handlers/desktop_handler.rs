@@ -395,8 +395,13 @@ pub async fn upload(State(_state): State<AppState>, _claims: ClaimsFromRequest, 
         let name = field.file_name().unwrap_or("文件").rsplit(['/', '\\']).next().unwrap_or("文件")
             .chars().map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect::<String>();
         let path = root.join(format!("{}-{}", uuid::Uuid::new_v4(), name));
-        let bytes = field.bytes().await.map_err(|e| ApiError::BadRequest(e.to_string()))?;
-        tokio::fs::write(&path, bytes).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+        // 直接消费 multipart 文件流，避免数百 MB 的上传整体驻留内存。
+        crate::services::atomic_file::atomic_write_stream(&path, field).await.map_err(|error| {
+            match error {
+                crate::services::atomic_file::AtomicWriteStreamError::Input(error) => ApiError::BadRequest(error.to_string()),
+                crate::services::atomic_file::AtomicWriteStreamError::Io(error) => ApiError::Internal(error.to_string()),
+            }
+        })?;
         paths.push(path.to_string_lossy().to_string());
     }
     Ok(Json(json!({"paths": paths})))

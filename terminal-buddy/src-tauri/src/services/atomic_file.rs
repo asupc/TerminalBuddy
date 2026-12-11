@@ -86,6 +86,58 @@ pub fn atomic_write_private(path: &Path, content: &[u8]) -> io::Result<()> {
     atomic_write_impl(path, content, true)
 }
 
+/// 区分输入流中断与磁盘写入失败，供调用方保留各自的错误语义。
+#[derive(Debug)]
+pub enum AtomicWriteStreamError<E> {
+    Input(E),
+    Io(io::Error),
+}
+
+struct StreamTempCleanup(Option<PathBuf>);
+
+impl Drop for StreamTempCleanup {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            // 请求被取消时也清理未完成的文件，删除操作不阻塞异步执行线程。
+            let _ = crate::runtime::async_runtime::spawn_blocking(move || {
+                let _ = fs::remove_file(path);
+            });
+        }
+    }
+}
+
+/// 大文件边接收边写入临时文件，完整落盘后沿用原子替换逻辑发布目标文件。
+pub async fn atomic_write_stream<S, B, E>(path: &Path, stream: S) -> Result<(), AtomicWriteStreamError<E>>
+where
+    S: futures_util::Stream<Item = Result<B, E>>,
+    B: AsRef<[u8]>,
+{
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    use AtomicWriteStreamError::{Input, Io};
+
+    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    tokio::fs::create_dir_all(parent).await.map_err(Io)?;
+    let temp = unique_temp_path(path).map_err(Io)?;
+    let mut cleanup = StreamTempCleanup(Some(temp.clone()));
+    let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true)
+        .open(&temp).await.map_err(Io)?;
+    futures_util::pin_mut!(stream);
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(Input)?;
+        file.write_all(chunk.as_ref()).await.map_err(Io)?;
+    }
+    file.flush().await.map_err(Io)?;
+    file.sync_all().await.map_err(Io)?;
+    drop(file);
+    let target = path.to_path_buf();
+    tokio::task::spawn_blocking(move || replace_target(&target, &temp))
+        .await.map_err(|error| Io(io::Error::other(error)))?.map_err(Io)?;
+    cleanup.0 = None;
+    Ok(())
+}
+
 fn atomic_write_impl(path: &Path, content: &[u8], private: bool) -> io::Result<()> {
     let parent = path
         .parent()
