@@ -330,6 +330,17 @@ Windows Docker Desktop 使用 Linux 容器模式；保留容器工作区 `/works
 Windows 路径与容器路径不同，应用容器的 bind source 需要显式使用 Docker Desktop 能访问的宿主机路径，
 或使用 Docker 命名卷。
 
+### 容器时区
+
+运行镜像显式安装 `tzdata`，将 `TZ`、`/etc/localtime` 和 `/etc/timezone` 的默认时区设为
+`Asia/Shanghai`（北京时间，UTC+8）。通用 Compose、开发预览及飞牛 / CentOS 部署模板均显式配置
+`TZ`，避免容器内终端、Agent 与服务端本地时间回退到 UTC。容器与宿主机共用系统时钟，
+仅相差 8 小时时应修正时区，无需在容器内运行 NTP 或修改系统时钟。
+
+通用 Compose 可在 `.env` 中设置 `TERMINAL_BUDDY_TIMEZONE` 覆盖默认时区；飞牛和 CentOS
+自定义 Compose 则直接设置服务的 `environment.TZ`。飞牛日常更新保留远端 Compose，已有部署应
+在该文件中补上 `TZ: Asia/Shanghai`，后续重建容器即可继续使用该时区。
+
 ### 使用与验证
 
 在网页终端运行：

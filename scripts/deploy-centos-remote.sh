@@ -134,6 +134,7 @@ services:
     ports:
       - "${BIND_ADDRESS}:${HOST_PORT}:9600"
     environment:
+      TZ: Asia/Shanghai
       TERMINAL_BUDDY_USERNAME: $(yaml_value "${USERNAME}")
       TERMINAL_BUDDY_DATA_DIR: /data
       TERMINAL_BUDDY_WEB_DIST: /opt/terminal-buddy/web
