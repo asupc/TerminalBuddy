@@ -92,7 +92,8 @@ fn build_config(current: &[u8], provider: &CodexProvider, key: &str) -> Result<V
     }
     doc["model_provider"] = value(PROVIDER_ID);
     doc["model"] = value(&provider.model);
-    doc["disable_response_storage"] = value(provider.disable_response_storage);
+    // 新版 Codex CLI 已移除 disable_response_storage，保存/启用时清理旧配置残留。
+    doc.remove("disable_response_storage");
     // 本流程把 Key 写进 auth.json，显式选择文件凭据存储以兼容原先使用 keyring 的配置。
     doc["cli_auth_credentials_store"] = value("file");
     let reasoning_effort = provider.model_reasoning_effort(&provider.model);
@@ -287,7 +288,7 @@ impl ProviderStore {
                 disable_response_storage: doc
                     .get("disable_response_storage")
                     .and_then(Item::as_bool)
-                    .unwrap_or(false),
+                    .unwrap_or(true),
             },
             key,
         )))
@@ -303,7 +304,6 @@ impl ProviderStore {
                 && Some(provider.model_reasoning_effort(&provider.model)) == live.reasoning_effort.as_deref()
                 && provider.context_window == live.context_window
                 && provider.auto_compact_token_limit == live.auto_compact_token_limit
-                && provider.disable_response_storage == live.disable_response_storage
                 && key_for(provider).is_ok_and(|saved| saved == key)
         };
         // 同样配置可以另存多张卡，优先识别上次由本应用启用的那张。
@@ -460,6 +460,8 @@ impl ProviderStore {
         }
         let selected = parse_config(&build_config(b"", &provider, &key_for(&provider)?)?)?;
         doc["model_providers"][&launch_id] = selected["model_providers"][PROVIDER_ID].clone();
+        // 新版 Codex CLI 已移除 disable_response_storage，启动模型时顺带清理旧配置残留。
+        doc.remove("disable_response_storage");
         // 同步模型目录；config 或目录任一有变化才写入，避免重复启动产生冗余备份。
         let (catalog_path, catalog, catalog_changed) =
             super::codex_catalog::sync_catalog(&mut doc, &self.config_dir, &provider)?;
@@ -486,7 +488,6 @@ impl ProviderStore {
         if !reasoning_effort.is_empty() {
             args.extend(["-c".into(), format!("model_reasoning_effort={reasoning_effort}")]);
         }
-        args.extend(["-c".into(), format!("disable_response_storage={}", provider.disable_response_storage)]);
         for (name, tokens) in [("model_context_window", provider.context_window),
             ("model_auto_compact_token_limit", provider.auto_compact_token_limit)] {
             if tokens > 0 { args.extend(["-c".into(), format!("{name}={tokens}")]); }
@@ -1210,14 +1211,17 @@ mod tests {
         doc["profiles"] = Item::Table(Table::new());
         doc["profiles"]["user_profile"] = Item::Table(Table::new());
         doc["profiles"]["user_profile"]["model"] = value("user-model");
+        doc["disable_response_storage"] = value(true);
         atomic_write_private(&store.0.config_dir.join("config.toml"), doc.to_string().as_bytes()).unwrap();
         let command = store.0.prepare_launch(id, "second-model", None).unwrap();
         assert!(command.starts_with("codex -c model_provider=terminal_buddy_"));
         assert!(command.contains("second-model"));
         assert!(command.contains("model_context_window=128000"));
+        assert!(!command.contains("disable_response_storage"));
         assert!(!command.contains("secret"));
         assert!(!command.contains("https://"));
         let current = parse_config(&store.config()).unwrap();
+        assert!(current.get("disable_response_storage").is_none());
         assert_eq!(current["model"].as_str(), Some("test-model"));
         assert_eq!(current["profiles"]["user_profile"]["model"].as_str(), Some("user-model"));
         assert_eq!(store.auth(), auth);
@@ -1408,6 +1412,13 @@ mod tests {
         second.disable_response_storage = false;
         let state = store.0.save(second, false).unwrap();
         let id = &state.providers[1].id;
+        let mut legacy = parse_config(&store.config()).unwrap();
+        legacy["disable_response_storage"] = value(true);
+        atomic_write_private(
+            &store.0.config_dir.join("config.toml"),
+            legacy.to_string().as_bytes(),
+        )
+        .unwrap();
         assert_eq!(
             store.0.activate(id).unwrap().active_provider_id.as_ref(),
             Some(id)
@@ -1419,7 +1430,7 @@ mod tests {
             doc["model_auto_compact_token_limit"].as_integer(),
             Some(900_000)
         );
-        assert_eq!(doc["disable_response_storage"].as_bool(), Some(false));
+        assert!(doc.get("disable_response_storage").is_none());
     }
 
     #[test]

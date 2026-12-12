@@ -51,6 +51,7 @@ pub struct CodexProvider {
     pub context_window: u32,
     #[serde(default)]
     pub auto_compact_token_limit: u32,
+    /// 仅保留用于兼容已保存的 codex_providers.json 与旧版远程客户端，不再写入 config.toml 或命令行参数。
     #[serde(default = "default_true")]
     pub disable_response_storage: bool,
     pub created_at: String,
@@ -94,6 +95,7 @@ pub struct CodexProviderInput {
     pub context_window: u32,
     #[serde(default)]
     pub auto_compact_token_limit: u32,
+    /// 仅保留用于兼容旧版远程客户端，不再写入 config.toml 或命令行参数。
     #[serde(default = "default_true")]
     pub disable_response_storage: bool,
 }
@@ -113,6 +115,7 @@ pub struct CodexProviderView {
     pub model_variants: Vec<CodexModelVariant>,
     pub context_window: u32,
     pub auto_compact_token_limit: u32,
+    /// 仅保留用于兼容旧版前端字段，不再写入 config.toml 或命令行参数。
     pub disable_response_storage: bool,
 }
 

@@ -27,7 +27,7 @@ export interface CodexProviderView {
   modelVariants?: CodexModelVariant[];
   contextWindow: number;
   autoCompactTokenLimit: number;
-  disableResponseStorage: boolean;
+  disableResponseStorage?: boolean;
 }
 
 export interface CodexProviderInput {
@@ -42,7 +42,7 @@ export interface CodexProviderInput {
   availableModels: string[];
   contextWindow: number;
   autoCompactTokenLimit: number;
-  disableResponseStorage: boolean;
+  disableResponseStorage?: boolean;
 }
 
 export interface CodexProviderState {

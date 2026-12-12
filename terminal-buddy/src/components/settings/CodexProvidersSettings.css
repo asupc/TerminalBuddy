@@ -38,15 +38,6 @@
   font-size: 12px;
 }
 
-.codex-provider-checkbox {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
 @media (max-width: 640px) {
   .codex-providers-settings .claude-segment-toolbar,
   .codex-providers-settings .claude-segment-actions {

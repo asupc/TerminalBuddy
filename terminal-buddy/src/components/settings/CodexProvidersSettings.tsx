@@ -32,7 +32,7 @@ interface Editor extends Omit<CodexProviderInput, 'model' | 'defaultModelEffort'
 function emptyEditor(): Editor {
   return {
     name: '', baseUrl: '', apiKey: '', availableModels: [], modelVariants: [], defaultModelIndex: -1,
-    contextWindow: 0, autoCompactTokenLimit: 0, disableResponseStorage: true,
+    contextWindow: 0, autoCompactTokenLimit: 0,
     keySet: false, keyTail: '',
   };
 }
@@ -122,7 +122,6 @@ export const CodexProvidersSettings: FC<{ active: boolean }> = ({ active }) => {
       modelVariants: editor.modelVariants.map(({ id, effort }) => ({ id: id.trim(), effort })).filter(({ id }) => id),
       contextWindow: editor.contextWindow,
       autoCompactTokenLimit: editor.autoCompactTokenLimit,
-      disableResponseStorage: editor.disableResponseStorage,
     };
     if (!input.name || !input.baseUrl || !input.model || (!editor.keySet && !input.apiKey)) {
       showToast('请填写供应商名称、API 地址和密钥，并至少选择一个模型', 'error');
@@ -258,7 +257,6 @@ export const CodexProvidersSettings: FC<{ active: boolean }> = ({ active }) => {
                   <input type="number" min={0} max={editor.contextWindow || 4294967295} step={1} value={editor.autoCompactTokenLimit || ''} onChange={e => setEditor({ ...editor, autoCompactTokenLimit: tokenCount(e.target.value) })} placeholder="留空使用模型默认值" />
                 </label>
               </div>
-              <label className="codex-provider-checkbox"><input type="checkbox" checked={editor.disableResponseStorage} onChange={e => setEditor({ ...editor, disableResponseStorage: e.target.checked })} />禁用响应存储</label>
             </details>
           </fieldset>
           <p className="codex-provider-description">{editor.id && state?.activeProviderId === editor.id ? '修改当前默认供应商并保存后，会同步更新 Codex 配置。' : '设为默认时自动备份原配置，并保留 MCP 等其他设置。'}保存或设为默认时自动生成模型目录，所有模型声明全部推理等级。</p>
@@ -273,7 +271,6 @@ export const CodexProvidersSettings: FC<{ active: boolean }> = ({ active }) => {
               ...(defaultVariant?.effort ? ['model_reasoning_effort = ' + JSON.stringify(defaultVariant.effort)] : []),
               ...(editor.contextWindow ? ['model_context_window = ' + editor.contextWindow] : []),
               ...(editor.autoCompactTokenLimit ? ['model_auto_compact_token_limit = ' + editor.autoCompactTokenLimit] : []),
-              'disable_response_storage = ' + editor.disableResponseStorage,
               'model_catalog_json = "terminal-buddy-codex-models.json"',
               '', '[model_providers.custom]',
               'name = ' + JSON.stringify(editor.name),
