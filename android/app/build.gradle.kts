@@ -23,8 +23,8 @@ android {
         applicationId = "com.terminalbuddy.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1120
-        versionName = "1.0.41"
+        versionCode = 1122
+        versionName = "1.0.43"
     }
     signingConfigs {
         if (releaseKeystoreFile.isFile) {
