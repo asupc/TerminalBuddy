@@ -86,6 +86,34 @@ pub fn atomic_write_private(path: &Path, content: &[u8]) -> io::Result<()> {
     atomic_write_impl(path, content, true)
 }
 
+/// 读取 JSON 文件；文件不存在时返回默认值。
+pub fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(
+    path: &Path,
+    label: &str,
+) -> Result<T, String> {
+    if !path.exists() {
+        return Ok(T::default());
+    }
+    let content = fs::read_to_string(path).map_err(|e| format!("读取{label}失败: {e}"))?;
+    serde_json::from_str(&content).map_err(|e| format!("解析{label}失败: {e}"))
+}
+
+/// 原子写入格式化 JSON（可选 0600 私有权限）。
+pub fn write_json<T: serde::Serialize>(
+    path: &Path,
+    value: &T,
+    private: bool,
+    label: &str,
+) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| format!("序列化{label}失败: {e}"))?;
+    let res = if private {
+        atomic_write_private(path, &bytes)
+    } else {
+        atomic_write(path, &bytes)
+    };
+    res.map_err(|e| format!("写入{label}失败: {e}"))
+}
+
 /// 区分输入流中断与磁盘写入失败，供调用方保留各自的错误语义。
 #[derive(Debug)]
 pub enum AtomicWriteStreamError<E> {
