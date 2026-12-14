@@ -147,21 +147,18 @@ export function installTerminalLayoutAndScrollbar(deps: TerminalLayoutDeps): () 
     }
     inAltBufferRef.current = inAlt;
     scrollControlRef.current.onAltBufferChanged(inAlt);
+    syncNormalScrollPosition();
   };
   // xterm 的内置纵向滚动条读写同一份缓冲区位置；旧的 .xterm-viewport DOM 不再承载滚动数据。
-  const terminalElement = terminal.element!;
   const syncNormalScrollPosition = () => {
     const buffer = terminal.buffer.active;
     const hasScrollback = buffer.type === 'normal' && buffer.baseY > 0;
-    terminalElement.classList.toggle('terminal-has-scrollback', hasScrollback);
+    terminal.element?.classList.toggle('terminal-has-scrollback', hasScrollback);
     scrollControlRef.current.setNormalAway(hasScrollback && buffer.viewportY < buffer.baseY);
   };
-  const bufferChange = terminal.buffer.onBufferChange(() => {
-    checkAltBuffer();
-    syncNormalScrollPosition();
-  });
+  const bufferChange = terminal.buffer.onBufferChange(checkAltBuffer);
   const scrollChange = terminal.onScroll(syncNormalScrollPosition);
-  const resizeScroll = terminal.onResize(syncNormalScrollPosition);
+  const resizeChange = terminal.onResize(syncNormalScrollPosition);
   checkAltBuffer();
   syncNormalScrollPosition();
   terminal.focus();
@@ -169,12 +166,12 @@ export function installTerminalLayoutAndScrollbar(deps: TerminalLayoutDeps): () 
   const onTerminalWheel = (ev: WheelEvent) => {
     scrollControlRef.current.onAltWheel(ev.deltaY);
   };
-  terminalElement.addEventListener('wheel', onTerminalWheel, { passive: true, capture: true });
+  terminal.element?.addEventListener('wheel', onTerminalWheel, { passive: true, capture: true });
   cleanups.push(() => {
     bufferChange.dispose();
     scrollChange.dispose();
-    resizeScroll.dispose();
-    terminalElement.removeEventListener('wheel', onTerminalWheel, true);
+    resizeChange.dispose();
+    terminal.element?.removeEventListener('wheel', onTerminalWheel, true);
     scrollControlRef.current.disposeScrollControl();
   });
 

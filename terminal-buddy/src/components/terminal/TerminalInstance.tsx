@@ -268,7 +268,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
   const inAltBufferRef = useRef(false);
   const scrollControl = useTerminalScrollControl({
     terminalId,
-    readOnly,
     xtermRef,
     inAltBufferRef,
     readOnlyRef,
@@ -276,6 +275,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
   });
   const scrollControlRef = useRef(scrollControl);
   scrollControlRef.current = scrollControl;
+
 
   // Resize-related refs (learned from VS Code's terminal implementation)
   const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

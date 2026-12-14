@@ -11,7 +11,6 @@ import {
 
 interface UseTerminalScrollControlOptions {
   terminalId: string;
-  readOnly?: boolean;
   xtermRef: MutableRefObject<Terminal | null>;
   inAltBufferRef: MutableRefObject<boolean>;
   readOnlyRef: MutableRefObject<boolean>;
@@ -19,13 +18,13 @@ interface UseTerminalScrollControlOptions {
 }
 
 /**
- * 封装回到底部与 TUI 窗口内用户消息快捷定位：
+ * 封装终端滚动增强与 TUI 窗口内用户消息快捷定位：
  * 1. 普通终端与全屏 TUI（alternate buffer）统一的「快速回到底部」；
- * 2. 点击用户消息导轨后的普通缓冲区行跳转 / 全屏 TUI 逐帧等待重绘定位。
+ * 2. 全屏 TUI 虚拟速滚条步进输出；
+ * 3. 点击用户消息导轨后的普通缓冲区行跳转 / 全屏 TUI 闭环滚屏定位。
  */
 export function useTerminalScrollControl({
   terminalId,
-  readOnly,
   xtermRef,
   inAltBufferRef,
   readOnlyRef,
@@ -33,12 +32,19 @@ export function useTerminalScrollControl({
 }: UseTerminalScrollControlOptions) {
   const [inAltBuffer, setInAltBuffer] = useState(false);
   const [normalAwayFromBottom, setNormalAwayFromBottom] = useState(false);
+  const normalAwayFromBottomRef = useRef(false);
   const [altScrolledUp, setAltScrolledUp] = useState(false);
   const altScrolledUpRef = useRef(false);
   const altScrollBurstTimerRef = useRef<number | null>(null);
   const altJumpTimerRef = useRef<number | null>(null);
   const altJumpLabelTimerRef = useRef<number | null>(null);
   const [jumpingLabel, setJumpingLabel] = useState<string | null>(null);
+
+  const setNormalAway = useCallback((away: boolean) => {
+    if (away === normalAwayFromBottomRef.current) return;
+    normalAwayFromBottomRef.current = away;
+    setNormalAwayFromBottom(away);
+  }, []);
 
   const setAltUp = useCallback((scrolledUp: boolean) => {
     if (scrolledUp === altScrolledUpRef.current) return;
@@ -87,6 +93,7 @@ export function useTerminalScrollControl({
     cancelAltJump();
     if (!inAltBufferRef.current) {
       term.scrollToBottom();
+      setNormalAway(false);
       term.focus();
       return;
     }
@@ -132,6 +139,7 @@ export function useTerminalScrollControl({
     onOutputRef,
     stopAltScrollBurst,
     cancelAltJump,
+    setNormalAway,
     setAltUp,
     emitAltScrollSequence,
   ]);
@@ -160,7 +168,7 @@ export function useTerminalScrollControl({
       return;
     }
 
-    let direction = inferAltScrollDirection(initialLines, allTurns, target.index) ?? 'up';
+    let direction: 'up' | 'down' = inferAltScrollDirection(initialLines, allTurns, target.index) ?? 'up';
     let reversed = false;
     let beforeStep = initialLines.join('\n');
     let lastFrame = beforeStep;
@@ -171,6 +179,7 @@ export function useTerminalScrollControl({
     const redrawTimeoutMs = 600;
     const framePollMs = 12;
     const settleMs = 16;
+    // 大视口一次滚几格，小视口则逐格搜索，保留前后画面的重叠。
     const ticksPerStep = Math.max(1, Math.min(4, Math.floor(term.rows / 10)));
 
     const finish = (found: boolean) => {
@@ -186,6 +195,7 @@ export function useTerminalScrollControl({
       sentAt = changedAt = performance.now();
       steps += 1;
       if (direction === 'up') setAltUp(true);
+      // 每一批都等待重绘，避免远端积压导致命中后仍继续滚动。
       emitAltScrollSequence(term, direction, ticksPerStep);
       altJumpTimerRef.current = window.setTimeout(checkFrame, framePollMs);
     };
@@ -211,6 +221,7 @@ export function useTerminalScrollControl({
           sendStep();
         }
       } else if (now - sentAt >= redrawTimeoutMs) {
+        // 画面仍在变化时不能当成滚动到边界，也不再发送新的滚动指令。
         if (frame !== beforeStep || reversed || steps >= maxSteps) {
           finish(false);
         } else {
@@ -247,21 +258,32 @@ export function useTerminalScrollControl({
     }
   }, [inAltBufferRef, cancelAltJump, stopAltScrollBurst, setAltUp]);
 
+  const onUserInput = useCallback((isEnter: boolean) => {
+    if (altJumpTimerRef.current !== null) {
+      cancelAltJump();
+    }
+    if (isEnter && inAltBufferRef.current) {
+      setAltUp(false);
+    }
+  }, [inAltBufferRef, cancelAltJump, setAltUp]);
+
   const disposeScrollControl = useCallback(() => {
     stopAltScrollBurst();
     cancelAltJump();
   }, [stopAltScrollBurst, cancelAltJump]);
 
   return {
-    showScrollToBottom: inAltBuffer ? !readOnly && altScrolledUp : normalAwayFromBottom,
+    inAltBuffer,
+    showScrollToBottom: inAltBuffer ? altScrolledUp : normalAwayFromBottom,
     jumpingLabel,
-    setNormalAway: setNormalAwayFromBottom,
+    setNormalAway,
     setAltUp,
-    cancelAltJump,
     triggerScrollToBottom,
     handleJumpToTurn,
+    cancelAltJump,
     onAltBufferChanged,
     onAltWheel,
+    onUserInput,
     disposeScrollControl,
   };
 }
