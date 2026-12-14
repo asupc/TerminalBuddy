@@ -281,8 +281,7 @@ pub async fn invoke(State(state): State<AppState>, claims: ClaimsFromRequest, he
     let git_mutation = matches!(command.as_str(), "git_pull" | "git_pull_with_options" | "git_fetch" | "git_push_with_options" | "git_checkout_branch" | "git_create_branch" | "git_commit_paths" | "git_commit_paths_with_options" | "git_revert_paths" | "git_reset" | "git_cherry_pick" | "git_revert_commit" | "git_stash_save" | "git_stash_action");
     let long_operation = git_mutation || matches!(
         command.as_str(),
-        "probe_claude_mcp"
-            | "claude_history_rescan"
+        "claude_history_rescan"
             | "codex_history_rescan"
             | "antigravity_history_rescan"
     );
