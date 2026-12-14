@@ -5,6 +5,7 @@
 //! 回放与导出直接读 JSONL 文件本身。解析逻辑全部为纯函数并带单测：
 //! JSONL 是 Claude Code 内部格式，坏行必须跳过而不是报错。
 
+use super::history_store::{self, HistoryTableConfig};
 use crate::services::claude_config_service::normalized_dir_expr;
 use crate::services::{DatabaseService, PathService};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -34,6 +35,16 @@ const INDEXED_EVENT: &str = "claude-history-indexed";
 /// 解析规则版本。改动标题/消息的解析口径就 +1：索引里存量行是旧规则算出来的，
 /// 而文件 mtime+size 没变就不会被增量判断捞出来，必须整体作废重建一次才生效。
 const ANALYZER_VERSION: i64 = 3;
+
+const STORE: HistoryTableConfig = HistoryTableConfig {
+    label: "Claude",
+    sessions_table: "claude_sessions",
+    meta_table: "claude_session_meta",
+    messages_table: "claude_messages",
+    state_table: "claude_index_state",
+    updated_index: "idx_claude_sessions_updated",
+    starred_first: false,
+};
 
 // ---------------------------------------------------------------------------
 // 对外数据结构
@@ -896,7 +907,7 @@ fn prune_missing_sessions(
             .unchecked_transaction()
             .map_err(|error| format!("开始清理 Claude 历史索引事务失败: {}", error))?;
         for session_id in &stale {
-            delete_index_rows_keep_meta(&transaction, session_id)?;
+            STORE.delete_rows(&transaction, session_id, false)?;
         }
         transaction
             .commit()
@@ -959,40 +970,6 @@ pub fn scan_projects_dir(
         total,
         pending: (outdated.len() - batch.len()) as i64,
     })
-}
-
-/// 索引清理专用：只删索引行，保留用户标记（收藏/改名/归档，审查 M-8）。
-fn delete_index_rows_keep_meta(conn: &Connection, session_id: &str) -> Result<(), String> {
-    conn.execute(
-        "DELETE FROM claude_messages WHERE session_id = ?1",
-        [session_id],
-    )
-    .map_err(|error| format!("清理 Claude 消息索引失败: {}", error))?;
-    conn.execute(
-        "DELETE FROM claude_sessions WHERE session_id = ?1",
-        [session_id],
-    )
-    .map_err(|error| format!("清理 Claude 会话索引失败: {}", error))?;
-    Ok(())
-}
-
-fn delete_index_rows(conn: &Connection, session_id: &str) -> Result<(), String> {
-    conn.execute(
-        "DELETE FROM claude_messages WHERE session_id = ?1",
-        [session_id],
-    )
-    .map_err(|error| format!("清理 Claude 消息索引失败: {}", error))?;
-    conn.execute(
-        "DELETE FROM claude_sessions WHERE session_id = ?1",
-        [session_id],
-    )
-    .map_err(|error| format!("清理 Claude 会话索引失败: {}", error))?;
-    conn.execute(
-        "DELETE FROM claude_session_meta WHERE session_id = ?1",
-        [session_id],
-    )
-    .map_err(|error| format!("清理 Claude 会话元数据失败: {}", error))?;
-    Ok(())
 }
 
 fn projects_root() -> Result<PathBuf, String> {
@@ -1260,7 +1237,7 @@ fn search_in(
                 first.as_deref(),
                 &session_id,
             ),
-            snippet: snippet_around(&content, trimmed),
+            snippet: history_store::snippet(&content, trimmed),
             session_id,
             seq,
             timestamp,
@@ -1269,27 +1246,6 @@ fn search_in(
         });
     }
     Ok(hits)
-}
-
-/// LIKE 兜底的命中片段：取关键词首次出现位置前后各一段。
-/// 位置一律按字符计算（审查 M-7）：`str::find` 返回 UTF-8 字节偏移，
-/// 中文密集内容直接当字符数用会错位；命中靠后时 `end - start` 还会
-/// usize 下溢（debug 直接 panic、release 切出全错片段）。
-fn snippet_around(content: &str, keyword: &str) -> String {
-    let lower = content.to_lowercase();
-    let needle = keyword.to_lowercase();
-    match lower.find(&needle) {
-        Some(byte_index) => {
-            // 字节偏移 → 字符位置
-            let position = lower[..byte_index].chars().count();
-            let total = content.chars().count();
-            let start = position.saturating_sub(20);
-            let take = needle.chars().count() + 40;
-            let slice: String = content.chars().skip(start).take(take.min(total.saturating_sub(start))).collect();
-            format!("…{}…", slice.trim())
-        }
-        None => truncate_unicode(content.trim(), 80),
-    }
 }
 
 pub fn get_replay(session_id: &str, offset: usize, limit: usize) -> Result<ClaudeReplayPage, String> {
@@ -1349,173 +1305,39 @@ pub fn get_replay(session_id: &str, offset: usize, limit: usize) -> Result<Claud
     })
 }
 
-fn upsert_meta_flag(
-    conn: &Connection,
-    session_id: &str,
-    column: &str,
-    value: Option<String>,
-) -> Result<(), String> {
-    // 仅允许白名单列，杜绝拼接注入
-    if !matches!(column, "custom_title" | "notes") {
-        return Err("不支持的元数据字段".to_string());
-    }
-    conn.execute(
-        "INSERT INTO claude_session_meta (session_id) VALUES (?1)
-         ON CONFLICT(session_id) DO NOTHING",
-        [session_id],
-    )
-    .map_err(|error| format!("创建 Claude 会话元数据失败: {}", error))?;
-    let sql = format!("UPDATE claude_session_meta SET {} = ?2 WHERE session_id = ?1", column);
-    conn.execute(&sql, params![session_id, value])
-        .map(|_| ())
-        .map_err(|error| format!("更新 Claude 会话元数据失败: {}", error))
-}
-
 pub fn rename_session(session_id: &str, title: &str) -> Result<(), String> {
-    let conn = DatabaseService::open()?;
-    let trimmed = title.trim();
-    upsert_meta_flag(
-        &conn,
-        session_id,
-        "custom_title",
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        },
-    )
+    STORE.rename_meta(&DatabaseService::open()?, session_id, title)
 }
 
 pub fn set_flags(session_id: &str, starred: Option<bool>, archived: Option<bool>) -> Result<(), String> {
-    let conn = DatabaseService::open()?;
-    conn.execute(
-        "INSERT INTO claude_session_meta (session_id) VALUES (?1)
-         ON CONFLICT(session_id) DO NOTHING",
-        [session_id],
-    )
-    .map_err(|error| format!("创建 Claude 会话元数据失败: {}", error))?;
-    if let Some(starred) = starred {
-        conn.execute(
-            "UPDATE claude_session_meta SET starred = ?2 WHERE session_id = ?1",
-            params![session_id, if starred { 1 } else { 0 }],
-        )
-        .map_err(|error| format!("更新收藏状态失败: {}", error))?;
-    }
-    if let Some(archived) = archived {
-        // 手动取消归档时同步记下当前版本：自动归档不会在下一轮把同一版本再次归档，
-        // 只有会话再次更新、重新超过阈值后才会再次获得自动归档资格。
-        conn.execute(
-            "UPDATE claude_session_meta
-             SET archived = ?2,
-                 auto_archive_mark = CASE WHEN ?2 = 0 THEN COALESCE(
-                     (SELECT updated_at FROM claude_sessions WHERE session_id = ?1),
-                     auto_archive_mark)
-                 ELSE auto_archive_mark END
-             WHERE session_id = ?1",
-            params![session_id, if archived { 1 } else { 0 }],
-        )
-        .map_err(|error| format!("更新归档状态失败: {}", error))?;
-    }
-    Ok(())
-}
-
-/// 跨盘移动失败时退化为复制 + 删除。
-pub(super) fn move_to_trash(path: &Path, trash_dir: &Path) -> Result<PathBuf, String> {
-    fs::create_dir_all(trash_dir).map_err(|error| format!("创建回收目录失败: {}", error))?;
-    let stem = path.file_stem().and_then(|value| value.to_str()).unwrap_or("session");
-    let timestamp = chrono::Utc::now().timestamp_millis();
-    let mut suffix = 0_u32;
-    let target = loop {
-        let name = if suffix == 0 {
-            format!("{}-{}.jsonl", stem, timestamp)
-        } else {
-            format!("{}-{}-{}.jsonl", stem, timestamp, suffix)
-        };
-        let candidate = trash_dir.join(name);
-        if !candidate.exists() {
-            break candidate;
-        }
-        suffix = suffix.saturating_add(1);
-    };
-    match fs::rename(path, &target) {
-        Ok(()) => Ok(target),
-        Err(_) => {
-            fs::copy(path, &target).map_err(|error| format!("备份会话记录失败: {}", error))?;
-            if let Err(error) = fs::remove_file(path) {
-                let _ = fs::remove_file(&target);
-                return Err(format!("移除会话记录失败: {}", error));
-            }
-            Ok(target)
-        }
-    }
-}
-
-fn restore_from_trash(trash_path: &Path, original_path: &Path) -> Result<(), String> {
-    if original_path.exists() {
-        return Err(format!("原路径已存在: {}", original_path.display()));
-    }
-    if let Some(parent) = original_path.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("恢复目录失败: {}", error))?;
-    }
-    match fs::rename(trash_path, original_path) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            fs::copy(trash_path, original_path).map_err(|error| format!("复制回原位置失败: {}", error))?;
-            fs::remove_file(trash_path).map_err(|error| format!("清理回收文件失败: {}", error))
-        }
-    }
-}
-
-fn restore_moved_files(moved_files: &[(PathBuf, PathBuf)]) -> Result<(), String> {
-    let mut errors = Vec::new();
-    for (original_path, trash_path) in moved_files.iter().rev() {
-        if trash_path.exists() {
-            if let Err(error) = restore_from_trash(trash_path, original_path) {
-                errors.push(format!("{}: {}", original_path.display(), error));
-            }
-        }
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("; "))
-    }
-}
-
-pub(super) fn with_file_restore_error(error: String, moved_files: &[(PathBuf, PathBuf)]) -> String {
-    match restore_moved_files(moved_files) {
-        Ok(()) => error,
-        Err(restore_error) => format!("{}；同时恢复会话文件失败：{}", error, restore_error),
-    }
+    STORE.set_flags_meta(&DatabaseService::open()?, session_id, starred, archived)
 }
 
 /// 批量删除会话记录：所有索引表在一个 SQLite 事务内提交，JSONL 文件移入回收目录。
 pub fn delete_sessions(session_ids: &[String]) -> Result<(), String> {
     let _guard = index_lock()?;
-    let mut unique_session_ids = Vec::new();
-    let mut seen_session_ids = HashSet::new();
-    for session_id in session_ids {
-        if !session_id.is_empty() && seen_session_ids.insert(session_id.as_str()) {
-            unique_session_ids.push(session_id.as_str());
-        }
-    }
-    if unique_session_ids.is_empty() {
+    let mut seen = HashSet::new();
+    let unique_ids: Vec<&str> = session_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !id.is_empty() && seen.insert(*id))
+        .collect();
+    if unique_ids.is_empty() {
         return Ok(());
     }
-
     let mut conn = DatabaseService::open()?;
     let file_paths = {
-        let mut statement = conn
+        let mut stmt = conn
             .prepare("SELECT file_path FROM claude_sessions WHERE session_id = ?1")
             .map_err(|error| format!("准备查询 Claude 会话失败: {}", error))?;
         let mut seen_paths = HashSet::new();
         let mut paths = Vec::new();
-        for session_id in &unique_session_ids {
-            let file_path: Option<String> = statement
-                .query_row([*session_id], |row| row.get(0))
+        for &session_id in &unique_ids {
+            if let Some(file_path) = stmt
+                .query_row([session_id], |row| row.get::<_, String>(0))
                 .optional()
-                .map_err(|error| format!("查询 Claude 会话失败: {}", error))?;
-            if let Some(file_path) = file_path {
+                .map_err(|error| format!("查询 Claude 会话失败: {}", error))?
+            {
                 let path = PathBuf::from(file_path);
                 if seen_paths.insert(path.clone()) {
                     paths.push(path);
@@ -1524,55 +1346,26 @@ pub fn delete_sessions(session_ids: &[String]) -> Result<(), String> {
         }
         paths
     };
-
     let trash_dir = PathService::require_data_dir()?
         .join("Trash")
         .join("claude-sessions");
-    let mut moved_files = Vec::new();
-    for path in file_paths {
-        if !path.exists() {
-            continue;
-        }
-        match move_to_trash(&path, &trash_dir) {
-            Ok(trash_path) => moved_files.push((path, trash_path)),
-            Err(error) => return Err(with_file_restore_error(error, &moved_files)),
-        }
-    }
-
-    let transaction = match conn.transaction() {
-        Ok(transaction) => transaction,
-        Err(error) => {
-            return Err(with_file_restore_error(
-                format!("开启 Claude 会话批量删除事务失败: {}", error),
-                &moved_files,
-            ));
-        }
-    };
-    for session_id in &unique_session_ids {
-        if let Err(error) = delete_index_rows(&transaction, session_id) {
-            let rollback_error = transaction
-                .rollback()
-                .err()
-                .map(|error| format!("；回滚数据库事务失败: {}", error))
-                .unwrap_or_default();
-            return Err(with_file_restore_error(
-                format!("{}{}", error, rollback_error),
-                &moved_files,
-            ));
-        }
-    }
-    if let Err(error) = transaction.commit() {
-        return Err(with_file_restore_error(
-            format!("提交 Claude 会话批量删除事务失败: {}", error),
-            &moved_files,
-        ));
-    }
-    Ok(())
+    STORE.trash_and_delete(&mut conn, &trash_dir, file_paths, &unique_ids)
 }
 
-/// 删除单条会话记录，复用批量事务实现。
 pub fn delete_session(session_id: &str) -> Result<(), String> {
     delete_sessions(&[session_id.to_string()])
+}
+
+fn query_session_file_path(session_id: &str) -> Result<String, String> {
+    let conn = DatabaseService::open()?;
+    conn.query_row(
+        "SELECT file_path FROM claude_sessions WHERE session_id = ?1",
+        [session_id],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(|error| format!("查询 Claude 会话失败: {}", error))?
+    .ok_or_else(|| "会话记录不存在（可能已被删除）".to_string())
 }
 
 /// 导出：markdown 渲染 / jsonl 原样复制
@@ -1583,16 +1376,7 @@ pub fn export_session(session_id: &str, format: &str, dest_path: &str) -> Result
             fs::write(dest_path, content).map_err(|error| format!("写入导出文件失败: {}", error))
         }
         "jsonl" => {
-            let conn = DatabaseService::open()?;
-            let file_path = conn
-                .query_row(
-                    "SELECT file_path FROM claude_sessions WHERE session_id = ?1",
-                    [session_id],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(|error| format!("查询 Claude 会话失败: {}", error))?
-                .ok_or_else(|| "会话记录不存在（可能已被删除）".to_string())?;
+            let file_path = query_session_file_path(session_id)?;
             fs::copy(&file_path, dest_path)
                 .map(|_| ())
                 .map_err(|error| format!("复制会话记录失败: {}", error))
@@ -1602,7 +1386,6 @@ pub fn export_session(session_id: &str, format: &str, dest_path: &str) -> Result
 }
 
 /// 导出内容到内存：Web 端浏览器下载用（REST 返回文本，前端 Blob 落盘）。
-/// markdown 复用导出渲染；jsonl 原样读出转录文件。
 pub fn export_session_content(session_id: &str, format: &str) -> Result<String, String> {
     match format {
         "markdown" => {
@@ -1616,16 +1399,7 @@ pub fn export_session_content(session_id: &str, format: &str) -> Result<String, 
             ))
         }
         "jsonl" => {
-            let conn = DatabaseService::open()?;
-            let file_path = conn
-                .query_row(
-                    "SELECT file_path FROM claude_sessions WHERE session_id = ?1",
-                    [session_id],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(|error| format!("查询 Claude 会话失败: {}", error))?
-                .ok_or_else(|| "会话记录不存在（可能已被删除）".to_string())?;
+            let file_path = query_session_file_path(session_id)?;
             fs::read_to_string(&file_path).map_err(|error| format!("读取会话记录失败: {}", error))
         }
         other => Err(format!("不支持的导出格式: {}", other)),

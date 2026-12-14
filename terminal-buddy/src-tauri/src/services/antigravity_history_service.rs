@@ -7,7 +7,6 @@
 //!   存入应用自身 SQLite 的 `antigravity_*` 表，支持全文检索、分页回放、导出、自动归档与移入回收目录删除。
 
 use super::antigravity_transcript::{self, excerpt, parse_timestamp_str};
-use super::claude_history_service::{move_to_trash, with_file_restore_error};
 use super::history_store::HistoryTableConfig;
 use super::{DatabaseService, PathService};
 use crate::models::session_history::{
@@ -823,24 +822,8 @@ fn delete_in(
         }
     }
 
-    let mut moved = Vec::new();
-    for path in to_move {
-        match move_to_trash(&path, trash) {
-            Ok(target) => moved.push((path, target)),
-            Err(error) => return Err(with_file_restore_error(error, &moved)),
-        }
-    }
-
-    let outcome = (|| {
-        let transaction = conn.transaction().map_err(|error| error.to_string())?;
-        for id in ids {
-            delete_rows(&transaction, id, true)?;
-        }
-        transaction.commit().map_err(|error| error.to_string())
-    })();
-    outcome.map_err(|error| {
-        with_file_restore_error(format!("删除 Antigravity 会话失败: {error}"), &moved)
-    })
+    let id_list: Vec<&str> = ids.iter().copied().collect();
+    STORE.trash_and_delete(conn, trash, to_move, &id_list)
 }
 
 pub fn delete_sessions(session_ids: &[String]) -> Result<(), String> {

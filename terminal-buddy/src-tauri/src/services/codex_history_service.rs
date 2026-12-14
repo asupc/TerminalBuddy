@@ -1,6 +1,5 @@
 //! Codex 历史：扫描 CODEX_HOME（默认 ~/.codex）的 rollout，索引与用户标记独立于 Claude。
 //! 原始 JSONL 用于回放与导出；删除移到应用回收目录，不改写 Codex 的共享 registry / state DB。
-use super::claude_history_service::{move_to_trash, with_file_restore_error};
 use super::history_store::HistoryTableConfig;
 use super::codex_transcript::{self, excerpt};
 use super::{DatabaseService, PathService};
@@ -559,25 +558,12 @@ fn delete_in(
             }
         }
     }
-    let mut moved = Vec::new();
-    for file in files
+    let id_list: Vec<&str> = ids.iter().copied().collect();
+    let files_to_move = files
         .into_iter()
         .filter(|file| ids.contains(file.id.as_str()))
-    {
-        match move_to_trash(&file.path, trash) {
-            Ok(target) => moved.push((file.path, target)),
-            Err(error) => return Err(with_file_restore_error(error, &moved)),
-        }
-    }
-    let outcome = (|| {
-        let transaction = conn.transaction().map_err(|error| error.to_string())?;
-        for id in ids {
-            delete_rows(&transaction, id, true)?;
-        }
-        transaction.commit().map_err(|error| error.to_string())
-    })();
-    outcome
-        .map_err(|error| with_file_restore_error(format!("删除 Codex 会话失败: {error}"), &moved))
+        .map(|file| file.path);
+    STORE.trash_and_delete(conn, trash, files_to_move, &id_list)
 }
 
 pub fn delete_sessions(session_ids: &[String]) -> Result<(), String> {

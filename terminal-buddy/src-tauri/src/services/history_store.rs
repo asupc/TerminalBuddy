@@ -8,7 +8,7 @@ use crate::models::session_history::{SessionHistoryItem, SessionReplayPage, Sess
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) struct HistoryTableConfig {
     pub label: &'static str,
@@ -45,6 +45,75 @@ pub(crate) fn snippet(content: &str, query: &str) -> String {
         .take(query.chars().count() + 72)
         .collect();
     format!("{}{}", if start > 0 { "…" } else { "" }, text)
+}
+
+
+/// 跨盘移动失败时退化为复制 + 删除。
+pub(super) fn move_to_trash(path: &Path, trash_dir: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(trash_dir).map_err(|error| format!("创建回收目录失败: {error}"))?;
+    let stem = path.file_stem().and_then(|value| value.to_str()).unwrap_or("session");
+    let timestamp = chrono::Utc::now().timestamp_millis();
+    let mut suffix = 0_u32;
+    let target = loop {
+        let name = if suffix == 0 {
+            format!("{stem}-{timestamp}.jsonl")
+        } else {
+            format!("{stem}-{timestamp}-{suffix}.jsonl")
+        };
+        let candidate = trash_dir.join(name);
+        if !candidate.exists() {
+            break candidate;
+        }
+        suffix = suffix.saturating_add(1);
+    };
+    match fs::rename(path, &target) {
+        Ok(()) => Ok(target),
+        Err(_) => {
+            fs::copy(path, &target).map_err(|error| format!("备份会话记录失败: {error}"))?;
+            if let Err(error) = fs::remove_file(path) {
+                let _ = fs::remove_file(&target);
+                return Err(format!("移除会话记录失败: {error}"));
+            }
+            Ok(target)
+        }
+    }
+}
+
+fn restore_moved_files(moved_files: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for (original_path, trash_path) in moved_files.iter().rev() {
+        if !trash_path.exists() {
+            continue;
+        }
+        let step = (|| {
+            if original_path.exists() {
+                return Err(format!("原路径已存在: {}", original_path.display()));
+            }
+            if let Some(parent) = original_path.parent() {
+                fs::create_dir_all(parent).map_err(|error| format!("恢复目录失败: {error}"))?;
+            }
+            match fs::rename(trash_path, original_path) {
+                Ok(()) => Ok(()),
+                Err(_) => {
+                    fs::copy(trash_path, original_path)
+                        .map_err(|error| format!("复制回原位置失败: {error}"))?;
+                    fs::remove_file(trash_path)
+                        .map_err(|error| format!("清理回收文件失败: {error}"))
+                }
+            }
+        })();
+        if let Err(error) = step {
+            errors.push(format!("{}: {error}", original_path.display()));
+        }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+}
+
+pub(super) fn with_file_restore_error(error: String, moved_files: &[(PathBuf, PathBuf)]) -> String {
+    match restore_moved_files(moved_files) {
+        Ok(()) => error,
+        Err(restore_error) => format!("{error}；同时恢复会话文件失败：{restore_error}"),
+    }
 }
 
 impl HistoryTableConfig {
@@ -227,8 +296,7 @@ impl HistoryTableConfig {
         .ok_or_else(|| format!("{} 会话记录不存在（可能已被删除）", self.label))
     }
 
-    pub fn rename(&self, conn: &Connection, session_id: &str, title: &str) -> Result<(), String> {
-        self.get_item(conn, None, session_id)?;
+    pub fn rename_meta(&self, conn: &Connection, session_id: &str, title: &str) -> Result<(), String> {
         let title = title.trim();
         let sql = format!(
             "INSERT INTO {meta} (session_id, custom_title) VALUES (?1, ?2)
@@ -237,13 +305,55 @@ impl HistoryTableConfig {
         );
         conn.execute(
             &sql,
-            params![
-                session_id,
-                if title.is_empty() { None } else { Some(title) }
-            ],
+            params![session_id, (!title.is_empty()).then_some(title)],
         )
         .map(|_| ())
         .map_err(|error| format!("重命名 {} 会话失败: {error}", self.label))
+    }
+
+    pub fn rename(&self, conn: &Connection, session_id: &str, title: &str) -> Result<(), String> {
+        self.get_item(conn, None, session_id)?;
+        self.rename_meta(conn, session_id, title)
+    }
+
+    pub fn set_flags_meta(
+        &self,
+        conn: &Connection,
+        session_id: &str,
+        starred: Option<bool>,
+        archived: Option<bool>,
+    ) -> Result<(), String> {
+        conn.execute(
+            &format!("INSERT INTO {} (session_id) VALUES (?1) ON CONFLICT(session_id) DO NOTHING", self.meta_table),
+            [session_id],
+        )
+        .map_err(|error| format!("创建 {} 会话元数据失败: {error}", self.label))?;
+        if let Some(starred) = starred {
+            conn.execute(
+                &format!("UPDATE {} SET starred = ?2 WHERE session_id = ?1", self.meta_table),
+                params![session_id, i64::from(starred)],
+            )
+            .map_err(|error| format!("更新 {} 收藏状态失败: {error}", self.label))?;
+        }
+        if let Some(archived) = archived {
+            // 手动取消归档时同步记下当前版本，避免下一轮自动归档立刻把同一版本又归档回去。
+            conn.execute(
+                &format!(
+                    "UPDATE {meta}
+                     SET archived = ?2,
+                         auto_archive_mark = CASE WHEN ?2 = 0 THEN COALESCE(
+                             (SELECT updated_at FROM {sessions} WHERE session_id = ?1),
+                             auto_archive_mark)
+                         ELSE auto_archive_mark END
+                     WHERE session_id = ?1",
+                    meta = self.meta_table,
+                    sessions = self.sessions_table,
+                ),
+                params![session_id, i64::from(archived)],
+            )
+            .map_err(|error| format!("更新 {} 归档状态失败: {error}", self.label))?;
+        }
+        Ok(())
     }
 
     pub fn set_flags(
@@ -254,31 +364,37 @@ impl HistoryTableConfig {
         archived: Option<bool>,
     ) -> Result<(), String> {
         self.get_item(conn, None, session_id)?;
-        let sql = format!(
-            "INSERT INTO {meta} (session_id, starred, archived) VALUES (?1, COALESCE(?2, 0), ?3)
-             ON CONFLICT(session_id) DO UPDATE SET
-             starred = COALESCE(?2, {meta}.starred),
-             archived = COALESCE(?3, {meta}.archived)",
-            meta = self.meta_table,
-        );
-        conn.execute(&sql, params![session_id, starred, archived])
-            .map(|_| ())
-            .map_err(|error| format!("更新 {} 会话标记失败: {error}", self.label))?;
-        // 手动取消归档时同步记下当前版本，避免下一轮自动归档立刻把同一版本又归档回去。
-        if archived == Some(false) {
-            let mark_sql = format!(
-                "UPDATE {meta}
-                 SET auto_archive_mark = COALESCE(
-                     (SELECT updated_at FROM {sessions} WHERE session_id = ?1),
-                     auto_archive_mark)
-                 WHERE session_id = ?1",
-                meta = self.meta_table,
-                sessions = self.sessions_table,
-            );
-            conn.execute(&mark_sql, [session_id])
-                .map_err(|error| format!("更新 {} 自动归档标记失败: {error}", self.label))?;
+        self.set_flags_meta(conn, session_id, starred, archived)
+    }
+
+    /// 将目标文件移入回收目录并在单个 SQLite 事务内删除索引行；任意步骤失败时自动恢复已移走的文件。
+    pub fn trash_and_delete(
+        &self,
+        conn: &mut Connection,
+        trash: &Path,
+        files: impl IntoIterator<Item = PathBuf>,
+        session_ids: &[&str],
+    ) -> Result<(), String> {
+        let mut moved = Vec::new();
+        for path in files {
+            if !path.exists() {
+                continue;
+            }
+            match move_to_trash(&path, trash) {
+                Ok(target) => moved.push((path, target)),
+                Err(error) => return Err(with_file_restore_error(error, &moved)),
+            }
         }
-        Ok(())
+        let outcome = (|| {
+            let transaction = conn.transaction().map_err(|error| error.to_string())?;
+            for &id in session_ids {
+                self.delete_rows(&transaction, id, true)?;
+            }
+            transaction.commit().map_err(|error| error.to_string())
+        })();
+        outcome.map_err(|error| {
+            with_file_restore_error(format!("删除 {} 会话失败: {error}", self.label), &moved)
+        })
     }
 
     pub fn delete_rows(
