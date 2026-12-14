@@ -7,9 +7,6 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
-import android.provider.OpenableColumns
-import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.terminalbuddy.android.data.*
@@ -17,118 +14,20 @@ import com.terminalbuddy.android.notifications.AiNotificationTarget
 import com.terminalbuddy.android.notifications.ServerNotificationTarget
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.selects.select
 import kotlinx.serialization.json.*
-import java.util.UUID
-
-/** 同名模型保留供应商身份，避免选择模型后切换到另一套启动配置。 */
-data class AiLaunchModel(val provider: AiProvider, val model: AiModel) {
-    val key get() = "${provider.id.length}:${provider.id}${model.id}"
-}
-
-/** 简版历史 Tab 的条目：历史记录来自哪个助手，与快速开始当前选中的助手无关。 */
-data class AiHistoryEntry(val agent: String, val session: AiHistorySession)
-
-/**
- * AI 页面状态。登录、项目 / Agent / 模型选择和当前会话各自独立，
- * 首页同步不会覆盖正在进行的对话；关闭 App 后重新打开回到选择首页。
- */
-data class AiUiState(
-    val server: String = "", val username: String = "admin", val authenticated: Boolean = false,
-    val authenticating: Boolean = false, val loading: Boolean = false, val loadingSession: Boolean = false,
-    val sessions: List<AiSession> = emptyList(), val projects: List<AiProject> = emptyList(),
-    /** 本机本次运行打开过的原生会话 id（仅内存，不持久化）；简版「已打开」据此展示手机端打开的会话。 */
-    val openedSessionIds: Set<String> = emptySet(),
-    /** 首页最近任务独立恢复，避免将两条展示缓存当成完整会话列表。 */
-    val recentSessions: List<AiSession> = emptyList(),
-    val providers: List<AiProvider> = emptyList(),
-    val projectPath: String = "", val providerId: String = "", val modelId: String = "",
-    val selected: AiSession? = null, val draft: String = "", val sending: Boolean = false,
-    val slashCatalogFallback: AiSlashCatalog? = null,
-    /** 输入框上方待发送的图片：与草稿一起在发送成功后清空。 */
-    val attachments: List<AiDraftImage> = emptyList(),
-    val connected: Boolean = false, val working: Boolean = false, val error: String? = null,
-    val answeringApprovalIds: Set<String> = emptySet(),
-    val reconnecting: Boolean = false,
-    val deletingAll: Boolean = false,
-    val connectionRevision: Long = 0,
-    val homeLoaded: Boolean = false,
-    val unviewedIds: Set<String> = emptySet(),
-    val accounts: List<AiAccount> = emptyList(), val activeAccountId: String? = null,
-    /** 当前服务端的备注名；未填写时为空，界面回退显示登录账号。 */
-    val serverName: String = "",
-    val switchingAccountId: String? = null,
-    val notificationLoginAccountId: String? = null,
-    /** 简版首页历史 Tab 的查询范围：当前项目汇总全部已启用助手，与快速开始的助手选择无关。 */
-    val historySessions: List<AiHistoryEntry> = emptyList(),
-    val historyLoading: Boolean = false,
-    /** 已查询的助手列表；与当前项目可用的助手一致时列表才算就绪。 */
-    val historyAgents: List<String> = emptyList(),
-    val historyProjectPath: String = "",
-    /** 连续发送方式：false 等当前回合任务完成后排队续发，true 直接交给运行中的 CLI 进程插话。 */
-    val sendSteer: Boolean = false,
-    val history: AiHistoryState = AiHistoryState(),
-    val serverHistory: Map<AiServerHistoryKey, AiServerProjectHistory> = emptyMap(),
-) {
-    /** 仅首次取数限制操作，后续刷新保留已有内容并保持页面可操作。 */
-    val initialLoading get() = loading && !homeLoaded
-    /**
-     * 「已打开」中的原生会话：电脑端正打开着的（服务端 `desktopOpen` 标记）
-     * 与本机本次运行打开过的会话，按最近更新排序。
-     */
-    val openedSessions get() = (sessions + listOfNotNull(selected))
-        .distinctBy { it.id }
-        .filter { it.desktopOpen || it.id in openedSessionIds }
-        .sortedByDescending { it.updatedAt }
-    val launchProject get() = projects.find { it.path == projectPath }
-    /**
-     * 服务端 catalog 没有某助手供应商时补一个「服务端默认配置」：项目启用了该助手就仍然可选。
-     * 兼容两种环境：服务端版本较旧（catalog 不返回 `default:<agent>`），
-     * 或服务端尚未给该助手配置任何供应商。创建会话时会省略 providerId，走服务端默认 CLI 配置。
-     */
-    private val fallbackProviders get() = listOf("claude", "codex", "antigravity")
-        .filter { agent -> providers.none { it.agent == agent } }
-        .map { agent -> AiProvider("default:$agent", agent, "服务端默认配置",
-            models = listOf(AiModel("")), localDefault = true) }
-    val allProviders get() = providers + fallbackProviders
-    /** 只列出当前项目启用的 Agent 对应供应商。 */
-    fun projectProviders(project: AiProject) = allProviders.filter { project.enabledAgents.enabled(it.agent) }
-    fun projectModels(project: AiProject, agent: String? = null) = projectProviders(project)
-        .filter { agent == null || it.agent == agent }
-        .flatMap { provider -> provider.models.map { AiLaunchModel(provider, it) } }
-    val availableProviders get() = launchProject?.let(::projectProviders).orEmpty()
-    val availableAgents get() = listOf("claude", "codex", "antigravity").filter { agent -> availableProviders.any { it.agent == agent } }
-    val launchProvider get() = availableProviders.find { it.id == providerId }
-    /** 汇总当前 Agent 的全部模型，启动时仍使用模型所属的供应商。 */
-    val availableModels get() = availableProviders.filter { it.agent == launchProvider?.agent }.flatMap { provider ->
-        provider.models.map { AiLaunchModel(provider, it) }
-    }
-    val launchModel get() = launchProvider?.models?.find { it.id == modelId }
-    val launchModelKey get() = availableModels.find { it.provider.id == providerId && it.model.id == modelId }?.key.orEmpty()
-    /** 二级会话页按会话自身的供应商与模型读取配置。 */
-    val selectedModelOption: AiModel?
-        get() {
-            val session = selected ?: return null
-            return allProviders.find { it.agent == session.provider && it.id == session.providerId }
-                ?.models?.find { it.id == session.model.orEmpty() }
-        }
-    val selectedModelLabel get() = selectedModelOption?.title ?: selected?.modelLabel.orEmpty()
-    val selectedEffortLabel get() = selectedModelOption?.effortLabel?.takeIf(String::isNotBlank) ?: "跟随服务端"
-    val canCreate get() = launchProject != null && launchProvider != null && launchModel != null && !initialLoading && !working && !authenticating
-}
 
 class AiViewModel(application: Application) : AndroidViewModel(application) {
-    private companion object {
+    internal companion object {
         /** 与服务端保持一致的单条消息图片数量与体积上限。 */
         const val MAX_ATTACHMENTS = 8
         const val MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
         /** 强制结束的请求上限：服务端是毫秒级操作，超时说明连接已失效而不是任务太慢。 */
         const val FORCE_STOP_TIMEOUT_MS = 15_000L
     }
-    private val repository = (application as TerminalBuddyApplication).aiRepository
-    private val store = repository.store
-    private val taskNotifications = (application as TerminalBuddyApplication).taskNotifications
-    private val mutable = MutableStateFlow(restoredConnectionState())
+    internal val repository = (application as TerminalBuddyApplication).aiRepository
+    internal val store = repository.store
+    internal val taskNotifications = (application as TerminalBuddyApplication).taskNotifications
+    internal val mutable = MutableStateFlow(restoredConnectionState())
     val state = mutable.asStateFlow()
 
     private var notificationTarget: AiNotificationTarget? = null
@@ -139,33 +38,33 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     private val mutableServerNotificationReady = MutableStateFlow<ServerNotificationTarget?>(null)
     /** 账号已就绪、可以打开决策 / 结果对话框的通知请求；消费后清空。 */
     val serverNotificationReady = mutableServerNotificationReady.asStateFlow()
-    private var visible = false
-    private var generation = 0
+    internal var visible = false
+    internal var generation = 0
     private var authJob: Job? = null
-    private var refreshJob: Job? = null
-    private var cliHistoryJob: Job? = null
-    private val serverHistoryJobs = mutableMapOf<AiServerHistoryKey, Job>()
+    internal var refreshJob: Job? = null
+    internal var cliHistoryJob: Job? = null
+    internal val serverHistoryJobs = mutableMapOf<AiServerHistoryKey, Job>()
     private var streamJob: Job? = null
     private var cacheJob: Job? = null
     private var pollingJob: Job? = null
-    private var selectJob: Job? = null
-    private var sendJob: Job? = null
-    private var actionJob: Job? = null
-    private var historyJob: Job? = null
-    private var historyReplayJob: Job? = null
+    internal var selectJob: Job? = null
+    internal var sendJob: Job? = null
+    internal var actionJob: Job? = null
+    internal var historyJob: Job? = null
+    internal var historyReplayJob: Job? = null
     /** 尚未落盘的本地新对话；为空表示当前会话已经存在于服务端。 */
-    private var pending: AiSession? = null
+    internal var pending: AiSession? = null
     /** 最后实际查看到的版本；首页发现新结果时保留这条已读基线。 */
     private var viewedRevisions = mutableMapOf<String, Long>()
     private var viewedBaselineReady = false
-    private val drafts = mutableMapOf<String, String>()
+    internal val drafts = mutableMapOf<String, String>()
     /** 会话 ID → 待发送文本 + requestId；结果未知时重试复用同一个 requestId。 */
-    private val requests = mutableMapOf<String, Pair<String, String>>()
+    internal val requests = mutableMapOf<String, Pair<String, String>>()
     /** 斜杠命令清单的兜底缓存：会话尚未启动 CLI 时借用同一 Agent 上一次的清单。 */
-    private var slashFallback: Pair<String, AiSlashCatalog?>? = null
-    private var slashCatalogJob: Job? = null
-    private var slashCatalogFetchedKey: String? = null
-    private data class OutgoingMessage(
+    internal var slashFallback: Pair<String, AiSlashCatalog?>? = null
+    internal var slashCatalogJob: Job? = null
+    internal var slashCatalogFetchedKey: String? = null
+    internal data class OutgoingMessage(
         val sessionId: String, val message: AiMessage, val draft: String, val queued: Boolean,
         /** 发送失败/取消时放回输入框上方的图片。 */
         val attachments: List<AiDraftImage> = emptyList(),
@@ -178,11 +77,11 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         } else session.copy(messages = session.messages + message)
     }
     /** 未确认消息按发送时的任务状态展示在队列或正文，实时快照不会覆盖占位。 */
-    private var outgoing: OutgoingMessage? = null
+    internal var outgoing: OutgoingMessage? = null
     /** 控制状态与正文分开记录版本，防止迟到的缓存帧把停止状态覆盖回运行中。 */
-    private var controlRevision: Pair<String, Long>? = null
+    internal var controlRevision: Pair<String, Long>? = null
 
-    private fun controlRevisionFor(id: String): Long = controlRevision?.takeIf { it.first == id }?.second ?: 0L
+    internal fun controlRevisionFor(id: String): Long = controlRevision?.takeIf { it.first == id }?.second ?: 0L
 
     private val connectivity = requireNotNull(application.getSystemService(ConnectivityManager::class.java))
     private var defaultNetwork = connectivity.activeNetwork
@@ -312,7 +211,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         mutable.update { it.copy(loading = false, loadingSession = false) }
     }
 
-    private fun cancelHistoryJobs() {
+    internal fun cancelHistoryJobs() {
         cliHistoryJob?.cancel(); cliHistoryJob = null
         historyJob?.cancel(); historyJob = null
         historyReplayJob?.cancel(); historyReplayJob = null
@@ -504,7 +403,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun failure(error: Throwable) {
+    internal fun failure(error: Throwable) {
         if (error is ApiException && error.code == 401) {
             logout()
             mutable.update { it.copy(error = "AI 服务登录已过期，请重新登录") }
@@ -575,7 +474,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 首页静默同步摘要标题与运行状态；进入对话或退到后台时由 stopRealtime 停止。 */
-    private fun startHomePolling() {
+    internal fun startHomePolling() {
         if (!visible || !store.loggedIn || mutable.value.authenticating || mutable.value.selected != null || pollingJob?.isActive == true) return
         val epoch = generation
         pollingJob = viewModelScope.launch {
@@ -621,7 +520,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 保持服务端仍存在的选择；失效时回落到默认供应商和首个模型，但不静默切到其他项目。 */
-    private fun reconcile(ui: AiUiState): AiUiState {
+    internal fun reconcile(ui: AiUiState): AiUiState {
         val project = ui.launchProject ?: ui.projects.firstOrNull()
         val projectUi = ui.copy(projectPath = project?.path.orEmpty())
         val choices = projectUi.availableProviders
@@ -633,7 +532,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         return projectUi.copy(providerId = provider?.id.orEmpty(), modelId = model?.id.orEmpty())
     }
 
-    private fun saveSelection() {
+    internal fun saveSelection() {
         val ui = mutable.value
         repository.saveSelection(
             ui.projectPath, ui.providerId, ui.modelId, ui.launchProvider?.agent,
@@ -666,338 +565,21 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 各项目可以独立展开，缓存不会混入其他助手，也不会改写快速开始的选择。 */
-    fun toggleServerHistory(agent: String, projectPath: String) {
-        val ui = mutable.value
-        if (!ui.authenticated || ui.authenticating || ui.working || ui.projects.none { it.path == projectPath }) return
-        val key = AiServerHistoryKey(agent, projectPath)
-        val previous = ui.serverHistory[key] ?: AiServerProjectHistory()
-        updateServerHistory(key) { it.copy(expanded = !previous.expanded) }
-        if (!previous.expanded && (!previous.loaded || previous.error != null)) loadServerHistory(agent, projectPath)
-    }
+    fun toggleServerHistory(agent: String, projectPath: String) = toggleServerHistoryImpl(agent, projectPath)
+    fun reloadExpandedServerHistory(agent: String? = null) = reloadExpandedServerHistoryImpl(agent)
+    fun loadServerHistory(agent: String, projectPath: String) = loadServerHistoryImpl(agent, projectPath)
+    fun resumeServerHistory(agent: String, project: AiProject, item: AiHistorySession) = resumeServerHistoryImpl(agent, project, item)
+    fun loadHistoryForSelection() = loadHistoryForSelectionImpl()
+    fun resumeHistory(entry: AiHistoryEntry) = resumeHistoryImpl(entry)
+    fun selectModel(key: String) = selectModelImpl(key)
+    fun createFromProject(path: String, modelKey: String) = createFromProjectImpl(path, modelKey)
+    fun toggleCodexHistory() = toggleCodexHistoryImpl()
+    fun loadCodexHistory() = loadCodexHistoryImpl()
+    fun openCodexHistory(session: AiHistorySession) = openCodexHistoryImpl(session)
+    fun closeCodexHistory() = closeCodexHistoryImpl()
+    fun loadCodexReplay(more: Boolean = false) = loadCodexReplayImpl(more)
+    fun resumeCodexHistory(modelKey: String) = resumeCodexHistoryImpl(modelKey)
 
-    private fun updateServerHistory(key: AiServerHistoryKey, update: (AiServerProjectHistory) -> AiServerProjectHistory) {
-        mutable.update { state -> state.copy(serverHistory = state.serverHistory +
-            (key to update(state.serverHistory[key] ?: AiServerProjectHistory()))) }
-    }
-
-    /** 前后台切换取消的请求，只在项目仍展开且尚未成功加载时恢复。 */
-    fun reloadExpandedServerHistory(agent: String? = null) {
-        mutable.value.serverHistory.filter { (key, history) ->
-            (agent == null || key.agent == agent) && history.expanded && !history.loaded && !history.loading && history.error == null
-        }.keys.forEach { loadServerHistory(it.agent, it.projectPath) }
-    }
-
-    fun loadServerHistory(agent: String, projectPath: String) {
-        val ui = mutable.value
-        if (!store.loggedIn || ui.authenticating || agent !in listOf("claude", "codex", "antigravity") ||
-            ui.projects.none { it.path == projectPath }) return
-        val key = AiServerHistoryKey(agent, projectPath)
-        if (serverHistoryJobs[key]?.isActive == true) return
-        val epoch = generation
-        updateServerHistory(key) { it.copy(loading = true, error = null) }
-        // 先登记再启动，确保快速失败和账号切换时仍能准确取消、清理对应任务。
-        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
-            try {
-                val scanError = runCatching { repository.rescanHistory(agent) }.exceptionOrNull()
-                if (scanError is CancellationException) throw scanError
-                if (scanError is ApiException && scanError.code == 401) throw scanError
-                val sessions = repository.history(agent, projectPath).sortedByDescending { it.updatedAt }
-                if (epoch == generation) updateServerHistory(key) { it.copy(sessions = sessions, loaded = true) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (epoch == generation) {
-                    if (e is ApiException && e.code == 401) failure(e)
-                    else updateServerHistory(key) { it.copy(error = if (e is ApiException && e.code == 404)
-                        "服务端暂不支持该助手的历史会话，请更新服务端。" else e.userMessage()) }
-                }
-            } finally {
-                if (serverHistoryJobs[key] === coroutineContext.job) {
-                    serverHistoryJobs.remove(key)
-                    updateServerHistory(key) { it.copy(loading = false) }
-                }
-            }
-        }
-        serverHistoryJobs[key] = job
-        job.start()
-    }
-
-    /** 按历史模型及其供应商直接续接，独立于快速开始的选择。 */
-    fun resumeServerHistory(agent: String, project: AiProject, item: AiHistorySession) {
-        val ui = mutable.value
-        if (ui.working || ui.authenticating || !ui.authenticated || agent !in listOf("claude", "codex", "antigravity")) return
-        val models = ui.projectModels(project, agent)
-        val historyModels = item.model?.trim()?.takeIf(String::isNotBlank)?.let { model ->
-            models.filter { it.model.id.equals(model, ignoreCase = true) }
-        }.orEmpty()
-        // 先保留历史模型；同名模型优先默认供应商，缺失时才回退项目默认模型。
-        val target = historyModels.firstOrNull { it.provider.isDefault } ?: historyModels.firstOrNull()
-            ?: models.firstOrNull { it.provider.isDefault } ?: models.firstOrNull() ?: return
-        val epoch = generation
-        refreshJob?.cancel(); selectJob?.cancel(); cancelSend(); stopRealtime()
-        mutable.update { it.copy(working = true, error = null) }
-        actionJob = viewModelScope.launch {
-            try {
-                // 点按恢复前先刷新历史索引，预填才能带上电脑端最近输出的回合（best-effort，失败沿用现有索引）。
-                val scanFailure = runCatching { repository.rescanHistory(agent) }.exceptionOrNull()
-                if (scanFailure is CancellationException) throw scanFailure
-                val session = if (agent == "codex")
-                    repository.resumeCodexHistory(item.sessionId, target.provider, target.model)
-                else repository.create(project, target.provider, target.model.id, item.sessionId)
-                if (epoch != generation) return@launch
-                mutable.update { it.copy(working = false) }
-                open(session.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (epoch == generation) failure(e)
-            } finally {
-                if (epoch == generation) mutable.update { it.copy(working = false) }
-            }
-        }
-    }
-
-    /** 简版首页的历史 Tab：汇总当前项目全部已启用助手的 CLI 历史，不受快速开始的助手选择影响。 */
-    fun loadHistoryForSelection() {
-        val ui = mutable.value
-        if (!ui.authenticated || ui.authenticating) return
-        val project = ui.launchProject
-        val agents = historyAgents(ui)
-        if (project == null || agents.isEmpty()) {
-            cliHistoryJob?.cancel(); cliHistoryJob = null
-            if (ui.historySessions.isNotEmpty() || ui.historyLoading) mutable.update {
-                it.copy(historySessions = emptyList(), historyLoading = false, historyAgents = emptyList(),
-                    historyProjectPath = "")
-            }
-            return
-        }
-        // 重新进入历史 Tab 时重新读取，确保刚完成的对话能出现在列表里；同一目标只在读取进行中时跳过。
-        if (ui.historyAgents == agents && ui.historyProjectPath == project.path &&
-            (ui.historyLoading || cliHistoryJob?.isActive == true)) return
-        loadHistory(project, agents)
-    }
-
-    /** 历史范围 = 当前项目启用的助手。 */
-    private fun historyAgents(ui: AiUiState) = ui.availableAgents
-
-    /** 按项目并行读取各助手历史；单个助手不可用（如旧服务端不支持）不阻断其他助手。 */
-    private fun loadHistory(project: AiProject, agents: List<String>) {
-        cliHistoryJob?.cancel()
-        val epoch = generation
-        cliHistoryJob = viewModelScope.launch {
-            val switched = mutable.value.historyAgents != agents || mutable.value.historyProjectPath != project.path
-            mutable.update {
-                it.copy(
-                    historyLoading = true, historyAgents = agents, historyProjectPath = project.path,
-                    // 切换项目或助手集合时先清空旧列表，避免短暂显示其他项目的“历史会话”。
-                    historySessions = if (switched) emptyList() else it.historySessions,
-                )
-            }
-            try {
-                val results = coroutineScope {
-                    agents.map { agent ->
-                        async {
-                            agent to try {
-                                repository.rescanHistory(agent)
-                                Result.success(repository.history(agent, project.path))
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Throwable) {
-                                Result.failure(e)
-                            }
-                        }
-                    }.awaitAll()
-                }
-                if (epoch != generation) return@launch
-                val failures = results.mapNotNull { (_, result) -> result.exceptionOrNull() }
-                // 全部助手都失败才向用户报错；部分失败按空结果处理，仍展示其他助手的历史。
-                if (failures.size == agents.size) throw failures.first()
-                failures.firstOrNull { it is ApiException && it.code == 401 }?.let { throw it }
-                val entries = results.flatMap { (agent, result) ->
-                    result.getOrNull().orEmpty().map { AiHistoryEntry(agent, it) }
-                }.distinctBy { it.session.sessionId }
-                    .sortedByDescending { it.session.updatedAt }
-                mutable.update { state ->
-                    // 请求期间用户可能已切换项目或助手集合，过期结果直接丢弃。
-                    if (state.historyAgents != agents || state.historyProjectPath != project.path) state
-                    else state.copy(historySessions = entries, historyLoading = false)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (epoch != generation) return@launch
-                if (e is ApiException && e.code == 401) failure(e)
-                mutable.update { state ->
-                    if (state.historyAgents != agents || state.historyProjectPath != project.path) state
-                    else state.copy(historyLoading = false, error = e.userMessage())
-                }
-            }
-        }
-    }
-
-    /** 恢复 CLI 历史会话为可继续对话的原生会话：服务端绑定历史线程并预填最近消息。 */
-    fun resumeHistory(entry: AiHistoryEntry) {
-        val ui = mutable.value
-        val project = ui.launchProject ?: return
-        if (ui.working || ui.authenticating || !ui.authenticated) return
-        val target = resumeTarget(ui, project, entry.agent, entry.session.model) ?: return
-        cliHistoryJob?.cancel()
-        refreshJob?.cancel(); selectJob?.cancel(); cancelSend(); stopRealtime(); actionJob?.cancel()
-        mutable.update { it.copy(working = true, error = null) }
-        val epoch = generation
-        actionJob = viewModelScope.launch {
-            try {
-                // 点按恢复前先刷新历史索引，预填才能带上电脑端最近输出的回合（best-effort，失败沿用现有索引）。
-                val scanFailure = runCatching { repository.rescanHistory(entry.agent) }.exceptionOrNull()
-                if (scanFailure is CancellationException) throw scanFailure
-                val session = repository.create(project, target.provider, target.model.id, entry.session.sessionId)
-                if (epoch != generation) return@launch
-                // 列表由账号级通知流自行刷新；这里直接进入恢复出的会话。
-                open(session.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (epoch == generation) failure(e)
-            } finally {
-                if (epoch == generation) mutable.update { it.copy(working = false) }
-            }
-        }
-    }
-
-    /** 历史会话恢复的目标配置：优先沿用历史模型（同名模型优先默认供应商），缺失时回退该助手的默认配置。 */
-    private fun resumeTarget(ui: AiUiState, project: AiProject, agent: String, historyModel: String?): AiLaunchModel? {
-        val models = ui.projectModels(project, agent)
-        val matches = historyModel?.trim()?.takeIf(String::isNotBlank)?.let { model ->
-            models.filter { it.model.id.equals(model, ignoreCase = true) }
-        }.orEmpty()
-        return matches.firstOrNull { it.provider.isDefault } ?: matches.firstOrNull()
-            ?: models.firstOrNull { it.provider.isDefault } ?: models.firstOrNull()
-    }
-
-    fun selectModel(key: String) {
-        mutable.update { ui ->
-            val target = ui.availableModels.find { it.key == key } ?: return@update ui
-            reconcile(ui.copy(providerId = target.provider.id, modelId = target.model.id))
-        }
-        saveSelection()
-    }
-
-    /** 项目页的选择一次性应用，复用快速开始的本地会话壳与首次发送流程。 */
-    fun createFromProject(path: String, modelKey: String) {
-        val ui = mutable.value
-        if (ui.working || ui.authenticating || ui.initialLoading) return
-        val project = ui.projects.find { it.path == path } ?: return
-        val target = ui.projectModels(project).find { it.key == modelKey } ?: return
-        mutable.update { it.copy(projectPath = path, providerId = target.provider.id, modelId = target.model.id) }
-        saveSelection()
-        create()
-    }
-
-    fun toggleCodexHistory() {
-        val expanded = !mutable.value.history.expanded
-        mutable.update { it.copy(history = it.history.copy(expanded = expanded)) }
-        if (expanded && !mutable.value.history.loaded) loadCodexHistory()
-    }
-
-    fun loadCodexHistory() {
-        if (!store.loggedIn || mutable.value.authenticating || historyJob?.isActive == true) return
-        val epoch = generation
-        historyJob = viewModelScope.launch {
-            mutable.update { it.copy(history = it.history.copy(loading = true, error = null)) }
-            try {
-                val scan = repository.scanCodexHistory()
-                val sessions = repository.codexHistory()
-                if (epoch == generation) mutable.update {
-                    it.copy(history = it.history.copy(sessions = sessions, loaded = true, indexing = scan.pending > 0))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (epoch == generation) {
-                    if (e is ApiException && e.code == 401) failure(e)
-                    else mutable.update { it.copy(history = it.history.copy(error = if (e is ApiException && e.code == 404)
-                        "服务端暂不支持 Codex 历史，请更新 TerminalBuddy 服务端" else e.userMessage())) }
-                }
-            } finally {
-                if (historyJob === coroutineContext.job) {
-                    historyJob = null
-                    mutable.update { it.copy(history = it.history.copy(loading = false)) }
-                }
-            }
-        }
-    }
-
-    fun openCodexHistory(session: AiHistorySession) {
-        if (mutable.value.authenticating || mutable.value.working) return
-        historyReplayJob?.cancel(); historyReplayJob = null
-        mutable.update { it.copy(history = it.history.copy(selected = session, replay = null, replayError = null, loadingReplay = false)) }
-        loadCodexReplay()
-    }
-
-    fun closeCodexHistory() {
-        if (mutable.value.working) return
-        historyReplayJob?.cancel(); historyReplayJob = null
-        mutable.update { it.copy(history = it.history.copy(selected = null, replay = null, replayError = null, loadingReplay = false)) }
-    }
-
-    fun loadCodexReplay(more: Boolean = false) {
-        if (!store.loggedIn || mutable.value.authenticating) return
-        val history = mutable.value.history
-        val session = history.selected ?: return
-        if (historyReplayJob?.isActive == true) return
-        val offset = if (more) history.replay?.messages?.size ?: 0 else 0
-        if (more && offset.toLong() >= (history.replay?.total ?: 0)) return
-        val epoch = generation
-        historyReplayJob = viewModelScope.launch {
-            mutable.update { it.copy(history = it.history.copy(loadingReplay = true, replayError = null)) }
-            try {
-                val page = repository.codexHistoryReplay(session.sessionId, offset)
-                if (epoch == generation && mutable.value.history.selected?.sessionId == session.sessionId) mutable.update {
-                    val messages = if (offset == 0) page.messages
-                        else (it.history.replay?.messages.orEmpty() + page.messages).distinctBy(AiHistoryMessage::seq)
-                    it.copy(history = it.history.copy(replay = page.copy(messages = messages)))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (epoch == generation) {
-                    if (e is ApiException && e.code == 401) failure(e)
-                    else mutable.update { it.copy(history = it.history.copy(replayError = e.userMessage())) }
-                }
-            } finally {
-                if (historyReplayJob === coroutineContext.job) {
-                    historyReplayJob = null
-                    mutable.update { it.copy(history = it.history.copy(loadingReplay = false)) }
-                }
-            }
-        }
-    }
-
-    fun resumeCodexHistory(modelKey: String) {
-        val ui = mutable.value
-        val source = ui.history.selected ?: return
-        if (ui.working || ui.authenticating) return
-        val project = historyProject(ui.projects, ui.history.replay?.projectDir ?: source.projectDir) ?: return
-        val target = ui.projectModels(project, "codex").find { it.key == modelKey } ?: return
-        val epoch = generation
-        actionJob = viewModelScope.launch {
-            mutable.update { it.copy(working = true, error = null) }
-            try {
-                val session = repository.resumeCodexHistory(source.sessionId, target.provider, target.model)
-                if (epoch != generation) return@launch
-                mutable.update { it.copy(history = it.history.copy(selected = null, replay = null)) }
-                open(session.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (epoch == generation) failure(e)
-            } finally {
-                if (epoch == generation) mutable.update { it.copy(working = false) }
-            }
-        }
-    }
-
-    /** 先显示内存 / SQLite 中的完整会话，网络请求与磁盘恢复并行，随后静默同步。 */
     fun open(id: String) {
         rememberOpened(id)
         if (mutable.value.selected?.id == id) {
@@ -1039,7 +621,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
      * 打开原生会话时登记到「已打开」。只记在内存：App 重启后以服务端
      * `desktopOpen` 标记为准，不再沿用手机历史上点开过的会话。
      */
-    private fun rememberOpened(id: String) {
+    internal fun rememberOpened(id: String) {
         if (id.isBlank() || id.startsWith("local-")) return
         if (id !in mutable.value.openedSessionIds) {
             mutable.update { it.copy(openedSessionIds = it.openedSessionIds + id) }
@@ -1090,486 +672,22 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun draft(text: String) {
-        mutable.value.selected?.id?.let { drafts[it] = text }
-        mutable.update { it.copy(draft = text) }
-    }
+    fun draft(text: String) = draftImpl(text)
+    fun addImages(uris: List<Uri>) = addImagesImpl(uris)
+    fun removeAttachment(id: String) = removeAttachmentImpl(id)
+    fun imageUrl(path: String): String = imageUrlImpl(path)
+    fun slashItems(draft: String): List<AiSlashItem> = slashItemsImpl(draft)
+    fun send() = sendImpl()
+    fun sendQueuedNow(requestId: String) = sendQueuedNowImpl(requestId)
+    fun deleteQueuedMessage(requestId: String) = deleteQueuedMessageImpl(requestId)
+    fun setSendSteer(value: Boolean) = setSendSteerImpl(value)
+    fun forceStop() = forceStopImpl()
+    fun stop() = stopImpl()
+    fun answer(approval: AiApproval, decision: String, answers: JsonObject = JsonObject(emptyMap())) = answerImpl(approval, decision, answers)
+    fun delete(session: AiSession) = deleteImpl(session)
+    fun deleteAll() = deleteAllImpl()
 
-    /** 从系统相册 / 文件选择器添加图片：读取为 base64 并生成即时预览。 */
-    fun addImages(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        val epoch = generation
-        val sessionId = mutable.value.selected?.id
-        val room = (MAX_ATTACHMENTS - mutable.value.attachments.size).coerceAtLeast(0)
-        if (room == 0) {
-            mutable.update { it.copy(error = "一次最多发送 $MAX_ATTACHMENTS 张图片") }
-            return
-        }
-        if (uris.size > room) mutable.update { it.copy(error = "一次最多发送 $MAX_ATTACHMENTS 张图片") }
-        val selected = uris.take(room)
-        viewModelScope.launch {
-            val images = withContext(Dispatchers.IO) {
-                selected.mapNotNull { uri -> runCatching { readDraftImage(uri) }.getOrNull() }
-            }
-            if (epoch != generation || mutable.value.selected?.id != sessionId) return@launch
-            if (images.isEmpty()) {
-                mutable.update { it.copy(error = "图片读取失败，请选择 10MB 以内的 PNG / JPEG / GIF / WebP 图片") }
-                return@launch
-            }
-            mutable.update { current ->
-                current.copy(attachments = (current.attachments + images).take(MAX_ATTACHMENTS))
-            }
-        }
-    }
-
-    fun removeAttachment(id: String) {
-        mutable.update { it.copy(attachments = it.attachments.filterNot { image -> image.id == id }) }
-    }
-
-    private fun readDraftImage(uri: Uri): AiDraftImage {
-        val resolver = getApplication<Application>().contentResolver
-        val mediaType = resolver.getType(uri)?.lowercase()
-            ?.takeIf { it.startsWith("image/") }
-            ?: throw IllegalArgumentException("仅支持图片文件")
-        val bytes = resolver.openInputStream(uri)?.use { stream ->
-            val out = java.io.ByteArrayOutputStream()
-            val buffer = ByteArray(8192)
-            var total = 0
-            while (true) {
-                val read = stream.read(buffer)
-                if (read < 0) break
-                total += read
-                if (total > MAX_ATTACHMENT_BYTES) throw IllegalArgumentException("图片超过 10MB")
-                out.write(buffer, 0, read)
-            }
-            out.toByteArray()
-        } ?: throw IllegalArgumentException("无法读取图片")
-        if (bytes.isEmpty()) throw IllegalArgumentException("无法读取图片")
-        val data = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        val name = runCatching {
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            }
-        }.getOrNull() ?: "图片"
-        return AiDraftImage(UUID.randomUUID().toString(), data, mediaType, name)
-    }
-
-    /** 服务端图片预览地址：本地 data: URL 直接返回，落盘附件走带 JWT 的只读文件接口。 */
-    fun imageUrl(path: String): String =
-        if (path.startsWith("data:")) path
-        else ServerAddress.endpoint(store.server, listOf("desktop", "file"), mapOf("path" to path, "token" to store.token)).toString()
-
-    /**
-     * `/` 补全候选：优先使用会话自身的 `system/init` 清单；
-     * 新建会话尚未启动 CLI 时回退到同一 Agent 最近一次拿到的缓存。
-     */
-    fun slashItems(draft: String): List<AiSlashItem> {
-        val state = mutable.value
-        val session = state.selected ?: return emptyList()
-        val provider = session.provider.ifBlank { return emptyList() }
-        val siblingCatalog = state.sessions
-            .firstOrNull { it.provider.equals(provider, ignoreCase = true) && it.slashCatalog != null }
-            ?.slashCatalog
-        val merged = mergeSlashCatalogs(
-            mergeSlashCatalogs(session.slashCatalog, state.slashCatalogFallback ?: siblingCatalog ?: cachedSlashCatalog(provider)),
-            defaultSlashCatalogForProvider(provider),
-        )
-        return slashCompletions(merged, draft)
-    }
-
-    /** 按 Agent 记住解析结果，避免每敲一个字符都重新读偏好并反序列化清单。 */
-    private fun cachedSlashCatalog(agent: String): AiSlashCatalog? {
-        slashFallback?.let { (cachedAgent, catalog) -> if (cachedAgent == agent) return catalog }
-        val catalog = repository.cachedSlashCatalog(agent)
-        slashFallback = agent to catalog
-        return catalog
-    }
-
-    private fun refreshSlashCatalog(agent: String, projectDir: String?) {
-        val local = cachedSlashCatalog(agent)
-        mutable.update { it.copy(slashCatalogFallback = local) }
-        val key = "$agent|${projectDir.orEmpty()}"
-        if (slashCatalogFetchedKey == key) return
-        slashCatalogFetchedKey = key
-        slashCatalogJob?.cancel()
-        slashCatalogJob = viewModelScope.launch {
-            val remote = repository.fetchServerSlashCatalog(agent, projectDir) ?: return@launch
-            slashFallback = agent to remote
-            mutable.update { current ->
-                if (current.selected?.provider.equals(agent, ignoreCase = true)) {
-                    current.copy(slashCatalogFallback = remote)
-                } else current
-            }
-        }
-    }
-
-    /** 退出或切换会话时，尚未确认的消息回到草稿，仍可复用原请求标识重试。 */
-    private fun cancelSend() {
-        sendJob?.cancel()
-        sendJob = null
-        clearOutgoing(restoreDraft = true)
-    }
-
-    /** 发送确认后按 requestId 替换本地占位，避免等待完整历史回包。 */
-    private fun confirmedUserMessage(sessionId: String, requestId: String, result: AiSendResult?) {
-        val message = outgoing?.takeIf { it.sessionId == sessionId && it.requestId == requestId } ?: return
-        outgoing = null
-        message.accepted.complete(Unit)
-        val receipt = result?.takeIf { it.revision >= controlRevisionFor(sessionId) }
-        receipt?.let { controlRevision = sessionId to it.revision }
-        mutable.update { current ->
-            val selected = current.selected
-            if (selected == null || selected.id != sessionId) current
-            else current.copy(selected = selected.copy(
-                status = receipt?.takeIf { it.revision >= selected.revision }?.status ?: selected.status,
-                messages = selected.messages.map { item ->
-                    if (item.id == message.message.id) item.copy(id = requestId) else item
-                },
-                pendingInputs = selected.pendingInputs.map { item ->
-                    if (item.requestId == message.message.id) item.copy(requestId = requestId) else item
-                },
-            ))
-        }
-    }
-
-    private fun clearOutgoing(restoreDraft: Boolean) {
-        val message = outgoing ?: return
-        outgoing = null
-        val restored = drafts[message.sessionId].orEmpty().let { draft ->
-            if (restoreDraft && draft.isEmpty()) message.draft else draft
-        }
-        drafts[message.sessionId] = restored
-        mutable.update { current ->
-            val selected = current.selected
-            if (selected == null || selected.id != message.sessionId) current
-            else current.copy(
-                selected = selected.copy(
-                    messages = selected.messages.filterNot { it.id == message.message.id },
-                    pendingInputs = selected.pendingInputs.filterNot { it.requestId == message.message.id },
-                ),
-                draft = restored,
-                // 失败/取消时把待发送图片放回输入框上方；成功确认时当前列表已为空。
-                attachments = if (restoreDraft && current.attachments.isEmpty()) message.attachments else current.attachments,
-            )
-        }
-    }
-
-    fun send() {
-        val ui = mutable.value
-        val session = ui.selected ?: return
-        val text = ui.draft.trim()
-        val attachments = ui.attachments
-        if ((text.isEmpty() && attachments.isEmpty()) || !session.canSend || ui.sending || ui.loadingSession || sendJob?.isActive == true) return
-        val launch = if (pending?.id == session.id) {
-            val project = ui.launchProject ?: return
-            val provider = ui.launchProvider ?: return
-            val model = ui.launchModel ?: return
-            Triple(project, provider, model)
-        } else null
-        // 文本 + 图片共同构成幂等键：只改图片时不能复用旧的 requestId。
-        val signature = text + "\u0000" + attachments.joinToString("\u0000") { it.id }
-        val request = requests[session.id]?.takeIf { it.first == signature }
-            ?: (signature to UUID.randomUUID().toString()).also { requests[session.id] = it }
-        val message = OutgoingMessage(
-            session.id,
-            AiMessage(
-                "local-${request.second}", "user", text, System.currentTimeMillis(),
-                // 本地占位用 dataUrl 直接预览；服务端确认后会被落盘路径替换。
-                images = attachments.map { AiChatImage(it.dataUrl, it.mediaType, it.name) },
-            ),
-            ui.draft,
-            queued = session.running || session.pendingInputs.isNotEmpty(),
-            attachments = attachments,
-        )
-        outgoing = message
-        drafts[session.id] = ""
-        // 任务未结束时只在下方队列显示，发送确认后即可继续添加下一条。
-        mutable.update {
-            it.copy(selected = message.display(session), draft = "", attachments = emptyList(), sending = true, error = null)
-        }
-        val notificationAccountId = repository.accounts.activeId
-        notificationAccountId?.let { taskNotifications.expectTask(it, session) }
-        // 首发送可能先以 local-* 临时 ID 登记通知基线，创建成功后再替换为真实 ID；
-        // 失败路径必须清理对应条目，否则「运行中」通知会滞留到 2 分钟兜底。
-        var notificationSessionId = session.id
-        val epoch = generation
-        sendJob = viewModelScope.launch {
-            try {
-                val target = if (launch == null) session else repository.create(
-                    launch.first, launch.second, launch.third.id,
-                ).also { created ->
-                    if (pending?.id == session.id) pending = null
-                    if (epoch == generation && mutable.value.selected?.id == session.id) {
-                        if (visible) markViewed(created.id, created.revision)
-                        notificationAccountId?.let { taskNotifications.replaceExpectedTask(it, session.id, created) }
-                        notificationSessionId = created.id
-                        outgoing = outgoing?.copy(sessionId = created.id)
-                        mutable.update { current -> current.copy(selected = current.selected?.copy(id = created.id)) }
-                        drafts[created.id] = drafts.remove(session.id).orEmpty()
-                        requests.remove(session.id)
-                        requests[created.id] = request
-                        // 新建会话在服务端落盘后立即登记到「已打开」。
-                        rememberOpened(created.id)
-                    }
-                }
-                if (epoch != generation || mutable.value.selected?.id != target.id) return@launch
-                // 真实会话 ID 就绪后启动实时订阅和轮询，首次发送也能持续接收回复。
-                repository.accounts.activeId?.let { taskNotifications.expectTask(it, target) }
-                startRealtime()
-                // 实时确认比 HTTP 回包先到时，立即完成发送并取消多余下载。
-                val result = withTimeout(60_000) {
-                    coroutineScope {
-                        val submission = async {
-                            repository.send(
-                                target.id, text, request.second, ui.sendSteer,
-                                attachments.map { AiSendImage(it.data, it.mediaType, it.name) },
-                            )
-                        }
-                        try {
-                            select<AiSendResult?> {
-                                message.accepted.onAwait { null }
-                                submission.onAwait { it }
-                            }
-                        } finally {
-                            submission.cancel()
-                        }
-                    }
-                }
-                if (epoch != generation || mutable.value.selected?.id != target.id) return@launch
-                requests.remove(target.id)
-                confirmedUserMessage(target.id, request.second, result)
-                // 确认只证明消息已接纳，不能推进正文版本，否则补拉会误以为正文已经同步。
-            } catch (e: TimeoutCancellationException) {
-                if (epoch == generation && !message.accepted.isCompleted) {
-                    clearOutgoing(restoreDraft = true)
-                    notificationAccountId?.let { taskNotifications.forgetSession(it, notificationSessionId) }
-                    failure(ApiException(408, "发送确认超时，消息可能已送达；可重试，系统会按请求标识去重"))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (epoch == generation && !message.accepted.isCompleted) {
-                    clearOutgoing(restoreDraft = true)
-                    // 发送失败时撤掉刚登记的「运行中」通知基线。
-                    notificationAccountId?.let { taskNotifications.forgetSession(it, notificationSessionId) }
-                    failure(e)
-                }
-            } finally {
-                if (epoch == generation) mutable.update { it.copy(sending = false) }
-            }
-        }
-    }
-
-    /** 插话排队消息：服务端把该消息直接交给运行中的 CLI 进程，不中断当前任务。 */
-    fun sendQueuedNow(requestId: String) {
-        action { receiveMetadata(repository.flush(it.id, requestId)) }
-    }
-
-    fun deleteQueuedMessage(requestId: String) {
-        // 当前发送就绪后可删除；占位 ID 只存在于本地，提交时会被服务端拒绝，因此直接忽略。
-        if (requestId.startsWith("local-")) return
-        action { receiveMetadata(repository.deletePendingInput(it.id, requestId)) }
-    }
-
-    /** 发送方式是全局设置，立即生效并持久化，不影响服务端已排队的消息。 */
-    fun setSendSteer(value: Boolean) {
-        repository.sendSteer = value
-        mutable.update { it.copy(sendSteer = value) }
-    }
-
-    /** 强制结束：入口在「对话操作」中，二次确认后调用。成功后立即采用服务端已落盘的终止快照。 */
-    fun forceStop() {
-        val session = mutable.value.selected ?: return
-        if (actionJob?.isActive == true) return
-        val epoch = generation
-        mutable.update { it.copy(working = true, error = null) }
-        actionJob = viewModelScope.launch {
-            try {
-                // 强制结束本身是服务端毫秒级操作；AI 客户端默认不设超时，
-                // 代理切换或半开连接会让按钮永久卡在「处理中」，这里显式限时。
-                val snapshot = withTimeoutOrNull(FORCE_STOP_TIMEOUT_MS) { repository.forceStop(session.id) }
-                if (snapshot == null) {
-                    if (epoch == generation) {
-                        mutable.update { it.copy(error = "强制结束请求超时，请检查网络后重试") }
-                        // 超时后用普通超时的客户端补拉一次，确认是否其实已成功。
-                        withTimeoutOrNull(3_000) { repository.session(session.id) }?.let(::receive)
-                    }
-                } else if (epoch == generation) {
-                    receiveMetadata(snapshot)
-                    // 终止结果不是执行故障：清掉任何旧错误，只保留状态文案。
-                    mutable.update {
-                        if (it.selected?.id == snapshot.id) it.copy(error = null) else it
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (epoch == generation) failure(e)
-            } finally {
-                if (epoch == generation) mutable.update { it.copy(working = false) }
-            }
-        }
-    }
-
-    fun stop() {
-        val session = mutable.value.selected ?: return
-        if (actionJob?.isActive == true || session.status == "stopping") return
-        val epoch = generation
-        // 点击即反馈，不等网络返回；失败时恢复原状态并展示原因。
-        mutable.update { it.copy(working = true, error = null, selected = it.selected?.copy(status = "stopping")) }
-        actionJob = viewModelScope.launch {
-            try {
-                val snapshot = repository.stop(session.id)
-                if (epoch == generation && snapshot != null) receiveMetadata(snapshot)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (epoch == generation) {
-                    mutable.update { it.copy(selected = it.selected?.takeIf { item -> item.id == session.id && item.status == "stopping" && item.revision <= session.revision }
-                            ?.copy(status = session.status) ?: it.selected) }
-                    failure(e)
-                }
-            } finally {
-                if (epoch == generation) mutable.update { it.copy(working = false) }
-            }
-        }
-    }
-
-    /** 点击后立即收起卡片；旧快照不能让已提交的请求重新出现，提交失败时恢复。 */
-    fun answer(approval: AiApproval, decision: String, answers: JsonObject = JsonObject(emptyMap())) {
-        val session = mutable.value.selected ?: return
-        if (actionJob?.isActive == true || approval.id in mutable.value.answeringApprovalIds) return
-        if (session.approvals.none { it.id == approval.id }) return
-        val epoch = generation
-        mutable.update { it.copy(working = true, error = null, answeringApprovalIds = it.answeringApprovalIds + approval.id) }
-        actionJob = viewModelScope.launch {
-            var submitted = false
-            try {
-                repository.answer(session.id, approval, decision, answers)
-                submitted = true
-                if (epoch == generation) withTimeoutOrNull(3_000) { repository.session(session.id) }?.let(::receive)
-            } catch (e: CancellationException) {
-                if (epoch == generation && !submitted) mutable.update {
-                    it.copy(answeringApprovalIds = it.answeringApprovalIds - approval.id)
-                }
-                throw e
-            } catch (e: Throwable) {
-                if (epoch == generation) {
-                    if (!submitted) mutable.update { it.copy(answeringApprovalIds = it.answeringApprovalIds - approval.id) }
-                    failure(e)
-                }
-            } finally {
-                if (epoch == generation) mutable.update { it.copy(working = false) }
-            }
-        }
-    }
-
-    fun delete(session: AiSession) {
-        if (pending?.id == session.id) {
-            drafts.remove(session.id); requests.remove(session.id)
-            closeSession()
-            return
-        }
-        if (actionJob?.isActive == true) return
-        val epoch = generation
-        actionJob = viewModelScope.launch {
-            mutable.update { it.copy(working = true, error = null) }
-            try {
-                repository.delete(session.id)
-                if (epoch == generation) {
-                    if (mutable.value.selected?.id == session.id) closeSession()
-                    mutable.update {
-                        it.copy(
-                            sessions = it.sessions.filterNot { item -> item.id == session.id },
-                            openedSessionIds = it.openedSessionIds - session.id, working = false,
-                        )
-                    }
-                    drafts.remove(session.id); requests.remove(session.id)
-                    forgetSession(session.id)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (epoch == generation) {
-                    mutable.update { it.copy(working = false) }
-                    failure(e)
-                }
-            }
-        }
-    }
-
-    /** 批量清理未运行对话，逐条同步成功结果，失败项保留供重试。 */
-    fun deleteAll() {
-        if (actionJob?.isActive == true || mutable.value.working) return
-        val sessions = mutable.value.sessions.filterNot { it.running }
-        if (sessions.isEmpty()) return
-        refreshJob?.cancel(); refreshJob = null
-        val epoch = generation
-        actionJob = viewModelScope.launch {
-            mutable.update { it.copy(working = true, deletingAll = true, loading = false, error = null) }
-            var deleted = 0
-            var firstError: Throwable? = null
-            try {
-                for (session in sessions) {
-                    if (epoch != generation) return@launch
-                    try {
-                        repository.delete(session.id)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        if (epoch != generation) return@launch
-                        if (firstError == null) firstError = e
-                        if (e.isConnectionFailure() || (e is ApiException && e.code == 401)) {
-                            firstError = e
-                            break
-                        }
-                        continue
-                    }
-                    if (epoch != generation) return@launch
-                    mutable.update {
-                        it.copy(
-                            sessions = it.sessions.filterNot { item -> item.id == session.id },
-                            openedSessionIds = it.openedSessionIds - session.id,
-                        )
-                    }
-                    drafts.remove(session.id); requests.remove(session.id)
-                    forgetSession(session.id)
-                    deleted++
-                }
-            } finally {
-                if (epoch == generation) mutable.update { it.copy(working = false, deletingAll = false) }
-            }
-            if (epoch != generation) return@launch
-            firstError?.let { error ->
-                failure(error)
-                if (epoch == generation) mutable.update {
-                    it.copy(error = "已删除 $deleted 段对话，仍有 ${sessions.size - deleted} 段未删除：${error.userMessage()}")
-                }
-            }
-        }
-    }
-
-    /** 队列操作采用状态回执，正文交给实时流补齐，不在动作结束后等待整段历史。 */
-    private fun action(block: suspend (AiSession) -> Unit) {
-        val session = mutable.value.selected ?: return
-        if (actionJob?.isActive == true) return
-        val epoch = generation
-        actionJob = viewModelScope.launch {
-            mutable.update { it.copy(working = true, error = null) }
-            try {
-                block(session)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (epoch == generation) failure(e)
-            } finally {
-                if (epoch == generation) mutable.update { it.copy(working = false) }
-            }
-        }
-    }
-
-    /** 控制回执只更新状态与队列，保留正文和正文版本，后续实时帧仍能补齐内容。 */
-    private fun receiveMetadata(session: AiSession) {
+    internal fun receiveMetadata(session: AiSession) {
         val selected = mutable.value.selected ?: return
         if (selected.id != session.id || session.revision < maxOf(selected.revision, controlRevisionFor(session.id))) return
         controlRevision = session.id to session.revision
@@ -1599,7 +717,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Revision 单调递增：旧快照不会覆盖新状态；列表项按更新时间重排且不携带完整历史。 */
-    private fun receive(session: AiSession) {
+    internal fun receive(session: AiSession) {
         val selected = mutable.value.selected ?: return
         if (selected.id != session.id || session.revision < maxOf(selected.revision, controlRevisionFor(session.id))) return
         // `/` 清单随 CLI 启动刷新：按 Agent 缓存一份，新会话在 init 到达前也能补全；内容一致时跳过 JSON 序列化与写盘。
@@ -1681,14 +799,14 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         return unviewed
     }
 
-    private fun markViewed(id: String, revision: Long, persist: Boolean = true) {
+    internal fun markViewed(id: String, revision: Long, persist: Boolean = true) {
         ensureViewedBaseline()
         viewedRevisions[id] = maxOf(viewedRevisions[id] ?: 0, revision)
         if (persist) repository.saveViewedRevisions(viewedRevisions)
         mutable.update { it.copy(unviewedIds = it.unviewedIds - id) }
     }
 
-    private fun forgetSession(id: String) {
+    internal fun forgetSession(id: String) {
         repository.accounts.activeId?.let { taskNotifications.forgetSession(it, id) }
         repository.sessionCache.scope()?.let { repository.sessionCache.remove(it, id) }
         ensureViewedBaseline()
@@ -1701,7 +819,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 正常订阅和前台恢复静默补拉；重连状态仅由实际断线更新。 */
-    private fun startRealtime(refreshImmediately: Boolean = false) {
+    internal fun startRealtime(refreshImmediately: Boolean = false) {
         val id = mutable.value.selected?.id ?: return
         if (!visible || !store.loggedIn || mutable.value.authenticating || streamJob?.isActive == true) return
         val epoch = generation
@@ -1782,7 +900,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun stopRealtime() {
+    internal fun stopRealtime() {
         cacheJob?.cancel(); cacheJob = null
         streamJob?.cancel(); streamJob = null
         pollingJob?.cancel(); pollingJob = null
