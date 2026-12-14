@@ -1,38 +1,33 @@
 import { FC, memo, useEffect, useRef, useState, useCallback, useLayoutEffect } from 'react';
-import { X } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { ClipboardAddon } from '@xterm/addon-clipboard';
 import { SearchAddon } from '@xterm/addon-search';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
-import { WebglAddon } from '@xterm/addon-webgl';
-import { acknowledgeTerminalOutput, getTerminalLoadingMode, resizeTerminal, openUrl, writeDesktopClipboardText, readClipboardFilePaths, onTerminalOutput, drainTerminalOutput, getWindowsBuildNumber } from '../../services/tauri';
-import { showConfirm } from '../../services/dialog';
+import type { WebglAddon } from '@xterm/addon-webgl';
+import { getTerminalLoadingMode, onTerminalOutput, drainTerminalOutput, getWindowsBuildNumber } from '../../services/tauri';
 import { defaultShellType, isBrowserClient, isWebBackend } from '../../services/platform';
 import { ServerMonitor } from '../shared/ServerMonitor';
 import { listen } from './../../services/remoteWorkspace/events';
-import { getAppSettings, matchesHotkey } from '../../utils/settings';
-import { getHotkey, isAppHotkeyEvent } from '../../services/hotkeys';
-import { getAllSuggestions, getTerminalSuggestions } from '../../data/commandTemplates';
+import { getAppSettings } from '../../utils/settings';
+import { isAppHotkeyEvent } from '../../services/hotkeys';
 import { bootLog } from '../../utils/bootLog';
 import { useAppStore } from '../../stores/appStore';
-import { isLightBackground, normalizeAnsiForLightBackground, type TerminalColors } from '../../utils/terminalTheme';
+import { isLightBackground, type TerminalColors } from '../../utils/terminalTheme';
 import { installTerminalMouseGuard } from '../../utils/terminalMouse';
 import { cancelPendingClaudeNotifications, handleClaudeTerminalInputActivity } from '../../services/claudeNotification';
 import '@xterm/xterm/css/xterm.css';
 import './TerminalInstance.css';
-import { PasteImageDialog } from '../claude-images/PasteImageDialog';
-import { RIGHT_CLICK_PASTE_DEDUPE_MS, RIGHT_CLICK_NATIVE_PASTE_SUPPRESS_MS, resolveSplitFontSize, adaptCodexInputBackground, recolorCodexInputBuffer } from './instance-utils';
+import { resolveSplitFontSize, recolorCodexInputBuffer } from './instance-utils';
 import {
   TerminalContextMenuState, AutocompleteState, RightClickPasteState,
   fitFloatingElementToViewport,
   hasTuiInputChrome, allowsTerminalAutocomplete,
   getInputAtCursor, getAutocompleteCompletion,
-  getCommandSuggestions, installAutocompleteRefresh, installStableImeAnchor,
-  resolveCdTarget, detectAndTrackCd, SUGGESTION_KIND_LABEL,
-  pasteFromClipboard, forceFitOf, setForceFit, syncImeAnchorOf, xtermCoreOf,
-  getKittyKeyboardFlags,
+  installStableImeAnchor,
+  resolveCdTarget, detectAndTrackCd,
+  pasteFromClipboard, forceFitOf,
 } from './terminal-helpers';
 import type { WebTerminalResizePayload } from './terminal-helpers';
 import { usePtyResize } from './hooks/usePtyResize';
@@ -41,17 +36,13 @@ import { useTerminalScrollControl } from './hooks/useTerminalScrollControl';
 import { TerminalUploadProgress } from './TerminalUploadProgress';
 import { TerminalScrollControls } from './TerminalScrollControls';
 import { TuiMessageNavigator } from './TuiMessageNavigator';
-import { installBrowserClipboard, isTerminalCopyShortcut, isBrowserPasteShortcut } from './browser-clipboard';
-import { uploadFiles } from '../../services/browser/connection';
+import { isBrowserPasteShortcut } from './browser-clipboard';
+import { TerminalOverlays } from './TerminalOverlays';
+import { copyDesktopSelection, installTerminalKeyHandler, installTerminalRightClickHandlers, registerCtrlHover } from './terminalInputHandlers';
+import { installTerminalLayoutAndScrollbar } from './terminalLayout';
+import { createTerminalLinkOpener, installTerminalWebgl, toXtermCanvasTheme } from './terminalLinkAndWebgl';
+import { createPtyResizeQueue, createTerminalOutputPipeline } from './terminalOutputPipeline';
 
-
-function copyDesktopSelection(selection: string): void {
-  if (!selection) return;
-  void writeDesktopClipboardText(selection).catch(error => {
-    const message = typeof error === 'string' ? error : '复制失败：无法写入系统剪贴板';
-    useAppStore.getState().showToast(message, 'error');
-  });
-}
 
 interface TerminalInstanceProps {
   terminalId: string;
@@ -65,73 +56,10 @@ interface TerminalInstanceProps {
   splitMode?: 'off' | '2x1' | '2x2';
 }
 
-// 共享单对 Ctrl 按键监听，避免每个终端实例都在 document 上重复注册 keydown/keyup。
-let ctrlHoverConsumers = 0;
-let ctrlHoverCleanup: (() => void) | null = null;
-function registerCtrlHover(): () => void {
-  ctrlHoverConsumers += 1;
-  if (ctrlHoverConsumers === 1) {
-    const syncCtrl = (pressed: boolean) => {
-      document.documentElement.classList.toggle('tb-ctrl-pressed', pressed);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Control' || e.ctrlKey) syncCtrl(true);
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'Control' || !e.ctrlKey) syncCtrl(e.ctrlKey);
-    };
-    const onBlur = () => syncCtrl(false);
-    document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
-    ctrlHoverCleanup = () => {
-      document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
-      syncCtrl(false);
-    };
-  }
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    ctrlHoverConsumers = Math.max(0, ctrlHoverConsumers - 1);
-    if (ctrlHoverConsumers === 0 && ctrlHoverCleanup) {
-      ctrlHoverCleanup();
-      ctrlHoverCleanup = null;
-    }
-  };
-}
-
 /** xterm 回滚行数上限。237 列时每行约占 8B/格，5 万行单个终端约需 95MB。 */
 const TERMINAL_SCROLLBACK = 10000;
 /** 内存压力下临时压缩回滚：先回收历史，再考虑整页刷新。 */
 const TERMINAL_SCROLLBACK_UNDER_PRESSURE = 2000;
-/**
- * xterm 已接收但尚未解析完的字符上限。终端输出速度可以远高于解析速度，
- * 不设上限时待解析字符串会直接堆在 JS 堆里（实测把渲染进程顶到 4GB OOM）。
- * 超过上限丢弃新输出但仍回执，让 Rust 侧流控暂停 PTY，而不是继续堆积。
- */
-const MAX_TERMINAL_WRITE_BACKLOG_CHARS = 512_000;
-/** xterm 尚未创建时的启动输出缓存上限。 */
-const MAX_PRE_OPEN_BUFFER_CHARS = 256_000;
-/** 启动快照尚未落地时的实时输出缓存上限。 */
-const MAX_PENDING_LIVE_OUTPUT_CHARS = 256_000;
-/** 回执粒度：一次 invoke 覆盖的字符数，降低频繁 IPC 次数。 */
-const ACK_CHUNK_CHARS = 32 * 1024;
-/** 尾部回执最长延迟：防止突发输出停下后未满一批的字符迟迟不回执。 */
-const ACK_IDLE_FLUSH_MS = 100;
-
-// 半透明皮肤由 terminal-instance 外层统一绘制一次背景。xterm 画布保持透明，
-// 避免相同 rgba 在外层与画布上重复合成（例如 45% 两层叠加后视觉接近 70%）。
-const toXtermCanvasTheme = (colors: TerminalColors) => {
-  const { lightOptimized: _lightOptimized, canvasBackground, ...theme } = colors;
-  return colors.background.startsWith('rgba(')
-    ? { ...theme, background: canvasBackground ?? 'rgba(0, 0, 0, 0)' }
-    : theme;
-};
-
-
 export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
   terminalId,
   onOutput,
@@ -384,194 +312,32 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     pendingWebTakeoverRecoveryRef.current = false;
     let disposed = false;
     let usesVsCodeTerminal = false;
-    let unsentAckCharCount = 0;
-    let ackFlushTimer: ReturnType<typeof setTimeout> | null = null;
     let resyncInFlight = false;
-    // xterm 已接收、尚未在 write 回调里确认解析完成的字符数。
-    let pendingWriteChars = 0;
-
     const cleanupFns: (() => void)[] = [];
-    const preOpenOutputBuffer: string[] = [];
-    const pendingLiveOutput: string[] = [];
-    let preOpenChars = 0;
-    let pendingLiveChars = 0;
-    let terminalOutputAttached = false;
-    let workingDebounce: ReturnType<typeof setTimeout> | null = null;
-    let workingFallback: ReturnType<typeof setTimeout> | null = null;
-    let resizeInFlight = false;
-    let pendingPtyResize: { rows: number; cols: number } | null = null;
     let webTakeoverDimensions: { rows: number; cols: number } | null = null;
 
     const clearAutocomplete = () => {
       autocompleteRefreshRef.current?.cancel();
-      if (autocompleteRef.current) {
-        closeAutocomplete();
-      }
+      if (autocompleteRef.current) closeAutocomplete();
     };
 
-    // Tauri invokes are asynchronous. Keep one resize in flight per terminal and
-    // collapse rapid layout transitions to the newest dimensions so an older
-    // response can never arrive after the stable layout resize.
-    const flushPtyResize = async () => {
-      if (resizeInFlight || disposed) return;
-      resizeInFlight = true;
-      try {
-        while (!disposed && pendingPtyResize) {
-          if (!visibleRef.current) {
-            pendingPtyResize = null;
-            break;
-          }
-          const next = pendingPtyResize;
-          pendingPtyResize = null;
-          lastPtyDimensionsRef.current = next;
-          try {
-            await resizeTerminal(terminalId, next.rows, next.cols);
-          } catch { /* terminal may have closed while the resize was queued */ }
-        }
-      } finally {
-        resizeInFlight = false;
-        if (!disposed && pendingPtyResize) void flushPtyResize();
-      }
-    };
+    const ptyResize = createPtyResizeQueue({
+      terminalId,
+      isDisposed: () => disposed,
+      visibleRef,
+      lastPtyDimensionsRef,
+    });
+    const queuePtyResize = ptyResize.queuePtyResize;
 
-    const queuePtyResize = (rows: number, cols: number, redeclare = false) => {
-      if (disposed || !visibleRef.current || rows < 1 || cols < 1) return;
-      const next = { rows, cols };
-      const pending = pendingPtyResize;
-      const last = lastPtyDimensionsRef.current;
-      if (!redeclare) {
-        if (pending?.rows === rows && pending.cols === cols) return;
-        if (last?.rows === rows && last.cols === cols) {
-          // The latest layout returned to the size currently being processed;
-          // discard an obsolete intermediate pending resize.
-          pendingPtyResize = null;
-          return;
-        }
-      }
-      pendingPtyResize = next;
-      void flushPtyResize();
-    };
-
-    const checkBufferForPrompt = () => {
-      if (disposed || !xtermRef.current) return false;
-      const buf = xtermRef.current!.buffer.active;
-      const absY = buf.baseY + buf.cursorY;
-      for (let offset = 0; offset <= 2; offset++) {
-        const line = buf.getLine(absY - offset);
-        if (line) {
-          const text = line.translateToString(true);
-          if (/(?:PS )?([A-Za-z]:\\[^\s>]*)>/.test(text)) {
-            return true;
-          }
-        }
-      }
-      return false;
-    };
-
-    const checkWorkingState = () => {
-      if (disposed) return;
-      if (checkBufferForPrompt()) {
-        useAppStore.getState().setTerminalFallbackWorking(terminalId, false);
-        if (workingFallback) clearTimeout(workingFallback);
-      }
-    };
-
-    const flushPendingAck = () => {
-      if (ackFlushTimer !== null) {
-        clearTimeout(ackFlushTimer);
-        ackFlushTimer = null;
-      }
-      if (unsentAckCharCount <= 0) return;
-      const count = unsentAckCharCount;
-      unsentAckCharCount = 0;
-      acknowledgeTerminalOutput(terminalId, count).catch(() => {});
-    };
-
-    /** 渲染回执：所有后端都发。Rust 侧用回执控制「已下发未消费」的字符数并在超限时暂停读取 PTY。 */
-    const acknowledgeRendered = (charCount: number) => {
-      if (disposed || charCount <= 0) return;
-      unsentAckCharCount += charCount;
-      if (unsentAckCharCount >= ACK_CHUNK_CHARS) {
-        flushPendingAck();
-      } else if (ackFlushTimer === null) {
-        ackFlushTimer = setTimeout(flushPendingAck, ACK_IDLE_FLUSH_MS);
-      }
-    };
-
-    /** 缓存超限时丢弃最旧的片段，并回执这些不会渲染的字符，避免流控永久停住。 */
-    const trimBufferedOutput = (
-      list: string[],
-      totalChars: number,
-      limit: number,
-      acknowledge: (chars: number) => void,
-    ): number => {
-      while (totalChars > limit && list.length > 1) {
-        const dropped = list.shift()!;
-        totalChars -= dropped.length;
-        acknowledge(dropped.length);
-      }
-      return totalChars;
-    };
-
-    const writeTerminalOutput = (output: string) => {
-      if (disposed || !output) return;
-      const term = xtermRef.current;
-      if (!term) {
-        preOpenOutputBuffer.push(output);
-        preOpenChars = trimBufferedOutput(
-          preOpenOutputBuffer,
-          preOpenChars + output.length,
-          MAX_PRE_OPEN_BUFFER_CHARS,
-          acknowledgeRendered,
-        );
-        return;
-      }
-      // 解析严重积压：这一批直接不写，但立刻回执，让后端流控去暂停 PTY。
-      // 宁可丢掉极端洪峰下的输出，也不能让待解析字符串把渲染进程撑到 OOM。
-      if (pendingWriteChars >= MAX_TERMINAL_WRITE_BACKLOG_CHARS) {
-        acknowledgeRendered(output.length);
-        return;
-      }
-
-      const currentTheme = colorThemeRef.current;
-      const lightBackground = !!currentTheme?.lightOptimized
-        || isLightBackground(currentTheme?.background || '#1e1e1e');
-      const tuiAdaptedOutput = codexTuiRef.current
-        ? adaptCodexInputBackground(output, lightBackground)
-        : output;
-      const renderedOutput = normalizeAnsiForLightBackground(tuiAdaptedOutput, lightBackground);
-
-      const outputLen = output.length;
-      pendingWriteChars += outputLen;
-      term.write(renderedOutput, () => {
-        if (disposed) return;
-        pendingWriteChars = Math.max(0, pendingWriteChars - outputLen);
-        if (autocompleteRef.current && !allowsTerminalAutocomplete(term)) {
-          clearAutocomplete();
-        }
-        acknowledgeRendered(outputLen);
-      });
-    };
-
-    const handleOutput = (output: string) => {
-      if (disposed || !output) return;
-      if (!codexTuiRef.current && /OpenAI Codex|codex-cli/.test(output)) {
-        codexTuiRef.current = true;
-      }
-      writeTerminalOutput(output);
-
-      // Working state: reset debounce on each output, check xterm buffer for prompt
-      if (workingDebounce) clearTimeout(workingDebounce);
-      if (workingFallback) clearTimeout(workingFallback);
-      // Quick check after 300ms — xterm buffer has clean text (no ANSI codes)
-      workingDebounce = setTimeout(checkWorkingState, 300);
-      // 静默一段时间后恢复空闲；Claude 的精确完成状态由 Stop Hook 更新。
-      workingFallback = setTimeout(() => {
-        if (!disposed) {
-          useAppStore.getState().setTerminalFallbackWorking(terminalId, false);
-        }
-      }, 1500);
-    };
+    const pipeline = createTerminalOutputPipeline({
+      terminalId,
+      isDisposed: () => disposed,
+      xtermRef,
+      colorThemeRef,
+      codexTuiRef,
+      autocompleteRef,
+      clearAutocomplete,
+    });
 
     const initTerminal = async () => {
       const tTotal = performance.now();
@@ -639,40 +405,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       });
       void bootLog(`initTerminal[${terminalId}]: new Terminal() took ${(performance.now() - tNewTerm).toFixed(0)}ms`);
 
-      let linkConfirmInFlight = false;
-      const confirmAndOpenTerminalLink = async (event: MouseEvent, rawUri: string) => {
-        if (!(event.ctrlKey || event.metaKey)) return;
-        const trimmed = rawUri.trim();
-        if (!trimmed || linkConfirmInFlight) return;
-        try {
-          const parsed = new URL(trimmed);
-          if (!['http:', 'https:', 'mailto:'].includes(parsed.protocol)) return;
-        } catch {
-          return;
-        }
-        linkConfirmInFlight = true;
-        try {
-          const confirmed = await showConfirm(
-            `确定要在浏览器中打开以下链接吗？\n\n${trimmed}\n\n请确认链接来源可信后再访问。`,
-            {
-              title: '打开外部链接',
-              confirmText: '打开链接',
-              cancelText: '取消',
-              danger: false,
-            },
-          );
-          if (!confirmed) return;
-          if (isBrowserClient()) {
-            window.open(trimmed, '_blank', 'noopener,noreferrer');
-          } else {
-            await openUrl(trimmed);
-          }
-        } catch (err) {
-          console.error('Failed to open URL:', err);
-        } finally {
-          linkConfirmInFlight = false;
-        }
-      };
+      const confirmAndOpenTerminalLink = createTerminalLinkOpener();
 
       const tAddons = performance.now();
       const fitAddon = new FitAddon();
@@ -746,57 +479,18 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       cleanupFns.push(installTerminalMouseGuard(terminal));
       void bootLog(`initTerminal[${terminalId}]: terminal.open() took ${(performance.now() - tOpen).toFixed(0)}ms`);
 
-      // 仅对在屏终端挂接 WebGL，离屏超过 1.5s 后释放 GL 上下文与 VRAM，避免多标签突破浏览器 8~16 个上限触发静默丢失风暴。
-      const detachWebgl = () => {
-        if (webglRetryTimerRef.current) {
-          clearTimeout(webglRetryTimerRef.current);
-          webglRetryTimerRef.current = null;
-        }
-        if (webglDisposeTimerRef.current) {
-          clearTimeout(webglDisposeTimerRef.current);
-          webglDisposeTimerRef.current = null;
-        }
-        const current = webglAddonRef.current;
-        if (current) {
-          webglAddonRef.current = null;
-          try { current.dispose(); } catch { /* ignore during teardown */ }
-        }
-      };
-      const attachWebgl = () => {
-        if (disposed || !onScreenRef.current || webglAddonRef.current) return;
-        const webglAddon = new WebglAddon();
-        webglAddon.onContextLoss(() => {
-          if (webglAddonRef.current === webglAddon) {
-            webglAddonRef.current = null;
-          }
-          try { webglAddon.dispose(); } catch {}
-          try {
-            if (terminal.cols === 0 || terminal.rows === 0) {
-              terminal.resize(80, 24);
-            }
-            terminal.refresh(0, terminal.rows - 1);
-          } catch { /* refresh may throw during teardown */ }
-          if (disposed || !onScreenRef.current || webglRetriesRef.current >= 5) return;
-          webglRetriesRef.current += 1;
-          if (webglRetryTimerRef.current) clearTimeout(webglRetryTimerRef.current);
-          webglRetryTimerRef.current = setTimeout(() => {
-            webglRetryTimerRef.current = null;
-            attachWebgl();
-          }, 200);
-        });
-        try {
-          terminal.loadAddon(webglAddon);
-          webglAddonRef.current = webglAddon;
-        } catch {
-          try { webglAddon.dispose(); } catch {}
-          webglAddonRef.current = null;
-        }
-      };
-      attachWebglRef.current = attachWebgl;
-      cleanupFns.push(() => {
-        detachWebgl();
-        attachWebglRef.current = null;
+      const webgl = installTerminalWebgl({
+        terminal,
+        terminalId,
+        isDisposed: () => disposed,
+        onScreenRef,
+        webglAddonRef,
+        webglRetriesRef,
+        webglRetryTimerRef,
+        webglDisposeTimerRef,
+        attachWebglRef,
       });
+      cleanupFns.push(webgl.cleanup);
       if (visibleRef.current) {
         const tFit = performance.now();
         if (webTakeoverDimensions) {
@@ -809,25 +503,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
 
       xtermRef.current = terminal;
 
-      // 创建 WebGL context 通常会连续占用主线程 20-40ms。先让终端首帧完成，
-      // 再在浏览器空闲阶段按需切换到 GPU 渲染器（仅当前在屏终端）。
-      const attachWebglWhenIdle = () => {
-        if (disposed || !onScreenRef.current) return;
-        const tWebgl = performance.now();
-        attachWebgl();
-        void bootLog(`initTerminal[${terminalId}]: deferred WebGL addon took ${(performance.now() - tWebgl).toFixed(0)}ms`);
-      };
-      const idleWindow = window as Window & {
-        requestIdleCallback?: Window['requestIdleCallback'];
-        cancelIdleCallback?: Window['cancelIdleCallback'];
-      };
-      if (idleWindow.requestIdleCallback) {
-        const idleId = idleWindow.requestIdleCallback(attachWebglWhenIdle, { timeout: 500 });
-        cleanupFns.push(() => idleWindow.cancelIdleCallback?.(idleId));
-      } else {
-        const timerId = setTimeout(attachWebglWhenIdle, 50);
-        cleanupFns.push(() => clearTimeout(timerId));
-      }
+      cleanupFns.push(webgl.scheduleIdleAttach());
 
       // Keep the OS IME candidate anchor stable while composing. Some TUIs
       // repaint status areas while keeping their visual input prompt elsewhere.
@@ -844,238 +520,29 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       }
 
       // Flush buffered output that arrived before xterm was ready in one write.
-      if (preOpenOutputBuffer.length > 0) {
-        const combined = preOpenOutputBuffer.join('');
-        preOpenOutputBuffer.length = 0;
-        preOpenChars = 0;
-        writeTerminalOutput(combined);
-      }
+      pipeline.flushPreOpen();
       fitAddonRef.current = fitAddon;
 
       void bootLog(`initTerminal[${terminalId}]: TOTAL took ${(performance.now() - tTotal).toFixed(0)}ms`);
 
-      // --- Resize handling (learned from VS Code's terminalResizeDebouncer) ---
-      const doFit = (force?: boolean, redeclarePty?: boolean): boolean => {
-        if (disposed || !visibleRef.current || !xtermRef.current || !fitAddonRef.current) return false;
-
-        if (webTakeoverDimensions) {
-          const { rows, cols } = webTakeoverDimensions;
-          if (terminal.rows !== rows || terminal.cols !== cols) {
-            terminal.resize(cols, rows);
-          }
-          return true;
-        }
-
-        // Don't resize while TUI is active in alternate buffer.
-        // TUI programs (claude code, vim, htop) manage their own screen layout
-        // and expect stable terminal dimensions.  Resize is triggered when
-        // exiting the alt buffer via checkAltBuffer().
-        // `force` bypasses this guard for deliberate split-screen layout changes.
-        if ((inAltBufferRef.current || hasTuiInputChrome(terminal)) && !force) return false;
-
-        // 防止 fit() 在容器尺寸为 0 时把 xterm 设为 0×0（布局过渡期间可能发生）。
-        // F11 切换 panels-hidden + 分屏场景：.terminal-content 宽度突变时，
-        // ResizeObserver 可能在过渡帧里先于 CSS 落定拿到 0 尺寸；若直接 fit，
-        // xterm 会进入 0×0 不可见状态（容器已变宽但 canvas 还是 0），表现为黑屏。
-        // 阈值放宽到 < 1（只在真正为 0 时跳过），下一帧 ResizeObserver 通常会
-        // 拿到稳定尺寸，fit 会自动跟上。
-        const container = terminalRef.current;
-        if (container) {
-          const rect = container.getBoundingClientRect();
-          if (rect.width < 1 || rect.height < 1) return false;
-        }
-
-        fitAddonRef.current.fit();
-        // A final layout repair may redeclare an unchanged stable size. This is
-        // intentionally still serialized with all ordinary resize requests.
-        queuePtyResize(terminal.rows, terminal.cols, redeclarePty);
-        return true;
-      };
-
-      // Force an immediate resize (bypasses debounce) for tab switches and other
-      // visibility changes where we need the correct dimensions right away.
-      let imeAnchorSyncRaf: number | null = null;
-      const imeAnchorSyncTimers: number[] = [];
-      const syncImeAnchorAfterLayout = () => {
-        const syncImeAnchor = syncImeAnchorOf(terminal);
-        if (syncImeAnchor) {
-          syncImeAnchor();
-        }
-        if (imeAnchorSyncRaf !== null) {
-          cancelAnimationFrame(imeAnchorSyncRaf);
-        }
-        imeAnchorSyncRaf = requestAnimationFrame(() => {
-          imeAnchorSyncRaf = null;
-          if (disposed) return;
-          const nextSyncImeAnchor = syncImeAnchorOf(terminal);
-          if (nextSyncImeAnchor) {
-            nextSyncImeAnchor();
-          }
-        });
-      };
-
-      const syncImeAnchorThroughTuiRedraw = () => {
-        syncImeAnchorAfterLayout();
-        while (imeAnchorSyncTimers.length > 0) {
-          window.clearTimeout(imeAnchorSyncTimers.pop());
-        }
-        for (const delay of [50, 150]) {
-          imeAnchorSyncTimers.push(window.setTimeout(syncImeAnchorAfterLayout, delay));
-        }
-      };
-
-      const forceFit = (force?: boolean, redeclarePty?: boolean) => {
-        if (disposed || !visibleRef.current) return false;
-        if (resizeTimerRef.current) {
-          clearTimeout(resizeTimerRef.current);
-          resizeTimerRef.current = null;
-        }
-        const fitted = doFit(force, redeclarePty);
-        if (force) {
-          syncImeAnchorThroughTuiRedraw();
-        } else {
-          syncImeAnchorAfterLayout();
-        }
-        return fitted;
-      };
-
-      // ResizeObserver: respond to container size changes with debouncing.
-      // Learned from VS Code's TerminalResizeDebouncer:
-      // - Vertical resize is cheap, apply immediately
-      // - Horizontal resize is expensive (reflow), debounce it
-      // - When buffer is small (< 200 lines), apply immediately to avoid visual glitches
-      const DEBOUNCE_THRESHOLD = 200; // Buffer length threshold for debouncing
-      const HORIZONTAL_DEBOUNCE_MS = 100;
-
-      let pendingResizeTimer: ReturnType<typeof setTimeout> | null = null;
-
-      const applyResize = (immediate: boolean) => {
-        if (disposed || !visibleRef.current || !xtermRef.current) return;
-
-        const bufferLength = xtermRef.current.buffer.normal.length;
-        const isSmallBuffer = bufferLength < DEBOUNCE_THRESHOLD;
-
-        // Apply immediately if requested or buffer is small
-        if (immediate || isSmallBuffer) {
-          if (pendingResizeTimer) {
-            clearTimeout(pendingResizeTimer);
-            pendingResizeTimer = null;
-          }
-          forceFit();
-          return;
-        }
-
-        // For large buffers, debounce resize to avoid expensive reflow
-        // blocking the UI during TUI program updates
-        if (pendingResizeTimer) {
-          clearTimeout(pendingResizeTimer);
-        }
-        pendingResizeTimer = setTimeout(() => {
-          pendingResizeTimer = null;
-          if (!disposed) {
-            forceFit();
-          }
-        }, HORIZONTAL_DEBOUNCE_MS);
-      };
-
-      const resizeObserver = new ResizeObserver(() => {
-        if (disposed || !visibleRef.current || !xtermRef.current) return;
-        applyResize(false);
-      });
-      const activateTimer = setTimeout(() => {
-        if (!disposed) resizeObserver.observe(terminalRef.current!);
-      }, 500);
-      cleanupFns.push(() => {
-        clearTimeout(activateTimer);
-        resizeObserver.disconnect();
-        if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
-        if (pendingResizeTimer) clearTimeout(pendingResizeTimer);
-        if (imeAnchorSyncRaf !== null) cancelAnimationFrame(imeAnchorSyncRaf);
-        while (imeAnchorSyncTimers.length > 0) {
-          window.clearTimeout(imeAnchorSyncTimers.pop());
-        }
-      });
-
-      // Expose forceFit for the isActive effect below
-      setForceFit(terminal, forceFit);
-
-      // --- TUI buffer tracking (learned from VS Code's terminalInstance.ts) ---
-      // Track alternate buffer to detect TUI programs (vim, claude, htop, etc.)
-      const checkAltBuffer = () => {
-        const inAlt = terminal.buffer.active === terminal.buffer.alternate;
-        if (inAlt) {
-          clearAutocomplete();
-        }
-        if (inAltBufferRef.current && !inAlt) {
-          // TUI program just exited: force viewport refresh to clear stale content.
-          // This mirrors VS Code's forceRefresh() which calls viewport._innerRefresh().
-          try {
-            xtermCoreOf(terminal)?.viewport?._innerRefresh?.();
-          } catch { /* xterm internal API may change */ }
-          // Schedule a deferred fit to handle any dimension mismatch
-          setTimeout(() => {
-            if (!disposed) forceFit();
-          }, 100);
-        }
-        inAltBufferRef.current = inAlt;
-        scrollControlRef.current.onAltBufferChanged(inAlt);
-      };
-      terminal.buffer.onBufferChange(checkAltBuffer);
-      checkAltBuffer();
-
-
-      // Auto-focus after initialization
-      terminal.focus();
-
-      const xtermViewport = terminal.element!.querySelector('.xterm-viewport') as HTMLElement;
-      if (xtermViewport) {
-        scrollViewportRef.current = xtermViewport;
-        let scrollRaf = 0;
-        const updateScrollbarDom = () => {
-          scrollRaf = 0;
-          if (disposed) return;
-          const wrapper = scrollWrapperRef.current;
-          const thumb = scrollThumbRef.current;
-          if (!wrapper || !thumb) return;
-          const el = xtermViewport;
-          const scrollable = el.scrollHeight > el.clientHeight;
-          if (!scrollable) {
-            scrollThumbHeightRef.current = 0;
-            wrapper.style.display = 'none';
-            scrollControlRef.current.setNormalAway(false);
-            return;
-          }
-          const ratio = el.clientHeight / el.scrollHeight;
-          const thumbH = Math.max(20, el.clientHeight * ratio);
-          const maxTop = el.clientHeight - thumbH;
-          const maxScrollTop = el.scrollHeight - el.clientHeight;
-          const top = maxScrollTop > 0 ? (el.scrollTop / maxScrollTop) * maxTop : 0;
-          scrollControlRef.current.setNormalAway(maxScrollTop - el.scrollTop > 24);
-          scrollThumbHeightRef.current = thumbH;
-          wrapper.style.display = 'block';
-          thumb.style.height = `${thumbH}px`;
-          thumb.style.transform = `translateY(${top}px)`;
-        };
-        const syncScrollbar = () => {
-          if (scrollRaf) return;
-          scrollRaf = requestAnimationFrame(updateScrollbarDom);
-        };
-        xtermViewport.addEventListener('scroll', syncScrollbar, { passive: true });
-        syncScrollbar();
-        const ro = new ResizeObserver(syncScrollbar);
-        ro.observe(xtermViewport);
-        const onTerminalWheel = (ev: WheelEvent) => {
-          scrollControlRef.current.onAltWheel(ev.deltaY);
-        };
-        terminal.element!.addEventListener('wheel', onTerminalWheel, { passive: true, capture: true });
-        cleanupFns.push(() => {
-          if (scrollRaf) cancelAnimationFrame(scrollRaf);
-          xtermViewport.removeEventListener('scroll', syncScrollbar);
-          terminal.element?.removeEventListener('wheel', onTerminalWheel, true);
-          ro.disconnect();
-          scrollControlRef.current.disposeScrollControl();
-        });
-      }
+      cleanupFns.push(installTerminalLayoutAndScrollbar({
+        terminal,
+        terminalRef,
+        xtermRef,
+        fitAddonRef,
+        visibleRef,
+        inAltBufferRef,
+        resizeTimerRef,
+        scrollViewportRef,
+        scrollWrapperRef,
+        scrollThumbRef,
+        scrollThumbHeightRef,
+        scrollControlRef,
+        isDisposed: () => disposed,
+        getWebTakeoverDimensions: () => webTakeoverDimensions,
+        queuePtyResize,
+        clearAutocomplete,
+      }));
 
       // 括号粘贴（含 xterm 自身的中键粘贴）同样必须一次性写入，理由见 sendPastedText。
 
@@ -1134,415 +601,38 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         }
       });
 
-      // 计算补全面板锚点（光标位置），供自动弹出与快捷键唤起共用
-      const computeAutocompleteAnchors = () => {
-        const buffer = terminal.buffer.active;
-        const screenEl = terminal.element!.querySelector('.xterm-screen') as HTMLElement;
-        if (!screenEl) return null;
-        const screenRect = screenEl.getBoundingClientRect();
-        const cellW = screenRect.width / terminal.cols;
-        const cellH = screenRect.height / terminal.rows;
-        const anchorX = screenRect.left + buffer.cursorX * cellW;
-        const anchorBelowY = screenRect.top + (buffer.cursorY + 1) * cellH;
-        const anchorAboveY = screenRect.top + buffer.cursorY * cellH;
-        return {
-          x: anchorX,
-          y: anchorBelowY,
-          anchorX,
-          anchorBelowY,
-          anchorAboveY,
-          inlineX: anchorX,
-          inlineY: screenRect.top + buffer.cursorY * cellH,
-          inlineHeight: cellH,
-        };
-      };
+      cleanupFns.push(installTerminalKeyHandler({
+        terminal,
+        terminalId,
+        containerEl: terminalRef.current!,
+        browserClient,
+        buildNumber,
+        isDisposed: () => disposed,
+        readOnlyRef,
+        inAltBufferRef,
+        onOutputRef,
+        autocompleteRef,
+        autocompleteRefreshRef,
+        setAutocompleteSearch,
+        updateAutocomplete,
+        clearAutocomplete,
+        closeAutocomplete,
+        setSearchVisible,
+        sendPastedText,
+        onDesktopCopyKeyDown: () => { desktopCopyKeyHeld = true; },
+      }));
 
-      // 打开补全面板。forceAll 时输入为空也显示全部命令（快捷键唤起，内置搜索框）
-      const openAutocomplete = (forceAll = false) => {
-        if (disposed) return;
-        if (readOnlyRef.current || !allowsTerminalAutocomplete(terminal)) {
-          clearAutocomplete();
-          return;
-        }
-        const input = getInputAtCursor(terminal) ?? '';
-        if (!input && !forceAll) {
-          updateAutocomplete(null);
-          return;
-        }
-        const searchable = forceAll;
-        // 搜索面板用全量模糊匹配（可滚动浏览）；自动弹出保持 8 条上限
-        const matches = searchable
-          ? (input ? getTerminalSuggestions(input) : getAllSuggestions())
-          : getCommandSuggestions(input);
-        if (matches.length === 0) {
-          updateAutocomplete(null);
-          return;
-        }
-        const anchors = computeAutocompleteAnchors();
-        if (!anchors) return;
-        if (searchable) setAutocompleteSearch(input);
-        updateAutocomplete({
-          items: matches,
-          // 搜索面板默认高亮第一条，Enter/Tab 直接插入
-          index: searchable ? 0 : -1,
-          selectionExplicit: false,
-          input,
-          // 空输入（全部命令）时无内联提示，避免首条命令整体浮现在光标处
-          inlineCompletion: input ? getAutocompleteCompletion(matches[0].command, input) : '',
-          ...anchors,
-          searchable: searchable || undefined,
-        });
-      };
-
-      const autocompleteRefresh = installAutocompleteRefresh(terminal, () => {
-        // 快捷键打开的搜索面板保留用户的搜索内容。
-        if (!autocompleteRef.current?.searchable) openAutocomplete();
-      }, clearAutocomplete);
-      autocompleteRefreshRef.current = autocompleteRefresh;
-      cleanupFns.push(() => {
-        autocompleteRefresh.dispose();
-        if (autocompleteRefreshRef.current === autocompleteRefresh) autocompleteRefreshRef.current = null;
-      });
-
-      const containerEl = terminalRef.current!;
-
-      const acceptAutocompleteCommand = (command: string): boolean => {
-        if (!allowsTerminalAutocomplete(terminal)) {
-          clearAutocomplete();
-          return false;
-        }
-        const input = getInputAtCursor(terminal);
-        if (!input) return false;
-        const completion = getAutocompleteCompletion(command, input);
-        if (!completion) return false;
-        onOutputRef.current(terminalId, completion);
-        clearAutocomplete();
-        return true;
-      };
-
-      const acceptActiveAutocomplete = (): boolean => {
-        const ac = autocompleteRef.current;
-        if (!ac || ac.items.length === 0) return false;
-        const index = ac.index >= 0 ? ac.index : 0;
-        return acceptAutocompleteCommand(ac.items[index].command);
-      };
-
-      // Capture-phase keydown — fires before xterm's internal textarea sees the event
-      const handleKeyDown = (e: KeyboardEvent) => {
-        // 补全面板内部的按键（如搜索框）由面板自行处理，避免被终端快捷键逻辑截获
-        if ((e.target as HTMLElement | null)?.closest?.('.autocomplete-popup')) return;
-        if (isTerminalCopyShortcut(e)) {
-          // 搜索框等输入控件保留自己的复制行为。
-          if (e.target !== terminal.textarea) return;
-          const selection = terminal.getSelection();
-          if (selection) {
-            // 网页端交给浏览器的原生 copy 事件处理。
-            if (!browserClient) {
-              e.preventDefault();
-              e.stopPropagation();
-              desktopCopyKeyHeld = true;
-              copyDesktopSelection(selection);
-            }
-            return;
-          }
-        }
-        // 只读模式仅允许复制和搜索。
-        if (readOnlyRef.current) {
-          if (e.key === 'f' && e.ctrlKey && !e.shiftKey) {
-            e.preventDefault();
-            e.stopPropagation();
-            setSearchVisible(true);
-            return;
-          }
-          // Block all other input in readOnly mode
-          e.preventDefault();
-          e.stopPropagation();
-          return;
-        }
-        if (browserClient && isBrowserPasteShortcut(e)) return;
-        // 补全面板快捷键：面板开→关、关→开（空输入时显示全部命令）
-        const autocompleteHotkey = getHotkey('autocomplete');
-        if (autocompleteHotkey && matchesHotkey(e, autocompleteHotkey)) {
-          e.preventDefault();
-          e.stopPropagation();
-          if (autocompleteRef.current) {
-            closeAutocomplete();
-          } else {
-            openAutocomplete(true);
-          }
-          return;
-        }
-        const autocompleteAllowed = allowsTerminalAutocomplete(terminal);
-        if (!autocompleteAllowed) {
-          clearAutocomplete();
-        }
-        // Tab: accept autocomplete suggestion
-        if (autocompleteAllowed && e.key === 'Tab' && !e.ctrlKey && !e.altKey) {
-          if (acceptActiveAutocomplete()) {
-            e.preventDefault();
-            e.stopPropagation();
-            return;
-          }
-        }
-        // RightArrow: accept inline ghost suggestion, matching common terminal UX.
-        if (autocompleteAllowed && e.key === 'ArrowRight' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-          const ac = autocompleteRef.current;
-          if (ac?.inlineCompletion && acceptActiveAutocomplete()) {
-            e.preventDefault();
-            e.stopPropagation();
-            return;
-          }
-        }
-        // Escape: close autocomplete
-        if (autocompleteAllowed && e.key === 'Escape') {
-          if (autocompleteRef.current) {
-            e.preventDefault();
-            e.stopPropagation();
-            clearAutocomplete();
-            return;
-          }
-        }
-        // ArrowUp/ArrowDown: navigate autocomplete
-        if (autocompleteAllowed && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && autocompleteRef.current) {
-          const ac = autocompleteRef.current;
-          if (ac.items.length > 0) {
-            e.preventDefault();
-            e.stopPropagation();
-            let newIndex: number;
-            if (e.key === 'ArrowDown') {
-              newIndex = ac.index < 0 ? 0 : Math.min(ac.index + 1, ac.items.length - 1);
-            } else {
-              newIndex = ac.index < 0 ? ac.items.length - 1 : Math.max(ac.index - 1, 0);
-            }
-            updateAutocomplete({
-              ...ac,
-              index: newIndex,
-              selectionExplicit: true,
-              inlineCompletion: getAutocompleteCompletion(ac.items[newIndex].command, ac.input),
-            });
-            return;
-          }
-        }
-        // Enter: accept autocomplete suggestion without submitting
-        if (autocompleteAllowed && e.key === 'Enter' && !e.ctrlKey && !e.shiftKey && autocompleteRef.current) {
-          const ac = autocompleteRef.current;
-          if (ac.items.length > 0 && ac.index >= 0 && ac.selectionExplicit) {
-            e.preventDefault();
-            e.stopPropagation();
-            acceptAutocompleteCommand(ac.items[ac.index].command);
-            return;
-          }
-        }
-        if (e.key === 'Enter' && (e.ctrlKey || e.shiftKey)) {
-          // 应用已启用 kitty 键盘协议时，Shift+Enter 必须交给 xterm 自己编码成
-          // CSI 13;2u（kitty 下带修饰键只能走 CSI-u），自行注入字节会被 TUI 当成
-          // 普通 Enter 或未绑定组合。
-          if (e.shiftKey && !e.ctrlKey && getKittyKeyboardFlags(terminal) > 0) return;
-          e.preventDefault();
-          e.stopPropagation();
-          // 显式换行（不提交）。
-          // Windows ConPTY 会把注入的 LF 上报成 Ctrl+Enter，Codex 不识别该组合，
-          // 表现为 Shift+Enter 完全没反应（N-9）。因此 TUI（alt buffer）里改注入
-          // Alt+Enter（ESC+CR）：ConPTY 会把它翻译成带 LEFT_ALT_PRESSED 的 Enter，
-          // 而 Codex / Claude Code 的默认键位都把 Alt+Enter 绑定为插入换行。
-          // 非 Windows 继续用 LF（Linux 上是 Ctrl+J）；普通 shell 不注入 ESC，
-          // 避免 vim 等程序把 ESC 当成退出插入模式（bash 的 Meta-Return 也未绑定）。
-          const tuiActive = inAltBufferRef.current || hasTuiInputChrome(terminal);
-          onOutputRef.current(terminalId, buildNumber && tuiActive ? '\x1b\r' : '\n');
-          return;
-        }
-        if (e.key === 'v' && e.ctrlKey && !e.shiftKey) {
-          e.preventDefault();
-          e.stopPropagation();
-          // Try reading file paths from clipboard first (files copied in Explorer)
-          readClipboardFilePaths().then((paths) => {
-            if (disposed || readOnlyRef.current) return;
-            if (paths.length > 0) {
-              const IMAGE_EXT = /\.(png|jpg|jpeg|gif|bmp|ico|svg|webp|tiff|tif)$/i;
-              if (paths.length === 1 && IMAGE_EXT.test(paths[0])) {
-                onOutputRef.current(terminalId, `[图片:${paths[0]}]`);
-              } else {
-                onOutputRef.current(terminalId, paths.join(' '));
-              }
-            } else {
-              // No file paths — fall back to image (e.g. screenshot), then text
-              void pasteFromClipboard().then((result) => {
-                if (disposed || readOnlyRef.current || !result) return;
-                if (result.kind === 'image') {
-                  onOutputRef.current(terminalId, `[图片:${result.path}]`);
-                  return;
-                }
-                const text = result.text;
-                const trimmed = text.trim();
-                if (/^[A-Za-z]:[\\/]/.test(trimmed) && !trimmed.includes('\n')) {
-                  onOutputRef.current(terminalId, trimmed.replace(/"/g, '\\"'));
-                } else {
-                  // 多行粘贴统一走 sendPastedText（H-7）：行尾归一化为 CR，避免 ConPTY 当 Ctrl+Enter 上报
-                  sendPastedText(text);
-                }
-              });
-            }
-          }).catch(() => {
-            if (disposed || readOnlyRef.current) return;
-            // readClipboardFilePaths 失败（无文件剪贴板权限等）→ 图片/文本回退
-            void pasteFromClipboard().then((result) => {
-              if (disposed || readOnlyRef.current || !result) return;
-              if (result.kind === 'image') {
-                onOutputRef.current(terminalId, `[图片:${result.path}]`);
-              } else {
-                sendPastedText(result.text);
-              }
-            });
-          });
-          return;
-        }
-        if (e.key === 'f' && e.ctrlKey && !e.shiftKey) {
-          e.preventDefault();
-          e.stopPropagation();
-          setSearchVisible(true);
-          return;
-        }
-      };
-      containerEl.addEventListener('keydown', handleKeyDown, true);
-      cleanupFns.push(() => containerEl.removeEventListener('keydown', handleKeyDown, true));
-
-      // Right-click context menu
-      const xtermEl = terminal.element!;
-      if (browserClient) {
-        cleanupFns.push(installBrowserClipboard(terminal, {
-          canPaste: () => !disposed && !readOnlyRef.current,
-          uploadFiles,
-          insertFiles: paths => sendPastedText(paths.map(path =>
-            /\.(png|jpe?g|gif|bmp|ico|svg|webp|tiff?)$/i.test(path) ? `[图片:${path}]` : path
-          ).join(' ')),
-          onError: error => useAppStore.getState().showToast(
-            error instanceof Error ? error.message : '粘贴文件上传失败', 'error'
-          ),
-        }));
-      }
-
-      let rightClickSelection: string | null = null;
-      const shouldAutoPasteOnRightClick = (selection: string): boolean => {
-        if (readOnlyRef.current || selection) return false;
-        return getAppSettings().rightClickPaste;
-      };
-
-      const suppressRightClickEvent = (e: Event) => {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-      };
-
-      const isSuppressingNativePaste = () => {
-        return performance.now() < rightClickPasteRef.current.suppressNativePasteUntil;
-      };
-
-      const requestRightClickPaste = () => {
-        const pasteState = rightClickPasteRef.current;
-        const now = performance.now();
-        pasteState.suppressNativePasteUntil = now + RIGHT_CLICK_NATIVE_PASTE_SUPPRESS_MS;
-
-        if (pasteState.inFlight) return;
-        pasteState.inFlight = true;
-
-        void pasteFromClipboard().then((result) => {
-          if (disposed || readOnlyRef.current || !result) return;
-          if (result.kind === 'image') {
-            onOutputRef.current(terminalId, `[图片:${result.path}]`);
-          } else {
-            const text = result.text;
-            if (
-              pasteState.lastText === text &&
-              performance.now() - pasteState.lastTextAt < RIGHT_CLICK_PASTE_DEDUPE_MS
-            ) {
-              return;
-            }
-            pasteState.lastText = text;
-            pasteState.lastTextAt = performance.now();
-            sendPastedText(text);
-          }
-          terminal.focus();
-        }).finally(() => {
-          pasteState.inFlight = false;
-        });
-      };
-
-      const handleRightMouseDown = (e: MouseEvent) => {
-        if (browserClient || e.button !== 2) return;
-        // 终端输出可能在菜单打开前重绘，先保留点击时的选区。
-        rightClickSelection = terminal.getSelection();
-        // 右键由本地菜单/粘贴处理，不能同时上报给 Codex 等启用鼠标协议的 TUI。
-        suppressRightClickEvent(e);
-        terminal.focus();
-        // 每次右键手势开始时先复位，保证 mousedown/contextmenu 只粘贴一次
-        rightClickPasteRef.current.gestureHandled = false;
-        if (!shouldAutoPasteOnRightClick(rightClickSelection)) return;
-
-        // Handle auto paste before xterm moves/focuses its hidden textarea for
-        // the native context menu; otherwise a later paste path can join in.
-        rightClickPasteRef.current.gestureHandled = true;
-        requestRightClickPaste();
-      };
-
-      const handleRightMouseUp = (e: MouseEvent) => {
-        if (!browserClient && e.button === 2) {
-          suppressRightClickEvent(e);
-        }
-      };
-
-      const handleRightAuxClick = (e: MouseEvent) => {
-        if (!browserClient && e.button === 2) {
-          suppressRightClickEvent(e);
-        }
-      };
-
-      const handleNativePaste = (e: ClipboardEvent) => {
-        if (isSuppressingNativePaste()) {
-          suppressRightClickEvent(e);
-        }
-      };
-
-      const handleContextMenu = (e: MouseEvent) => {
-        // 网页端由 installBrowserClipboard 准备原生编辑菜单。
-        if (browserClient) return;
-        suppressRightClickEvent(e);
-        // 优先保留右键按下时的选区，也允许菜单打开前刚完成的拖选生效。
-        const selection = (e.button === 2 && rightClickSelection) || terminal.getSelection();
-        rightClickSelection = null;
-        if (shouldAutoPasteOnRightClick(selection)) {
-          // mousedown 已为本次手势触发过粘贴则不再重复；否则作为兜底触发一次
-          if (rightClickPasteRef.current.gestureHandled) {
-            rightClickPasteRef.current.gestureHandled = false;
-            return;
-          }
-          requestRightClickPaste();
-          return;
-        }
-
-        if (!selection && isSuppressingNativePaste()) return;
-
-        setContextMenu({
-          x: e.clientX,
-          y: e.clientY,
-          anchorX: e.clientX,
-          anchorY: e.clientY,
-          visible: true,
-          selection,
-        });
-      };
-      xtermEl.addEventListener('mousedown', handleRightMouseDown, true);
-      xtermEl.addEventListener('mouseup', handleRightMouseUp, true);
-      xtermEl.addEventListener('auxclick', handleRightAuxClick, true);
-      xtermEl.addEventListener('paste', handleNativePaste, true);
-      xtermEl.addEventListener('contextmenu', handleContextMenu, true);
-      cleanupFns.push(() => {
-        rightClickPasteRef.current.inFlight = false;
-        rightClickPasteRef.current.suppressNativePasteUntil = 0;
-        xtermEl.removeEventListener('mousedown', handleRightMouseDown, true);
-        xtermEl.removeEventListener('mouseup', handleRightMouseUp, true);
-        xtermEl.removeEventListener('auxclick', handleRightAuxClick, true);
-        xtermEl.removeEventListener('paste', handleNativePaste, true);
-        xtermEl.removeEventListener('contextmenu', handleContextMenu, true);
-      });
+      cleanupFns.push(installTerminalRightClickHandlers({
+        terminal,
+        terminalId,
+        browserClient,
+        isDisposed: () => disposed,
+        readOnlyRef,
+        onOutputRef,
+        rightClickPasteRef,
+        sendPastedText,
+        setContextMenu,
+      }));
 
       // Ctrl+hover: 全局共享一对键鼠状态监听，通过根节点 class 控制超链接手型。
       cleanupFns.push(registerCtrlHover());
@@ -1552,34 +642,17 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     const resyncTerminalOutput = async () => {
       if (disposed || resyncInFlight || isWebBackend()) return;
       resyncInFlight = true;
-      terminalOutputAttached = false;
+      pipeline.setAttached(false);
       try {
         const drained = await drainTerminalOutput(terminalId);
         if (disposed) return;
-        preOpenOutputBuffer.length = 0;
-        preOpenChars = 0;
+        pipeline.clearPreOpen();
         xtermRef.current?.reset();
-        if (drained) {
-          handleOutput(drained);
-        }
-        terminalOutputAttached = true;
-        if (pendingLiveOutput.length > 0) {
-          const pending = pendingLiveOutput.join('');
-          pendingLiveOutput.length = 0;
-          pendingLiveChars = 0;
-          handleOutput(pending);
-        }
+        if (drained) pipeline.handleOutput(drained);
+        pipeline.flushPendingLiveOutput();
       } catch (err) {
         console.error('Failed to resync terminal output:', err);
-        if (!disposed) {
-          terminalOutputAttached = true;
-          if (pendingLiveOutput.length > 0) {
-            const pending = pendingLiveOutput.join('');
-            pendingLiveOutput.length = 0;
-            pendingLiveChars = 0;
-            handleOutput(pending);
-          }
-        }
+        if (!disposed) pipeline.flushPendingLiveOutput();
       } finally {
         resyncInFlight = false;
       }
@@ -1593,7 +666,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         useAppStore.getState().setTerminalWebTakeover(terminalId, true);
         pendingWebTakeoverRecoveryRef.current = false;
         webTakeoverDimensions = { rows: payload.rows, cols: payload.cols };
-        pendingPtyResize = null;
+        ptyResize.clearPending();
         lastPtyDimensionsRef.current = webTakeoverDimensions;
 
         const terminal = xtermRef.current;
@@ -1608,7 +681,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
 
         useAppStore.getState().setTerminalWebTakeover(terminalId, false);
         webTakeoverDimensions = null;
-        pendingPtyResize = null;
+        ptyResize.clearPending();
         lastPtyDimensionsRef.current = null;
 
         const terminal = xtermRef.current;
@@ -1644,20 +717,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     (async () => {
       const tListener = performance.now();
       void bootLog(`initTerminal[${terminalId}]: registering onTerminalOutput listener`);
-      const handleLiveOutput = (output: string) => {
-        if (terminalOutputAttached) {
-          handleOutput(output);
-        } else if (output) {
-          pendingLiveOutput.push(output);
-          pendingLiveChars = trimBufferedOutput(
-            pendingLiveOutput,
-            pendingLiveChars + output.length,
-            MAX_PENDING_LIVE_OUTPUT_CHARS,
-            acknowledgeRendered,
-          );
-        }
-      };
-      const unlisten = await onTerminalOutput(terminalId, handleLiveOutput);
+      const unlisten = await onTerminalOutput(terminalId, pipeline.handleLiveOutput);
       if (disposed) { unlisten(); return; }
       cleanupFns.push(unlisten);
       void bootLog(`initTerminal[${terminalId}]: onTerminalOutput registered in ${(performance.now() - tListener).toFixed(0)}ms`);
@@ -1667,28 +727,16 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         const tDrain = performance.now();
         const drained = await drainTerminalOutput(terminalId);
         if (drained && !disposed) {
-          handleOutput(drained);
+          pipeline.handleOutput(drained);
         }
         if (!disposed) {
-          terminalOutputAttached = true;
-          if (pendingLiveOutput.length > 0) {
-            const pending = pendingLiveOutput.join('');
-            pendingLiveOutput.length = 0;
-            pendingLiveChars = 0;
-            handleOutput(pending);
-          }
+          pipeline.flushPendingLiveOutput();
         }
         void bootLog(`initTerminal[${terminalId}]: drainTerminalOutput took ${(performance.now() - tDrain).toFixed(0)}ms, len=${drained?.length ?? 0}`);
       } catch (err) {
         console.error('Failed to drain terminal output:', err);
         if (!disposed) {
-          terminalOutputAttached = true;
-          if (pendingLiveOutput.length > 0) {
-            const pending = pendingLiveOutput.join('');
-            pendingLiveOutput.length = 0;
-            pendingLiveChars = 0;
-            handleOutput(pending);
-          }
+          pipeline.flushPendingLiveOutput();
         }
       }
     })();
@@ -1699,22 +747,8 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     return () => {
       disposed = true;
       cancelPendingClaudeNotifications(terminalId);
-      if (workingDebounce) {
-        clearTimeout(workingDebounce);
-        workingDebounce = null;
-      }
-      if (workingFallback) {
-        clearTimeout(workingFallback);
-        workingFallback = null;
-      }
-      unsentAckCharCount += pendingWriteChars + preOpenChars + pendingLiveChars;
-      pendingWriteChars = 0;
-      preOpenChars = 0;
-      pendingLiveChars = 0;
-      flushPendingAck();
-      pendingPtyResize = null;
-      preOpenOutputBuffer.length = 0;
-      pendingLiveOutput.length = 0;
+      pipeline.dispose();
+      ptyResize.clearPending();
       cleanupFns.forEach(fn => fn());
       xtermRef.current?.dispose();
       xtermRef.current = null;
@@ -1879,212 +913,39 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       style={{ backgroundColor: termBg }}
     >
       <TerminalUploadProgress uploads={uploads} onDismiss={dismissUpload} />
-      {searchVisible && (
-        <div className="terminal-search-bar">
-          <input
-            className="terminal-search-input"
-            value={searchText}
-            onChange={(e) => {
-              setSearchText(e.target.value);
-              if (e.target.value) {
-                searchAddonRef.current?.findNext(e.target.value, {
-                  caseSensitive: searchCaseSensitive,
-                  regex: false,
-                });
-              } else {
-                searchAddonRef.current?.clearDecorations();
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                handleSearch(e.shiftKey ? 'prev' : 'next');
-              } else if (e.key === 'Escape') {
-                handleCloseSearch();
-              }
-            }}
-            placeholder="搜索终端输出..."
-            autoFocus
-          />
-          <button
-            className={`terminal-search-case ${searchCaseSensitive ? 'active' : ''}`}
-            onClick={() => {
-              const next = !searchCaseSensitive;
-              setSearchCaseSensitive(next);
-              // 切换大小写后必须按新选项重新搜索，否则高亮仍是旧规则的结果。
-              if (searchAddonRef.current && searchText) {
-                searchAddonRef.current.findNext(searchText, { caseSensitive: next, regex: false });
-              }
-            }}
-            title="区分大小写"
-          >
-            Aa
-          </button>
-          <button className="terminal-search-nav" onClick={() => handleSearch('prev')} title="上一个">▲</button>
-          <button className="terminal-search-nav" onClick={() => handleSearch('next')} title="下一个">▼</button>
-          <button className="terminal-search-close" onClick={handleCloseSearch} title="关闭 (Esc)" aria-label="关闭搜索">
-            <X aria-hidden="true" />
-          </button>
-        </div>
-      )}
-      {contextMenu.visible && (
-        <div
-          ref={contextMenuRef}
-          className="terminal-context-menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-        >
-          <div
-            className={`context-menu-item${contextMenu.selection ? '' : ' disabled'}`}
-            aria-disabled={!contextMenu.selection}
-            onClick={() => handleContextMenuAction('copy')}
-          >
-            复制
-          </div>
-          <div className="context-menu-item" onClick={() => handleContextMenuAction('paste')}>
-            粘贴
-          </div>
-          <div
-            className={`context-menu-item${isSsh || readOnly ? ' disabled' : ''}`}
-            title={isSsh ? 'SSH 远程会话读不到本地图片路径' : '剪贴板图片转为 @路径 引用（Claude Code）'}
-            onClick={() => {
-              if (isSsh || readOnly) return;
-              setPasteImageOpen(true);
-              setContextMenu({ x: 0, y: 0, anchorX: 0, anchorY: 0, visible: false });
-            }}
-          >
-            粘贴图片…
-          </div>
-        </div>
-      )}
-      {pasteImageOpen && (
-        <PasteImageDialog
-          onClose={() => setPasteImageOpen(false)}
-          onInsert={handlePasteImageInsert}
-        />
-      )}
-      {autocomplete?.inlineCompletion && (
-        <div
-          className="autocomplete-inline-ghost"
-          style={{
-            left: autocomplete.inlineX,
-            top: autocomplete.inlineY,
-            height: autocomplete.inlineHeight,
-            lineHeight: `${autocomplete.inlineHeight}px`,
-            fontSize: `${resolveSplitFontSize(splitMode, getAppSettings())}px`,
-          }}
-        >
-          {autocomplete.inlineCompletion}
-        </div>
-      )}
-      {autocomplete && (autocomplete.items.length > 0 || autocomplete.searchable) && (
-        <div
-          ref={autocompletePopupRef}
-          className={`autocomplete-popup ${autocomplete.searchable ? 'has-search' : ''}`}
-          style={{ left: autocomplete.x, top: autocomplete.y }}
-        >
-          {autocomplete.searchable && (
-            <input
-              className="autocomplete-search"
-              type="text"
-              placeholder="搜索命令或说明..."
-              value={autocompleteSearch}
-              autoFocus
-              onChange={(e) => {
-                const query = e.target.value;
-                setAutocompleteSearch(query);
-                const items = query ? getTerminalSuggestions(query) : getAllSuggestions();
-                updateAutocomplete({ ...autocomplete, items, index: items.length > 0 ? 0 : -1 });
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  closeAutocomplete();
-                  return;
-                }
-                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                  if (autocomplete.items.length === 0) return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  const delta = e.key === 'ArrowDown' ? 1 : -1;
-                  const next = Math.min(Math.max(autocomplete.index + delta, 0), autocomplete.items.length - 1);
-                  updateAutocomplete({ ...autocomplete, index: next });
-                  return;
-                }
-                if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
-                  const item = autocomplete.items[autocomplete.index >= 0 ? autocomplete.index : 0];
-                  if (!item) return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  acceptSearchPick(item.command);
-                }
-              }}
-            />
-          )}
-          {autocomplete.items.length === 0 && (
-            <div className="autocomplete-empty">无匹配命令</div>
-          )}
-          {autocomplete.items.map((cmd, i) => (
-            <div
-              key={cmd.command}
-              className={`autocomplete-item ${i === autocomplete.index ? 'selected' : ''}`}
-              onClick={() => {
-                const buffer = xtermRef.current?.buffer.active;
-                const term = xtermRef.current;
-                if (!buffer || !term || !allowsTerminalAutocomplete(term)) {
-                  closeAutocomplete();
-                  return;
-                }
-                acceptSearchPick(cmd.command);
-              }}
-            >
-              <span className="autocomplete-cmd">{cmd.command}</span>
-              {cmd.kind && <span className="autocomplete-kind">{SUGGESTION_KIND_LABEL[cmd.kind]}</span>}
-              <span className="autocomplete-desc">{cmd.desc}</span>
-            </div>
-          ))}
-        </div>
-      )}
-      <div
-        ref={scrollWrapperRef}
-        className="terminal-scroll-wrapper"
-        style={{ display: 'none' }}
-      >
-        <div className="terminal-scroll-track">
-          <div
-            ref={scrollThumbRef}
-            className="terminal-scroll-thumb"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              const vp = scrollViewportRef.current;
-              if (!vp) return;
-              const startY = e.clientY;
-              const startScrollTop = vp.scrollTop;
-              const maxScrollTop = vp.scrollHeight - vp.clientHeight;
-              const maxThumbTop = vp.clientHeight - scrollThumbHeightRef.current;
-              const onMove = (ev: MouseEvent) => {
-                if (maxThumbTop <= 0 || maxScrollTop <= 0) return;
-                const delta = ev.clientY - startY;
-                vp.scrollTop = startScrollTop + (delta / maxThumbTop) * maxScrollTop;
-              };
-              const onUp = () => {
-                cleanup();
-              };
-              const cleanup = () => {
-                document.removeEventListener('mousemove', onMove);
-                document.removeEventListener('mouseup', onUp);
-                if (scrollbarDragCleanupRef.current === cleanup) {
-                  scrollbarDragCleanupRef.current = null;
-                }
-              };
-              scrollbarDragCleanupRef.current?.();
-              scrollbarDragCleanupRef.current = cleanup;
-              document.addEventListener('mousemove', onMove);
-              document.addEventListener('mouseup', onUp);
-            }}
-          />
-        </div>
-      </div>
+      <TerminalOverlays
+        searchVisible={searchVisible}
+        searchText={searchText}
+        setSearchText={setSearchText}
+        searchCaseSensitive={searchCaseSensitive}
+        setSearchCaseSensitive={setSearchCaseSensitive}
+        searchAddonRef={searchAddonRef}
+        onSearch={handleSearch}
+        onCloseSearch={handleCloseSearch}
+        contextMenu={contextMenu}
+        setContextMenu={setContextMenu}
+        contextMenuRef={contextMenuRef}
+        isSsh={isSsh}
+        readOnly={readOnly}
+        onContextMenuAction={handleContextMenuAction}
+        pasteImageOpen={pasteImageOpen}
+        setPasteImageOpen={setPasteImageOpen}
+        onPasteImageInsert={handlePasteImageInsert}
+        autocomplete={autocomplete}
+        autocompletePopupRef={autocompletePopupRef}
+        autocompleteSearch={autocompleteSearch}
+        setAutocompleteSearch={setAutocompleteSearch}
+        updateAutocomplete={updateAutocomplete}
+        closeAutocomplete={closeAutocomplete}
+        acceptSearchPick={acceptSearchPick}
+        xtermRef={xtermRef}
+        splitMode={splitMode}
+        scrollWrapperRef={scrollWrapperRef}
+        scrollThumbRef={scrollThumbRef}
+        scrollViewportRef={scrollViewportRef}
+        scrollThumbHeightRef={scrollThumbHeightRef}
+        scrollbarDragCleanupRef={scrollbarDragCleanupRef}
+      />
       <TerminalScrollControls
         inAltBuffer={scrollControl.inAltBuffer}
         showScrollToBottom={scrollControl.showScrollToBottom}

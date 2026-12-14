@@ -1,13 +1,10 @@
 import { FC, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CalendarClock, ChevronRight, FileText, Folder, FolderOpen, SlidersHorizontal, X } from 'lucide-react';
-import { isDockerClient } from '../../services/platform';
+import { CalendarClock, ChevronRight, Folder, FolderOpen, SlidersHorizontal, X } from 'lucide-react';
 import { readClientData, writeClientData } from '../../services/tauri';
 import { sessionReplayTabKey, useAppStore, type NativeAgentTab } from '../../stores/appStore';
 import { useTaskSummaryStore } from '../../stores/taskSummaryStore';
 import type { ExtraParamMode, Profile, TerminalSession } from '../../types';
-import { getIndicatorClassName, getIndicatorColor, getIndicatorTitle, getNativeAgentLight, getIndicatorLight } from '../../utils/claudeIndicator';
-import { formatDuration } from '../../utils/formatDuration';
 import {
   buildProjectTasksTree,
   PINNED_GROUP_ID,
@@ -15,20 +12,13 @@ import {
   type SessionLeaf,
 } from '../../utils/projectTasksTree';
 import { agentChatTabKey, getVisibleActiveTabKey, sessionTabKey } from '../../utils/tabActivation';
-import { getTaskLaunchInfo } from '../../utils/taskLaunchInfo';
-import { AgentIcon } from '../agent-chat/AgentIcon';
 import { AgentTabContextMenu } from '../shell/AgentTabContextMenu';
-import { SessionTaskLabel } from '../shell/SessionTaskLabel';
 import { TabContextMenu } from '../shell/TabContextMenu';
+import { ProfileLeaf, SessionLeafItem, type SessionLeafContext, type TaskSection } from './ProjectTasksLeaves';
 import '../file-explorer/TreeView.css';
 import { onPageVisible } from '../../utils/visibility';
 import '../shell/TabNav.css';
 
-const TYPE_ICONS: Record<string, string> = {
-  powershell: 'PS', pwsh: 'PS7', cmd: 'CMD', ssh: 'SSH', docker: 'DK', k8s: 'K8S', mstsc: 'RDP',
-};
-
-type TaskSection = 'projects' | 'recent' | 'pinned' | 'pinned-projects';
 
 interface ProjectTasksViewState {
   expandedIds: string[];
@@ -376,402 +366,71 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
     }
   };
 
-  const renderProfileLeaf = (profile: Profile, paddingLeft: number, section: TaskSection = 'projects') => {
-    const isSelected = selectionSection === section && lastClickRegion === 'config' && selectedProfileId === profile.id;
-    const isRenaming = renamingProfileId === profile.id && selectionSection === section;
-    return (
-      <div
-        key={profile.id}
-        className={`tree-item project-tasks-profile-item${isSelected ? ' selected' : ''}`}
-        style={{ paddingLeft: `${paddingLeft}px` }}
-        draggable={!isRenaming}
-        onDragStart={(e) => {
-          setDragProfileId(profile.id);
-          e.dataTransfer.effectAllowed = 'copy';
-          e.dataTransfer.setData('text/plain', profile.id);
-        }}
-        onDragEnd={() => setDragProfileId(null)}
-        onMouseDown={(e) => {
-          if (e.button !== 0) return;
-          e.stopPropagation();
-          useAppStore.getState().setLastClickRegion('config');
-          selectProfile(profile.id);
-        }}
-        onClick={() => {
-          useAppStore.getState().setLastClickRegion('config');
-          selectProfile(profile.id);
-        }}
-        onDoubleClick={() => {
-          if (isRenaming) return;
-          onStartTerminal(profile);
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          setTabContextMenu(null);
-          setAgentTabMenu(null);
-          setSelectionSection(section);
-          useAppStore.getState().setLastClickRegion('config');
-          selectProfile(profile.id);
-          onProfileContextMenu(e, profile.id);
-        }}
-      >
-        <span className="tree-icon">
-          <span className="config-nav-icon-type">
-            {TYPE_ICONS[profile.terminalType] || profile.terminalType.toUpperCase()}
-          </span>
-        </span>
-        {isRenaming ? (
-          <input
-            className="tree-rename-input"
-            value={renamingProfileName}
-            onChange={(e) => onRenamingProfileChange(e.target.value)}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              if (e.key === 'Enter') onRenamingProfileSubmit();
-              if (e.key === 'Escape') onRenamingProfileCancel();
-            }}
-            onBlur={onRenamingProfileSubmit}
-            onClick={(e) => e.stopPropagation()}
-            autoFocus
-          />
-        ) : (
-          <span className="tree-name" style={profile.tabColor ? { color: profile.tabColor } : undefined}>
-            {profile.name}
-          </span>
-        )}
-      </div>
-    );
+  const leafCtx: SessionLeafContext = {
+    selectionSection,
+    lastClickRegion,
+    activeSpecialTab,
+    activeSessionId,
+    activeAgentTabKey,
+    terminalActivities,
+    taskSummaries,
+    taskProviders,
+    profiles,
+    terminalWebTakeovers,
+    renamingSessionId,
+    renameValue,
+    renameInputRef,
+    setRenameValue,
+    setRenamingSessionId,
+    handleRenameSubmit,
+    activateTerminalSession,
+    onCloseSession,
+    closeAgentTab,
+    onOpenTabContextMenu: (x, y, sessionId) => {
+      onCloseExternalMenus();
+      setAgentTabMenu(null);
+      setTabContextMenu({ x, y, sessionId });
+    },
+    onOpenAgentTabMenu: (x, y, key) => {
+      onCloseExternalMenus();
+      setTabContextMenu(null);
+      setAgentTabMenu({ x, y, key });
+    },
   };
 
-  const renderTerminalSessionLeaf = (session: TerminalSession, paddingLeft: number, section: TaskSection = 'projects') => {
-    const inRecent = section === 'recent';
-    const active = selectionSection === section && lastClickRegion !== 'config'
-      && activeSpecialTab === null && activeSessionId === session.id;
-    const isEditor = session.sessionType === 'editor';
-    if (isEditor) {
-      return (
-        <div
-          key={session.id}
-          className={`tree-item tab-nav-item${active ? ' active' : ''}`}
-          style={{ paddingLeft: `${paddingLeft}px` }}
-          onMouseDown={(e) => {
-            if (e.button !== 0) return;
-            e.stopPropagation();
-            const store = useAppStore.getState();
-            store.setLastClickRegion('tab');
-            store.selectProfile(null);
-          }}
-          onClick={() => activateTerminalSession(session.id)}
-          onAuxClick={(e) => {
-            if (e.button === 1) {
-              e.preventDefault();
-              onCloseSession(session.id);
-            }
-          }}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onCloseExternalMenus();
-            setAgentTabMenu(null);
-            setTabContextMenu({ x: e.clientX, y: e.clientY, sessionId: session.id });
-          }}
-        >
-          <span className="tab-nav-file-icon">
-            {session.isDirty && <span className="tab-nav-dirty-dot" />}
-            <FileText aria-hidden="true" />
-          </span>
-          <span className="tree-name" title={session.profileName} style={session.tabColor ? { color: session.tabColor } : undefined}>
-            {session.profileName}
-          </span>
-          <span className="tree-item-end">
-            <button
-              type="button"
-              className="tree-item-close"
-              onClick={(e) => { e.stopPropagation(); onCloseSession(session.id); }}
-              title="关闭"
-            >
-              <X aria-hidden="true" />
-            </button>
-          </span>
-        </div>
-      );
-    }
+  const renderProfileLeaf = (profile: Profile, paddingLeft: number, section: TaskSection = 'projects') => (
+    <ProfileLeaf
+      key={profile.id}
+      profile={profile}
+      paddingLeft={paddingLeft}
+      section={section}
+      isSelected={selectionSection === section && lastClickRegion === 'config' && selectedProfileId === profile.id}
+      isRenaming={renamingProfileId === profile.id && selectionSection === section}
+      renamingProfileName={renamingProfileName}
+      onRenamingProfileChange={onRenamingProfileChange}
+      onRenamingProfileSubmit={onRenamingProfileSubmit}
+      onRenamingProfileCancel={onRenamingProfileCancel}
+      onStartTerminal={onStartTerminal}
+      onProfileContextMenu={onProfileContextMenu}
+      selectProfile={selectProfile}
+      setDragProfileId={setDragProfileId}
+      onBeforeContextMenu={(sec) => {
+        setTabContextMenu(null);
+        setAgentTabMenu(null);
+        setSelectionSection(sec);
+      }}
+    />
+  );
 
-    const light = getIndicatorLight(terminalActivities[session.id]);
-    const activityProvider = terminalActivities[session.id]?.provider;
-    const ledDot = (
-      <span
-        className={`tab-nav-dot${getIndicatorClassName(light)}`}
-        style={{ background: getIndicatorColor(light, session.tabColor) }}
-        title={getIndicatorTitle(light, activityProvider) || undefined}
-        onClick={(e) => {
-          if (light !== 'failed' && light !== 'attention') return;
-          e.stopPropagation();
-          const store = useAppStore.getState();
-          if (light === 'failed') {
-            store.clearClaudeFailure(session.id);
-          } else {
-            store.setActiveSession(session.id);
-          }
-        }}
-      />
-    );
-
-    const task = taskSummaries[session.id];
-    const profile = profiles.find(p => p.id === session.profileId);
-    const launchInfo = getTaskLaunchInfo(session.extraParams, profile?.startupCommands, session.extraParamMode);
-    const provider = task?.provider ?? taskProviders[session.id] ?? launchInfo?.provider;
-    const fallbackName = session.profileName;
-
-    if (renamingSessionId === session.id && selectionSection === section) {
-      return (
-        <div key={session.id} className="tree-item" style={{ paddingLeft: `${paddingLeft}px` }}>
-          {inRecent ? <span className="project-tasks-session-icons">{ledDot}</span> : ledDot}
-          <input
-            ref={renameInputRef}
-            className="tree-rename-input"
-            value={renameValue}
-            onChange={(e) => setRenameValue(e.target.value)}
-            onBlur={() => handleRenameSubmit(session.id)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') handleRenameSubmit(session.id);
-              else if (e.key === 'Escape') setRenamingSessionId(null);
-            }}
-            onClick={(e) => e.stopPropagation()}
-          />
-        </div>
-      );
-    }
-
-    return (
-      <div
-        key={session.id}
-        className={`tree-item tab-nav-item${active ? ' active' : ''}`}
-        style={{ paddingLeft: `${paddingLeft}px` }}
-        title={provider && session.createdAt ? `${session.profileName} · 运行 ${formatDuration(Date.now() - session.createdAt)}` : undefined}
-        onMouseDown={(e) => {
-          if (e.button !== 0) return;
-          e.stopPropagation();
-          const store = useAppStore.getState();
-          store.setLastClickRegion('tab');
-          store.selectProfile(null);
-        }}
-        onClick={() => activateTerminalSession(session.id)}
-        onAuxClick={(e) => {
-          if (e.button === 1) {
-            e.preventDefault();
-            onCloseSession(session.id);
-          }
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          onCloseExternalMenus();
-          setAgentTabMenu(null);
-          setTabContextMenu({ x: e.clientX, y: e.clientY, sessionId: session.id });
-        }}
-      >
-        {inRecent ? (
-          <span className="project-tasks-session-icons">
-            {ledDot}
-            {provider && <AgentIcon provider={provider} className="tab-nav-agent-icon" />}
-          </span>
-        ) : ledDot}
-        {provider ? (
-          <SessionTaskLabel
-            task={task}
-            fallbackName={fallbackName}
-            fallbackProvider={provider}
-            color={session.tabColor}
-            manualTitle={session.manualTitle}
-            showProviderIcon={!inRecent}
-          />
-        ) : (
-          <span className="tree-name" title={session.profileName} style={session.tabColor ? { color: session.tabColor } : undefined}>
-            {session.profileName}
-            {session.createdAt && (
-              <span className="tab-nav-uptime"> · {formatDuration(Date.now() - session.createdAt)}</span>
-            )}
-          </span>
-        )}
-        {session.owner === 'web' && !isDockerClient() && <span className="tab-nav-owner-badge">Web</span>}
-        {session.owner !== 'web' && terminalWebTakeovers[session.id] && (
-          <span className="tab-nav-takeover-badge" title="当前终端正在被 Web 端接管">接管中</span>
-        )}
-        <span className="tree-item-end">
-          <button
-            type="button"
-            className="tree-item-close"
-            onClick={(e) => { e.stopPropagation(); onCloseSession(session.id); }}
-            title="关闭"
-          >
-            <X aria-hidden="true" />
-          </button>
-        </span>
-      </div>
-    );
-  };
-
-  const renderNativeAgentLeaf = (tab: NativeAgentTab, paddingLeft: number, section: TaskSection = 'projects') => {
-    const light = getNativeAgentLight(tab.status);
-    const active = selectionSection === section && lastClickRegion !== 'config'
-      && activeSpecialTab === 'agent-chat' && activeAgentTabKey === tab.key;
-    return (
-      <div
-        key={tab.key}
-        className={`tree-item tab-nav-item${active ? ' active' : ''}`}
-        style={{ paddingLeft: `${paddingLeft}px` }}
-        title={`${tab.provider === 'codex' ? 'Codex' : tab.provider === 'antigravity' ? 'Antigravity' : 'Claude Code'} · ${tab.title}`}
-        onMouseDown={(e) => {
-          if (e.button !== 0) return;
-          e.stopPropagation();
-          const store = useAppStore.getState();
-          store.setLastClickRegion('tab');
-          store.selectProfile(null);
-        }}
-        onClick={() => {
-          const store = useAppStore.getState();
-          store.setLastClickRegion('tab');
-          store.selectProfile(null);
-          store.setActiveAgentTab(tab.key);
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          onCloseExternalMenus();
-          setTabContextMenu(null);
-          setAgentTabMenu({ x: e.clientX, y: e.clientY, key: tab.key });
-        }}
-        onAuxClick={(e) => {
-          if (e.button === 1) {
-            e.preventDefault();
-            closeAgentTab(tab.key);
-          }
-        }}
-      >
-        <span className="project-tasks-session-icons">
-          <span
-            className={`tab-nav-dot${getIndicatorClassName(light)}`}
-            style={{ background: getIndicatorColor(light) }}
-            title={getIndicatorTitle(light, tab.provider) || undefined}
-            onClick={(e) => {
-              if (light === 'failed') {
-                e.stopPropagation();
-                useAppStore.getState().updateAgentTab(tab.key, { status: 'idle' });
-              } else if (light === 'attention') {
-                e.stopPropagation();
-                useAppStore.getState().setActiveAgentTab(tab.key);
-              }
-            }}
-          />
-          <AgentIcon provider={tab.provider} className="tab-nav-agent-icon" />
-        </span>
-        <span className="tree-name" title={tab.title}>{tab.title}</span>
-        <span className="tree-item-end">
-          <button
-            type="button"
-            className="tree-item-close"
-            onClick={(e) => { e.stopPropagation(); closeAgentTab(tab.key); }}
-            title="关闭"
-          >
-            <X aria-hidden="true" />
-          </button>
-        </span>
-      </div>
-    );
-  };
-
-  const renderSessionLeaf = (leaf: SessionLeaf, paddingLeft: number, section: TaskSection = 'projects') => {
-    switch (leaf.kind) {
-      case 'terminal':
-        return renderTerminalSessionLeaf(leaf.session, paddingLeft, section);
-      case 'agent':
-        return renderNativeAgentLeaf(leaf.tab, paddingLeft, section);
-      case 'git-changes':
-        return (
-          <div
-            key="__git_changes__"
-            className={`tree-item tab-nav-item${selectionSection === section && lastClickRegion !== 'config' && activeSpecialTab === 'git-changes' ? ' active' : ''}`}
-            style={{ paddingLeft: `${paddingLeft}px` }}
-            title={`${leaf.tab.repoRoot} - 未提交变更`}
-            onMouseDown={(e) => {
-              if (e.button !== 0) return;
-              e.stopPropagation();
-              const store = useAppStore.getState();
-              store.setLastClickRegion('tab');
-              store.selectProfile(null);
-            }}
-            onClick={() => {
-              const store = useAppStore.getState();
-              store.setLastClickRegion('tab');
-              store.selectProfile(null);
-              if (store.gitChangesTab) store.openGitChangesTab(store.gitChangesTab);
-            }}
-            onAuxClick={(e) => {
-              if (e.button === 1) {
-                e.preventDefault();
-                useAppStore.getState().closeGitChangesTab();
-              }
-            }}
-          >
-            <span className="tab-nav-dot" style={{ background: '#55b988' }} />
-            <span className="tree-name">未提交变更</span>
-            <span className="tree-item-end">
-              <button
-                type="button"
-                className="tree-item-close"
-                onClick={(e) => { e.stopPropagation(); useAppStore.getState().closeGitChangesTab(); }}
-                title="关闭"
-              >
-                <X aria-hidden="true" />
-              </button>
-            </span>
-          </div>
-        );
-      case 'git-history':
-        return (
-          <div
-            key="__git_history__"
-            className={`tree-item tab-nav-item${selectionSection === section && lastClickRegion !== 'config' && activeSpecialTab === 'git-history' ? ' active' : ''}`}
-            style={{ paddingLeft: `${paddingLeft}px` }}
-            title={`${leaf.tab.repoRoot} - Git 历史记录`}
-            onMouseDown={(e) => {
-              if (e.button !== 0) return;
-              e.stopPropagation();
-              const store = useAppStore.getState();
-              store.setLastClickRegion('tab');
-              store.selectProfile(null);
-            }}
-            onClick={() => {
-              const store = useAppStore.getState();
-              store.setLastClickRegion('tab');
-              store.selectProfile(null);
-              if (store.gitHistoryTab) store.openGitHistoryTab(store.gitHistoryTab);
-            }}
-            onAuxClick={(e) => {
-              if (e.button === 1) {
-                e.preventDefault();
-                useAppStore.getState().closeGitHistoryTab();
-              }
-            }}
-          >
-            <span className="tab-nav-dot" style={{ background: '#e6a23c' }} />
-            <span className="tree-name">Git 历史记录</span>
-            <span className="tree-item-end">
-              <button
-                type="button"
-                className="tree-item-close"
-                onClick={(e) => { e.stopPropagation(); useAppStore.getState().closeGitHistoryTab(); }}
-                title="关闭"
-              >
-                <X aria-hidden="true" />
-              </button>
-            </span>
-          </div>
-        );
-    }
-  };
+  const renderSessionLeaf = (leaf: SessionLeaf, paddingLeft: number, section: TaskSection = 'projects') => (
+    <SessionLeafItem
+      key={sessionLeafKey(leaf)}
+      leaf={leaf}
+      paddingLeft={paddingLeft}
+      section={section}
+      ctx={leafCtx}
+    />
+  );
 
   const renderProjectGroup = (group: ProjectTasksGroup, section: TaskSection = 'projects') => {
     const hasConfigs = showProjectConfigs && group.profiles.length > 0;

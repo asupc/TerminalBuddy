@@ -1,19 +1,6 @@
 import { FormEvent, forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import {
-  Archive,
-  ArrowDownToLine,
-  ArrowUpFromLine,
-  CircleSlash2,
-  CloudDownload,
-  FileDiff,
-  GitBranch as GitBranchIcon,
-  History as HistoryIcon,
-  Plus,
-  RefreshCw,
-  RotateCcw,
-  TriangleAlert,
-} from 'lucide-react';
+import { GitBranch as GitBranchIcon } from 'lucide-react';
 import {
   gitCheckoutBranch,
   gitCommitPaths,
@@ -38,8 +25,9 @@ import {
 } from '../../services/gitStatusCache';
 import { useAppStore } from '../../stores/appStore';
 import { showAlert, showConfirm } from '../../services/dialog';
-import { GitPopover, GitAction, PullDialogState, PushDialogState, GitNavBarProps, GitToolbarIcon, compactOutput, buildStatusTitle, parseUpstream, buildPushCommandPreview } from './navbar-utils';
+import { GitPopover, GitAction, PullDialogState, PushDialogState, GitNavBarProps, compactOutput, buildStatusTitle, parseUpstream, buildPushCommandPreview } from './navbar-utils';
 import { CommitDialog, PullDialog, PushDialog } from "./GitDialogs";
+import { GIT_ACTION_LABELS, GitBranchPopover, GitNavBarActions, GitNavBarEmptyState, GitPushCommitPreview } from './GitNavBarPopover';
 import {
   GitCreateBranchDialog,
   GitPullOptionsDialog,
@@ -805,52 +793,7 @@ export const GitNavBar = forwardRef<GitNavBarHandle, GitNavBarProps>(
     return '';
   })();
 
-  const renderPushCommitPreview = (compact = false) => {
-    if (!pushDialog) return null;
-
-    const commits = pushDialog.result?.outgoingCommits ?? pushDialog.preview?.commits ?? [];
-    const loading = pushDialog.phase === 'form' && pushDialog.previewLoading;
-    const error = pushDialog.phase === 'form' ? pushDialog.previewError : '';
-    const warning = pushDialog.preview?.warning;
-
-    return (
-      <div className={`git-push-preview ${compact ? 'compact' : ''}`}>
-        <div className="git-push-preview-title">
-          <span>待推送提交</span>
-          <strong>{loading ? '计算中...' : `${commits.length} 个`}</strong>
-        </div>
-        {error && <div className="git-push-preview-message error">{error}</div>}
-        {!error && warning && <div className="git-push-preview-message">{warning}</div>}
-        {!loading && !error && commits.length === 0 && (
-          <div className="git-push-preview-empty">没有待推送提交。</div>
-        )}
-        {!error && commits.length > 0 && (
-          <div className="git-push-preview-table-wrap">
-            <table className="git-push-preview-table">
-              <thead>
-                <tr>
-                  <th>提交</th>
-                  <th>作者</th>
-                  <th>日期</th>
-                  <th>消息</th>
-                </tr>
-              </thead>
-              <tbody>
-                {commits.map((commit) => (
-                  <tr key={commit.hash} title={commit.hash}>
-                    <td>{commit.shortHash}</td>
-                    <td>{commit.author}</td>
-                    <td>{commit.date}</td>
-                    <td>{commit.subject}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-    );
-  };
+  const renderPushCommitPreview = (compact = false) => (pushDialog ? <GitPushCommitPreview pushDialog={pushDialog} compact={compact} /> : null);
 
   const showOperationDialog = useCallback(() => {
     const kind = getGitOperation(currentDirectory)?.action ?? lastOperation;
@@ -940,28 +883,15 @@ export const GitNavBar = forwardRef<GitNavBarHandle, GitNavBarProps>(
   if (!status) {
     // 状态栏不展示“不是仓库/加载中”的占位，只保留可能仍在进行中的操作弹窗。
     if (isStatusBar) return <>{operationDialogs}</>;
-    const state = !currentDirectory
-        ? { kind: 'empty', label: '请选择目录以检查 Git 仓库', icon: CircleSlash2 }
-        : loadError
-          ? { kind: 'error', label: 'Git 信息加载失败', icon: TriangleAlert }
-          : statusResolved
-            ? { kind: 'empty', label: '当前目录不是 Git 仓库', icon: GitBranchIcon }
-            : { kind: 'pending', label: 'Git', icon: GitBranchIcon };
-    const StateIcon = state.icon;
-
     return (
       <>
-      <div
-        ref={rootRef}
-        className={`git-nav-bar git-nav-state ${state.kind}`}
-        role="status"
-        aria-live="polite"
-        title={loadError || currentDirectory || undefined}
-      >
-        <StateIcon className="git-nav-state-icon" aria-hidden="true" />
-        <span>{state.label}</span>
-      </div>
-      {operationDialogs}
+        <GitNavBarEmptyState
+          rootRef={rootRef}
+          currentDirectory={currentDirectory}
+          loadError={loadError}
+          statusResolved={statusResolved}
+        />
+        {operationDialogs}
       </>
     );
   }
@@ -970,183 +900,39 @@ export const GitNavBar = forwardRef<GitNavBarHandle, GitNavBarProps>(
 
   // 面板模式浮层贴在工具栏下方；状态栏模式 portal 到 body 并向上弹出 TortoiseGit 快捷中心。
   const branchPopover = popover === 'branches' ? (
-    <div
-      ref={popoverRef}
-      className={`git-popover${isStatusBar ? ' git-popover-floating git-hub-popover' : ''}`}
-      style={isStatusBar && popoverAnchor
-        ? { position: 'fixed', left: popoverAnchor.left, bottom: popoverAnchor.bottom }
-        : undefined}
-    >
-      {isStatusBar ? (
-        <>
-          <div className="git-hub-header">
-            <div className="git-hub-header-main">
-              <GitBranchIcon className="git-hub-header-icon" aria-hidden="true" />
-              <span className="git-hub-header-branch" title={status.branch}>{status.branch}</span>
-              {syncLabel && <span className="git-hub-header-sync">{syncLabel}</span>}
-            </div>
-            <button
-              type="button"
-              className="git-hub-icon-btn"
-              onClick={() => void refreshStatus()}
-              disabled={busy}
-              title="刷新 Git 状态"
-            >
-              <RefreshCw size={13} />
-            </button>
-          </div>
-
-          <div className="git-hub-grid">
-            <button
-              type="button"
-              className="git-hub-tile commit"
-              disabled={busy}
-              onClick={() => {
-                setPopover(null);
-                openGitChangesTab({ repoRoot: status.repoRoot, branch: status.branch });
-              }}
-            >
-              <FileDiff size={15} />
-              <span>变更与提交</span>
-              {hasChanges && <em className="git-hub-badge warn">{status.changedCount}</em>}
-            </button>
-            <button
-              type="button"
-              className="git-hub-tile history"
-              disabled={busy}
-              onClick={() => void loadHistory()}
-            >
-              <HistoryIcon size={15} />
-              <span>提交日志</span>
-            </button>
-            <button
-              type="button"
-              className="git-hub-tile pull"
-              disabled={busy || !status.hasRemote}
-              onClick={() => {
-                setPopover(null);
-                setPullOptionsOpen(true);
-              }}
-            >
-              <ArrowDownToLine size={15} />
-              <span>拉取 Pull</span>
-              {status.behind > 0 && <em className="git-hub-badge info">↓{status.behind}</em>}
-            </button>
-            <button
-              type="button"
-              className="git-hub-tile push"
-              disabled={busy || !status.hasRemote}
-              onClick={openPushDialog}
-            >
-              <ArrowUpFromLine size={15} />
-              <span>推送 Push</span>
-              {status.ahead > 0 && <em className="git-hub-badge ok">↑{status.ahead}</em>}
-            </button>
-            <button
-              type="button"
-              className="git-hub-tile fetch"
-              disabled={busy || !status.hasRemote}
-              onClick={() => void handleFetch()}
-            >
-              <CloudDownload size={15} />
-              <span>获取 Fetch</span>
-            </button>
-            <button
-              type="button"
-              className="git-hub-tile stash"
-              disabled={busy}
-              onClick={() => {
-                setPopover(null);
-                setStashDialogOpen(true);
-              }}
-            >
-              <Archive size={15} />
-              <span>贮藏 Stash</span>
-            </button>
-          </div>
-
-          <div className="git-hub-section-bar">
-            <span>分支切换</span>
-            <button
-              type="button"
-              className="git-hub-new-branch"
-              disabled={busy}
-              onClick={() => {
-                setPopover(null);
-                setCreateBranchOpen(true);
-              }}
-            >
-              <Plus size={12} />
-              <span>新建分支</span>
-            </button>
-          </div>
-          <div className="git-popover-list git-hub-branches">
-            {branchesLoading && <div className="git-empty">加载中...</div>}
-            {!branchesLoading && branches.length === 0 && <div className="git-empty">无分支</div>}
-            {!branchesLoading && branches.map((branch) => (
-              <button
-                key={`${branch.isRemote ? 'remote' : 'local'}:${branch.name}`}
-                className={`git-list-row ${branch.isCurrent ? 'current' : ''}`}
-                onClick={() => void checkoutBranch(branch)}
-                disabled={busy}
-                title={branch.upstream ? `${branch.name} → ${branch.upstream}` : branch.name}
-              >
-                <span className="git-list-name">{branch.isCurrent ? `✓ ${branch.name}` : branch.name}</span>
-                <span className="git-list-meta">{branch.isRemote ? '远程' : '本地'}</span>
-              </button>
-            ))}
-          </div>
-
-          {hasChanges && (
-            <div className="git-hub-footer">
-              <button
-                type="button"
-                className="git-hub-danger-btn"
-                disabled={busy}
-                onClick={() => void handleRevertAll()}
-              >
-                <RotateCcw size={12} />
-                <span>还原全部未提交变更 ({status.changedCount})…</span>
-              </button>
-            </div>
-          )}
-        </>
-      ) : (
-        <>
-          <div className="git-popover-header git-popover-header-flex">
-            <span>分支</span>
-            <button
-              type="button"
-              className="git-hub-new-branch"
-              disabled={busy}
-              onClick={() => {
-                setPopover(null);
-                setCreateBranchOpen(true);
-              }}
-            >
-              <Plus size={12} />
-              <span>新建</span>
-            </button>
-          </div>
-          <div className="git-popover-list">
-            {branchesLoading && <div className="git-empty">加载中...</div>}
-            {!branchesLoading && branches.length === 0 && <div className="git-empty">无分支</div>}
-            {!branchesLoading && branches.map((branch) => (
-              <button
-                key={`${branch.isRemote ? 'remote' : 'local'}:${branch.name}`}
-                className={`git-list-row ${branch.isCurrent ? 'current' : ''}`}
-                onClick={() => void checkoutBranch(branch)}
-                disabled={busy}
-                title={branch.upstream ? `${branch.name} → ${branch.upstream}` : branch.name}
-              >
-                <span className="git-list-name">{branch.isCurrent ? `✓ ${branch.name}` : branch.name}</span>
-                <span className="git-list-meta">{branch.isRemote ? '远程' : '本地'}</span>
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-    </div>
+    <GitBranchPopover
+      popoverRef={popoverRef}
+      isStatusBar={isStatusBar}
+      popoverAnchor={popoverAnchor}
+      status={status}
+      syncLabel={syncLabel}
+      busy={busy}
+      hasChanges={hasChanges}
+      branches={branches}
+      branchesLoading={branchesLoading}
+      onRefreshStatus={() => void refreshStatus()}
+      onOpenChangesTab={() => {
+        setPopover(null);
+        openGitChangesTab({ repoRoot: status.repoRoot, branch: status.branch });
+      }}
+      onLoadHistory={() => void loadHistory()}
+      onOpenPullOptions={() => {
+        setPopover(null);
+        setPullOptionsOpen(true);
+      }}
+      onOpenPushDialog={openPushDialog}
+      onFetch={() => void handleFetch()}
+      onOpenStashDialog={() => {
+        setPopover(null);
+        setStashDialogOpen(true);
+      }}
+      onOpenCreateBranch={() => {
+        setPopover(null);
+        setCreateBranchOpen(true);
+      }}
+      onCheckoutBranch={(branch) => void checkoutBranch(branch)}
+      onRevertAll={() => void handleRevertAll()}
+    />
   ) : null;
 
   return (
@@ -1172,54 +958,22 @@ export const GitNavBar = forwardRef<GitNavBarHandle, GitNavBarProps>(
       )}
       {(action || lastOperation === 'pull' || lastOperation === 'push' || lastOperation === 'commit') && (
         <button type="button" className="git-operation-status" onClick={showOperationDialog} title="查看 Git 操作进度或上次结果">
-          {action ? `${({ pull: '拉取', push: '推送', commit: '提交', checkout: '切换', fetch: '获取', revert: '还原' })[action]}中…` : '操作结果'}
+          {action ? `${GIT_ACTION_LABELS[action]}中…` : '操作结果'}
         </button>
       )}
       {syncLabel && !action && <span className="git-sync-meta" title={buildStatusTitle(status)}>{syncLabel}</span>}
-      <div className="git-actions">
-        {isStatusBar && (
-          <button
-            className="git-icon-btn refresh"
-            onClick={() => void refreshStatus()}
-            disabled={busy}
-            title="刷新 Git 状态"
-          >
-            <RefreshCw className="git-toolbar-icon" aria-hidden="true" />
-          </button>
-        )}
-        <button
-          className="git-icon-btn pull"
-          onClick={isStatusBar ? () => setPullOptionsOpen(true) : startPull}
-          disabled={busy || !status.hasRemote}
-          title={isStatusBar ? '拉取选项 (Rebase / Autostash / Prune)' : '拉取最新代码'}
-        >
-          <GitToolbarIcon name="pull" />
-        </button>
-        <button
-          className="git-icon-btn commit"
-          onClick={isStatusBar ? () => openGitChangesTab({ repoRoot: status.repoRoot, branch: status.branch }) : openCommitDialog}
-          disabled={busy}
-          title={isStatusBar ? '打开变更与提交工作台' : '提交（打开后重新检测变更）'}
-        >
-          <GitToolbarIcon name="commit" />
-        </button>
-        <button
-          className="git-icon-btn push"
-          onClick={openPushDialog}
-          disabled={busy || !status.hasRemote}
-          title={status.hasRemote ? '推送' : '未配置远端仓库'}
-        >
-          <GitToolbarIcon name="push" />
-        </button>
-        <button
-          className="git-icon-btn history"
-          onClick={loadHistory}
-          disabled={busy}
-          title="历史记录"
-        >
-          <GitToolbarIcon name="history" />
-        </button>
-      </div>
+      <GitNavBarActions
+        isStatusBar={isStatusBar}
+        status={status}
+        busy={busy}
+        onRefreshStatus={() => void refreshStatus()}
+        onOpenPullOptions={() => setPullOptionsOpen(true)}
+        onStartPull={startPull}
+        onOpenChangesTab={() => openGitChangesTab({ repoRoot: status.repoRoot, branch: status.branch })}
+        onOpenCommitDialog={openCommitDialog}
+        onOpenPushDialog={openPushDialog}
+        onLoadHistory={loadHistory}
+      />
 
       {isStatusBar
         ? branchPopover && createPortal(branchPopover, document.body)
