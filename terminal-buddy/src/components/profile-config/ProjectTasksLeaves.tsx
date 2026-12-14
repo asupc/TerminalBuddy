@@ -119,7 +119,7 @@ export const ProfileLeaf: FC<ProfileLeafProps> = ({
 
 export interface SessionLeafContext {
   selectionSection: TaskSection;
-  lastClickRegion: string;
+  lastClickRegion: string | null;
   activeSpecialTab: string | null;
   activeSessionId: string | null;
   activeAgentTabKey: string | null;

@@ -123,7 +123,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const autocompletePopupRef = useRef<HTMLDivElement>(null);
   const autocompleteRef = useRef<typeof autocomplete>(null);
-  const autocompleteRefreshRef = useRef<ReturnType<typeof installAutocompleteRefresh> | null>(null);
+  const autocompleteRefreshRef = useRef<ReturnType<typeof import('./terminal-helpers').installAutocompleteRefresh> | null>(null);
   const colorThemeRef = useRef(colorTheme);
   const codexTuiRef = useRef(false);
   const rightClickPasteRef = useRef<RightClickPasteState>({
@@ -273,6 +273,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     return () => window.removeEventListener('app-settings-changed', sync);
   }, []);
 
+  const inAltBufferRef = useRef(false);
   const scrollControl = useTerminalScrollControl({
     terminalId,
     xtermRef,
@@ -287,7 +288,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
   const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastPtyDimensionsRef = useRef<{ cols: number; rows: number } | null>(null);
   const [termBg, setTermBg] = useState(colorTheme?.background || '#1e1e1e');
-  const inAltBufferRef = useRef(false);
 
   // Sync terminal theme (xterm canvas + outer div) when colorTheme prop changes.
   // xterm 在 options.theme 变化后自动重绘（canvas/webgl 渲染器均支持），

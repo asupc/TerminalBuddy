@@ -164,7 +164,7 @@ export const TerminalOverlays: FC<TerminalOverlaysProps> = ({
           top: autocomplete.inlineY,
           height: autocomplete.inlineHeight,
           lineHeight: `${autocomplete.inlineHeight}px`,
-          fontSize: `${resolveSplitFontSize(splitMode, getAppSettings())}px`,
+          fontSize: `${resolveSplitFontSize(splitMode ?? 'off', getAppSettings())}px`,
         }}
       >
         {autocomplete.inlineCompletion}

@@ -319,7 +319,7 @@ export const GitNavBarActions: FC<{
   </div>
 );
 
-export const GIT_ACTION_LABELS: Record<GitAction, string> = {
+export const GIT_ACTION_LABELS: Record<Exclude<GitAction, null>, string> = {
   pull: '拉取',
   push: '推送',
   commit: '提交',

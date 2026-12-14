@@ -1,6 +1,7 @@
 import { FC, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CalendarClock, ChevronRight, Folder, FolderOpen, SlidersHorizontal, X } from 'lucide-react';
+import { isDockerClient } from '../../services/platform';
 import { readClientData, writeClientData } from '../../services/tauri';
 import { sessionReplayTabKey, useAppStore, type NativeAgentTab } from '../../stores/appStore';
 import { useTaskSummaryStore } from '../../stores/taskSummaryStore';
@@ -802,12 +803,7 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
           inert={recentCollapsed}
         >
           <div className="project-tasks-collapse-content">
-            {model.recentItems.map(item => {
-              switch (item.kind) {
-                case 'terminal': return renderTerminalSessionLeaf(item.session, 10, 'recent');
-                case 'agent': return renderNativeAgentLeaf(item.tab, 10, 'recent');
-              }
-            })}
+            {model.recentItems.map(item => renderSessionLeaf(item, 10, 'recent'))}
             {model.recentItems.length === 0 && !isSearching && (
               <div className="empty-state">暂无已打开的会话</div>
             )}

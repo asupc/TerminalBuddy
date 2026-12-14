@@ -57,7 +57,7 @@ export interface SessionContextMenuItemsProps {
   onBeforeOpenSettings?: () => void;
   onResume: (item: ClaudeSessionItem) => void;
   onResumeWithModel: (item: ClaudeSessionItem, vendor: ClaudeVendorRef) => void;
-  onResumeAntigravityWithAccount: (item: ClaudeSessionItem, accountId: string) => void;
+  onResumeAntigravityWithAccount: (item: ClaudeSessionItem, accountId: string | null) => void;
   onReplay: (item: ClaudeSessionItem) => void;
   onExport: (item: ClaudeSessionItem) => void;
   onStartRename: (item: ClaudeSessionItem) => void;
