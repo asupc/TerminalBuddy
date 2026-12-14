@@ -7,11 +7,8 @@
 //!   存入应用自身 SQLite 的 `antigravity_*` 表，支持全文检索、分页回放、导出、自动归档与移入回收目录删除。
 
 use super::antigravity_transcript::{self, excerpt, parse_timestamp_str};
-use super::atomic_file::atomic_write;
-use super::claude_config_service::normalized_dir_expr;
-use super::claude_history_service::{
-    move_to_trash, render_markdown_for_assistant, with_file_restore_error,
-};
+use super::claude_history_service::{move_to_trash, with_file_restore_error};
+use super::history_store::HistoryTableConfig;
 use super::{DatabaseService, PathService};
 use crate::models::session_history::{
     SessionHistoryItem, SessionHistoryScanResult, SessionReplayPage, SessionSearchHit,
@@ -32,6 +29,16 @@ const ANALYZER_VERSION: i64 = 1;
 const MAX_CACHE_META_BYTES: u64 = 16 * 1024 * 1024;
 static INDEX_LOCK: Mutex<()> = Mutex::new(());
 
+const STORE: HistoryTableConfig = HistoryTableConfig {
+    label: "Antigravity",
+    sessions_table: "antigravity_sessions",
+    meta_table: "antigravity_session_meta",
+    messages_table: "antigravity_messages",
+    state_table: "antigravity_index_state",
+    updated_index: "idx_antigravity_sessions_updated",
+    starred_first: true,
+};
+
 fn index_lock() -> Result<MutexGuard<'static, ()>, String> {
     INDEX_LOCK
         .lock()
@@ -39,37 +46,7 @@ fn index_lock() -> Result<MutexGuard<'static, ()>, String> {
 }
 
 pub fn init_antigravity_schema(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS antigravity_sessions (
-            session_id TEXT PRIMARY KEY,
-            file_path TEXT NOT NULL,
-            file_mtime INTEGER NOT NULL,
-            file_size INTEGER NOT NULL,
-            project_dir TEXT NOT NULL,
-            updated_at INTEGER NOT NULL,
-            item_json TEXT NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS antigravity_session_meta (
-            session_id TEXT PRIMARY KEY,
-            custom_title TEXT,
-            starred INTEGER NOT NULL DEFAULT 0,
-            archived INTEGER,
-            auto_archive_mark INTEGER
-         );
-         CREATE TABLE IF NOT EXISTS antigravity_messages (
-            session_id TEXT NOT NULL,
-            seq INTEGER NOT NULL,
-            content TEXT NOT NULL,
-            timestamp INTEGER,
-            PRIMARY KEY (session_id, seq)
-         );
-         CREATE TABLE IF NOT EXISTS antigravity_index_state (
-            key TEXT PRIMARY KEY,
-            value INTEGER NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS idx_antigravity_sessions_updated ON antigravity_sessions (updated_at DESC);",
-    )
-    .map_err(|error| format!("创建 Antigravity 历史索引失败: {error}"))
+    STORE.init_schema(conn)
 }
 
 pub(super) fn resolve_antigravity_home() -> Result<PathBuf, String> {
@@ -689,46 +666,12 @@ fn spawn_backfill(app: AppHandle, conn: Connection, roots: Vec<PathBuf>) {
     });
 }
 
-fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionHistoryItem> {
-    let json: String = row.get(0)?;
-    let mut item: SessionHistoryItem = serde_json::from_str(&json).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
-    })?;
-    item.custom_title = row.get(1)?;
-    item.starred = row.get::<_, i64>(2)? != 0;
-    item.archived = row.get::<_, Option<bool>>(3)?.unwrap_or(item.archived);
-    if let Some(title) = item.custom_title.as_ref().filter(|t| !t.trim().is_empty()) {
-        item.title = title.clone();
-    }
-    Ok(item)
-}
-
 fn list_in(
     conn: &Connection,
     include_archived: bool,
     project_dir: Option<&str>,
 ) -> Result<Vec<SessionHistoryItem>, String> {
-    let sql = format!(
-        "SELECT s.item_json, m.custom_title, COALESCE(m.starred, 0), m.archived
-         FROM antigravity_sessions s
-         LEFT JOIN antigravity_session_meta m ON m.session_id = s.session_id
-         WHERE (?1 IS NULL OR {indexed} = {wanted} OR substr({indexed}, 1, length({wanted}) + 1) = {wanted} || '/')
-         ORDER BY COALESCE(m.starred, 0) DESC, s.updated_at DESC",
-        indexed = normalized_dir_expr("s.project_dir"),
-        wanted = normalized_dir_expr("?1"),
-    );
-    let mut statement = conn.prepare(&sql).map_err(|error| error.to_string())?;
-    let rows = statement
-        .query_map([project_dir], read_item)
-        .map_err(|error| error.to_string())?;
-    let mut result = Vec::new();
-    for item in rows {
-        let item = item.map_err(|error| format!("读取 Antigravity 会话失败: {error}"))?;
-        if include_archived || !item.archived {
-            result.push(item);
-        }
-    }
-    Ok(result)
+    STORE.list(conn, None, include_archived, project_dir)
 }
 
 pub fn list_sessions(
@@ -738,66 +681,12 @@ pub fn list_sessions(
     list_in(&DatabaseService::open()?, include_archived, project_dir)
 }
 
-fn snippet(content: &str, query: &str) -> String {
-    let lowered = content.to_lowercase();
-    let Some(byte) = lowered.find(&query.to_lowercase()) else {
-        return excerpt(content, 100);
-    };
-    let position = lowered[..byte].chars().count();
-    let start = position.saturating_sub(24);
-    let text: String = content
-        .chars()
-        .skip(start)
-        .take(query.chars().count() + 72)
-        .collect();
-    format!("{}{}", if start > 0 { "…" } else { "" }, text)
-}
-
 fn search_in(
     conn: &Connection,
     query: &str,
     project_dir: Option<&str>,
 ) -> Result<Vec<SessionSearchHit>, String> {
-    let query = query.trim();
-    if query.is_empty() {
-        return Ok(Vec::new());
-    }
-    let pattern = format!(
-        "%{}%",
-        query
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    );
-    let sql = format!(
-        "SELECT s.item_json, m.custom_title, COALESCE(m.starred, 0), m.archived, msg.seq, msg.content, msg.timestamp
-         FROM antigravity_messages msg
-         JOIN antigravity_sessions s ON s.session_id = msg.session_id
-         LEFT JOIN antigravity_session_meta m ON m.session_id = s.session_id
-         WHERE msg.content LIKE ?1 ESCAPE '\\'
-           AND (?2 IS NULL OR {indexed} = {wanted} OR substr({indexed}, 1, length({wanted}) + 1) = {wanted} || '/')
-         ORDER BY s.updated_at DESC, msg.seq LIMIT 100",
-        indexed = normalized_dir_expr("s.project_dir"),
-        wanted = normalized_dir_expr("?2"),
-    );
-    let mut statement = conn.prepare(&sql).map_err(|error| error.to_string())?;
-    let rows = statement
-        .query_map(params![pattern, project_dir], |row| {
-            let item = read_item(row)?;
-            let content: String = row.get(5)?;
-            Ok(SessionSearchHit {
-                session_id: item.session_id,
-                title: item.title,
-                project_dir: item.project_dir,
-                snippet: snippet(&content, query),
-                seq: row.get(4)?,
-                timestamp: row.get(6)?,
-                updated_at: item.updated_at,
-            })
-        })
-        .map_err(|error| error.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("搜索 Antigravity 会话失败: {error}"))
+    STORE.search(conn, None, query, project_dir)
 }
 
 pub fn search(query: &str, project_dir: Option<&str>) -> Result<Vec<SessionSearchHit>, String> {
@@ -805,17 +694,7 @@ pub fn search(query: &str, project_dir: Option<&str>) -> Result<Vec<SessionSearc
 }
 
 fn item_in(conn: &Connection, session_id: &str) -> Result<SessionHistoryItem, String> {
-    conn.query_row(
-        "SELECT s.item_json, m.custom_title, COALESCE(m.starred, 0), m.archived
-         FROM antigravity_sessions s
-         LEFT JOIN antigravity_session_meta m ON m.session_id = s.session_id
-         WHERE s.session_id = ?1",
-        [session_id],
-        read_item,
-    )
-    .optional()
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| "Antigravity 会话记录不存在（可能已被删除）".to_string())
+    STORE.get_item(conn, None, session_id)
 }
 
 fn get_replay_in(
@@ -856,18 +735,7 @@ pub fn get_replay(
 }
 
 fn rename_in(conn: &Connection, session_id: &str, title: &str) -> Result<(), String> {
-    item_in(conn, session_id)?;
-    let title = title.trim();
-    conn.execute(
-        "INSERT INTO antigravity_session_meta (session_id, custom_title) VALUES (?1, ?2)
-         ON CONFLICT(session_id) DO UPDATE SET custom_title = excluded.custom_title",
-        params![
-            session_id,
-            if title.is_empty() { None } else { Some(title) }
-        ],
-    )
-    .map(|_| ())
-    .map_err(|error| format!("重命名 Antigravity 会话失败: {error}"))
+    STORE.rename(conn, session_id, title)
 }
 
 pub fn rename_session(session_id: &str, title: &str) -> Result<(), String> {
@@ -880,28 +748,7 @@ fn set_flags_in(
     starred: Option<bool>,
     archived: Option<bool>,
 ) -> Result<(), String> {
-    item_in(conn, session_id)?;
-    conn.execute(
-        "INSERT INTO antigravity_session_meta (session_id, starred, archived) VALUES (?1, COALESCE(?2, 0), ?3)
-         ON CONFLICT(session_id) DO UPDATE SET
-         starred = COALESCE(?2, antigravity_session_meta.starred),
-         archived = COALESCE(?3, antigravity_session_meta.archived)",
-        params![session_id, starred, archived],
-    )
-    .map(|_| ())
-    .map_err(|error| format!("更新 Antigravity 会话标记失败: {error}"))?;
-    if archived == Some(false) {
-        conn.execute(
-            "UPDATE antigravity_session_meta
-             SET auto_archive_mark = COALESCE(
-                 (SELECT updated_at FROM antigravity_sessions WHERE session_id = ?1),
-                 auto_archive_mark)
-             WHERE session_id = ?1",
-            [session_id],
-        )
-        .map_err(|error| format!("更新 Antigravity 自动归档标记失败: {error}"))?;
-    }
-    Ok(())
+    STORE.set_flags(conn, session_id, starred, archived)
 }
 
 pub fn set_flags(
@@ -913,24 +760,7 @@ pub fn set_flags(
 }
 
 fn delete_rows(conn: &Connection, session_id: &str, metadata: bool) -> Result<(), String> {
-    conn.execute(
-        "DELETE FROM antigravity_messages WHERE session_id = ?1",
-        [session_id],
-    )
-    .map_err(|error| error.to_string())?;
-    conn.execute(
-        "DELETE FROM antigravity_sessions WHERE session_id = ?1",
-        [session_id],
-    )
-    .map_err(|error| error.to_string())?;
-    if metadata {
-        conn.execute(
-            "DELETE FROM antigravity_session_meta WHERE session_id = ?1",
-            [session_id],
-        )
-        .map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    STORE.delete_rows(conn, session_id, metadata)
 }
 
 fn collect_session_log_files(root: &Path, id: &str) -> Vec<PathBuf> {
@@ -1033,35 +863,9 @@ fn export_in(
     dest_path: &str,
 ) -> Result<(), String> {
     let item = item_in(conn, session_id)?;
-    if Path::new(dest_path)
-        .canonicalize()
-        .ok()
-        .is_some_and(|dest| Some(dest) == Path::new(&item.file_path).canonicalize().ok())
-    {
-        return Err("导出路径不能与原始会话文件相同".to_string());
-    }
-    match format {
-        "jsonl" => {
-            let bytes = fs::read(&item.file_path)
-                .map_err(|error| format!("读取 Antigravity 会话失败: {error}"))?;
-            atomic_write(Path::new(dest_path), &bytes)
-                .map_err(|error| format!("导出 Antigravity 会话失败: {error}"))
-        }
-        "markdown" => {
-            let page = get_replay_in(conn, session_id, 0, usize::MAX)?;
-            let content = render_markdown_for_assistant(
-                &page.title,
-                &page.project_dir,
-                page.model.as_deref(),
-                page.total as usize,
-                &page.messages,
-                "Antigravity",
-            );
-            atomic_write(Path::new(dest_path), content.as_bytes())
-                .map_err(|error| format!("导出 Antigravity 会话失败: {error}"))
-        }
-        _ => Err("不支持的导出格式".to_string()),
-    }
+    STORE.export(&item, format, dest_path, || {
+        get_replay_in(conn, session_id, 0, usize::MAX)
+    })
 }
 
 pub fn export_session(session_id: &str, format: &str, dest_path: &str) -> Result<(), String> {

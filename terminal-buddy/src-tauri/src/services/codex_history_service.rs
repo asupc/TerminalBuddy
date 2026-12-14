@@ -1,9 +1,7 @@
 //! Codex 历史：扫描 CODEX_HOME（默认 ~/.codex）的 rollout，索引与用户标记独立于 Claude。
 //! 原始 JSONL 用于回放与导出；删除移到应用回收目录，不改写 Codex 的共享 registry / state DB。
-use super::claude_config_service::normalized_dir_expr;
-use super::claude_history_service::{
-    move_to_trash, render_markdown_for_assistant, with_file_restore_error,
-};
+use super::claude_history_service::{move_to_trash, with_file_restore_error};
+use super::history_store::HistoryTableConfig;
 use super::codex_transcript::{self, excerpt};
 use super::{DatabaseService, PathService};
 use crate::models::session_history::{
@@ -25,6 +23,16 @@ const BATCH_SIZE: usize = 60;
 const ANALYZER_VERSION: i64 = 2;
 static INDEX_LOCK: Mutex<()> = Mutex::new(());
 
+const STORE: HistoryTableConfig = HistoryTableConfig {
+    label: "Codex",
+    sessions_table: "codex_sessions",
+    meta_table: "codex_session_meta",
+    messages_table: "codex_messages",
+    state_table: "codex_index_state",
+    updated_index: "idx_codex_sessions_updated",
+    starred_first: false,
+};
+
 fn index_lock() -> Result<MutexGuard<'static, ()>, String> {
     INDEX_LOCK
         .lock()
@@ -32,24 +40,7 @@ fn index_lock() -> Result<MutexGuard<'static, ()>, String> {
 }
 
 pub fn init_codex_schema(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS codex_sessions (
-            session_id TEXT PRIMARY KEY, file_path TEXT NOT NULL,
-            file_mtime INTEGER NOT NULL, file_size INTEGER NOT NULL,
-            project_dir TEXT NOT NULL, updated_at INTEGER NOT NULL, item_json TEXT NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS codex_session_meta (
-            session_id TEXT PRIMARY KEY, custom_title TEXT,
-            starred INTEGER NOT NULL DEFAULT 0, archived INTEGER,
-            auto_archive_mark INTEGER
-         );
-         CREATE TABLE IF NOT EXISTS codex_messages (
-            session_id TEXT NOT NULL, seq INTEGER NOT NULL, content TEXT NOT NULL, timestamp INTEGER,
-            PRIMARY KEY (session_id, seq)
-         );
-         CREATE TABLE IF NOT EXISTS codex_index_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
-         CREATE INDEX IF NOT EXISTS idx_codex_sessions_updated ON codex_sessions (updated_at DESC);"
-    ).map_err(|error| format!("创建 Codex 历史索引失败: {error}"))
+    STORE.init_schema(conn)
 }
 
 #[derive(Clone)]
@@ -442,52 +433,13 @@ fn spawn_backfill(app: AppHandle, conn: Connection, root: PathBuf) {
     });
 }
 
-fn read_item(
-    row: &rusqlite::Row<'_>,
-    names: &HashMap<String, String>,
-) -> rusqlite::Result<SessionHistoryItem> {
-    let json: String = row.get(0)?;
-    let mut item: SessionHistoryItem = serde_json::from_str(&json).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
-    })?;
-    item.custom_title = row.get(1)?;
-    item.starred = row.get::<_, i64>(2)? != 0;
-    item.archived = row.get::<_, Option<bool>>(3)?.unwrap_or(item.archived);
-    if let Some(title) = item
-        .custom_title
-        .as_ref()
-        .or_else(|| names.get(&item.session_id))
-    {
-        item.title = title.clone();
-    }
-    Ok(item)
-}
-
 fn list_in(
     conn: &Connection,
     names: &HashMap<String, String>,
     include_archived: bool,
     project_dir: Option<&str>,
 ) -> Result<Vec<SessionHistoryItem>, String> {
-    let sql = format!(
-        "SELECT s.item_json, m.custom_title, COALESCE(m.starred, 0), m.archived FROM codex_sessions s
-         LEFT JOIN codex_session_meta m ON m.session_id = s.session_id
-         WHERE (?1 IS NULL OR {indexed} = {wanted} OR substr({indexed}, 1, length({wanted}) + 1) = {wanted} || '/')
-         ORDER BY s.updated_at DESC",
-        indexed=normalized_dir_expr("s.project_dir"), wanted=normalized_dir_expr("?1"),
-    );
-    let mut statement = conn.prepare(&sql).map_err(|error| error.to_string())?;
-    let rows = statement
-        .query_map([project_dir], |row| read_item(row, names))
-        .map_err(|error| error.to_string())?;
-    let mut result = Vec::new();
-    for item in rows {
-        let item = item.map_err(|error| format!("读取 Codex 会话失败: {error}"))?;
-        if include_archived || !item.archived {
-            result.push(item);
-        }
-    }
-    Ok(result)
+    STORE.list(conn, Some(names), include_archived, project_dir)
 }
 
 pub fn list_sessions(
@@ -509,60 +461,7 @@ fn search_in(
     query: &str,
     project_dir: Option<&str>,
 ) -> Result<Vec<SessionSearchHit>, String> {
-    let query = query.trim();
-    if query.is_empty() {
-        return Ok(Vec::new());
-    }
-    let pattern = format!(
-        "%{}%",
-        query
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    );
-    let sql = format!(
-        "SELECT s.item_json, m.custom_title, COALESCE(m.starred, 0), m.archived, msg.seq, msg.content, msg.timestamp
-         FROM codex_messages msg JOIN codex_sessions s ON s.session_id = msg.session_id
-         LEFT JOIN codex_session_meta m ON m.session_id = s.session_id
-         WHERE msg.content LIKE ?1 ESCAPE '\\'
-           AND (?2 IS NULL OR {indexed} = {wanted} OR substr({indexed}, 1, length({wanted}) + 1) = {wanted} || '/')
-         ORDER BY s.updated_at DESC, msg.seq LIMIT 100",
-        indexed=normalized_dir_expr("s.project_dir"), wanted=normalized_dir_expr("?2"),
-    );
-    let mut statement = conn.prepare(&sql).map_err(|error| error.to_string())?;
-    let rows = statement
-        .query_map(params![pattern, project_dir], |row| {
-            let item = read_item(row, names)?;
-            let content: String = row.get(5)?;
-            Ok(SessionSearchHit {
-                session_id: item.session_id,
-                title: item.title,
-                project_dir: item.project_dir,
-                snippet: snippet(&content, query),
-                seq: row.get(4)?,
-                timestamp: row.get(6)?,
-                updated_at: item.updated_at,
-            })
-        })
-        .map_err(|error| error.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("搜索 Codex 会话失败: {error}"))
-}
-
-fn snippet(content: &str, query: &str) -> String {
-    let lowered = content.to_lowercase();
-    let Some(byte) = lowered.find(&query.to_lowercase()) else {
-        return excerpt(content, 100);
-    };
-    // 先按字符计算位置，中文命中不能把 UTF-8 字节偏移当成字符数量。
-    let position = lowered[..byte].chars().count();
-    let start = position.saturating_sub(24);
-    let text: String = content
-        .chars()
-        .skip(start)
-        .take(query.chars().count() + 72)
-        .collect();
-    format!("{}{}", if start > 0 { "…" } else { "" }, text)
+    STORE.search(conn, Some(names), query, project_dir)
 }
 
 pub fn search(query: &str, project_dir: Option<&str>) -> Result<Vec<SessionSearchHit>, String> {
@@ -580,11 +479,7 @@ fn item_in(
     names: &HashMap<String, String>,
     session_id: &str,
 ) -> Result<SessionHistoryItem, String> {
-    conn.query_row(
-        "SELECT s.item_json, m.custom_title, COALESCE(m.starred, 0), m.archived FROM codex_sessions s
-         LEFT JOIN codex_session_meta m ON m.session_id = s.session_id WHERE s.session_id = ?1",
-        [session_id], |row| read_item(row, names),
-    ).optional().map_err(|error| error.to_string())?.ok_or_else(|| "Codex 会话记录不存在（可能已被删除）".to_string())
+    STORE.get_item(conn, Some(names), session_id)
 }
 
 pub fn get_replay(
@@ -617,19 +512,7 @@ pub fn get_replay(
 }
 
 pub fn rename_session(session_id: &str, title: &str) -> Result<(), String> {
-    let conn = DatabaseService::open()?;
-    item_in(&conn, &HashMap::new(), session_id)?;
-    let title = title.trim();
-    conn.execute(
-        "INSERT INTO codex_session_meta (session_id, custom_title) VALUES (?1, ?2)
-         ON CONFLICT(session_id) DO UPDATE SET custom_title = excluded.custom_title",
-        params![
-            session_id,
-            if title.is_empty() { None } else { Some(title) }
-        ],
-    )
-    .map(|_| ())
-    .map_err(|error| format!("重命名 Codex 会话失败: {error}"))
+    STORE.rename(&DatabaseService::open()?, session_id, title)
 }
 
 pub fn set_flags(
@@ -637,47 +520,11 @@ pub fn set_flags(
     starred: Option<bool>,
     archived: Option<bool>,
 ) -> Result<(), String> {
-    let conn = DatabaseService::open()?;
-    item_in(&conn, &HashMap::new(), session_id)?;
-    conn.execute(
-        "INSERT INTO codex_session_meta (session_id, starred, archived) VALUES (?1, COALESCE(?2, 0), ?3)
-         ON CONFLICT(session_id) DO UPDATE SET starred=COALESCE(?2, codex_session_meta.starred),
-         archived=COALESCE(?3, codex_session_meta.archived)", params![session_id, starred, archived],
-    ).map(|_| ()).map_err(|error| format!("更新 Codex 会话标记失败: {error}"))?;
-    // 手动取消归档时同步记下当前版本，避免下一轮自动归档立刻把同一版本又归档回去。
-    if archived == Some(false) {
-        conn.execute(
-            "UPDATE codex_session_meta
-             SET auto_archive_mark = COALESCE(
-                 (SELECT updated_at FROM codex_sessions WHERE session_id = ?1),
-                 auto_archive_mark)
-             WHERE session_id = ?1",
-            [session_id],
-        )
-        .map_err(|error| format!("更新 Codex 自动归档标记失败: {error}"))?;
-    }
-    Ok(())
+    STORE.set_flags(&DatabaseService::open()?, session_id, starred, archived)
 }
 
 fn delete_rows(conn: &Connection, session_id: &str, metadata: bool) -> Result<(), String> {
-    conn.execute(
-        "DELETE FROM codex_messages WHERE session_id = ?1",
-        [session_id],
-    )
-    .map_err(|error| error.to_string())?;
-    conn.execute(
-        "DELETE FROM codex_sessions WHERE session_id = ?1",
-        [session_id],
-    )
-    .map_err(|error| error.to_string())?;
-    if metadata {
-        conn.execute(
-            "DELETE FROM codex_session_meta WHERE session_id = ?1",
-            [session_id],
-        )
-        .map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    STORE.delete_rows(conn, session_id, metadata)
 }
 
 fn delete_in(
@@ -749,36 +596,14 @@ pub fn delete_session(session_id: &str) -> Result<(), String> {
 pub fn export_session(session_id: &str, format: &str, dest_path: &str) -> Result<(), String> {
     let root = super::codex_provider_service::resolve_config_dir()?;
     let item = item_in(&DatabaseService::open()?, &thread_names(&root), session_id)?;
-    // 防止导出覆盖正在使用的原始转录。
-    if Path::new(dest_path)
-        .canonicalize()
-        .ok()
-        .is_some_and(|dest| Some(dest) == Path::new(&item.file_path).canonicalize().ok())
-    {
-        return Err("导出路径不能与原始会话文件相同".to_string());
-    }
-    match format {
-        "jsonl" => fs::copy(&item.file_path, dest_path)
-            .map(|_| ())
-            .map_err(|error| format!("导出 Codex 会话失败: {error}")),
-        "markdown" => {
-            let page = get_replay(session_id, 0, usize::MAX)?;
-            let content = render_markdown_for_assistant(
-                &page.title,
-                &page.project_dir,
-                page.model.as_deref(),
-                page.total as usize,
-                &page.messages,
-                "Codex",
-            );
-            fs::write(dest_path, content).map_err(|error| format!("导出 Codex 会话失败: {error}"))
-        }
-        _ => Err("不支持的导出格式".to_string()),
-    }
+    STORE.export(&item, format, dest_path, || {
+        get_replay(session_id, 0, usize::MAX)
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::claude_history_service::render_markdown_for_assistant;
     use super::*;
     use serde_json::json;
 

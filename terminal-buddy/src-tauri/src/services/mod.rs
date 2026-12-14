@@ -3,6 +3,7 @@ pub mod agent_usage_service;
 pub mod antigravity_account_service;
 pub mod antigravity_history_service;
 mod antigravity_transcript;
+mod history_store;
 pub mod app_notification_service;
 pub mod atomic_file;
 pub mod claude_assets_service;
