@@ -334,32 +334,6 @@
   background: color-mix(in srgb, var(--accent) 72%, transparent);
 }
 
-.submenu-group-toggle {
-  cursor: pointer;
-  user-select: none;
-  pointer-events: auto !important;
-  font-size: 13px !important;
-}
-
-.submenu-group-toggle:hover {
-  background: var(--bg-tertiary);
-}
-
-.submenu-group-arrow {
-  font-size: 10px;
-  margin-right: 4px;
-  transition: transform 0.15s;
-  display: inline-block;
-}
-
-.submenu-group-arrow.collapsed {
-  transform: rotate(-90deg);
-}
-
-.submenu-profile-item {
-  padding-left: 16px !important;
-}
-
 /* TreeView inside context-submenu */
 .context-submenu .submenu-tree {
   /* container for TreeView inside the submenu */
@@ -491,7 +465,6 @@
   height: 13px;
   stroke-width: 1.8;
 }
-
 
 /* 浅色模式：原 #e8e8e8 浅灰圆点在浅底上不可见，改用次级文字色保证可见 */
 [data-theme="light"] .tab-nav-dirty-dot {

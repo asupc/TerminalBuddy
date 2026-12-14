@@ -77,12 +77,6 @@
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 
-.agent-chat-process {
-  padding: 0 6px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
-}
-
 .agent-chat-header-actions {
   display: flex;
   align-items: center;
@@ -1091,57 +1085,6 @@
 }
 
 /* 底部平铺的用量统计：桌面端横向空间充裕，一次展示上下文 / 本轮 / 累计 */
-.agent-usage-inline {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  padding: 3px 8px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-tertiary);
-  font: inherit;
-  font-size: 11px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.agent-usage-inline:hover {
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
-  border-color: var(--border-subtle);
-}
-
-.agent-usage-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  white-space: nowrap;
-}
-
-.agent-usage-label {
-  color: var(--text-tertiary);
-}
-
-.agent-usage-value {
-  color: var(--text-secondary);
-  font-family: var(--font-mono, ui-monospace, monospace);
-}
-
-.agent-usage-sub {
-  color: var(--text-tertiary);
-  font-family: var(--font-mono, ui-monospace, monospace);
-  opacity: 0.85;
-}
-
-.agent-usage-sep {
-  width: 1px;
-  height: 10px;
-  flex-shrink: 0;
-  background: var(--border-subtle);
-}
-
 /* 窄屏（手机浏览器）下只保留上下文，其余收起，避免挤压发送按钮 */
 @media (max-width: 720px) {
   .agent-usage-inline .agent-usage-sep,
@@ -1168,21 +1111,6 @@
   background: color-mix(in srgb, var(--text-primary) 7%, transparent);
   border-color: var(--border-subtle);
   color: var(--text-secondary);
-}
-
-.agent-context-bar {
-  display: inline-block;
-  width: 64px;
-  height: 4px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text-primary) 12%, transparent);
-  overflow: hidden;
-}
-
-.agent-context-bar > span {
-  display: block;
-  height: 100%;
-  background: var(--accent);
 }
 
 .agent-btn {

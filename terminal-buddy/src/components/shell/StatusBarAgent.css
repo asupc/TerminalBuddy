@@ -242,25 +242,6 @@
   font-size: 10px;
 }
 
-.agent-stats-quota-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.agent-stats-quota-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.agent-stats-quota-reset {
-  color: var(--text-tertiary);
-  font-size: 10px;
-  text-align: right;
-  line-height: 1.35;
-}
-
 .agent-stats-refresh[aria-disabled="true"] {
   opacity: 0.65;
   cursor: default;

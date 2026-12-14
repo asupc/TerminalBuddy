@@ -65,21 +65,6 @@
   height: 14px;
 }
 
-.git-changes-summary {
-  height: 28px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-secondary);
-  color: var(--text-secondary);
-  font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-}
-
 .git-changes-branch {
   min-width: 0;
   max-width: 220px;
@@ -228,21 +213,6 @@
   flex: none;
   font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace;
   font-size: 11px;
-}
-
-.git-changes-tag {
-  flex: none;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--text-tertiary) 18%, transparent);
-  color: var(--text-secondary);
-  font-size: 9px;
-  line-height: 14px;
-}
-
-.git-changes-tag.staged {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
 }
 
 .git-changes-diff {

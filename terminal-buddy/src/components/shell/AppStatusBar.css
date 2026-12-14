@@ -142,13 +142,6 @@
 
 .app-statusbar-path-short { display: none; }
 
-.app-statusbar-sync {
-  color: var(--success);
-  font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace;
-}
-
-.app-statusbar-changes { color: var(--text-tertiary); }
-
 .app-statusbar-mono {
   font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace;
 }

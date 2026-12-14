@@ -146,24 +146,11 @@
 }
 
 /* 浅色模式：白色叠加在浅底上不可见，改为黑色低透明度，保留分区底色区分 */
-.ds-section-title {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
 .ds-section-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 2px;
-}
-
-.ds-date {
-  font-size: 10px;
-  color: var(--text-tertiary);
-  margin-left: 4px;
-  font-weight: 400;
 }
 
 .ds-request {

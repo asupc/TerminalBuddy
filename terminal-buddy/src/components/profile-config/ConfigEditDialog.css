@@ -76,18 +76,6 @@
   margin-top: 4px;
 }
 
-.radio-group {
-  display: flex;
-  gap: 16px;
-}
-
-.radio-group label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-}
-
 .dialog-footer {
   display: flex;
   align-items: center;

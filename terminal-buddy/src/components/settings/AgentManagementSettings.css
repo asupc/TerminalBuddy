@@ -1,9 +1,3 @@
-.container-environment-settings {
-  width: 100%;
-  min-width: 0;
-  container-type: inline-size;
-}
-
 .container-environment-list {
   margin-bottom: 0;
 }
@@ -13,7 +7,6 @@
   gap: 12px;
   padding: 8px 14px;
 }
-
 
 .container-environment-tool {
   padding: 12px 14px;
@@ -56,25 +49,6 @@
   font-size: 13px;
   font-weight: 600;
   line-height: 20px;
-}
-
-.container-environment-versions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 14px;
-  margin-top: 2px;
-}
-
-.container-environment-version {
-  color: var(--text-secondary);
-  font-size: 11px;
-  line-height: 18px;
-  overflow-wrap: anywhere;
-}
-
-.container-environment-version code {
-  color: var(--text-primary);
-  font-size: inherit;
 }
 
 .container-environment-update {
@@ -356,36 +330,3 @@
   display: block;
 }
 
-.agent-download-settings {
-  padding: 14px;
-}
-
-.agent-download-source-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 8px;
-  color: var(--text-primary);
-  font-size: 13px;
-}
-
-.agent-download-source-row select {
-  max-width: 100%;
-  min-height: var(--control-height-sm);
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  font: inherit;
-}
-
-.agent-download-source-row select:disabled {
-  opacity: .55;
-}
-
-.agent-download-source-row select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}

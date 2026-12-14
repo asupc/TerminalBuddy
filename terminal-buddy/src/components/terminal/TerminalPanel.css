@@ -12,22 +12,6 @@
   flex-direction: row;
 }
 
-.terminal-tabs {
-  display: flex;
-  background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border);
-  overflow-x: auto;
-}
-
-.terminal-panel[data-tab-orientation="vertical"] .terminal-tabs {
-  flex-direction: column;
-  overflow-x: hidden;
-  overflow-y: auto;
-  border-bottom: none;
-  border-right: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
 .tab-resize-handle {
   width: 4px;
   cursor: col-resize;
@@ -161,14 +145,6 @@
 .context-menu-item.highlighted {
   background: var(--accent);
   color: #fff;
-}
-
-.context-menu-item.submenu-group-header {
-  font-weight: 600;
-  pointer-events: none;
-  color: var(--text-secondary);
-  font-size: 12px;
-  padding: 4px 12px;
 }
 
 /* 懒加载组件（Monaco 编辑器 / 设置页）按需加载时的占位 */
