@@ -1,6 +1,6 @@
 /* TUI 终端用户消息快捷定位导轨与定位中提示 */
 
-/* 避开右侧原生滚动条 / 全屏虚拟速滚条 */
+/* 避开右侧 xterm 内置滚动条 */
 .terminal-instance .agent-node-rail.tui-node-rail {
   right: 22px;
   z-index: 14;

@@ -1,83 +1,82 @@
 import type { Terminal } from '@xterm/xterm';
 
-/** 去掉常见 TUI/Shell 用户输入行前缀符号（如 Claude Code 的 `❯`、`>`、框线等），便于精准匹配短消息。 */
-const PROMPT_PREFIX_RE = /^[\s│┃┆┇┊┋║|•·❯›>$#%→➜]+/;
+// 区分用户提示符与回复正文、列表符号及缩进。`>` 后也要求空白，避免匹配重定向等内容。
+const USER_PROMPT_RE = /^\s*(?:[│┃║]\s*)?(?:[❯›]\s*|>\s+)/;
 
-function normalizeSpaces(text: string): string {
+interface MessageTurn {
+  index: number;
+  userText: string;
+}
+
+interface PromptRow {
+  row: number;
+  text: string;
+}
+
+function normalize(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-export interface MessageMatcher {
-  /** 主匹配串（首行规范化后最多 28 字符） */
-  needle: string;
-  /** 紧凑匹配串（去空格，用于中文/无空格折行匹配） */
-  compactNeedle: string;
-  /** 是否为短消息（< 8 字符，优先按行首/整行匹配以减少误命中） */
-  isShort: boolean;
-  /** 完整首行规范化文本（用于短消息精确比对） */
-  fullFirstLine: string;
+function compact(text: string): string {
+  return text.replace(/\s+/g, '');
 }
 
-export function buildMessageMatcher(userText: string): MessageMatcher | null {
-  const firstLine = userText
-    .split(/\r?\n/)
-    .map((l) => normalizeSpaces(l))
-    .find((l) => l.length > 0);
-  if (!firstLine) return null;
-
-  const needle = firstLine.slice(0, 28);
-  const compactNeedle = firstLine.replace(/\s+/g, '').slice(0, 24);
-  if (compactNeedle.length === 0) return null;
-
-  return {
-    needle,
-    compactNeedle,
-    isShort: compactNeedle.length < 8,
-    fullFirstLine: firstLine,
-  };
+function collectPromptRows(lines: string[]): PromptRow[] {
+  const prompts: PromptRow[] = [];
+  lines.forEach((line, row) => {
+    const prefix = line.match(USER_PROMPT_RE)?.[0];
+    if (prefix) prompts.push({ row, text: normalize(line.slice(prefix.length)) });
+  });
+  return prompts;
 }
 
-/**
- * 在给定的终端行数组中查找用户消息所在行索引（0-based）。
- * 支持英文空格折行与中文无空格折行；短消息优先匹配去掉提示符后的整行内容。
- */
-export function findMessageRowInLines(lines: string[], matcher: MessageMatcher): number {
-  const normalized = lines.map((l) => normalizeSpaces(l));
-
-  if (matcher.isShort) {
-    // 1. 优先匹配去掉提示符前缀后与整条短消息一致的行（如 `❯ 优化`、`> ok`）
-    for (let i = 0; i < normalized.length; i += 1) {
-      const stripped = normalized[i].replace(PROMPT_PREFIX_RE, '').trim();
-      if (!stripped) continue;
-      if (stripped === matcher.fullFirstLine) return i;
-    }
-    // 2. 次选：以提示符开头且紧跟该短消息
-    for (let i = 0; i < normalized.length; i += 1) {
-      if (!PROMPT_PREFIX_RE.test(lines[i])) continue;
-      const stripped = normalized[i].replace(PROMPT_PREFIX_RE, '').trim();
-      if (stripped.startsWith(matcher.fullFirstLine)) return i;
-    }
-    return -1;
+function matchesPrompt(lines: string[], prompts: PromptRow[], position: number, text: string): boolean {
+  const { row, text: first } = prompts[position];
+  if (first === text) return true;
+  // 只在跨行时忽略空格，以兼容中文折行及英文单词从中间折断；不能把单行的相似消息当成同一条。
+  const target = compact(text);
+  let joined = compact(first);
+  const end = prompts[position + 1]?.row ?? lines.length;
+  for (let i = row + 1; i < end && joined.length < target.length && target.startsWith(joined); i++) {
+    joined += compact(lines[i]);
+    if (joined === target) return true;
   }
+  return false;
+}
 
-  // 长消息：先逐行匹配，再跨相邻两行拼接匹配（应对终端自动折行）
-  for (let i = 0; i < normalized.length; i += 1) {
-    if (normalized[i].includes(matcher.needle)) return i;
-    if (matcher.compactNeedle.length >= 6) {
-      const compactRow = normalized[i].replace(/\s+/g, '');
-      if (compactRow.includes(matcher.compactNeedle)) return i;
+/** 查找目标轮次，而不是查找任意包含消息文字的终端行。 */
+export function findTurnRow(lines: string[], turns: MessageTurn[], targetIndex: number): number {
+  const offset = turns.findIndex((turn) => turn.index === targetIndex);
+  return findTurnRowInPrompts(lines, collectPromptRows(lines), turns.map((turn) => normalize(turn.userText)), offset);
+}
+
+function findTurnRowInPrompts(lines: string[], prompts: PromptRow[], texts: string[], offset: number): number {
+  const target = texts[offset];
+  if (!target) return -1;
+
+  // 折行后可能无法区分仅空格不同的消息，也按重复消息处理，不能仅按文本认领轮次。
+  const sameText = texts.map(compact);
+  const duplicates = sameText.flatMap((text, i) => text === sameText[offset] ? [i] : []);
+  const longerTexts = texts.filter((text, i) => text.length > target.length && sameText[i].startsWith(sameText[offset]));
+  const isNeighbor = (position: number, neighborText: string | undefined) => (
+    !!neighborText && position >= 0 && position < prompts.length
+    && matchesPrompt(lines, prompts, position, neighborText)
+  );
+
+  for (let position = prompts.length - 1; position >= 0; position--) {
+    if (!matchesPrompt(lines, prompts, position, target)) continue;
+    if (longerTexts.some((text) => matchesPrompt(lines, prompts, position, text))) continue;
+    if (duplicates.length === 1) return prompts[position].row;
+
+    // 相同文本只有在可见的相邻用户提示能唯一确定其轮次时才命中。
+    const before = isNeighbor(position - 1, texts[offset - 1]);
+    const after = isNeighbor(position + 1, texts[offset + 1]);
+    if ((before || after) && duplicates.every((other) => other === offset
+      || (before && sameText[other - 1] !== sameText[offset - 1])
+      || (after && sameText[other + 1] !== sameText[offset + 1]))) {
+      return prompts[position].row;
     }
   }
-
-  for (let i = 0; i < normalized.length - 1; i += 1) {
-    const joinedSpace = `${normalized[i]} ${normalized[i + 1]}`;
-    if (joinedSpace.includes(matcher.needle)) return i;
-    if (matcher.compactNeedle.length >= 6) {
-      const joinedCompact = `${normalized[i]}${normalized[i + 1]}`.replace(/\s+/g, '');
-      if (joinedCompact.includes(matcher.compactNeedle)) return i;
-    }
-  }
-
   return -1;
 }
 
@@ -91,42 +90,30 @@ export function readVisibleScreenLines(term: Terminal): string[] {
   return lines;
 }
 
-/** 在 normal buffer 的全量回滚历史中从后往前查找用户消息并滚动到位。 */
-export function jumpInNormalBuffer(term: Terminal, userText: string): boolean {
-  const matcher = buildMessageMatcher(userText);
-  if (!matcher) return false;
+/** 在 normal buffer 中保留行序查找，以正确处理折行。 */
+export function jumpInNormalBuffer(term: Terminal, turns: MessageTurn[], targetIndex: number): boolean {
   const buf = term.buffer.normal;
-  const total = buf.length;
-  const lines: string[] = new Array(total);
-  for (let i = 0; i < total; i += 1) {
-    lines[i] = buf.getLine(i)?.translateToString(true) ?? '';
-  }
-
-  // 从最新往最旧扫描，避免旧重复命令抢先命中
-  const reversed = [...lines].reverse();
-  const revHit = findMessageRowInLines(reversed, matcher);
-  if (revHit < 0) return false;
-  const matchedLine = total - 1 - revHit;
-  term.scrollToLine(Math.max(0, matchedLine - 2));
+  const lines = Array.from({ length: buf.length }, (_, i) => buf.getLine(i)?.translateToString(true) ?? '');
+  const row = findTurnRow(lines, turns, targetIndex);
+  if (row < 0) return false;
+  term.scrollToLine(Math.max(0, row - 2));
   return true;
 }
 
-/**
- * 结合当前 TUI 屏幕里已经可见的轮次，推断目标轮次在当前视口的上方还是下方。
- * 返回 'up' | 'down' | null（无法判断时由调用方按上一次定位或默认方向决定）。
- */
+/** 仅用能确定轮次的可见用户提示推断滚动方向。 */
 export function inferAltScrollDirection(
   visibleLines: string[],
-  turns: Array<{ index: number; userText: string }>,
+  turns: MessageTurn[],
   targetIndex: number,
 ): 'up' | 'down' | null {
-  for (const turn of turns) {
-    if (turn.index === targetIndex) continue;
-    const matcher = buildMessageMatcher(turn.userText);
-    if (!matcher) continue;
-    if (findMessageRowInLines(visibleLines, matcher) >= 0) {
-      return targetIndex < turn.index ? 'up' : 'down';
-    }
+  const prompts = collectPromptRows(visibleLines);
+  const texts = turns.map((turn) => normalize(turn.userText));
+  let direction: 'up' | 'down' | null = null;
+  for (const [offset, turn] of turns.entries()) {
+    if (turn.index === targetIndex || findTurnRowInPrompts(visibleLines, prompts, texts, offset) < 0) continue;
+    const next = targetIndex < turn.index ? 'up' : 'down';
+    if (direction && direction !== next) return null;
+    direction = next;
   }
-  return null;
+  return direction;
 }

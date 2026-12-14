@@ -1,6 +1,7 @@
 import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChatNodeRail, type ChatNode } from '../agent-chat/ChatNodeRail';
 import { useAppStore } from '../../stores/appStore';
+import { terminalAgentMessages } from '../../services/tauri/agentRelay';
 import { getClaudeReplay, type ClaudeReplayMessage } from '../../services/tauri/claudeHistory';
 import { getCodexReplay } from '../../services/tauri/codexHistory';
 import { getAntigravityReplay } from '../../services/tauri/antigravityHistory';
@@ -43,7 +44,7 @@ function fetchReplayPage(binding: AgentSessionBinding, offset: number, limit: nu
   return getClaudeReplay(binding.sessionId, offset, limit);
 }
 
-function buildTurnsFromReplay(messages: ClaudeReplayMessage[]): TuiTurnSummary[] {
+function buildTurnsFromReplay(messages: Pick<ClaudeReplayMessage, 'seq' | 'role' | 'text' | 'skillName'>[], sessionKey: string): TuiTurnSummary[] {
   const turns: TuiTurnSummary[] = [];
   let current: TuiTurnSummary | null = null;
   const assistantParts: string[] = [];
@@ -61,7 +62,7 @@ function buildTurnsFromReplay(messages: ClaudeReplayMessage[]): TuiTurnSummary[]
       if (!text) continue;
       flushCurrent();
       current = {
-        id: `tui-turn-${msg.seq}`,
+        id: `${sessionKey}:${msg.seq}`,
         index: turns.length + 1,
         seq: msg.seq,
         userText: text,
@@ -87,75 +88,85 @@ export const TuiMessageNavigator: FC<TuiMessageNavigatorProps> = ({
   onCancelJump,
   onJumpToTurn,
 }) => {
-  const binding = useAppStore((s) => {
-    const direct = s.agentSessionBindings[terminalId];
-    if (direct) return direct;
-    const claudeId = s.claudeSessionIds[terminalId];
-    return claudeId ? { provider: 'claude' as const, sessionId: claudeId } : null;
-  });
+  const directBinding = useAppStore((s) => s.agentSessionBindings[terminalId]);
+  const claudeId = useAppStore((s) => s.claudeSessionIds[terminalId]);
+  const runtimeKind = useAppStore((s) => s.terminalActivities[terminalId]?.runtimeKind);
+  const binding = useMemo<AgentSessionBinding | null>(() => directBinding
+    ?? (claudeId ? { provider: 'claude', sessionId: claudeId } : null), [directBinding, claudeId]);
+  const agentRunning = !!runtimeKind && runtimeKind !== 'shell';
+  const shouldLoad = enabled && isActive && visible;
 
   const [turns, setTurns] = useState<TuiTurnSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const inFlightRef = useRef(false);
+  const refreshRef = useRef<(() => void) | null>(null);
 
-  const loadTurns = useCallback(async () => {
-    if (!enabled || !binding || inFlightRef.current) return;
-    inFlightRef.current = true;
-    try {
-      const first = await fetchReplayPage(binding, 0, MAX_REPLAY_MESSAGES);
-      let messages = first.messages ?? [];
-      if (first.total > MAX_REPLAY_MESSAGES) {
-        const tailOffset = Math.max(0, first.total - MAX_REPLAY_MESSAGES);
-        const tail = await fetchReplayPage(binding, tailOffset, MAX_REPLAY_MESSAGES);
-        messages = tail.messages ?? messages;
-      }
-      const nextTurns = buildTurnsFromReplay(messages);
-      setTurns((prev) => {
-        if (
-          prev.length === nextTurns.length
-          && prev.every((item, i) => (
-            item.id === nextTurns[i].id
-            && item.userText === nextTurns[i].userText
-            && item.assistantText === nextTurns[i].assistantText
-          ))
-        ) {
-          return prev;
+  useEffect(() => {
+    setTurns([]);
+    setActiveId(null);
+  }, [terminalId, enabled]);
+
+  useEffect(() => {
+    if (!shouldLoad) return;
+    let disposed = false;
+    let inFlight = false;
+    let confirmedAgent = false;
+    const loadTurns = async () => {
+      if (disposed || inFlight) return;
+      inFlight = true;
+      try {
+        const readLive = async () => {
+          // 已有终端级鉴权，按终端查找实时转录，不需要先收到前端会话绑定事件。
+          const page = await terminalAgentMessages(terminalId, undefined, MAX_REPLAY_MESSAGES);
+          confirmedAgent = !!page.session.sessionId;
+          return page.session.mirror.available && confirmedAgent
+            ? buildTurnsFromReplay(page.messages, `${page.session.provider}:${page.session.sessionId}`)
+            : null;
+        };
+        let nextTurns = await readLive().catch(() => null);
+        if (!nextTurns && binding) {
+          const first = await fetchReplayPage(binding, 0, MAX_REPLAY_MESSAGES);
+          const tail = first.total > MAX_REPLAY_MESSAGES
+            ? await fetchReplayPage(binding, first.total - MAX_REPLAY_MESSAGES, MAX_REPLAY_MESSAGES)
+            : first;
+          nextTurns = buildTurnsFromReplay(tail.messages ?? [], `${binding.provider}:${binding.sessionId}`);
         }
-        return nextTurns;
-      });
-    } catch {
-      // 刚启动的会话转录文件尚未落盘时静默等待下一次刷新
-    } finally {
-      inFlightRef.current = false;
-    }
-  }, [enabled, binding]);
-
-  useEffect(() => {
-    if (!enabled || !binding) {
-      setTurns([]);
-      setActiveId(null);
-      return;
-    }
+        if (disposed || !nextTurns) return;
+        const loadedTurns = nextTurns;
+        setTurns((prev) => prev.length === loadedTurns.length
+          && prev.every((item, i) => item.id === loadedTurns[i].id
+            && item.userText === loadedTurns[i].userText
+            && item.assistantText === loadedTurns[i].assistantText)
+          ? prev : loadedTurns);
+      } catch {
+        // 转录尚未落盘，下次输入或轮询时重试。
+      } finally {
+        inFlight = false;
+      }
+    };
+    refreshRef.current = () => { void loadTurns(); };
     void loadTurns();
-  }, [enabled, binding?.provider, binding?.sessionId, loadTurns]);
+    const timer = window.setInterval(() => {
+      // 未运行 Agent 的普通 shell 不持续轮询，只在激活或提交后探测。
+      if (binding || agentRunning || confirmedAgent) void loadTurns();
+    }, POLL_INTERVAL_MS);
+    return () => {
+      disposed = true;
+      refreshRef.current = null;
+      window.clearInterval(timer);
+    };
+  }, [shouldLoad, terminalId, binding, agentRunning]);
 
   useEffect(() => {
-    if (!enabled || !binding || activityTick === 0) return;
-    const t1 = window.setTimeout(() => { void loadTurns(); }, 1200);
-    const t2 = window.setTimeout(() => { void loadTurns(); }, 4000);
+    if (!shouldLoad || activityTick === 0) return;
+    const t1 = window.setTimeout(() => refreshRef.current?.(), 500);
+    const t2 = window.setTimeout(() => refreshRef.current?.(), 1800);
+    const t3 = window.setTimeout(() => refreshRef.current?.(), 4500);
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
+      window.clearTimeout(t3);
     };
-  }, [enabled, binding?.provider, binding?.sessionId, activityTick, loadTurns]);
-
-  useEffect(() => {
-    if (!enabled || !binding || !isActive || !visible) return;
-    const timer = window.setInterval(() => {
-      void loadTurns();
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [enabled, binding?.provider, binding?.sessionId, isActive, visible, loadTurns]);
+  }, [shouldLoad, terminalId, activityTick]);
 
   const nodes = useMemo<ChatNode[]>(() => (
     turns.map((turn) => {
@@ -169,7 +180,8 @@ export const TuiMessageNavigator: FC<TuiMessageNavigatorProps> = ({
     })
   ), [turns]);
 
-  const effectiveActiveId = activeId ?? (turns.length > 0 ? turns[turns.length - 1].id : null);
+  const effectiveActiveId = turns.some((turn) => turn.id === activeId)
+    ? activeId : (turns[turns.length - 1]?.id ?? null);
 
   const handleJump = useCallback((nodeId: string) => {
     const turn = turns.find((t) => t.id === nodeId);
@@ -178,7 +190,7 @@ export const TuiMessageNavigator: FC<TuiMessageNavigatorProps> = ({
     onJumpToTurn(turn, turns);
   }, [turns, onJumpToTurn]);
 
-  if (!enabled || !binding || nodes.length === 0) {
+  if (!enabled || nodes.length === 0) {
     return null;
   }
 
