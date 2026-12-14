@@ -14,18 +14,15 @@ import { AgentIcon } from '../agent-chat/AgentIcon';
 import { ConfirmDialog } from '../shared/Dialog';
 import { ClaudeExportDialog } from '../claude-history/ClaudeExportDialog';
 import { SessionContextMenuItems } from '../claude-history/SessionContextMenuItems';
-import { resumeAntigravitySession } from '../claude-history/resumeAntigravitySession';
+import { useAgentSessionActions } from '../claude-history/useAgentSessionActions';
 import { AGENT_HISTORY_AUTO_ARCHIVED_EVENT, sessionHistory } from '../../services/sessionHistory';
 import {
-  aiSessionResumeHistory,
   type ClaudeHistoryScanResult,
   type ClaudeSessionItem,
 } from '../../services/tauri';
 import { formatSessionTokens } from '../../utils/asyncAction';
 import { useAppStore } from '../../stores/appStore';
 import { resumedAntigravitySessionId } from '../../utils/antigravityLaunch';
-import { getAppSettings } from '../../utils/settings';
-import { openExistingAgentSession } from '../../utils/openAgentChat';
 import { fitContextMenuToViewport } from '../../utils/contextMenu';
 import { projectForDirectory } from '../../utils/projectPath';
 import type { SessionHistoryProvider } from '../../types';
@@ -98,7 +95,6 @@ export function AgentHistoryPopover({
   const refreshClaudeLaunchTargets = useAppStore(s => s.refreshClaudeLaunchTargets);
   const refreshCodexLaunchTargets = useAppStore(s => s.refreshCodexLaunchTargets);
   const openClaudeReplayTab = useAppStore(s => s.openClaudeReplayTab);
-  const showToast = useAppStore(s => s.showToast);
 
   const [items, setItems] = useState<ClaudeSessionItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -305,68 +301,24 @@ export function AgentHistoryPopover({
     return items.filter(item => itemTitle(item).toLowerCase().includes(keyword));
   }, [items, query]);
 
-  const resumeItem = useCallback(async (item: ClaudeSessionItem) => {
-    const title = itemTitle(item);
-    try {
-      // 原生会话形态下优先续接 CLI 线程；会话已在终端里或 Antigravity 走终端恢复路径。
-      if (provider !== 'antigravity' && !liveSessionIds.has(item.sessionId) && getAppSettings().nativeChatSessions) {
-        const session = await aiSessionResumeHistory(provider, item.sessionId, null, null);
-        openExistingAgentSession(session);
-      } else {
-        await history.resume({ sessionId: item.sessionId, title, projectDir: item.projectDir, filePath: item.filePath });
-      }
-      // 恢复后焦点转到新会话 / 聊天标签，状态栏不再跟随面板选中项。
-      useAppStore.getState().setLastClickRegion('tab');
-      onClose();
-    } catch (resumeError) {
-      showToast(`恢复会话失败: ${String(resumeError)}`, 'error');
-    }
-  }, [history, liveSessionIds, onClose, provider, showToast]);
-
-  const resumeAntigravityWithAccount = useCallback(async (
-    item: ClaudeSessionItem,
-    accountId: string | null,
-  ) => {
-    const title = itemTitle(item);
-    try {
-      await resumeAntigravitySession(
-        { sessionId: item.sessionId, title, projectDir: item.projectDir, filePath: item.filePath },
-        { accountId },
-      );
-      useAppStore.getState().setLastClickRegion('tab');
-      onClose();
-    } catch (resumeError) {
-      showToast(`恢复会话失败: ${String(resumeError)}`, 'error');
-    }
-  }, [onClose, showToast]);
-
-  /**
-   * 指定供应商/模型恢复：原生会话把型号直接交给续接接口；
-   * 终端路径沿用历史面板的 independent 参数，按所选模型重新起 CLI。
-   */
-  const resumeWithModel = useCallback(async (
-    item: ClaudeSessionItem,
-    vendorRef: { providerId: string; modelId: string; reasoningEffort?: string },
-  ) => {
-    const title = itemTitle(item);
-    try {
-      if (provider !== 'antigravity' && !liveSessionIds.has(item.sessionId) && getAppSettings().nativeChatSessions) {
-        const session = await aiSessionResumeHistory(
-          provider, item.sessionId, vendorRef.providerId, vendorRef.modelId, vendorRef.reasoningEffort,
-        );
-        openExistingAgentSession(session);
-      } else {
-        await history.resume(
-          { sessionId: item.sessionId, title, projectDir: item.projectDir },
-          vendorRef,
-        );
-      }
-      useAppStore.getState().setLastClickRegion('tab');
-      onClose();
-    } catch (resumeError) {
-      showToast(`恢复会话失败: ${String(resumeError)}`, 'error');
-    }
-  }, [history, liveSessionIds, onClose, provider, showToast]);
+  const isLiveSession = useCallback((sessionId: string) => liveSessionIds.has(sessionId), [liveSessionIds]);
+  const refreshSilent = useCallback(() => load({ silent: true }), [load]);
+  const handleAfterResume = useCallback(() => {
+    useAppStore.getState().setLastClickRegion('tab');
+    onClose();
+  }, [onClose]);
+  const {
+    resume: resumeItem,
+    resumeAntigravityWithAccount,
+    toggleFlag: handleToggleFlag,
+    rename: renameSession,
+    deleteMany: deleteSessions,
+  } = useAgentSessionActions({
+    provider,
+    isLiveSession,
+    onRefresh: refreshSilent,
+    onAfterResume: handleAfterResume,
+  });
 
   const handleReplay = useCallback((item: ClaudeSessionItem) => {
     openClaudeReplayTab({
@@ -375,45 +327,20 @@ export function AgentHistoryPopover({
       projectDir: item.projectDir,
       provider,
     });
-    useAppStore.getState().setLastClickRegion('tab');
-    onClose();
-  }, [onClose, openClaudeReplayTab, provider]);
-
-  const handleToggleFlag = useCallback(async (
-    item: ClaudeSessionItem,
-    options: { starred?: boolean; archived?: boolean },
-  ) => {
-    try {
-      await history.setFlags(item.sessionId, options);
-      await load({ silent: true });
-    } catch (flagError) {
-      showToast(`操作失败: ${String(flagError)}`, 'error');
-    }
-  }, [history, load, showToast]);
+    handleAfterResume();
+  }, [handleAfterResume, openClaudeReplayTab, provider]);
 
   const handleRenameSubmit = useCallback(async (item: ClaudeSessionItem) => {
-    const nextTitle = renameValue.trim();
     setRenamingId(null);
-    if (!nextTitle || nextTitle === itemTitle(item)) return;
-    try {
-      await history.rename(item.sessionId, nextTitle);
-      await load({ silent: true });
-    } catch (renameError) {
-      showToast(`重命名失败: ${String(renameError)}`, 'error');
-    }
-  }, [history, load, renameValue, showToast]);
+    await renameSession(item, renameValue);
+  }, [renameSession, renameValue]);
 
   const handleDelete = useCallback(async (target: ClaudeSessionItem) => {
-    try {
-      await history.deleteMany([target.sessionId]);
+    if (await deleteSessions([target])) {
       setDeleteTarget(null);
       if (selectedId === target.sessionId) setSelectedId(null);
-      showToast('已删除 1 条记录', 'success');
-      await load({ silent: true });
-    } catch (deleteError) {
-      showToast(`删除失败: ${String(deleteError)}`, 'error');
     }
-  }, [history, load, selectedId, showToast]);
+  }, [deleteSessions, selectedId]);
 
   // 上下键在行之间移动焦点，Enter / F2 / Delete 由行自身处理。
   const handleListKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -621,7 +548,7 @@ export function AgentHistoryPopover({
       {contextMenu && contextMenuItem && createPortal(
         <div
           ref={menuRef}
-          className="agent-history-context"
+          className="claude-hist-context agent-history-context"
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onClick={event => event.stopPropagation()}
           onContextMenu={event => event.preventDefault()}
@@ -629,11 +556,11 @@ export function AgentHistoryPopover({
           <SessionContextMenuItems
             provider={provider}
             item={contextMenuItem}
-            classPrefix="agent-history"
+            submenuClassName="agent-history-model-submenu"
             onCloseMenu={() => setContextMenu(null)}
             onBeforeOpenSettings={onClose}
             onResume={item => { void resumeItem(item); }}
-            onResumeWithModel={(item, vendor) => { void resumeWithModel(item, vendor); }}
+            onResumeWithModel={(item, vendor) => { void resumeItem(item, vendor); }}
             onResumeAntigravityWithAccount={(item, accountId) => { void resumeAntigravityWithAccount(item, accountId); }}
             onReplay={handleReplay}
             onExport={setExportTarget}

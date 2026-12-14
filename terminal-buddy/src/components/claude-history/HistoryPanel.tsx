@@ -10,13 +10,11 @@ import {
   StarOff,
   Trash2,
   X,
-  type LucideIcon,
 } from 'lucide-react';
 import {
   getBackendAppSettings,
   saveConfigNavWidth,
   saveFileNavWidth,
-  aiSessionResumeHistory,
   type ClaudeHistoryScanResult,
   type ClaudeSessionItem,
   type ClaudeSearchHit,
@@ -29,17 +27,14 @@ import { useResizablePanel } from '../../hooks/useResizablePanel';
 import { notifyTerminalPanelResize } from '../../utils/terminalResizeEvent';
 import { fitContextMenuToViewport } from '../../utils/contextMenu';
 import { ConfirmDialog } from '../shared/Dialog';
-import { resumeAntigravitySession } from './resumeAntigravitySession';
 import { ClaudeExportDialog } from './ClaudeExportDialog';
-import { SessionContextMenuItems } from './SessionContextMenuItems';
-import { type ClaudeVendorRef } from './resumeClaudeSession';
+import { SessionContextMenuItems, SessionContextMenuRow } from './SessionContextMenuItems';
+import { useAgentSessionActions } from './useAgentSessionActions';
 import type { Project, SessionHistoryProvider } from '../../types';
 import { AGENT_HISTORY_AUTO_ARCHIVED_EVENT, sessionHistory } from '../../services/sessionHistory';
 import { getAgentCliEnvironment } from '../../services/agentCli';
 import { resumedAntigravitySessionId } from '../../utils/antigravityLaunch';
 import { resumedCodexSessionId } from '../../utils/codexLaunch';
-import { openExistingAgentSession } from '../../utils/openAgentChat';
-import { getAppSettings } from '../../utils/settings';
 import './HistoryPanel.css';
 
 interface ContextMenuState {
@@ -87,25 +82,6 @@ function setGroupExpanded(
 }
 
 const formatTokens = formatSessionTokens;
-
-interface MenuItemProps {
-  icon: LucideIcon;
-  label: string;
-  hint?: string;
-  danger?: boolean;
-  onClick: () => void;
-}
-
-const MenuItem: FC<MenuItemProps> = ({ icon: Icon, label, hint, danger, onClick }) => (
-  <div
-    className={`claude-hist-context-item${danger ? ' danger' : ''}`}
-    onClick={onClick}
-  >
-    <span className="claude-hist-context-icon"><Icon size={14} strokeWidth={1.6} /></span>
-    <span className="claude-hist-context-label">{label}</span>
-    {hint && <span className="claude-hist-context-hint">{hint}</span>}
-  </div>
-);
 
 /** Claude Code / Codex 会话面板：列表、检索、回放与恢复共用同一套交互。 */
 export const HistoryPanel: FC<HistoryPanelProps> = props => {
@@ -460,53 +436,15 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     setFulltextQuery('');
   }, []);
 
-  // 「新会话形态」为原生会话时，历史恢复走原生聊天标签（独立 CLI 进程 + --resume/thread 续接），
-  // 与项目模型启动共用同一开关；会话仍活在某个终端里时保持终端路径（聚焦原终端）。
-  const resumeNative = useCallback(async (item: ClaudeSessionItem, vendorRef?: ClaudeVendorRef) => {
-    if (provider === 'antigravity') return;
-    const session = await aiSessionResumeHistory(
-      provider,
-      item.sessionId,
-      vendorRef?.providerId || null,
-      vendorRef?.modelId || null,
-      vendorRef?.reasoningEffort,
-    );
-    openExistingAgentSession(session);
-  }, [provider]);
-
-  const handleResume = useCallback((item: ClaudeSessionItem) => {
-    if (provider !== 'antigravity' && getAppSettings().nativeChatSessions && !liveTerminalBySession.has(item.sessionId)) {
-      void resumeNative(item).catch(error => showToast(`恢复会话失败: ${String(error)}`, 'error'));
-      return;
-    }
-    void history.resume({
-      sessionId: item.sessionId,
-      title: item.customTitle || item.title,
-      projectDir: item.projectDir,
-      filePath: item.filePath,
-    }).catch(error => showToast(`恢复会话失败: ${String(error)}`, 'error'));
-  }, [history, liveTerminalBySession, provider, resumeNative, showToast]);
-
-  const handleResumeWithModel = useCallback((item: ClaudeSessionItem, vendorRef: ClaudeVendorRef) => {
-    if (provider !== 'antigravity' && getAppSettings().nativeChatSessions && !liveTerminalBySession.has(item.sessionId)) {
-      void resumeNative(item, vendorRef).catch(error => showToast(`恢复会话失败: ${String(error)}`, 'error'));
-      return;
-    }
-    void history.resume({
-      sessionId: item.sessionId,
-      title: item.customTitle || item.title,
-      projectDir: item.projectDir,
-    }, vendorRef).catch(error => showToast(`恢复会话失败: ${String(error)}`, 'error'));
-  }, [history, liveTerminalBySession, provider, resumeNative, showToast]);
-
-  const handleResumeAntigravityWithAccount = useCallback((item: ClaudeSessionItem, accountId: string | null) => {
-    void resumeAntigravitySession({
-      sessionId: item.sessionId,
-      title: item.customTitle || item.title,
-      projectDir: item.projectDir,
-      filePath: item.filePath,
-    }, { accountId }).catch(error => showToast(`恢复会话失败: ${String(error)}`, 'error'));
-  }, [showToast]);
+  const isLiveSession = useCallback((sessionId: string) => liveTerminalBySession.has(sessionId), [liveTerminalBySession]);
+  const refreshSilent = useCallback(() => load(false), [load]);
+  const {
+    resume: handleResume,
+    resumeAntigravityWithAccount: handleResumeAntigravityWithAccount,
+    toggleFlag: handleToggleFlag,
+    rename: renameSession,
+    deleteMany: deleteSessions,
+  } = useAgentSessionActions({ provider, isLiveSession, onRefresh: refreshSilent });
 
   const handleReplay = useCallback((sessionId: string, title: string, projectDir: string, focusSeq?: number) => {
     openClaudeReplayTab({ sessionId, title, projectDir, focusSeq, provider });
@@ -526,40 +464,18 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     setContextMenu({ x: pos.x, y: pos.y, item });
   }, [selectedIds]);
 
-  const handleToggleFlag = useCallback(async (
-    item: ClaudeSessionItem,
-    options: { starred?: boolean; archived?: boolean },
-  ) => {
-    try {
-      await history.setFlags(item.sessionId, options);
-      await load(false);
-    } catch (error) {
-      showToast(`操作失败: ${String(error)}`, 'error');
-    }
-  }, [history, load, showToast]);
-
   const handleRenameSubmit = useCallback(async (item: ClaudeSessionItem) => {
-    const title = renameValue.trim();
     setRenamingId(null);
-    if (!title || title === (item.customTitle || item.title)) return;
-    try {
-      await history.rename(item.sessionId, title);
-      await load(false);
-    } catch (error) {
-      showToast(`重命名失败: ${String(error)}`, 'error');
-    }
-  }, [history, renameValue, load, showToast]);
+    await renameSession(item, renameValue);
+  }, [renameSession, renameValue]);
 
   const handleDelete = useCallback(async (targets: ClaudeSessionItem[]) => {
-    try {
-      await history.deleteMany(targets.map(item => item.sessionId));
+    if (await deleteSessions(targets)) {
       setDeleteTarget([]);
       setSelectedIds(new Set());
       setSelectedId(null);
-      showToast('已删除 ' + targets.length + ' 条记录', 'success');
-      await load(false);
-    } catch (error) { showToast(`删除失败: ${String(error)}`, 'error'); }
-  }, [history, load, showToast]);
+    }
+  }, [deleteSessions]);
 
   const handleBulkFlag = useCallback(async (targets: ClaudeSessionItem[], options: { starred?: boolean; archived?: boolean }) => {
     const results = await Promise.allSettled(targets.map(item => history.setFlags(item.sessionId, options)));
@@ -887,19 +803,18 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
         >
           {selectedItems.length > 1 ? <>
             <div className="claude-hist-fulltext-head">已选 {selectedItems.length} 条会话</div>
-            <MenuItem icon={Star} label="批量收藏" onClick={() => { void handleBulkFlag(selectedItems, { starred: true }); setContextMenu(null); }} />
-            <MenuItem icon={StarOff} label="批量取消收藏" onClick={() => { void handleBulkFlag(selectedItems, { starred: false }); setContextMenu(null); }} />
-            <MenuItem icon={Archive} label="批量归档" onClick={() => { void handleBulkFlag(selectedItems, { archived: true }); setContextMenu(null); }} />
-            <MenuItem icon={ArchiveRestore} label="批量取消归档" onClick={() => { void handleBulkFlag(selectedItems, { archived: false }); setContextMenu(null); }} />
-            <MenuItem icon={Trash2} label="批量删除…" danger onClick={() => { setDeleteTarget(selectedItems); setContextMenu(null); }} />
+            <SessionContextMenuRow icon={Star} label="批量收藏" onClick={() => { void handleBulkFlag(selectedItems, { starred: true }); setContextMenu(null); }} />
+            <SessionContextMenuRow icon={StarOff} label="批量取消收藏" onClick={() => { void handleBulkFlag(selectedItems, { starred: false }); setContextMenu(null); }} />
+            <SessionContextMenuRow icon={Archive} label="批量归档" onClick={() => { void handleBulkFlag(selectedItems, { archived: true }); setContextMenu(null); }} />
+            <SessionContextMenuRow icon={ArchiveRestore} label="批量取消归档" onClick={() => { void handleBulkFlag(selectedItems, { archived: false }); setContextMenu(null); }} />
+            <SessionContextMenuRow icon={Trash2} label="批量删除…" danger onClick={() => { setDeleteTarget(selectedItems); setContextMenu(null); }} />
           </> : <>
           <SessionContextMenuItems
             provider={provider}
             item={contextMenuItem}
-            classPrefix="claude-hist"
             onCloseMenu={() => setContextMenu(null)}
-            onResume={handleResume}
-            onResumeWithModel={handleResumeWithModel}
+            onResume={item => { void handleResume(item); }}
+            onResumeWithModel={(item, vendor) => { void handleResume(item, vendor); }}
             onResumeAntigravityWithAccount={handleResumeAntigravityWithAccount}
             onReplay={item => handleReplay(item.sessionId, itemTitle(item), item.projectDir)}
             onExport={setExportTarget}

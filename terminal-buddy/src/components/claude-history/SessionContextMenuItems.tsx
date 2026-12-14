@@ -21,12 +21,9 @@ import { useAppStore } from '../../stores/appStore';
 import { runWithToast } from '../../utils/asyncAction';
 import type { SessionHistoryProvider } from '../../types';
 import type { ClaudeVendorRef } from './resumeClaudeSession';
+import './HistoryPanel.css';
 
-interface MenuItemProps {
-  itemClassName: string;
-  iconClassName: string;
-  labelClassName: string;
-  hintClassName: string;
+export interface SessionContextMenuRowProps {
   icon: LucideIcon;
   label: string;
   hint?: string;
@@ -34,36 +31,29 @@ interface MenuItemProps {
   onClick: () => void;
 }
 
-const ContextMenuRow: FC<MenuItemProps> = ({
-  itemClassName,
-  iconClassName,
-  labelClassName,
-  hintClassName,
+export const SessionContextMenuRow: FC<SessionContextMenuRowProps> = ({
   icon: Icon,
   label,
   hint,
   danger,
   onClick,
 }) => (
-  <div className={`${itemClassName}${danger ? ' danger' : ''}`} onClick={onClick}>
-    <span className={iconClassName}>
+  <div className={`claude-hist-context-item${danger ? ' danger' : ''}`} onClick={onClick}>
+    <span className="claude-hist-context-icon">
       <Icon size={14} strokeWidth={1.6} />
     </span>
-    <span className={labelClassName}>{label}</span>
-    {hint && <span className={hintClassName}>{hint}</span>}
+    <span className="claude-hist-context-label">{label}</span>
+    {hint && <span className="claude-hist-context-hint">{hint}</span>}
   </div>
 );
 
 export interface SessionContextMenuItemsProps {
   provider: SessionHistoryProvider;
   item: ClaudeSessionItem;
-  /** 样式前缀：HistoryPanel 传 'claude-hist'，AgentHistoryPopover 传 'agent-history' */
-  classPrefix: 'claude-hist' | 'agent-history';
-  /** 恢复对话主按钮文案（如“恢复会话”） */
+  submenuClassName?: string;
   resumeLabel?: string;
   resumeHint?: string;
   onCloseMenu: () => void;
-  /** 点击“管理模型/账号”跳转设置前额外关闭外层浮层 */
   onBeforeOpenSettings?: () => void;
   onResume: (item: ClaudeSessionItem) => void;
   onResumeWithModel: (item: ClaudeSessionItem, vendor: ClaudeVendorRef) => void;
@@ -77,12 +67,11 @@ export interface SessionContextMenuItemsProps {
 
 /**
  * 侧边栏会话历史与底部状态栏历史浮层共用的单条会话右键菜单项。
- * 保持两个入口菜单功能 100% 一致，消除双份维护。
  */
 export const SessionContextMenuItems: FC<SessionContextMenuItemsProps> = ({
   provider,
   item,
-  classPrefix,
+  submenuClassName,
   resumeLabel = '恢复会话',
   resumeHint = '（双击）',
   onCloseMenu,
@@ -96,13 +85,6 @@ export const SessionContextMenuItems: FC<SessionContextMenuItemsProps> = ({
   onToggleFlag,
   onDelete,
 }) => {
-  const itemClass = `${classPrefix}-context-item`;
-  const iconClass = `${classPrefix}-context-icon`;
-  const labelClass = `${classPrefix}-context-label`;
-  const hintClass = `${classPrefix}-context-hint`;
-  const sepClass = `${classPrefix}-context-sep`;
-  const submenuClass = classPrefix === 'agent-history' ? 'agent-history-model-submenu' : undefined;
-
   const openProviderSettings = (tab: SessionHistoryProvider) => {
     onCloseMenu();
     onBeforeOpenSettings?.();
@@ -113,25 +95,18 @@ export const SessionContextMenuItems: FC<SessionContextMenuItemsProps> = ({
 
   return (
     <>
-      <ContextMenuRow
-        itemClassName={itemClass}
-        iconClassName={iconClass}
-        labelClassName={labelClass}
-        hintClassName={hintClass}
+      <SessionContextMenuRow
         icon={Play}
         label={resumeLabel}
         hint={resumeHint}
-        onClick={() => {
-          onCloseMenu();
-          onResume(item);
-        }}
+        onClick={() => { onCloseMenu(); onResume(item); }}
       />
       {provider !== 'antigravity' && (
         <ClaudeModelMenuSection
           source={provider}
-          itemClassName={itemClass}
-          separatorClassName={sepClass}
-          submenuClassName={submenuClass}
+          itemClassName="claude-hist-context-item"
+          separatorClassName="claude-hist-context-sep"
+          submenuClassName={submenuClassName}
           title="指定模型恢复"
           onPickModel={(providerId, modelId, reasoningEffort) => {
             onCloseMenu();
@@ -142,8 +117,8 @@ export const SessionContextMenuItems: FC<SessionContextMenuItemsProps> = ({
       )}
       {provider === 'antigravity' && (
         <AntigravityAccountMenuSection
-          itemClassName={itemClass}
-          separatorClassName={sepClass}
+          itemClassName="claude-hist-context-item"
+          separatorClassName="claude-hist-context-sep"
           title="指定账号恢复"
           onPickAccount={(accountId) => {
             onCloseMenu();
@@ -152,86 +127,40 @@ export const SessionContextMenuItems: FC<SessionContextMenuItemsProps> = ({
           onManageAccounts={() => openProviderSettings('antigravity')}
         />
       )}
-      <ContextMenuRow
-        itemClassName={itemClass}
-        iconClassName={iconClass}
-        labelClassName={labelClass}
-        hintClassName={hintClass}
+      <SessionContextMenuRow
         icon={Eye}
         label="查看详情 / 回放"
-        onClick={() => {
-          onCloseMenu();
-          onReplay(item);
-        }}
+        onClick={() => { onCloseMenu(); onReplay(item); }}
       />
-      <ContextMenuRow
-        itemClassName={itemClass}
-        iconClassName={iconClass}
-        labelClassName={labelClass}
-        hintClassName={hintClass}
+      <SessionContextMenuRow
         icon={Download}
         label="导出…"
-        onClick={() => {
-          onExport(item);
-          onCloseMenu();
-        }}
+        onClick={() => { onExport(item); onCloseMenu(); }}
       />
-      <div className={sepClass} />
-      <ContextMenuRow
-        itemClassName={itemClass}
-        iconClassName={iconClass}
-        labelClassName={labelClass}
-        hintClassName={hintClass}
+      <div className="claude-hist-context-sep" />
+      <SessionContextMenuRow
         icon={Pencil}
         label="重命名…"
-        onClick={() => {
-          onStartRename(item);
-          onCloseMenu();
-        }}
+        onClick={() => { onStartRename(item); onCloseMenu(); }}
       />
-      <ContextMenuRow
-        itemClassName={itemClass}
-        iconClassName={iconClass}
-        labelClassName={labelClass}
-        hintClassName={hintClass}
+      <SessionContextMenuRow
         icon={item.starred ? StarOff : Star}
         label={item.starred ? '取消收藏' : '收藏'}
-        onClick={() => {
-          onToggleFlag(item, { starred: !item.starred });
-          onCloseMenu();
-        }}
+        onClick={() => { onToggleFlag(item, { starred: !item.starred }); onCloseMenu(); }}
       />
-      <ContextMenuRow
-        itemClassName={itemClass}
-        iconClassName={iconClass}
-        labelClassName={labelClass}
-        hintClassName={hintClass}
+      <SessionContextMenuRow
         icon={item.archived ? ArchiveRestore : Archive}
         label={item.archived ? '取消归档' : '归档'}
-        onClick={() => {
-          onToggleFlag(item, { archived: !item.archived });
-          onCloseMenu();
-        }}
+        onClick={() => { onToggleFlag(item, { archived: !item.archived }); onCloseMenu(); }}
       />
-      <ContextMenuRow
-        itemClassName={itemClass}
-        iconClassName={iconClass}
-        labelClassName={labelClass}
-        hintClassName={hintClass}
+      <SessionContextMenuRow
         icon={Trash2}
         label="删除记录…"
         danger
-        onClick={() => {
-          onDelete(item);
-          onCloseMenu();
-        }}
+        onClick={() => { onDelete(item); onCloseMenu(); }}
       />
-      <div className={sepClass} />
-      <ContextMenuRow
-        itemClassName={itemClass}
-        iconClassName={iconClass}
-        labelClassName={labelClass}
-        hintClassName={hintClass}
+      <div className="claude-hist-context-sep" />
+      <SessionContextMenuRow
         icon={Copy}
         label="复制会话 ID"
         onClick={() => {
@@ -243,11 +172,7 @@ export const SessionContextMenuItems: FC<SessionContextMenuItemsProps> = ({
         }}
       />
       {supportsSystemExplorerOpen() && (
-        <ContextMenuRow
-          itemClassName={itemClass}
-          iconClassName={iconClass}
-          labelClassName={labelClass}
-          hintClassName={hintClass}
+        <SessionContextMenuRow
           icon={FolderOpen}
           label="打开所在文件夹"
           onClick={() => {
