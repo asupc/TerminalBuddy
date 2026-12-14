@@ -10,8 +10,6 @@
   scrollbar-width: thin;
 }
 
-.terminal-replay-group-label { align-self: center; flex-shrink: 0; padding: 0 9px; color: var(--text-tertiary); font-size: 11px; border-left: 1px solid var(--border-subtle); }
-
 /* 会话式聊天标签：供应商 / AGENT 角标，提示标签带对话视图 */
 .terminal-tab-agent-badge {
   flex-shrink: 0;
@@ -151,10 +149,6 @@
   animation: working-pulse 1.2s ease-in-out infinite;
 }
 
-@keyframes working-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
-}
 
 @media (prefers-reduced-motion: reduce) {
   .terminal-tab-dot.working {

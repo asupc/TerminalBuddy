@@ -510,17 +510,6 @@ textarea:focus-visible,
   text-align: center;
 }
 
-.confirm-dialog-buttons .btn-danger {
-  background: #f44747;
-  border: none;
-  color: white;
-}
-
-.confirm-dialog-buttons .btn-primary {
-  background: #0078d4;
-  border: none;
-  color: white;
-}
 /* ===== Toast ===== */
 .tb-toast {
   position: fixed;
@@ -608,4 +597,9 @@ textarea:focus-visible,
   .app-statusbar-dot.running {
     animation: led-reduced-pulse 2.4s ease-in-out infinite !important;
   }
+}
+
+@keyframes working-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
 }

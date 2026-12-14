@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatErrorMessage } from '../../utils/asyncAction';
 import type { UnlistenFn } from './../../services/remoteWorkspace/events';
 import {
   AlertTriangle,
@@ -107,7 +108,7 @@ export function ScheduledTasksPage({ onClose }: ScheduledTasksPageProps) {
       setError(null);
     } catch (reason) {
       if (unmountedRef.current || seq !== loadSeqRef.current) return;
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(formatErrorMessage(reason));
     } finally {
       if (!unmountedRef.current && seq === loadSeqRef.current) {
         setLoading(false);
@@ -120,7 +121,7 @@ export function ScheduledTasksPage({ onClose }: ScheduledTasksPageProps) {
       const next = await scheduledTaskOptions();
       if (!unmountedRef.current) setOptions(next);
     } catch (reason) {
-      if (!unmountedRef.current) setError(reason instanceof Error ? reason.message : String(reason));
+      if (!unmountedRef.current) setError(formatErrorMessage(reason));
     }
   }, []);
 
@@ -209,7 +210,7 @@ export function ScheduledTasksPage({ onClose }: ScheduledTasksPageProps) {
       showToast(`已${target ? '启用' : '暂停'} ${affected.length} 个任务`, 'success');
       await loadTasks();
     } catch (reason) {
-      showToast(reason instanceof Error ? reason.message : String(reason), 'error');
+      showToast(formatErrorMessage(reason), 'error');
     } finally {
       setBulkBusy(false);
     }
@@ -222,7 +223,7 @@ export function ScheduledTasksPage({ onClose }: ScheduledTasksPageProps) {
       setTasks(previous => previous.map(item => item.id === updated.id ? updated : item));
       showToast(updated.enabled ? '任务已启用' : '任务已暂停', 'success');
     } catch (reason) {
-      showToast(reason instanceof Error ? reason.message : String(reason), 'error');
+      showToast(formatErrorMessage(reason), 'error');
     } finally {
       setBusyId(null);
     }
@@ -239,7 +240,7 @@ export function ScheduledTasksPage({ onClose }: ScheduledTasksPageProps) {
       }
       await loadTasks();
     } catch (reason) {
-      showToast(reason instanceof Error ? reason.message : String(reason), 'error');
+      showToast(formatErrorMessage(reason), 'error');
     } finally {
       setBusyId(null);
     }
@@ -255,7 +256,7 @@ export function ScheduledTasksPage({ onClose }: ScheduledTasksPageProps) {
       showToast('任务已删除', 'success');
       await loadTasks();
     } catch (reason) {
-      showToast(reason instanceof Error ? reason.message : String(reason), 'error');
+      showToast(formatErrorMessage(reason), 'error');
     } finally {
       setBusyId(null);
     }

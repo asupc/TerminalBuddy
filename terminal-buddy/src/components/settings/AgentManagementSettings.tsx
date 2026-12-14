@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { formatErrorMessage } from '../../utils/asyncAction';
 import { ArrowUpCircle, CheckCircle2, CircleAlert, Download, LoaderCircle, RefreshCw, Save } from 'lucide-react';
 import {
   getAgentCli, getAgentCliEnvironment, installAgentCli, updateAgentCli,
@@ -109,7 +110,7 @@ export function AgentManagementSettings({ active }: AgentManagementSettingsProps
         setSourceError('');
       })
       .catch(reason => {
-        if (!cancelled) setSourceError(`读取下载源失败：${reason instanceof Error ? reason.message : String(reason)}`);
+        if (!cancelled) setSourceError(`读取下载源失败：${formatErrorMessage(reason)}`);
       });
     return () => { cancelled = true; };
   }, [active]);
@@ -180,7 +181,7 @@ export function AgentManagementSettings({ active }: AgentManagementSettingsProps
         } catch { /* 保留下方原始错误，允许重新检测或重试。 */ }
       }
       const label = action === 'check' ? '检查更新' : action === 'update' ? '更新' : '安装';
-      setErrors(value => ({ ...value, [tool]: `${label}失败：${reason instanceof Error ? reason.message : String(reason)}` }));
+      setErrors(value => ({ ...value, [tool]: `${label}失败：${formatErrorMessage(reason)}` }));
     } finally {
       revisions.current[tool] += 1;
       busyTools.current.delete(tool);
@@ -212,7 +213,7 @@ export function AgentManagementSettings({ active }: AgentManagementSettingsProps
       });
       await refresh();
     } catch (reason) {
-      setSourceError(`切换下载源失败：${reason instanceof Error ? reason.message : String(reason)}`);
+      setSourceError(`切换下载源失败：${formatErrorMessage(reason)}`);
     } finally {
       sourcePending.current = false;
       setSavingSource(false);

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { formatErrorMessage } from '../../utils/asyncAction';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -170,7 +171,7 @@ export function FileManagerDialog({ open, initialPath, onClose }: FileManagerDia
     } catch (err) {
       if (token !== loadTokenRef.current) return;
       setEntries([]);
-      const message = err instanceof Error ? err.message : String(err);
+      const message = formatErrorMessage(err);
       setError(message || '无法读取该目录');
     } finally {
       if (token === loadTokenRef.current) setLoading(false);
@@ -258,7 +259,7 @@ export function FileManagerDialog({ open, initialPath, onClose }: FileManagerDia
     try {
       await openInExplorer(path);
     } catch (err) {
-      showToast(`无法打开系统文件管理器：${err instanceof Error ? err.message : String(err)}`, 'error');
+      showToast(`无法打开系统文件管理器：${formatErrorMessage(err)}`, 'error');
     }
   }, [showToast]);
 
@@ -272,7 +273,7 @@ export function FileManagerDialog({ open, initialPath, onClose }: FileManagerDia
     try {
       await openPath(node.path);
     } catch (err) {
-      showToast(`无法打开文件：${err instanceof Error ? err.message : String(err)}`, 'error');
+      showToast(`无法打开文件：${formatErrorMessage(err)}`, 'error');
     }
   }, [navigate, showToast]);
 
@@ -286,7 +287,7 @@ export function FileManagerDialog({ open, initialPath, onClose }: FileManagerDia
     try {
       await openTerminalInDir(dir);
     } catch (err) {
-      showToast(`无法打开终端：${err instanceof Error ? err.message : String(err)}`, 'error');
+      showToast(`无法打开终端：${formatErrorMessage(err)}`, 'error');
     }
   }, [showToast]);
 
@@ -310,7 +311,7 @@ export function FileManagerDialog({ open, initialPath, onClose }: FileManagerDia
       refresh();
       setSelectedPath(`${base}${name}`);
     } catch (err) {
-      showToast(`重命名失败：${err instanceof Error ? err.message : String(err)}`, 'error');
+      showToast(`重命名失败：${formatErrorMessage(err)}`, 'error');
     }
   }, [currentPath, refresh, renaming, showToast]);
 
@@ -323,7 +324,7 @@ export function FileManagerDialog({ open, initialPath, onClose }: FileManagerDia
       setSelectedPath(current => current === target.path ? null : current);
       refresh();
     } catch (err) {
-      showToast(`删除失败：${err instanceof Error ? err.message : String(err)}`, 'error');
+      showToast(`删除失败：${formatErrorMessage(err)}`, 'error');
     }
   }, [confirmDelete, refresh, showToast]);
 

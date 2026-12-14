@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { formatErrorMessage } from '../../utils/asyncAction';
 import type { UnlistenFn } from './../../services/remoteWorkspace/events';
 import { History, LoaderCircle, Square } from 'lucide-react';
 import { Dialog } from '../shared/Dialog';
@@ -55,7 +56,7 @@ export function ScheduledTaskRunsDialog({ task, onClose, onChanged }: ScheduledT
       setError(null);
     } catch (reason) {
       if (unmountedRef.current || seq !== loadSeqRef.current) return;
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(formatErrorMessage(reason));
     } finally {
       if (!unmountedRef.current && seq === loadSeqRef.current) {
         setLoading(false);
@@ -100,7 +101,7 @@ export function ScheduledTaskRunsDialog({ task, onClose, onChanged }: ScheduledT
       await load();
       onChanged?.();
     } catch (reason) {
-      showToast(reason instanceof Error ? reason.message : String(reason), 'error');
+      showToast(formatErrorMessage(reason), 'error');
     } finally {
       setBusyRun(null);
     }
@@ -113,7 +114,7 @@ export function ScheduledTaskRunsDialog({ task, onClose, onChanged }: ScheduledT
       openExistingAgentSession(session);
       onClose();
     } catch (reason) {
-      showToast(reason instanceof Error ? reason.message : String(reason), 'error');
+      showToast(formatErrorMessage(reason), 'error');
     }
   };
 

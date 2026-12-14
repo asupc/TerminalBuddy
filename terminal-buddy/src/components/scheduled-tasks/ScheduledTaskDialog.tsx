@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { formatErrorMessage } from '../../utils/asyncAction';
 import {
   Activity,
   AlertTriangle,
@@ -309,7 +310,7 @@ export function ScheduledTaskDialog({ task, preset, options, onClose, onSaved }:
         .catch(reason => {
           if (cancelled) return;
           setPreviewTimes([]);
-          setPreviewError(reason instanceof Error ? reason.message : String(reason));
+          setPreviewError(formatErrorMessage(reason));
         });
     }, 300);
     return () => {
@@ -417,12 +418,12 @@ export function ScheduledTaskDialog({ task, preset, options, onClose, onSaved }:
           ranNow = true;
         } catch (reason) {
           // 任务已经保存成功，只是立即运行失败：不把弹窗留在「保存失败」的错觉里。
-          showToast(reason instanceof Error ? reason.message : String(reason), 'error');
+          showToast(formatErrorMessage(reason), 'error');
         }
       }
       onSaved(saved, ranNow);
     } catch (reason) {
-      setSaveError(reason instanceof Error ? reason.message : String(reason));
+      setSaveError(formatErrorMessage(reason));
     } finally {
       setSaving(null);
     }

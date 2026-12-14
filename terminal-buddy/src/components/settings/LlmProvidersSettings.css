@@ -75,18 +75,3 @@
   gap: 8px;
 }
 
-.llm-providers-empty {
-  border: 1px dashed var(--border);
-  border-radius: 8px;
-  padding: 34px 16px;
-  text-align: center;
-  color: var(--settings-text-secondary, var(--text-secondary));
-  font-size: 13px;
-}
-
-.llm-providers-empty small {
-  display: block;
-  margin-top: 6px;
-  font-size: 11.5px;
-  color: var(--settings-text-muted, var(--text-tertiary));
-}

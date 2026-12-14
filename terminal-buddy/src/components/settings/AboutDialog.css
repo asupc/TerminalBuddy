@@ -64,27 +64,6 @@
   color: var(--text-primary);
 }
 
-.about-features ul {
-  margin: 0;
-  padding: 0 0 0 20px;
-  list-style: none;
-}
-
-.about-features li {
-  position: relative;
-  margin-bottom: 8px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--text-secondary);
-}
-
-.about-features li::before {
-  content: '•';
-  position: absolute;
-  left: -16px;
-  color: var(--accent-color);
-}
-
 .tech-stack {
   display: flex;
   flex-wrap: wrap;

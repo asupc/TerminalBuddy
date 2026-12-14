@@ -1346,11 +1346,6 @@
   overflow-y: auto;
 }
 
-.cmd-cat-items {
-  display: flex;
-  flex-direction: column;
-}
-
 .cmd-cat-items > *,
 .rule-list > * {
   flex: 0 0 auto;
