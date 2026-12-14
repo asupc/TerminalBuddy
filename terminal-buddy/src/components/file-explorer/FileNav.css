@@ -871,39 +871,6 @@
 	color: var(--accent);
 }
 
-.git-history-row {
-	padding: 7px 9px;
-	border-bottom: 1px solid var(--border);
-}
-
-.git-history-row:last-child {
-	border-bottom: none;
-}
-
-.git-history-subject {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	color: var(--text-primary);
-	font-size: 11px;
-}
-
-.git-history-meta {
-	display: flex;
-	gap: 7px;
-	min-width: 0;
-	margin-top: 4px;
-	color: var(--text-secondary);
-	font-size: 10px;
-}
-
-.git-history-meta span {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
 /* File nav filter input */
 .file-nav-filter {
 	padding: 0 8px 8px;
