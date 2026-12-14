@@ -231,8 +231,7 @@ export const BehaviorSettings: FC<BehaviorSettingsProps> = ({ settings, updateSe
           <div className="settings-row-info">
             <div className="settings-row-title">用户消息快捷定位</div>
             <p className="settings-row-desc">
-              在原生会话与 AI 终端右侧显示用户消息导轨，悬停预览每轮问答，点击快速定位
-              （全屏 TUI 下弹出轻量抽屉查看，普通终端直接跳转对应行）。
+              在原生会话与 AI 终端右侧显示用户消息导轨，悬停预览每轮问答，点击直接在窗口内滚动定位到该条用户消息。
             </p>
           </div>
           <div className="settings-row-ctrl">
