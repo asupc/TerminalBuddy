@@ -1,4 +1,4 @@
-import { FC, MutableRefObject, RefObject } from 'react';
+import { FC, RefObject } from 'react';
 import { X } from 'lucide-react';
 import type { Terminal } from '@xterm/xterm';
 import type { SearchAddon } from '@xterm/addon-search';
@@ -40,11 +40,6 @@ export interface TerminalOverlaysProps {
   acceptSearchPick: (command: string) => void;
   xtermRef: RefObject<Terminal | null>;
   splitMode?: 'off' | '2x1' | '2x2';
-  scrollWrapperRef: RefObject<HTMLDivElement | null>;
-  scrollThumbRef: RefObject<HTMLDivElement | null>;
-  scrollViewportRef: RefObject<HTMLElement | null>;
-  scrollThumbHeightRef: MutableRefObject<number>;
-  scrollbarDragCleanupRef: MutableRefObject<(() => void) | null>;
 }
 
 export const TerminalOverlays: FC<TerminalOverlaysProps> = ({
@@ -74,11 +69,6 @@ export const TerminalOverlays: FC<TerminalOverlaysProps> = ({
   acceptSearchPick,
   xtermRef,
   splitMode,
-  scrollWrapperRef,
-  scrollThumbRef,
-  scrollViewportRef,
-  scrollThumbHeightRef,
-  scrollbarDragCleanupRef,
 }) => (
   <>
     {searchVisible && (
@@ -239,40 +229,5 @@ export const TerminalOverlays: FC<TerminalOverlaysProps> = ({
         ))}
       </div>
     )}
-    <div ref={scrollWrapperRef} className="terminal-scroll-wrapper" style={{ display: 'none' }}>
-      <div className="terminal-scroll-track">
-        <div
-          ref={scrollThumbRef}
-          className="terminal-scroll-thumb"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            const vp = scrollViewportRef.current;
-            if (!vp) return;
-            const startY = e.clientY;
-            const startScrollTop = vp.scrollTop;
-            const maxScrollTop = vp.scrollHeight - vp.clientHeight;
-            const maxThumbTop = vp.clientHeight - scrollThumbHeightRef.current;
-            const onMove = (ev: MouseEvent) => {
-              if (maxThumbTop <= 0 || maxScrollTop <= 0) return;
-              const delta = ev.clientY - startY;
-              vp.scrollTop = startScrollTop + (delta / maxThumbTop) * maxScrollTop;
-            };
-            const cleanup = () => {
-              document.removeEventListener('mousemove', onMove);
-              document.removeEventListener('mouseup', onUp);
-              if (scrollbarDragCleanupRef.current === cleanup) {
-                scrollbarDragCleanupRef.current = null;
-              }
-            };
-            const onUp = () => cleanup();
-            scrollbarDragCleanupRef.current?.();
-            scrollbarDragCleanupRef.current = cleanup;
-            document.addEventListener('mousemove', onMove);
-            document.addEventListener('mouseup', onUp);
-          }}
-        />
-      </div>
-    </div>
   </>
 );

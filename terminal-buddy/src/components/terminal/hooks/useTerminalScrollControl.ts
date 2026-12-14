@@ -3,8 +3,7 @@ import type { Terminal } from '@xterm/xterm';
 import { useAppStore } from '../../../stores/appStore';
 import type { TuiTurnSummary } from '../TuiMessageNavigator';
 import {
-  buildMessageMatcher,
-  findMessageRowInLines,
+  findTurnRow,
   inferAltScrollDirection,
   jumpInNormalBuffer,
   readVisibleScreenLines,
@@ -12,6 +11,7 @@ import {
 
 interface UseTerminalScrollControlOptions {
   terminalId: string;
+  readOnly?: boolean;
   xtermRef: MutableRefObject<Terminal | null>;
   inAltBufferRef: MutableRefObject<boolean>;
   readOnlyRef: MutableRefObject<boolean>;
@@ -19,13 +19,13 @@ interface UseTerminalScrollControlOptions {
 }
 
 /**
- * 封装终端滚动增强与 TUI 窗口内用户消息快捷定位：
+ * 封装回到底部与 TUI 窗口内用户消息快捷定位：
  * 1. 普通终端与全屏 TUI（alternate buffer）统一的「快速回到底部」；
- * 2. 全屏 TUI 虚拟速滚条步进输出；
- * 3. 点击用户消息导轨后的普通缓冲区行跳转 / 全屏 TUI 闭环滚屏定位。
+ * 2. 点击用户消息导轨后的普通缓冲区行跳转 / 全屏 TUI 逐帧等待重绘定位。
  */
 export function useTerminalScrollControl({
   terminalId,
+  readOnly,
   xtermRef,
   inAltBufferRef,
   readOnlyRef,
@@ -33,20 +33,12 @@ export function useTerminalScrollControl({
 }: UseTerminalScrollControlOptions) {
   const [inAltBuffer, setInAltBuffer] = useState(false);
   const [normalAwayFromBottom, setNormalAwayFromBottom] = useState(false);
-  const normalAwayFromBottomRef = useRef(false);
   const [altScrolledUp, setAltScrolledUp] = useState(false);
   const altScrolledUpRef = useRef(false);
   const altScrollBurstTimerRef = useRef<number | null>(null);
   const altJumpTimerRef = useRef<number | null>(null);
   const altJumpLabelTimerRef = useRef<number | null>(null);
-  const lastLocatedTurnIndexRef = useRef<number | null>(null);
   const [jumpingLabel, setJumpingLabel] = useState<string | null>(null);
-
-  const setNormalAway = useCallback((away: boolean) => {
-    if (away === normalAwayFromBottomRef.current) return;
-    normalAwayFromBottomRef.current = away;
-    setNormalAwayFromBottom(away);
-  }, []);
 
   const setAltUp = useCallback((scrolledUp: boolean) => {
     if (scrolledUp === altScrolledUpRef.current) return;
@@ -63,7 +55,7 @@ export function useTerminalScrollControl({
 
   const cancelAltJump = useCallback(() => {
     if (altJumpTimerRef.current !== null) {
-      window.clearInterval(altJumpTimerRef.current);
+      window.clearTimeout(altJumpTimerRef.current);
       altJumpTimerRef.current = null;
     }
     if (altJumpLabelTimerRef.current !== null) {
@@ -88,26 +80,13 @@ export function useTerminalScrollControl({
     }
   }, [terminalId, readOnlyRef, onOutputRef]);
 
-  const sendAltScrollStep = useCallback((direction: 'up' | 'down', ticks: number) => {
-    const term = xtermRef.current;
-    if (!term || readOnlyRef.current || ticks <= 0) return;
-    cancelAltJump();
-    if (direction === 'up') {
-      stopAltScrollBurst();
-      setAltUp(true);
-    }
-    emitAltScrollSequence(term, direction, ticks);
-  }, [xtermRef, readOnlyRef, cancelAltJump, stopAltScrollBurst, setAltUp, emitAltScrollSequence]);
-
   const triggerScrollToBottom = useCallback(() => {
     const term = xtermRef.current;
     if (!term) return;
     stopAltScrollBurst();
     cancelAltJump();
-    lastLocatedTurnIndexRef.current = null;
     if (!inAltBufferRef.current) {
       term.scrollToBottom();
-      setNormalAway(false);
       term.focus();
       return;
     }
@@ -153,7 +132,6 @@ export function useTerminalScrollControl({
     onOutputRef,
     stopAltScrollBurst,
     cancelAltJump,
-    setNormalAway,
     setAltUp,
     emitAltScrollSequence,
   ]);
@@ -165,99 +143,91 @@ export function useTerminalScrollControl({
     cancelAltJump();
 
     if (!inAltBufferRef.current) {
-      if (jumpInNormalBuffer(term, target.userText)) {
-        lastLocatedTurnIndexRef.current = target.index;
-      } else {
-        useAppStore.getState().showToast('未在当前终端回滚缓冲区中找到该消息', 'info');
+      if (!jumpInNormalBuffer(term, allTurns, target.index)) {
+        useAppStore.getState().showToast('未能在当前终端回滚缓冲区中确认该消息的位置', 'info');
       }
-      term.focus();
-      return;
-    }
-
-    const matcher = buildMessageMatcher(target.userText);
-    if (!matcher) {
       term.focus();
       return;
     }
 
     const initialLines = readVisibleScreenLines(term);
-    if (findMessageRowInLines(initialLines, matcher) >= 0) {
-      lastLocatedTurnIndexRef.current = target.index;
+    if (findTurnRow(initialLines, allTurns, target.index) >= 0) {
       term.focus();
       return;
     }
+    if (readOnlyRef.current) {
+      useAppStore.getState().showToast('只读终端无法滚动搜索 TUI 历史', 'info');
+      return;
+    }
 
-    let direction: 'up' | 'down' = inferAltScrollDirection(initialLines, allTurns, target.index)
-      ?? (
-        lastLocatedTurnIndexRef.current !== null && lastLocatedTurnIndexRef.current !== target.index
-          ? (target.index < lastLocatedTurnIndexRef.current ? 'up' : 'down')
-          : 'up'
-      );
+    let direction = inferAltScrollDirection(initialLines, allTurns, target.index) ?? 'up';
     let reversed = false;
-    let prevSnap = initialLines.join('\n');
-    let unchangedCount = 0;
+    let beforeStep = initialLines.join('\n');
+    let lastFrame = beforeStep;
+    let sentAt = 0;
+    let changedAt = 0;
     let steps = 0;
-    const ticksPerStep = 3;
-    const maxSteps = 160;
+    const maxSteps = 240;
+    const redrawTimeoutMs = 600;
+    const framePollMs = 12;
+    const settleMs = 16;
+    const ticksPerStep = Math.max(1, Math.min(4, Math.floor(term.rows / 10)));
+
+    const finish = (found: boolean) => {
+      cancelAltJump();
+      if (!found) {
+        useAppStore.getState().showToast('未能在当前 TUI 历史范围内确认该消息的位置', 'info');
+      }
+      term.focus();
+    };
+
+    const sendStep = () => {
+      beforeStep = lastFrame;
+      sentAt = changedAt = performance.now();
+      steps += 1;
+      if (direction === 'up') setAltUp(true);
+      emitAltScrollSequence(term, direction, ticksPerStep);
+      altJumpTimerRef.current = window.setTimeout(checkFrame, framePollMs);
+    };
+
+    const checkFrame = () => {
+      if (!inAltBufferRef.current || readOnlyRef.current) {
+        cancelAltJump();
+        return;
+      }
+      const lines = readVisibleScreenLines(term);
+      const frame = lines.join('\n');
+      const now = performance.now();
+      if (frame !== lastFrame) {
+        lastFrame = frame;
+        changedAt = now;
+      }
+      if (frame !== beforeStep && now - changedAt >= settleMs) {
+        if (findTurnRow(lines, allTurns, target.index) >= 0) {
+          finish(true);
+        } else if (steps >= maxSteps) {
+          finish(false);
+        } else {
+          sendStep();
+        }
+      } else if (now - sentAt >= redrawTimeoutMs) {
+        if (frame !== beforeStep || reversed || steps >= maxSteps) {
+          finish(false);
+        } else {
+          reversed = true;
+          direction = direction === 'up' ? 'down' : 'up';
+          sendStep();
+        }
+      } else {
+        altJumpTimerRef.current = window.setTimeout(checkFrame, framePollMs);
+      }
+    };
 
     altJumpLabelTimerRef.current = window.setTimeout(() => {
       setJumpingLabel(`正在定位第 #${target.index} 条消息…`);
     }, 180);
-
-    emitAltScrollSequence(term, direction, ticksPerStep);
-    steps += 1;
-
-    altJumpTimerRef.current = window.setInterval(() => {
-      if (!inAltBufferRef.current || steps >= maxSteps) {
-        cancelAltJump();
-        if (steps >= maxSteps) {
-          useAppStore.getState().showToast('未在当前 TUI 历史范围内找到该消息', 'info');
-        }
-        term.focus();
-        return;
-      }
-
-      const currLines = readVisibleScreenLines(term);
-      const hitRow = findMessageRowInLines(currLines, matcher);
-      if (hitRow >= 0) {
-        if (direction === 'up' && hitRow >= term.rows - 3) {
-          emitAltScrollSequence(term, 'up', 2);
-        } else if (direction === 'down' && hitRow <= 1) {
-          emitAltScrollSequence(term, 'down', 2);
-        }
-        lastLocatedTurnIndexRef.current = target.index;
-        if (target.index < allTurns.length) {
-          setAltUp(true);
-        }
-        cancelAltJump();
-        term.focus();
-        return;
-      }
-
-      const currSnap = currLines.join('\n');
-      if (currSnap === prevSnap) {
-        unchangedCount += 1;
-        if (unchangedCount >= 3) {
-          if (!reversed) {
-            reversed = true;
-            direction = direction === 'up' ? 'down' : 'up';
-            unchangedCount = 0;
-          } else {
-            cancelAltJump();
-            useAppStore.getState().showToast('未在当前 TUI 历史范围内找到该消息', 'info');
-            term.focus();
-            return;
-          }
-        }
-      } else {
-        unchangedCount = 0;
-        prevSnap = currSnap;
-      }
-
-      emitAltScrollSequence(term, direction, ticksPerStep);
-      steps += 1;
-    }, 32);
-  }, [xtermRef, inAltBufferRef, stopAltScrollBurst, cancelAltJump, setAltUp, emitAltScrollSequence]);
+    sendStep();
+  }, [xtermRef, inAltBufferRef, readOnlyRef, stopAltScrollBurst, cancelAltJump, setAltUp, emitAltScrollSequence]);
 
   const onAltBufferChanged = useCallback((inAlt: boolean) => {
     setInAltBuffer(inAlt);
@@ -277,33 +247,21 @@ export function useTerminalScrollControl({
     }
   }, [inAltBufferRef, cancelAltJump, stopAltScrollBurst, setAltUp]);
 
-  const onUserInput = useCallback((isEnter: boolean) => {
-    if (altJumpTimerRef.current !== null) {
-      cancelAltJump();
-    }
-    if (isEnter && inAltBufferRef.current) {
-      setAltUp(false);
-    }
-  }, [inAltBufferRef, cancelAltJump, setAltUp]);
-
   const disposeScrollControl = useCallback(() => {
     stopAltScrollBurst();
     cancelAltJump();
   }, [stopAltScrollBurst, cancelAltJump]);
 
   return {
-    inAltBuffer,
-    showScrollToBottom: inAltBuffer ? altScrolledUp : normalAwayFromBottom,
+    showScrollToBottom: inAltBuffer ? !readOnly && altScrolledUp : normalAwayFromBottom,
     jumpingLabel,
-    setNormalAway,
+    setNormalAway: setNormalAwayFromBottom,
     setAltUp,
-    sendAltScrollStep,
+    cancelAltJump,
     triggerScrollToBottom,
     handleJumpToTurn,
-    cancelAltJump,
     onAltBufferChanged,
     onAltWheel,
-    onUserInput,
     disposeScrollControl,
   };
 }

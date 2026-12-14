@@ -30,6 +30,14 @@
   background-color: transparent !important;
 }
 
+/* 有真实回滚历史时，不让 xterm 的纵向滑块因空闲而淡出；不影响无历史的全屏缓冲区。 */
+.terminal-instance .xterm.terminal-has-scrollback .xterm-scrollable-element > .xterm-scrollbar.xterm-vertical {
+  opacity: 1;
+  pointer-events: auto;
+  z-index: 11;
+  transition: none;
+}
+
 /* IME support: ensure xterm-helpers layer is above canvas for IME candidate windows.
  * VS Code sets z-index: 5 on .xterm-helpers to achieve this. */
 .terminal-instance .xterm-helpers {
@@ -40,49 +48,6 @@
  * xterm.js uses this textarea to receive keyboard/IME composition events. */
 .terminal-instance .xterm-helper-textarea:focus {
   opacity: 0 !important;
-}
-
-/* 自定义终端滚动条容器 */
-.terminal-scroll-wrapper {
-  position: absolute;
-  right: 10px;
-  top: 10px;
-  bottom: 10px;
-  width: 10px;
-  z-index: 10;
-  border-radius: 5px;
-  overflow: hidden;
-}
-
-.terminal-scroll-wrapper:hover .terminal-scroll-thumb {
-  opacity: 0.8;
-}
-
-.terminal-scroll-track {
-  width: 100%;
-  height: 100%;
-  background: transparent;
-  border-radius: 5px;
-  position: relative;
-}
-
-.terminal-scroll-thumb {
-  position: absolute;
-  width: 100%;
-  min-height: 20px;
-  top: 0;
-  left: 0;
-  will-change: transform;
-  background: var(--scrollbar-thumb, #5a5a5a);
-  border-radius: 5px;
-  opacity: 0.4;
-  transition: opacity 0.15s;
-  cursor: pointer;
-}
-
-.terminal-scroll-thumb:hover {
-  opacity: 1;
-  background: var(--scrollbar-thumb-hover, #7a7a7a);
 }
 
 .terminal-context-menu {
@@ -322,85 +287,6 @@ html.tb-ctrl-pressed .terminal-instance .xterm-hyperlink,
 .autocomplete-item.selected .autocomplete-kind {
   color: var(--list-active-fg);
   border-color: color-mix(in srgb, var(--list-active-fg) 38%, transparent);
-}
-
-/* ===== 全屏 TUI 虚拟速滚条（alternate buffer 无原生滚动条时的替代控件） ===== */
-.terminal-tui-scroll-rail {
-  position: absolute;
-  right: 4px;
-  top: 12px;
-  bottom: 52px;
-  width: 14px;
-  z-index: 15;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  opacity: 0.32;
-  transition: opacity 0.16s ease;
-  user-select: none;
-}
-
-.terminal-tui-scroll-rail.offset-bottom {
-  bottom: 84px;
-}
-
-.terminal-tui-scroll-rail:hover,
-.terminal-tui-scroll-rail.dragging {
-  opacity: 0.92;
-}
-
-.terminal-tui-scroll-btn {
-  width: 14px;
-  height: 16px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--bg-elevated, #252526) 72%, transparent);
-  color: var(--text-secondary, #a1a1aa);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 0.12s, color 0.12s;
-}
-
-.terminal-tui-scroll-btn:hover {
-  background: var(--bg-tertiary, rgba(255, 255, 255, 0.14));
-  color: var(--text-primary, #e4e4e7);
-}
-
-.terminal-tui-scroll-track {
-  flex: 1;
-  width: 10px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--scrollbar-thumb, #6b7280) 20%, transparent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  position: relative;
-  cursor: pointer;
-}
-
-.terminal-tui-scroll-thumb {
-  width: 6px;
-  height: 36px;
-  border-radius: 999px;
-  background: var(--scrollbar-thumb, #7a7a7a);
-  cursor: ns-resize;
-  transition: background-color 0.12s, width 0.12s, transform 0.14s ease-out;
-}
-
-.terminal-tui-scroll-rail.dragging .terminal-tui-scroll-thumb {
-  width: 8px;
-  background: var(--accent, #4da3ff);
-  transition: background-color 0.12s, width 0.12s;
-}
-
-.terminal-tui-scroll-thumb:hover {
-  width: 8px;
-  background: var(--scrollbar-thumb-hover, #a1a1aa);
 }
 
 /* ===== 统一「快速回到底部」悬浮按钮 ===== */

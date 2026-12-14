@@ -112,14 +112,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
   // 快捷键唤起面板内搜索框的关键字（自动弹出面板不使用）
   const [autocompleteSearch, setAutocompleteSearch] = useState('');
   const windowMode = useAppStore(s => s.windowMode);
-  const scrollWrapperRef = useRef<HTMLDivElement>(null);
-  const scrollThumbRef = useRef<HTMLDivElement>(null);
-  const scrollThumbHeightRef = useRef(0);
-  const scrollViewportRef = useRef<HTMLElement | null>(null);
-  const scrollbarDragCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => {
-    scrollbarDragCleanupRef.current?.();
-  }, []);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const autocompletePopupRef = useRef<HTMLDivElement>(null);
   const autocompleteRef = useRef<typeof autocomplete>(null);
@@ -276,6 +268,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
   const inAltBufferRef = useRef(false);
   const scrollControl = useTerminalScrollControl({
     terminalId,
+    readOnly,
     xtermRef,
     inAltBufferRef,
     readOnlyRef,
@@ -533,10 +526,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         visibleRef,
         inAltBufferRef,
         resizeTimerRef,
-        scrollViewportRef,
-        scrollWrapperRef,
-        scrollThumbRef,
-        scrollThumbHeightRef,
         scrollControlRef,
         isDisposed: () => disposed,
         getWebTakeoverDimensions: () => webTakeoverDimensions,
@@ -754,7 +743,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       xtermRef.current = null;
       fitAddonRef.current = null;
       searchAddonRef.current = null;
-      scrollViewportRef.current = null;
     };
   }, [terminalId]);
 
@@ -940,17 +928,10 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         acceptSearchPick={acceptSearchPick}
         xtermRef={xtermRef}
         splitMode={splitMode}
-        scrollWrapperRef={scrollWrapperRef}
-        scrollThumbRef={scrollThumbRef}
-        scrollViewportRef={scrollViewportRef}
-        scrollThumbHeightRef={scrollThumbHeightRef}
-        scrollbarDragCleanupRef={scrollbarDragCleanupRef}
       />
       <TerminalScrollControls
-        inAltBuffer={scrollControl.inAltBuffer}
         showScrollToBottom={scrollControl.showScrollToBottom}
         onScrollToBottom={scrollControl.triggerScrollToBottom}
-        onAltScrollStep={scrollControl.sendAltScrollStep}
         offsetBottom={Boolean(isSsh)}
       />
       {!readOnly && (

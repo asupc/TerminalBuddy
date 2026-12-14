@@ -16,10 +16,6 @@ export interface TerminalLayoutDeps {
   visibleRef: MutableRefObject<boolean>;
   inAltBufferRef: MutableRefObject<boolean>;
   resizeTimerRef: MutableRefObject<ReturnType<typeof setTimeout> | null>;
-  scrollViewportRef: MutableRefObject<HTMLElement | null>;
-  scrollWrapperRef: RefObject<HTMLDivElement | null>;
-  scrollThumbRef: RefObject<HTMLDivElement | null>;
-  scrollThumbHeightRef: MutableRefObject<number>;
   scrollControlRef: MutableRefObject<{
     onAltBufferChanged: (inAlt: boolean) => void;
     setNormalAway: (away: boolean) => void;
@@ -41,10 +37,6 @@ export function installTerminalLayoutAndScrollbar(deps: TerminalLayoutDeps): () 
     visibleRef,
     inAltBufferRef,
     resizeTimerRef,
-    scrollViewportRef,
-    scrollWrapperRef,
-    scrollThumbRef,
-    scrollThumbHeightRef,
     scrollControlRef,
     isDisposed,
     getWebTakeoverDimensions,
@@ -156,57 +148,35 @@ export function installTerminalLayoutAndScrollbar(deps: TerminalLayoutDeps): () 
     inAltBufferRef.current = inAlt;
     scrollControlRef.current.onAltBufferChanged(inAlt);
   };
-  terminal.buffer.onBufferChange(checkAltBuffer);
+  // xterm 的内置纵向滚动条读写同一份缓冲区位置；旧的 .xterm-viewport DOM 不再承载滚动数据。
+  const terminalElement = terminal.element!;
+  const syncNormalScrollPosition = () => {
+    const buffer = terminal.buffer.active;
+    const hasScrollback = buffer.type === 'normal' && buffer.baseY > 0;
+    terminalElement.classList.toggle('terminal-has-scrollback', hasScrollback);
+    scrollControlRef.current.setNormalAway(hasScrollback && buffer.viewportY < buffer.baseY);
+  };
+  const bufferChange = terminal.buffer.onBufferChange(() => {
+    checkAltBuffer();
+    syncNormalScrollPosition();
+  });
+  const scrollChange = terminal.onScroll(syncNormalScrollPosition);
+  const resizeScroll = terminal.onResize(syncNormalScrollPosition);
   checkAltBuffer();
+  syncNormalScrollPosition();
   terminal.focus();
 
-  const xtermViewport = terminal.element!.querySelector('.xterm-viewport') as HTMLElement;
-  if (xtermViewport) {
-    scrollViewportRef.current = xtermViewport;
-    let scrollRaf = 0;
-    const updateScrollbarDom = () => {
-      scrollRaf = 0;
-      if (isDisposed()) return;
-      const wrapper = scrollWrapperRef.current;
-      const thumb = scrollThumbRef.current;
-      if (!wrapper || !thumb) return;
-      const scrollable = xtermViewport.scrollHeight > xtermViewport.clientHeight;
-      if (!scrollable) {
-        scrollThumbHeightRef.current = 0;
-        wrapper.style.display = 'none';
-        scrollControlRef.current.setNormalAway(false);
-        return;
-      }
-      const ratio = xtermViewport.clientHeight / xtermViewport.scrollHeight;
-      const thumbH = Math.max(20, xtermViewport.clientHeight * ratio);
-      const maxTop = xtermViewport.clientHeight - thumbH;
-      const maxScrollTop = xtermViewport.scrollHeight - xtermViewport.clientHeight;
-      const top = maxScrollTop > 0 ? (xtermViewport.scrollTop / maxScrollTop) * maxTop : 0;
-      scrollControlRef.current.setNormalAway(maxScrollTop - xtermViewport.scrollTop > 24);
-      scrollThumbHeightRef.current = thumbH;
-      wrapper.style.display = 'block';
-      thumb.style.height = `${thumbH}px`;
-      thumb.style.transform = `translateY(${top}px)`;
-    };
-    const syncScrollbar = () => {
-      if (!scrollRaf) scrollRaf = requestAnimationFrame(updateScrollbarDom);
-    };
-    xtermViewport.addEventListener('scroll', syncScrollbar, { passive: true });
-    syncScrollbar();
-    const ro = new ResizeObserver(syncScrollbar);
-    ro.observe(xtermViewport);
-    const onTerminalWheel = (ev: WheelEvent) => {
-      scrollControlRef.current.onAltWheel(ev.deltaY);
-    };
-    terminal.element!.addEventListener('wheel', onTerminalWheel, { passive: true, capture: true });
-    cleanups.push(() => {
-      if (scrollRaf) cancelAnimationFrame(scrollRaf);
-      xtermViewport.removeEventListener('scroll', syncScrollbar);
-      terminal.element?.removeEventListener('wheel', onTerminalWheel, true);
-      ro.disconnect();
-      scrollControlRef.current.disposeScrollControl();
-    });
-  }
+  const onTerminalWheel = (ev: WheelEvent) => {
+    scrollControlRef.current.onAltWheel(ev.deltaY);
+  };
+  terminalElement.addEventListener('wheel', onTerminalWheel, { passive: true, capture: true });
+  cleanups.push(() => {
+    bufferChange.dispose();
+    scrollChange.dispose();
+    resizeScroll.dispose();
+    terminalElement.removeEventListener('wheel', onTerminalWheel, true);
+    scrollControlRef.current.disposeScrollControl();
+  });
 
   return () => cleanups.forEach(fn => fn());
 }
