@@ -1,0 +1,776 @@
+/// 打开历史列表前的增量索引（与 PC 端历史面板同一入口，剩余由后台补齐）。
+pub fn rescan_history(app: &crate::runtime::AppHandle, agent: &str) -> Result<crate::models::session_history::SessionHistoryScanResult> {
+    match agent {
+        "claude" => super::claude_history_service::scan_and_index(app),
+        "codex" => super::codex_history_service::scan_and_index(app),
+        "antigravity" => super::antigravity_history_service::scan_and_index(app),
+        _ => Err("未知 Agent，请选择 Claude 或 Codex".into()),
+    }
+}
+
+/// 读取历史会话回放页（分页），三种 Agent 返回同一协议结构。
+pub fn replay_page(agent: &str, session_id: &str, offset: usize, limit: usize) -> Result<crate::models::session_history::SessionReplayPage> {
+    match agent {
+        "claude" => super::claude_history_service::get_replay(session_id, offset, limit),
+        "codex" => super::codex_history_service::get_replay(session_id, offset, limit),
+        "antigravity" => super::antigravity_history_service::get_replay(session_id, offset, limit),
+        _ => Err("未知 Agent，请选择 Claude 或 Codex".into()),
+    }
+}
+
+/// 从 CLI 历史会话恢复为原生 AI 会话：绑定历史线程并预填最近消息，之后的发送
+/// 走各 Agent 已有的续接通道（Claude `--resume`、Codex `thread/resume`）。
+fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> Result<AiSession> {
+    // 恢复全程持锁（审查 M-16，对齐 codex 侧 RESUME_LOCK）：find_by_thread 与落盘
+    // 注册之间存在窗口，重复点击/双端同时恢复会各自新建一个绑定同一线程的会话。
+    static RESUME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = RESUME_LOCK.lock().map_err(|_| "历史会话恢复锁不可用")?;
+    let provider = input.provider.as_str();
+    // 第一页只取元数据：标题、项目目录与消息总数均来自历史索引。
+    let first = replay_page(provider, resume_id, 0, 1)?;
+    if first.project_dir.trim().is_empty() { return Err("历史会话缺少项目目录，无法恢复".into()); }
+    let selection = super::ai_catalog_service::session_selection(&input)?;
+    let provider_id = selection.as_ref().map(|(id, _)| id.clone());
+    let model = input.model.filter(|model| !model.trim().is_empty());
+    // 复用同一历史线程，并纠正之前恢复时被快速开始覆盖的模型配置。
+    if let Some(existing) = find_by_thread(owner, provider, resume_id) {
+        let cell = load(&existing.id, owner)?;
+        let control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+        let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if data.provider_id != provider_id || data.model != model || data.reasoning_effort != input.reasoning_effort {
+            if control.is_some() || matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping") {
+                return Err("该历史会话仍在执行，模型配置不一致，请先停止会话后重试".into());
+            }
+            let before = data.clone();
+            data.provider_id = provider_id;
+            data.provider_name = selection.map(|(_, name)| name);
+            data.model = model;
+            data.reasoning_effort = input.reasoning_effort;
+            if let Some(usage) = data.usage.as_mut() { usage.context = AiContextUsage::default(); }
+            seed_context_window(&mut data);
+            touch(&mut data);
+            if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+        }
+        // 空闲会话重进时刷新预填：上次恢复后转录可能又有新输出（电脑端或 Web 端续写过），
+        // 直接复用旧 messages 会让客户端看到落后于历史索引的旧数据。预填仍取自索引，
+        // 客户端点按恢复前会先触发一次 rescan；刷新失败不阻断恢复，沿用旧消息。
+        if reused_prefill_needs_refresh(data.status.as_str(), control.is_some()) {
+            if let Ok(fresh) = prefill_history_messages(provider, resume_id, first.total.max(0) as usize) {
+                if prefill_differs(&data.messages, &fresh) {
+                    let before = data.clone();
+                    data.messages = fresh;
+                    // 消息被整段替换后按新历史回填清单，否则会留下上一版预填的幽灵条目。
+                    data.todos = todos_from_messages(&data.messages);
+                    // 只落盘消息，不动 updated_at / revision / 标题，避免最近列表重排与在途实时流被打扰。
+                    if persist_data(&cell, &data).is_err() { *data = before; }
+                }
+            }
+        }
+        // 同一历史线程已经在服务端有会话时不再新建文件，但仍要通知电脑端：
+        // 手机可能刚从历史列表打开它，电脑端需要补开对应标签。
+        let snapshot = data.clone();
+        emit_created(&snapshot);
+        drop(data);
+        drop(control);
+        emit_update(&cell);
+        return Ok(snapshot);
+    }
+    let id = Uuid::new_v4().to_string();
+    let path = directory()?.join(format!("{id}.json"));
+    let title = if first.title.trim().is_empty() { "恢复的对话".to_string() } else { first.title };
+    let messages = prefill_history_messages(provider, resume_id, first.total.max(0) as usize)?;
+    // 历史预填里可能带 TodoWrite 摘要：据此还原底部清单（agents 不回填，历史子代理已结束）。
+    let todos = todos_from_messages(&messages);
+    let mut data = AiSession { id: id.clone(), title, provider: provider.to_string(),
+        provider_id, provider_name: selection.map(|(_, name)| name),
+        project_path: PathService::normalize_child_process_path_str(&first.project_dir), model, reasoning_effort: input.reasoning_effort,
+        status: "idle".into(), messages, approvals: Vec::new(), error: None,
+        usage: Some(usage::initial()), usage_checkpoint: None,
+        created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
+        owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), pending_inputs: Vec::new(),
+        slash_catalog: None, todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: Vec::new() };
+    seed_context_window(&mut data);
+    let cell = Cell::new(data.clone(), path);
+    persist(&cell)?;
+    registry().lock().map_err(|_| "AI 会话状态不可用")?.insert(cell.path.clone(), cell);
+    emit_created(&data);
+    Ok(data)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadMatchHeader {
+    #[serde(default)]
+    owner: String,
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    thread_id: Option<String>,
+}
+
+/// 在已落盘的 AI 会话里找绑定同一历史线程的会话（磁盘 JSON 持久化过 owner 与 threadId）。
+fn find_by_thread(owner: &str, provider: &str, thread_id: &str) -> Option<AiSession> {
+    if let Ok(reg) = registry().lock() {
+        for cell in reg.values() {
+            if let Ok(data) = cell.data.lock() {
+                if data.owner == owner && data.provider == provider && data.thread_id.as_deref() == Some(thread_id) {
+                    return Some(data.clone());
+                }
+            }
+        }
+    }
+    let dir = directory().ok()?;
+    find_by_thread_in(&dir, owner, provider, thread_id)
+}
+
+fn find_by_thread_in(dir: &Path, owner: &str, provider: &str, thread_id: &str) -> Option<AiSession> {
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if !path.extension().is_some_and(|ext| ext == "json") { continue; }
+        if let Ok(cache) = meta_cache().lock() {
+            if let Some(cached) = cache.get(&path) {
+                if cached.owner != owner || cached.meta.provider != provider { continue; }
+            }
+        }
+        let Ok(bytes) = fs::read(&path) else { continue };
+        let Ok(header) = serde_json::from_slice::<ThreadMatchHeader>(&bytes) else { continue };
+        if header.owner != owner || header.provider != provider || header.thread_id.as_deref() != Some(thread_id) { continue; }
+        if let Ok(data) = serde_json::from_slice::<AiSession>(&bytes) { return Some(data); }
+    }
+    None
+}
+
+/// 复用已恢复的历史会话时是否刷新预填：有进程在跑（control 存在）或状态属于执行中一律不动消息。
+fn reused_prefill_needs_refresh(status: &str, has_control: bool) -> bool {
+    !has_control && !matches!(status, "running" | "approval" | "background" | "stopping")
+}
+
+/// 预填差异判定：条数或任一条 id/role/text/created_at 变化即视为有新内容（AiMessage 未实现 PartialEq）。
+fn prefill_differs(old: &[AiMessage], fresh: &[AiMessage]) -> bool {
+    old.len() != fresh.len() || old.iter().zip(fresh).any(|(a, b)| {
+        a.id != b.id || a.role != b.role || a.text != b.text || a.created_at != b.created_at
+    })
+}
+
+/// 预填历史消息：按 seq 保留最近若干条，角色收敛到客户端支持的三种。
+fn prefill_history_messages(provider: &str, session_id: &str, total: usize) -> Result<Vec<AiMessage>> {
+    if total == 0 { return Ok(Vec::new()); }
+    let mut messages = Vec::new();
+    let mut offset = total.saturating_sub(RESUME_PREFILL_MESSAGES);
+    while offset < total {
+        let page = replay_page(provider, session_id, offset, 100)?;
+        if page.messages.is_empty() { break; }
+        let mut advanced = false;
+        for item in page.messages {
+            if offset >= total { break; }
+            offset += 1; advanced = true;
+            if !matches!(item.role.as_str(), "user" | "assistant" | "tool") { continue; }
+            if !item.text.trim().is_empty() {
+                // Skill 展开在历史里已被解析成 `skill_name`：沿用该标记，恢复后渲染成
+                // 可折叠的 skill 卡片，而不是把整段技能原文当成用户发送的消息。
+                messages.push(AiMessage { id: format!("history-{}", item.seq), role: item.role.clone(), text: item.text.clone(), created_at: item.timestamp.unwrap_or(0), skill_name: item.skill_name.clone(), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false });
+            }
+            // 任务类工具的入参在历史里以工具摘要形式保留：单独成条并打标记供回填清单。
+            for (index, tool) in item.tools.iter().enumerate() {
+                if !is_task_tool(&tool.name) { continue; }
+                let text = if tool.summary.is_empty() { tool.name.clone() } else { format!("{}\n{}", tool.name, tool.summary) };
+                messages.push(AiMessage { id: format!("history-{}-{index}", item.seq), role: "tool".into(), text, created_at: item.timestamp.unwrap_or(0), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: true });
+            }
+        }
+        if !advanced { break; }
+    }
+    Ok(messages)
+}
+pub fn create(owner: &str, input: CreateAiSession) -> Result<AiSession> {
+    if input.resume_session_id.as_deref().is_some_and(|id| !id.trim().is_empty()) { return new_session(owner, input); }
+    save_new_session(new_session(owner, input)?)
+}
+
+fn history_messages(session_id: &str, history: &crate::models::session_history::SessionReplayPage) -> Vec<AiMessage> {
+    let mut result = Vec::new();
+    for message in &history.messages {
+        if !message.text.trim().is_empty() {
+            result.push(AiMessage { id: format!("history-{session_id}-{}", message.seq), role: message.role.clone(),
+                text: message.text.clone(), created_at: message.timestamp.unwrap_or(history.updated_at),
+                skill_name: message.skill_name.clone(), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false });
+        }
+        // 每个工具单独成一条 `工具名\n入参摘要`：任务类工具据此打标记并回填清单，
+        // 与实时链路的正文格式完全一致（此前 join 进同一条消息会让回填无从识别）。
+        for (index, tool) in message.tools.iter().enumerate() {
+            let text = if tool.summary.is_empty() { tool.name.clone() } else { format!("{}\n{}", tool.name, tool.summary) };
+            result.push(AiMessage { id: format!("history-{session_id}-{}-{}", message.seq, index), role: "tool".into(),
+                text, created_at: message.timestamp.unwrap_or(history.updated_at),
+                skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(),
+                todo: is_task_tool(&tool.name) });
+        }
+    }
+    result
+}
+
+/// 保留原生 threadId，首条新消息走现有 thread/resume，而非新建无上下文的线程。
+pub fn resume_codex_history(owner: &str, session_id: &str, project_path: String, input: ResumeCodexHistory,
+    history: crate::models::session_history::SessionReplayPage) -> Result<AiSession> {
+    Uuid::parse_str(session_id).map_err(|_| "Codex 历史会话标识无效")?;
+    static RESUME_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = RESUME_LOCK.lock().map_err(|_| "历史会话恢复锁不可用")?;
+    let mut data = new_session(owner, CreateAiSession { provider: "codex".into(), provider_id: input.provider_id,
+        project_path, model: input.model, reasoning_effort: input.reasoning_effort, resume_session_id: None })?;
+    // 网络重试或重复点击复用同账号、同线程和同启动配置的会话，不产生重复副本；
+    // 先按列表元数据剪枝，避免把无关冷会话全部加载进 REGISTRY。
+    for item in list(owner)? {
+        if item.provider != "codex"
+            || item.project_path != data.project_path
+            || item.provider_id != data.provider_id
+            || item.model != data.model
+            || item.reasoning_effort != data.reasoning_effort
+        {
+            continue;
+        }
+        let Ok(existing) = get(&item.id, owner) else { continue; };
+        if existing.provider == "codex" && existing.thread_id.as_deref() == Some(session_id)
+            && existing.project_path == data.project_path && existing.provider_id == data.provider_id
+            && existing.model == data.model && existing.reasoning_effort == data.reasoning_effort {
+            // 复用同一条 Codex 线程时同样广播，保证手机从历史面板再次打开后，
+            // 电脑端能补开标签并立即看到该会话。
+            emit_created(&existing);
+            if let Ok(cell) = load(&existing.id, owner) { emit_update(&cell); }
+            return Ok(existing);
+        }
+    }
+    data.title = history.title.clone();
+    data.thread_id = Some(session_id.into());
+    data.messages = history_messages(session_id, &history);
+    data.todos = todos_from_messages(&data.messages);
+    // 历史索引缺少完整缓存与推理分项，不把不完整的旧统计冒充完整累计。
+    data.usage = None;
+    save_new_session(data)
+}
+pub fn delete(id: &str, owner: &str) -> Result<()> {
+    let cell = load(id, owner)?;
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if control.is_some() && !matches!(data.status.as_str(), "idle" | "forceStopped") {
+        return Err("会话正在执行，请先中断再删除".into());
+    }
+    fs::remove_file(&cell.path).map_err(|e| format!("删除 AI 会话失败：{e}"))?;
+    cell.deleted.store(true, Ordering::Release);
+    // 空闲会话仍保留常驻 CLI 进程；删除时退出，但不能再执行普通收尾把文件写回来。
+    if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
+    drop(data);
+    registry().lock().map_err(|_| "AI 会话状态不可用")?.remove(&cell.path);
+    invalidate_meta_cache(&cell.path);
+    if let Ok(mut changes) = session_change_registry().lock() {
+        changes.remove(id);
+    }
+    // 跨端同步：其他客户端据此关闭已删除会话的标签。
+    if let Some(app) = APP.get() { let _ = app.emit("ai-session-removed", id.to_string()); }
+    Ok(())
+}
+pub fn stop(id: &str, owner: &str) -> Result<()> {
+    let cell = load(id, owner)?;
+    let control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    if let Some(worker) = control.as_ref() {
+        {
+            let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+            data.status = "stopping".into();
+            settle_agents(&mut data, "stopped");
+            usage::end_turn(&mut data);
+            touch(&mut data);
+        }
+        // 先置状态再杀进程，worker 收尾可优先看到中断原因；不等待队列消费或 stdin 写入。
+        worker.signal.stop();
+        let _ = worker.tx.send(Control::Stop);
+    }
+    drop(control);
+    emit_update(&cell);
+    Ok(())
+}
+
+/// 强制结束：不再等待 CLI 响应，立即摘掉旧 worker 的控制通道并把会话落为
+/// forceStopped。旧 worker 随后自然退出时只能回收进程树，不能再改写状态、
+/// 清空错误或启动排队中的下一回合。
+///
+/// 审批与排队消息一并清空：两者都依赖已经不可信的旧进程，保留只会让用户误以为
+/// 任务仍会继续。聊天记录、用量和 CLI 线程标识保留，下一条消息仍可用 --resume
+/// / thread resume 续接上下文。
+pub fn force_stop(id: &str, owner: &str) -> Result<AiSession> {
+    force_stop_response(id, owner, false)
+}
+pub fn force_stop_response(id: &str, owner: &str, compact: bool) -> Result<AiSession> {
+    let cell = load(id, owner)?;
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if !cell.path.is_file() { return Err("AI 会话不存在".into()); }
+    let before = data.clone();
+    // 先保存最终正文与用量。持久化失败时保留原状态，避免界面已显示结束但磁盘仍停在运行中。
+    usage::finish_turn(&mut data);
+    settle_agents(&mut data, "stopped");
+    thinking_clear(&mut data);
+    data.approvals.clear();
+    data.pending_inputs.clear();
+    data.status = "forceStopped".into();
+    // 强制结束是用户主动确认的终态，不借用 error 字段，避免手机页显示成执行故障。
+    data.error = None;
+    touch(&mut data);
+    data.result_revision = data.revision;
+    if let Err(error) = persist_data(&cell, &data) {
+        *data = before;
+        return Err(error);
+    }
+    // 原子交接：之后到达的发送会看到 forceStopped 和空控制通道，直接启动新 worker。
+    // 旧 worker 仍可能在读管道，收到 ForceStop 后由 Drop 回收整棵进程树。
+    if let Some(worker) = control.take() {
+        worker.signal.stop();
+        let _ = worker.tx.send(Control::ForceStop);
+    }
+    let snapshot = response_snapshot(&data, compact);
+    drop(data);
+    drop(control);
+    emit_update(&cell);
+    Ok(snapshot)
+}
+
+
+/// 回收空闲会话的常驻 CLI 进程，保留会话记录以便继续打开 / 恢复。
+///
+/// 定时任务每轮执行结束后调用：否则按小时任务会留下一个常驻 Claude 进程，
+/// 很快就会堆积。语义与 `delete` 的进程回收部分一致，但不动会话文件。
+pub fn release_process(id: &str, owner: &str) -> Result<()> {
+    let cell = load(id, owner)?;
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    // forceStopped 是用户强制终止后的终态：旧 worker 已经摘除，不能再发 Retire 造成状态交换。
+    if data.status != "idle" || !data.approvals.is_empty() || !data.pending_inputs.is_empty() {
+        return Ok(());
+    }
+    if let Some(worker) = control.take() {
+        let _ = worker.tx.send(Control::Retire);
+    }
+    Ok(())
+}
+
+/// 清掉被误记成子代理的后台命令（历史数据迁移）。
+///
+/// 有 `task_type` 的记录直接按类型剔除；更早的会话没有该字段，则看它的
+/// `tool_use_id` 在主线程消息里对应的工具名——后台 Bash 任务的 `tool_use_id`
+/// 指向的是 `Bash` 调用，而子代理只由 `Task` / `Agent` 启动。找不到工具消息的
+/// 条目（历史被截断）保持原样，宁多勿删。
+fn prune_non_subagent_agents(data: &mut AiSession) {
+    if data.agents.is_empty() { return; }
+    let mut tool_names: HashMap<String, String> = HashMap::new();
+    for message in &data.messages {
+        if message.subagent.is_some() || message.role != "tool" { continue; }
+        let Some((name, _)) = message.text.split_once('\n') else { continue; };
+        // 工具消息 id 形如 `{turn}-tool-{tool_use_id}`（结果类是 `-result-`）。
+        if let Some(tool_id) = message.id.rsplit_once("-tool-").map(|(_, id)| id) {
+            tool_names.entry(tool_id.to_string()).or_insert_with(|| name.to_string());
+        }
+    }
+    data.agents.retain(|agent| {
+        if matches!(agent.task_type.as_deref(), Some("local_bash" | "background_shell")) { return false; }
+        match agent.tool_use_id.as_deref().and_then(|id| tool_names.get(id)) {
+            Some(name) => subagent_tool_name(name),
+            None => true,
+        }
+    });
+}
+
+/// 子代理状态落终态：用于中断、进程退出、/clear 等「不会再收到 task_* 事件」的场合。
+/// 只处理仍在运行中的条目，已结束的保留原状态与耗时。
+fn settle_agents(data: &mut AiSession, status: &str) {
+    let now = chrono::Utc::now().timestamp_millis();
+    for agent in data.agents.iter_mut().filter(|agent| agent.status == "running") {
+        agent.status = status.into();
+        agent.ended_at.get_or_insert(now);
+        if agent.duration_ms.is_none() {
+            agent.duration_ms = Some(now.saturating_sub(agent.started_at).max(0));
+        }
+    }
+}
+
+/// 会话中途切换供应商与模型（仅 Claude 原生会话）。
+///
+/// 空闲时才允许：先让常驻 CLI 进程退出，再写入新配置与切换分段。下一条消息由
+/// `run_turn` 按新配置 `prepare()` 并带 `--resume thread_id` 拉起新进程，上下文续接，对用户无感。
+pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Result<AiSession> {
+    let cell = load(id, owner)?;
+    // 与发送、删除、回合交接共用 control 锁：不会与 start_turn 交错。
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if data.provider != "claude" {
+        return Err("当前仅 Claude 会话支持切换模型，Codex 会话请新建".into());
+    }
+    // 空闲会话的 CLI 进程仍常驻（control = Some）：允许切换，先让它退出。
+    if data.status != "idle" || !data.pending_inputs.is_empty() {
+        return Err("会话正在执行或有排队消息，请等待完成（或先中断）后再切换模型".into());
+    }
+    let selection = super::ai_catalog_service::selection(&data.provider, Some(provider_id), Some(model))?;
+    let (to_provider, to_name) = selection.ok_or("所选供应商无效，请刷新后重新选择")?;
+    if data.provider_id.as_deref() == Some(to_provider.as_str()) && data.model.as_deref() == Some(model) {
+        return Ok(data.clone());
+    }
+    // 先结束常驻进程（不会写回文件），再修改配置，避免旧进程在新配置下继续接收消息。
+    if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
+    let before = data.clone();
+    let from_label = [before.model.clone(), before.provider_name.clone()].into_iter()
+        .flatten().collect::<Vec<_>>().join(" · ");
+    let to_label = [Some(model.to_string()), Some(to_name.clone())].into_iter()
+        .flatten().collect::<Vec<_>>().join(" · ");
+    let switch_text = format!("模型切换：{} → {}", if from_label.is_empty() { "服务端默认" } else { &from_label }, to_label);
+    let switch = crate::models::ai_chat::ModelSwitch {
+        from_provider: before.provider_name.clone(),
+        from_model: before.model.clone(),
+        to_provider: Some(to_name.clone()),
+        to_model: Some(model.to_string()),
+    };
+    data.messages.push(AiMessage {
+        id: format!("switch-{}", Uuid::new_v4()),
+        role: "system".into(),
+        text: switch_text,
+        created_at: chrono::Utc::now().timestamp_millis(),
+        skill_name: None,
+        subagent: None,
+        subagent_key: None,
+        model_switch: Some(switch),
+        images: Vec::new(),
+        todo: false,
+    });
+    data.provider_id = Some(to_provider);
+    data.provider_name = Some(to_name);
+    data.model = Some(model.to_string());
+    touch(&mut data);
+    if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    let snapshot = data.clone();
+    drop(data);
+    drop(control);
+    emit_update(&cell);
+    Ok(snapshot)
+}
+
+/// 会话内热更新 ACP 动态配置项（模型、模式、推理强度等），不重启常驻进程。
+pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) -> Result<AiSession> {
+    let config_id = config_id.trim();
+    let value = value.trim();
+    if config_id.is_empty() || value.is_empty() {
+        return Err("配置项标识与目标值不能为空".into());
+    }
+    let cell = load(id, owner)?;
+    let control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if data.provider != "antigravity" {
+        return Err("当前会话不支持 ACP 动态配置热切换".into());
+    }
+    let before = data.clone();
+    let mut is_model = config_id == "model";
+    if let Some(opt) = data.config_options.iter_mut().find(|item| item.id == config_id) {
+        if opt.category.as_deref() == Some("model") { is_model = true; }
+        opt.current_value = value.to_string();
+    }
+    if is_model {
+        data.model = Some(value.to_string());
+    }
+    touch(&mut data);
+    if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    if let Some(worker) = control.as_ref() {
+        let _ = worker.tx.send(Control::SetConfigOption {
+            config_id: config_id.to_string(),
+            value: value.to_string(),
+        });
+    }
+    let snapshot = data.clone();
+    drop(data);
+    drop(control);
+    emit_update(&cell);
+    Ok(snapshot)
+}
+pub fn answer(id: &str, owner: &str, input: AnswerAiApproval) -> Result<()> {
+    let cell = load(id, owner)?;
+    let pending = {
+        let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        let pending = data.approvals.iter().find(|a| a.id == input.approval_id).ok_or("该请求已经结束，请刷新会话")?;
+        approval::validate(pending, &input)?;
+        pending.clone()
+    };
+    if pending.method == approval::CLAUDE_HOOK_METHOD {
+        if input.decision == "accept" {
+            super::ClaudeHookService::answer_all(&input.approval_id, approval::claude_hook_answers(&pending, &input)?)?;
+        } else { super::ClaudeHookService::decline(&input.approval_id)?; }
+        update(&cell, |data| {
+            data.approvals.retain(|item| item.id != input.approval_id);
+            if data.status == "approval" && data.approvals.is_empty() { data.status = "running".into(); }
+        });
+        return Ok(());
+    }
+    let result = cell.control.lock().map_err(|_| "AI 会话状态不可用")?.as_ref().ok_or("执行已经结束")?
+        .tx.send(Control::Approval(input)).map_err(|_| "执行已经结束".to_string());
+    result
+}
+/// 单条消息最多附带的图片数量与体积：base64 解码后校验，防止超大附件拖垮会话与 CLI。
+const MAX_IMAGE_COUNT: usize = 8;
+const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_IMAGE_TOTAL_BYTES: usize = 24 * 1024 * 1024;
+
+/// 把客户端提交的 base64 图片写入 `ClientData/ai-images`，返回只含元数据的附件。
+/// 消息与排队项只保存路径，不内嵌 base64，避免会话文件与推送帧被大图撑爆。
+fn save_send_images(images: &[SendAiImage]) -> Result<Vec<AiImage>> {
+    if images.is_empty() { return Ok(Vec::new()); }
+    if images.len() > MAX_IMAGE_COUNT { return Err(format!("一次最多发送 {MAX_IMAGE_COUNT} 张图片")); }
+    let dir = PathService::require_data_dir()?.join("ClientData").join("ai-images");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建图片目录失败：{e}"))?;
+    let engine = base64::engine::general_purpose::STANDARD;
+    let mut saved = Vec::with_capacity(images.len());
+    let mut total = 0usize;
+    for (index, image) in images.iter().enumerate() {
+        let (media_type, extension) = normalized_image_type(&image.media_type)
+            .ok_or_else(|| format!("第 {} 张图片格式不支持（仅 PNG / JPEG / GIF / WebP）", index + 1))?;
+        // 前端直接传 data URL 时也能工作，避免两端各自处理前缀。
+        let payload = image.data.split_once(',')
+            .filter(|(head, _)| head.starts_with("data:"))
+            .map(|(_, body)| body)
+            .unwrap_or(&image.data);
+        let bytes = engine.decode(payload.trim()).map_err(|_| format!("第 {} 张图片数据无效", index + 1))?;
+        if bytes.is_empty() { return Err(format!("第 {} 张图片为空", index + 1)); }
+        if bytes.len() > MAX_IMAGE_BYTES { return Err(format!("第 {} 张图片超过 10MB", index + 1)); }
+        if !looks_like_image(media_type, &bytes) {
+            return Err(format!("第 {} 张图片数据与格式不匹配", index + 1));
+        }
+        total = total.saturating_add(bytes.len());
+        if total > MAX_IMAGE_TOTAL_BYTES { return Err("图片总大小超过 24MB".into()); }
+        let path = dir.join(format!("{}.{}", Uuid::new_v4(), extension));
+        fs::write(&path, bytes).map_err(|e| format!("保存图片失败：{e}"))?;
+        saved.push(AiImage {
+            path: path.to_string_lossy().to_string(),
+            media_type: media_type.to_string(),
+            name: if image.name.trim().is_empty() { format!("图片{}", index + 1) }
+                else { image.name.chars().take(120).collect() },
+        });
+    }
+    Ok(saved)
+}
+
+fn normalized_image_type(input: &str) -> Option<(&'static str, &'static str)> {
+    match input.trim().to_ascii_lowercase().as_str() {
+        "image/png" => Some(("image/png", "png")),
+        "image/jpeg" | "image/jpg" => Some(("image/jpeg", "jpg")),
+        "image/gif" => Some(("image/gif", "gif")),
+        "image/webp" => Some(("image/webp", "webp")),
+        _ => None,
+    }
+}
+
+/// 轻量魔数校验：拒绝把任意文件伪装成图片送进多模态内容块。
+fn looks_like_image(media_type: &str, bytes: &[u8]) -> bool {
+    match media_type {
+        "image/png" => bytes.starts_with(&[0x89, b'P', b'N', b'G']),
+        "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => bytes.starts_with(b"GIF8"),
+        "image/webp" => bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
+/// Claude stream-json 的图片内容块：从落盘文件重新编码为 base64。
+fn claude_image_blocks(images: &[AiImage]) -> Result<Vec<Value>> {
+    let engine = base64::engine::general_purpose::STANDARD;
+    images.iter().map(|image| {
+        let bytes = fs::read(&image.path).map_err(|e| format!("无法读取图片附件：{e}"))?;
+        Ok(json!({"type":"image","source":{"type":"base64","media_type":image.media_type,"data":engine.encode(bytes)}}))
+    }).collect()
+}
+
+/// Codex app-server `turn/start` 的 input：文本 + `localImage` 绝对路径，由 CLI 自己读文件。
+fn codex_user_input(text: &str, images: &[AiImage]) -> Value {
+    let mut input = Vec::with_capacity(images.len() + 1);
+    if !text.is_empty() { input.push(json!({"type":"text","text":text})); }
+    for image in images { input.push(json!({"type":"localImage","path":image.path})); }
+    Value::Array(input)
+}
+
+/// 安卓显式请求精简确认；旧客户端继续接收完整会话。
+pub fn send_result(id: &str, owner: &str, input: SendAiMessage, compact: bool) -> Result<SendAiMessageResult> {
+    let cell = load(id, owner)?;
+    let request_id = input.request_id.clone();
+    let outcome = send_locked(&cell, input, compact);
+    emit_update(&cell);
+    outcome.map(|session| SendAiMessageResult { session, request_id })
+}
+
+/// 兼容桌面 Tauri 命令与旧调用方：返回完整快照的既有语义不变。
+pub fn send(id: &str, owner: &str, input: SendAiMessage) -> Result<AiSession> {
+    let cell = load(id, owner)?;
+    let outcome = send_locked(&cell, input, false);
+    emit_update(&cell);
+    outcome
+}
+fn send_locked(cell: &Arc<Cell>, input: SendAiMessage, compact: bool) -> Result<AiSession> {
+    let SendAiMessage { text, request_id, steer, images: draft_images } = input;
+    if text.trim().is_empty() && draft_images.is_empty() { return Err("消息不能为空".into()); }
+    Uuid::parse_str(&request_id).map_err(|_| "消息请求标识无效")?;
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if !cell.path.is_file() { return Err("AI 会话不存在".into()); }
+    if data.request_ids.contains(&request_id) { return Ok(response_snapshot(&data, compact)); }
+    // 幂等检查通过后再落盘，重试同一请求不会重复写文件。
+    let images = save_send_images(&draft_images)?;
+    // 原生插话，或会话空闲且没有排队消息时，直接把消息交给当前 CLI 进程。
+    // 插话由 CLI 自己决定在合适节点消费；排队则等当前回合任务完全结束后再写入同一个进程。
+    let idle_delivery = matches!(data.status.as_str(), "idle" | "forceStopped") && data.pending_inputs.is_empty();
+    if let Some(worker) = control.as_ref().filter(|_| data.status != "stopping" && (steer || idle_delivery)) {
+        // forceStopped 只是给客户端看的终止结果；旧 worker 已被摘除，这里不会命中。
+        return deliver_now(&cell, &mut data, &worker.tx, request_id, text, images, compact);
+    }
+    if control.is_some() {
+        // 执行期间只入队，当前回合结束后由 worker 直接写入同一个 CLI 进程，不需要 --resume。
+        let before = data.clone();
+        data.request_ids.push(request_id.clone());
+        data.pending_inputs.push(PendingInput { text, request_id, images });
+        touch(&mut data);
+        let snapshot = response_snapshot(&data, compact);
+        if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+        return Ok(snapshot);
+    }
+    let before = data.clone();
+    data.request_ids.push(request_id.clone());
+    // 新消息进队尾，先启动队首：中断/出错后保留的排队消息仍按用户发送顺序执行。
+    data.pending_inputs.push(PendingInput { text, request_id, images });
+    let next = begin_pending_turn(&mut data).ok_or("没有排队中的消息")?;
+    let snapshot = response_snapshot(&data, compact);
+    if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    if let Err(error) = start_turn(cell, next, &mut control) {
+        // 保持发送与 worker 安装串行，失败时还原本次发送。
+        *data = before;
+        persist_data(&cell, &data)?;
+        return Err(error);
+    }
+    Ok(snapshot)
+}
+
+/// 把指定排队消息立即插话到当前回合：直接交给运行中的 CLI 进程，由它选择合适节点接收，
+/// 不中断当前任务。worker 已退出（中断/出错后队列保留）时按选中消息启动新回合，其余随后自动续发。
+pub fn flush(id: &str, owner: &str, request_id: Option<&str>) -> Result<()> {
+    let cell = load(id, owner)?;
+    let outcome = flush_locked(&cell, request_id);
+    emit_update(&cell);
+    outcome
+}
+fn flush_locked(cell: &Arc<Cell>, request_id: Option<&str>) -> Result<()> {
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if !cell.path.is_file() { return Err("AI 会话不存在".into()); }
+    if data.status == "stopping" || data.status == "forceStopped" { return Err("请发送新消息后再操作排队消息".into()); }
+    if data.pending_inputs.is_empty() { return Err("没有排队中的消息".into()); }
+    let index = match request_id {
+        Some(request_id) => data.pending_inputs.iter().position(|item| item.request_id == request_id)
+            .ok_or("该消息不在排队队列中")?,
+        None => 0,
+    };
+    let before = data.clone();
+    if let Some(worker) = control.as_ref() {
+        // 运行中或空闲常驻：直接把选中的消息交给当前 CLI 进程，不重置队列顺序，也不打断当前任务。
+        let item = data.pending_inputs.remove(index);
+        accept_input(&mut data, &item.request_id, &item.text, &item.images);
+        if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+        if worker.tx.send(Control::Message { text: item.text, request_id: item.request_id, images: item.images }).is_err() {
+            *data = before;
+            persist_data(&cell, &data)?;
+            return Err("服务端进程已退出，请再次发送消息".into());
+        }
+        return Ok(());
+    }
+    // worker 已退出（中断/出错后队列保留）：把选中消息移到队首并启动新回合，其余随后自动续发。
+    if index > 0 {
+        let item = data.pending_inputs.remove(index);
+        data.pending_inputs.insert(0, item);
+    }
+    let next = begin_pending_turn(&mut data).ok_or("没有排队中的消息")?;
+    if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    if let Err(error) = start_turn(cell, next, &mut control) {
+        *data = before;
+        data.status = "error".into(); data.error = Some(error.clone()); touch(&mut data);
+        data.result_revision = data.revision;
+        persist_data(&cell, &data)?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// 直接交付给运行中的 CLI：消息立即进入聊天记录并置为执行中，
+/// 由 worker 决定是插话到当前回合还是开始新回合。
+fn deliver_now(cell: &Cell, data: &mut AiSession, control: &mpsc::Sender<Control>,
+    request_id: String, text: String, images: Vec<AiImage>, compact: bool) -> Result<AiSession> {
+    let before = data.clone();
+    accept_input(data, &request_id, &text, &images);
+    let snapshot = response_snapshot(data, compact);
+    if let Err(error) = persist_data(cell, data) { *data = before; return Err(error); }
+    if control.send(Control::Message { text, request_id, images }).is_err() {
+        *data = before;
+        persist_data(cell, data)?;
+        return Err("服务端进程已退出，请再次发送消息".into());
+    }
+    Ok(snapshot)
+}
+
+/// 会话首条消息的标题：纯图片消息没有正文，用图片数量兜底。
+fn input_title(text: &str, images: &[AiImage]) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() { format!("{} 张图片", images.len()) } else { trimmed.chars().take(36).collect() }
+}
+
+/// 立即写入聊天记录；排队消息出队时由 begin_pending_turn 完成同样的登记。
+fn accept_input(data: &mut AiSession, request_id: &str, text: &str, images: &[AiImage]) {
+    // 空闲态直达的消息开启新回合：上一轮的任务清单与子代理不再适用，清空以免残留。
+    // forceStopped 只是给客户端看的终止结果，下一条消息仍开启新的续接回合。
+    let new_turn = matches!(data.status.as_str(), "idle" | "forceStopped");
+    if !data.request_ids.iter().any(|id| id == request_id) { data.request_ids.push(request_id.to_string()); }
+    data.messages.push(AiMessage { id: request_id.to_string(), role: "user".into(), text: text.into(),
+        created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None,
+        images: images.to_vec(), todo: false });
+    if new_turn { data.todos.clear(); data.agents.clear(); }
+    if data.title == "新对话" { data.title = input_title(text, images); }
+    // 等待确认时保留 approval 状态，让决策卡片继续显示；其余情况视为执行中。
+    if data.approvals.is_empty() { data.status = "running".into(); }
+    data.error = None;
+    touch(data);
+}
+
+/// 原地编辑队列，不改变消息的请求标识与排队顺序。
+pub fn update_pending_input(id: &str, owner: &str, request_id: &str, text: String) -> Result<AiSession> {
+    if text.trim().is_empty() { return Err("消息不能为空".into()); }
+    change_pending_input(id, owner, request_id, Some(text), false)
+}
+
+pub fn delete_pending_input(id: &str, owner: &str, request_id: &str) -> Result<AiSession> {
+    delete_pending_input_response(id, owner, request_id, false)
+}
+
+pub fn delete_pending_input_response(id: &str, owner: &str, request_id: &str, compact: bool) -> Result<AiSession> {
+    change_pending_input(id, owner, request_id, None, compact)
+}
+fn change_pending_input(id: &str, owner: &str, request_id: &str, text: Option<String>, compact: bool) -> Result<AiSession> {
+    let cell = load(id, owner)?;
+    let outcome = change_pending_input_with_response(&cell, request_id, text, compact);
+    emit_update(&cell);
+    outcome
+}
+#[cfg(test)]
+fn change_pending_input_locked(cell: &Cell, request_id: &str, text: Option<String>) -> Result<AiSession> {
+    change_pending_input_with_response(cell, request_id, text, false)
+}
+fn change_pending_input_with_response(cell: &Cell, request_id: &str, text: Option<String>, compact: bool) -> Result<AiSession> {
+    // 与发送、删除会话、回合交接串行；已被 worker 取走的消息不能再编辑或删除。
+    let _control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if !cell.path.is_file() { return Err("AI 会话不存在".into()); }
+    let index = data.pending_inputs.iter().position(|item| item.request_id == request_id)
+        .ok_or("该消息已发送或已移出队列，请刷新会话")?;
+    let before = data.clone();
+    match text {
+        Some(text) => data.pending_inputs[index].text = text,
+        None => { data.pending_inputs.remove(index); },
+    }
+    // 删除后仍保留 request_ids 去重记录，避免旧的发送重试令消息重新入队。
+    touch(&mut data);
+    if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    Ok(response_snapshot(&data, compact))
+}
+

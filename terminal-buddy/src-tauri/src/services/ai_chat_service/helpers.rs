@@ -1,0 +1,383 @@
+/// ACP（Agent Client Protocol）v1 常驻会话循环：
+/// 完成 initialize → session/load（或 session/new）→ session/prompt，
+/// 回合结束后保持子进程存活，继续接收后续排队消息与 `session/set_config_option` 热切请求。
+fn run_acp(
+    cell: &Cell,
+    session: &AiSession,
+    prompt: &PendingInput,
+    permissions: &super::ai_permission_service::NativePermissions,
+    stdin: &mut impl Write,
+    controls: mpsc::Receiver<Control>,
+    output: mpsc::Receiver<Result<Value>>,
+    errors: Arc<Mutex<String>>,
+    worker_id: u64,
+    signal: &WorkerSignal,
+) -> Result<WorkerExit> {
+    let mut next_id: u64 = 2;
+    let mut load_request: Option<u64> = None;
+    let mut new_request: Option<u64> = None;
+    let mut prompt_request: Option<u64> = None;
+    let mut session_id: Option<String> = None;
+    let mut queued_prompt: Option<PendingInput> = Some(prompt.clone());
+    let mut turn = Uuid::new_v4().to_string();
+    let mut pending_approvals: HashMap<String, AcpPermissionRequest> = HashMap::new();
+    let mut checkpoint = Instant::now();
+    let mut last_persisted = session.revision;
+    let mut replaying_load = false;
+    let mut desired_model = session.model.clone();
+    let mut idle_since: Option<Instant> = None;
+    let mut turn_progress = Instant::now();
+
+    let mut alloc_id = || {
+        let id = next_id;
+        next_id += 1;
+        id
+    };
+
+    if let Ok(mut data) = cell.data.lock() {
+        usage::begin_turn(&mut data);
+    }
+
+    loop {
+        signal.check()?;
+        while let Ok(control) = controls.try_recv() {
+            match control {
+                Control::Stop => {
+                    if let Some(sid) = session_id.as_deref() {
+                        let _ = write_json(stdin, acp::session_cancel_notification(sid));
+                    }
+                    return Err("已中断".into());
+                }
+                Control::ForceStop => return Ok(WorkerExit::Forced),
+                Control::Retire => return Ok(WorkerExit::Retired),
+                Control::SetConfigOption { config_id, value } => {
+                    if let Some(sid) = session_id.as_deref() {
+                        let req_id = alloc_id();
+                        write_json(stdin, acp::session_set_config_option_request(req_id, sid, &config_id, &value))?;
+                    } else if config_id == "model" {
+                        desired_model = Some(value);
+                    }
+                }
+                Control::Message { text, request_id, images } => {
+                    if session_id.is_some() && prompt_request.is_none() {
+                        turn = Uuid::new_v4().to_string();
+                        if let Ok(mut data) = cell.data.lock() {
+                            usage::begin_turn(&mut data);
+                        }
+                        let sid = session_id.as_deref().unwrap_or_default();
+                        let req_id = alloc_id();
+                        write_json(stdin, acp::session_prompt_request(req_id, sid, &text, &images)?)?;
+                        prompt_request = Some(req_id);
+                        idle_since = None;
+                        turn_progress = Instant::now();
+                    } else {
+                        queued_prompt = Some(PendingInput { text, request_id, images });
+                    }
+                }
+                Control::Approval(answer) => {
+                    if let Some(req) = pending_approvals.remove(&answer.approval_id) {
+                        write_json(stdin, req.response(&answer))?;
+                        update(cell, |data| {
+                            data.approvals.retain(|item| item.id != answer.approval_id);
+                            if data.status == "approval" && data.approvals.is_empty() {
+                                data.status = "running".into();
+                            }
+                        });
+                        turn_progress = Instant::now();
+                    }
+                }
+            }
+        }
+
+        if session_id.is_some() && load_request.is_none() && new_request.is_none() && prompt_request.is_none() {
+            if let Some(next) = take_pending_if_idle(cell)? {
+                turn = Uuid::new_v4().to_string();
+                let sid = session_id.as_deref().unwrap_or_default();
+                let req_id = alloc_id();
+                write_json(stdin, acp::session_prompt_request(req_id, sid, &next.text, &next.images)?)?;
+                prompt_request = Some(req_id);
+                idle_since = None;
+                turn_progress = Instant::now();
+            } else if idle_since.is_none() {
+                idle_since = Some(Instant::now());
+            }
+        }
+
+        if checkpoint.elapsed() >= Duration::from_secs(2) {
+            let current_rev = cell.data.lock().map(|d| d.revision).unwrap_or(last_persisted);
+            if current_rev > last_persisted {
+                persist(cell)?;
+                last_persisted = current_rev;
+            }
+            checkpoint = Instant::now();
+        }
+
+        let Some(value) = next_output(&output, &errors)? else {
+            let idle_ready = session_id.is_some()
+                && load_request.is_none()
+                && new_request.is_none()
+                && prompt_request.is_none();
+            if retire_idle_process(cell, worker_id, &mut idle_since, idle_ready)? {
+                return Ok(WorkerExit::Retired);
+            }
+            let _ = turn_progress;
+            continue;
+        };
+        turn_progress = Instant::now();
+
+        let resp_id = value["id"].as_u64();
+        let method = value["method"].as_str().unwrap_or("");
+
+        if method.is_empty() && resp_id.is_some() {
+            let id = resp_id.unwrap();
+            if id == 1 {
+                if let Some(err) = value.get("error") {
+                    return Err(err["message"].as_str().unwrap_or("ACP initialize 失败").into());
+                }
+                let result = &value["result"];
+                if let Some(existing_tid) = session.thread_id.as_deref().filter(|s| !s.trim().is_empty()) {
+                    if acp::supports_load_session(result) {
+                        let req_id = alloc_id();
+                        replaying_load = true;
+                        load_request = Some(req_id);
+                        write_json(stdin, acp::session_load_request(req_id, existing_tid, &session.project_path))?;
+                        continue;
+                    }
+                }
+                let req_id = alloc_id();
+                new_request = Some(req_id);
+                write_json(stdin, acp::session_new_request(req_id, &session.project_path))?;
+                continue;
+            }
+
+            if Some(id) == load_request {
+                load_request = None;
+                replaying_load = false;
+                if value.get("error").is_some() {
+                    let req_id = alloc_id();
+                    new_request = Some(req_id);
+                    write_json(stdin, acp::session_new_request(req_id, &session.project_path))?;
+                    continue;
+                }
+                let sid = session.thread_id.clone().unwrap_or_default();
+                let options = acp::parse_config_options(&value["result"]);
+                apply_acp_session_ready(cell, &sid, &options);
+                session_id = Some(sid.clone());
+                if let Some(ref model) = desired_model.take() {
+                    if acp::current_model_from_options(&options).as_deref() != Some(model.as_str()) {
+                        let cfg_req = alloc_id();
+                        let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, "model", model));
+                    }
+                }
+                if let Some(pending) = queued_prompt.take() {
+                    let req_id = alloc_id();
+                    write_json(stdin, acp::session_prompt_request(req_id, &sid, &pending.text, &pending.images)?)?;
+                    prompt_request = Some(req_id);
+                }
+                continue;
+            }
+
+            if Some(id) == new_request {
+                new_request = None;
+                if let Some(err) = value.get("error") {
+                    return Err(err["message"].as_str().unwrap_or("ACP session/new 失败").into());
+                }
+                let sid = value["result"]["sessionId"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or("ACP Agent 未返回 sessionId")?
+                    .to_string();
+                let options = acp::parse_config_options(&value["result"]);
+                apply_acp_session_ready(cell, &sid, &options);
+                persist(cell)?;
+                session_id = Some(sid.clone());
+                if let Some(ref model) = desired_model.take() {
+                    if acp::current_model_from_options(&options).as_deref() != Some(model.as_str()) {
+                        let cfg_req = alloc_id();
+                        let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, "model", model));
+                    }
+                }
+                if let Some(pending) = queued_prompt.take() {
+                    let req_id = alloc_id();
+                    write_json(stdin, acp::session_prompt_request(req_id, &sid, &pending.text, &pending.images)?)?;
+                    prompt_request = Some(req_id);
+                }
+                continue;
+            }
+
+            if Some(id) == prompt_request {
+                prompt_request = None;
+                thinking_finish(cell);
+                if let Some(err) = value.get("error") {
+                    let detail = err["message"].as_str().unwrap_or("ACP 执行失败");
+                    if is_interrupt_notice(detail) {
+                        update(cell, |data| {
+                            usage::finish_turn(data);
+                            data.status = "interrupted".into();
+                            data.result_revision = data.revision.saturating_add(1);
+                        });
+                    } else {
+                        return Err(detail.into());
+                    }
+                } else {
+                    let stop_reason = value["result"]["stopReason"].as_str().unwrap_or("end_turn");
+                    let next_status = if stop_reason == "cancelled" { "interrupted" } else { "idle" };
+                    update(cell, |data| {
+                        usage::finish_turn(data);
+                        data.approvals.clear();
+                        data.status = next_status.into();
+                        data.result_revision = data.revision.saturating_add(1);
+                    });
+                }
+                pending_approvals.clear();
+                persist(cell)?;
+                last_persisted = cell.data.lock().map(|d| d.revision).unwrap_or(last_persisted);
+                idle_since = Some(Instant::now());
+                continue;
+            }
+
+            if let Some(result) = value.get("result") {
+                let options = acp::parse_config_options(result);
+                if !options.is_empty() {
+                    update(cell, |data| {
+                        data.config_options = options.clone();
+                        if let Some(model) = acp::current_model_from_options(&options) {
+                            data.model = Some(model);
+                        }
+                    });
+                }
+            }
+            continue;
+        }
+
+        let params = &value["params"];
+        if value.get("id").is_some() && !method.is_empty() {
+            if method == "session/request_permission" {
+                if let Some(req) = AcpPermissionRequest::from_request(value["id"].clone(), params) {
+                    if permissions.antigravity_bypass {
+                        write_json(stdin, req.auto_allow_response())?;
+                    } else {
+                        let approval = req.approval.clone();
+                        pending_approvals.insert(approval.id.clone(), req);
+                        update(cell, |data| {
+                            data.status = "approval".into();
+                            data.approvals.push(approval);
+                        });
+                    }
+                } else {
+                    write_json(stdin, acp::method_not_found_response(value["id"].clone(), method))?;
+                }
+            } else {
+                write_json(stdin, acp::method_not_found_response(value["id"].clone(), method))?;
+            }
+            continue;
+        }
+
+        if method == "session/update" {
+            let update_obj = &params["update"];
+            let kind = update_obj["sessionUpdate"].as_str().unwrap_or("");
+            match kind {
+                "agent_message_chunk" => {
+                    if replaying_load { continue; }
+                    thinking_finish(cell);
+                    let text = acp::extract_content_text(&update_obj["content"]);
+                    if !text.is_empty() {
+                        message(cell, &format!("{turn}:assistant"), "assistant", &text, true);
+                    }
+                }
+                "agent_thought_chunk" => {
+                    if replaying_load { continue; }
+                    let text = acp::extract_content_text(&update_obj["content"]);
+                    if !text.is_empty() {
+                        thinking_append_quiet(cell, &text);
+                        emit_update(cell);
+                    }
+                }
+                "plan" => {
+                    let todos = acp::parse_plan_entries(&update_obj["entries"]);
+                    update(cell, |data| data.todos = todos);
+                }
+                "tool_call" | "tool_call_update" => {
+                    if replaying_load { continue; }
+                    thinking_finish(cell);
+                    let tool_id = update_obj["toolCallId"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("tool");
+                    let text = acp::format_tool_call_text(update_obj);
+                    if !text.is_empty() {
+                        message(cell, &format!("{turn}:tool:{tool_id}"), "tool", &text, false);
+                    }
+                }
+                "available_commands_update" => {
+                    if let Some(catalog) = acp::parse_available_commands(&update_obj["availableCommands"]) {
+                        update(cell, |data| data.slash_catalog = Some(catalog));
+                    }
+                }
+                "config_option_update" => {
+                    let options = acp::parse_config_options(update_obj);
+                    if !options.is_empty() {
+                        update(cell, |data| {
+                            data.config_options = options.clone();
+                            if let Some(model) = acp::current_model_from_options(&options) {
+                                data.model = Some(model);
+                            }
+                        });
+                    }
+                }
+                "current_mode_update" => {
+                    if let Some(mode_id) = update_obj["currentModeId"].as_str() {
+                        update(cell, |data| {
+                            if let Some(opt) = data.config_options.iter_mut()
+                                .find(|o| o.category.as_deref() == Some("mode") || o.id == "mode")
+                            {
+                                opt.current_value = mode_id.to_string();
+                            }
+                        });
+                    }
+                }
+                "usage_update" => {
+                    let (used, size) = acp::parse_usage_update(update_obj);
+                    update_usage(cell, |data| {
+                        let usage_state = data.usage.get_or_insert_with(usage::initial);
+                        let mut changed = false;
+                        if let Some(u) = used {
+                            if usage_state.context.used_tokens != Some(u) {
+                                usage_state.context.used_tokens = Some(u);
+                                usage_state.context.used_source = Some("cliUsage".into());
+                                usage_state.context.updating = false;
+                                changed = true;
+                            }
+                        }
+                        if let Some(w) = size {
+                            if usage_state.context.window_tokens != Some(w) {
+                                usage_state.context.window_tokens = Some(w);
+                                usage_state.context.window_source = Some("cli".into());
+                                changed = true;
+                            }
+                        }
+                        changed
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn apply_acp_session_ready(cell: &Cell, session_id: &str, options: &[AiConfigOption]) {
+    update(cell, |data| {
+        if !session_id.is_empty() {
+            data.thread_id = Some(session_id.to_string());
+        }
+        if !options.is_empty() {
+            data.config_options = options.to_vec();
+            if data.model.as_deref().unwrap_or_default().is_empty() {
+                if let Some(model) = acp::current_model_from_options(options) {
+                    data.model = Some(model);
+                }
+            }
+        }
+    });
+}
+

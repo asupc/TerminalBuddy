@@ -1,0 +1,844 @@
+use super::*;
+
+#[test]
+fn imported_history_keeps_message_ids_text_tools_and_timestamps() {
+    let history = serde_json::from_value(json!({
+        "total": 4, "title": "Codex 历史", "projectDir": "/project", "model": null,
+        "inputTokens": 0, "outputTokens": 0, "startedAt": null, "updatedAt": 456,
+        "messages": [
+            {"seq": 0, "role": "user", "timestamp": 123, "text": "继续处理中文任务", "tools": [], "toolName": null},
+            {"seq": 1, "role": "assistant", "timestamp": null, "text": "已完成分析", "tools": [], "toolName": null},
+            {"seq": 2, "role": "tool", "timestamp": null, "text": "", "tools": [{"name": "exec", "summary": "执行结果"}], "toolName": "exec"},
+            {"seq": 3, "role": "assistant", "timestamp": null, "text": "", "tools": [], "toolName": null}
+        ]
+    })).unwrap();
+    let messages = history_messages("original-thread", &history);
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0].id, "history-original-thread-0");
+    assert_eq!(messages[0].text, "继续处理中文任务");
+    assert_eq!(messages[0].created_at, 123);
+    assert_eq!(messages[1].created_at, 456);
+    assert_eq!(messages[2].role, "tool");
+    assert_eq!(messages[2].text, "exec\n执行结果");
+}
+
+#[test]
+fn claude_user_message_reuses_stream_json_input() {
+    let mut out = Vec::new();
+    write_claude_user(&mut out, "session-1", "继续处理", &[]).unwrap();
+    let value: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(value["type"], "user");
+    assert_eq!(value["session_id"], "session-1");
+    assert_eq!(value["message"]["role"], "user");
+    assert_eq!(value["message"]["content"], "继续处理");
+    assert!(value["parent_tool_use_id"].is_null());
+}
+
+#[test]
+fn claude_user_message_with_images_uses_content_blocks() {
+    let dir = std::env::temp_dir().join(format!("tb-ai-image-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("paste.png");
+    fs::write(&path, [0x89u8, b'P', b'N', b'G', 0, 1, 2]).unwrap();
+    let image = AiImage {
+        path: path.to_string_lossy().to_string(),
+        media_type: "image/png".into(),
+        name: "paste.png".into(),
+    };
+    let mut out = Vec::new();
+    write_claude_user(&mut out, "session-1", "看图", &[image]).unwrap();
+    let value: Value = serde_json::from_slice(&out).unwrap();
+    let content = value["message"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[0]["type"], "text");
+    assert_eq!(content[0]["text"], "看图");
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["source"]["type"], "base64");
+    assert_eq!(content[1]["source"]["media_type"], "image/png");
+    assert!(!content[1]["source"]["data"].as_str().unwrap_or_default().is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn claude_user_message_with_only_images_omits_text_block() {
+    let dir = std::env::temp_dir().join(format!("tb-ai-image-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("only.png");
+    fs::write(&path, [0x89u8, b'P', b'N', b'G', 0, 1, 2]).unwrap();
+    let image = AiImage {
+        path: path.to_string_lossy().to_string(),
+        media_type: "image/png".into(),
+        name: String::new(),
+    };
+    let mut out = Vec::new();
+    write_claude_user(&mut out, "session-1", "", &[image]).unwrap();
+    let value: Value = serde_json::from_slice(&out).unwrap();
+    let content = value["message"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 1);
+    assert_eq!(content[0]["type"], "image");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn codex_user_input_appends_local_images() {
+    let image = AiImage {
+        path: "/tmp/paste.png".into(),
+        media_type: "image/png".into(),
+        name: "paste.png".into(),
+    };
+    let input = codex_user_input("看图", &[image]);
+    let items = input.as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["type"], "text");
+    assert_eq!(items[1]["type"], "localImage");
+    assert_eq!(items[1]["path"], "/tmp/paste.png");
+}
+
+#[test]
+fn image_only_message_title_uses_image_count() {
+    let image = AiImage {
+        path: "/tmp/paste.png".into(),
+        media_type: "image/png".into(),
+        name: String::new(),
+    };
+    assert_eq!(input_title("   ", &[image]), "1 张图片");
+    assert_eq!(input_title("看图", &[]), "看图");
+}
+
+#[test]
+fn image_upload_validates_type_and_magic_bytes() {
+    assert_eq!(normalized_image_type("IMAGE/PNG"), Some(("image/png", "png")));
+    assert_eq!(normalized_image_type("image/jpg"), Some(("image/jpeg", "jpg")));
+    assert_eq!(normalized_image_type("text/plain"), None);
+    assert!(looks_like_image("image/png", &[0x89, b'P', b'N', b'G', 0]));
+    assert!(!looks_like_image("image/png", b"not an image"));
+    assert!(looks_like_image("image/webp", b"RIFF\0\0\0\0WEBPxxxx"));
+}
+
+#[test]
+fn claude_queue_writes_to_same_process_after_settle() {
+    let saved = SavedCell::new();
+    let request_id = "00000000-0000-4000-8000-000000000002";
+    {
+        let mut data = saved.0.data.lock().unwrap();
+        data.status = "idle".into();
+        data.pending_inputs.push(PendingInput { text: "继续".into(), request_id: request_id.into(), images: Vec::new() });
+        persist_data(&saved.0, &data).unwrap();
+    }
+    let mut out = Vec::new();
+    assert!(take_pending_for_claude(&saved.0, &mut out).unwrap().is_some());
+    let value: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(value["message"]["content"], "继续");
+    let data = saved.0.data.lock().unwrap();
+    assert_eq!(data.status, "running");
+    assert!(data.pending_inputs.is_empty());
+    assert_eq!(data.messages.last().unwrap().id, request_id);
+}
+
+#[test]
+fn send_message_defaults_to_queue_and_accepts_steer() {
+    let request_id = "00000000-0000-4000-8000-000000000001";
+    let queue: SendAiMessage = serde_json::from_value(json!({"text": "继续", "requestId": request_id})).unwrap();
+    assert!(!queue.steer);
+    let steer: SendAiMessage = serde_json::from_value(json!({"text": "插话", "requestId": request_id, "steer": true})).unwrap();
+    assert!(steer.steer);
+    // 旧客户端残留的 immediate 字段不再生效，按默认排队处理。
+    let legacy: SendAiMessage = serde_json::from_value(json!({"text": "旧客户端", "requestId": request_id, "immediate": true})).unwrap();
+    assert!(!legacy.steer);
+}
+
+#[test]
+fn resume_history_accepts_server_default_model_without_client_path() {
+    let input: ResumeCodexHistory = serde_json::from_value(json!({"providerId": "default:codex"})).unwrap();
+    assert_eq!(input.provider_id.as_deref(), Some("default:codex"));
+    assert!(input.model.is_none());
+}
+
+#[test]
+fn reused_prefill_refresh_skips_running_sessions() {
+    // 有进程或执行中状态一律不刷新，避免覆盖实时写入的消息。
+    for status in ["running", "approval", "background", "stopping"] {
+        assert!(!reused_prefill_needs_refresh(status, false), "{} 不应刷新", status);
+    }
+    assert!(!reused_prefill_needs_refresh("idle", true));
+    // 空闲与异常终态可以刷新：没有进程会再写旧消息。
+    assert!(reused_prefill_needs_refresh("idle", false));
+    assert!(reused_prefill_needs_refresh("error", false));
+    assert!(reused_prefill_needs_refresh("interrupted", false));
+}
+
+#[test]
+fn prefill_differs_detects_append_and_rewrite() {
+    let message = |id: &str, text: &str, at: i64| AiMessage {
+        id: id.into(), role: "user".into(), text: text.into(), created_at: at, skill_name: None, model_switch: None, subagent: None, subagent_key: None,
+        images: Vec::new(), todo: false,
+    };
+    let old = vec![message("history-0", "第一问", 1)];
+    // 条数相同、内容相同 → 不替换，避免无意义的落盘。
+    assert!(!prefill_differs(&old, &[message("history-0", "第一问", 1)]));
+    // 尾部追加（电脑端续写了新回合）→ 替换。
+    assert!(prefill_differs(&old, &[message("history-0", "第一问", 1), message("history-1", "回答", 2)]));
+    // 条数不变但正文变化（索引重解析）→ 替换。
+    assert!(prefill_differs(&old, &[message("history-0", "新的回答", 1)]));
+}
+
+fn cell() -> Cell {
+    let data = serde_json::from_value(json!({
+        "id": "test-session", "title": "测试会话", "provider": "claude", "projectPath": ".",
+        "model": null, "status": "running", "messages": [], "approvals": [], "error": null,
+        "updatedAt": 0, "revision": 0,
+    })).unwrap();
+    Cell { data: Mutex::new(data), control: Mutex::new(None), summary: Mutex::default(), emitted: Mutex::default(), emit_gate: Mutex::default(), weak_self: OnceLock::new(), deleted: AtomicBool::new(false), last_access: AtomicU64::new(0), path: PathBuf::new() }
+}
+struct SavedCell(Cell);
+impl SavedCell {
+    fn new() -> Self {
+        let mut cell = cell();
+        cell.path = std::env::temp_dir().join(format!("terminal-buddy-title-test-{}", Uuid::new_v4())).join("session.json");
+        {
+            let mut data = cell.data.lock().unwrap();
+            data.thread_id = Some("00000000-0000-4000-8000-000000000001".into());
+            data.owner = "title-test".into();
+            data.updated_at = 123;
+            data.revision = 7;
+        }
+        persist(&cell).unwrap();
+        Self(cell)
+    }
+    fn read(&self) -> AiSession { serde_json::from_slice(&fs::read(&self.0.path).unwrap()).unwrap() }
+    fn title(&self, provider: &str, id: &str, title: &str) -> Result<()> {
+        save_summary_title(&self.0, provider, id, title.into())
+    }
+}
+impl Drop for SavedCell {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0.path);
+        if let Some(parent) = self.0.path.parent() { let _ = fs::remove_dir(parent); }
+    }
+}
+
+#[test]
+fn summary_title_is_persisted_without_changing_session_order() {
+    let saved = SavedCell::new();
+    let id = saved.read().thread_id.unwrap();
+    saved.title("claude", &id, "修复实时摘要").unwrap();
+    let data = saved.read();
+    assert_eq!(data.title, "修复实时摘要");
+    assert_eq!(data.updated_at, 123);
+    assert_eq!(data.revision, 8);
+    assert_eq!(data.owner, "title-test");
+    assert_eq!(data.thread_id.as_deref(), Some(id.as_str()));
+    saved.title("claude", &id, "修复实时摘要").unwrap();
+    assert_eq!(saved.read().revision, 8);
+    assert_eq!(saved.0.data.lock().unwrap().title, "修复实时摘要");
+}
+
+#[test]
+fn summary_title_preserves_new_streaming_messages() {
+    let saved = SavedCell::new();
+    let id = saved.read().thread_id.unwrap();
+    message(&saved.0, "reply", "assistant", "正在继续回复", true);
+    let (revision, updated_at) = {
+        let data = saved.0.data.lock().unwrap();
+        (data.revision, data.updated_at)
+    };
+    saved.title("claude", &id, "新的任务标题").unwrap();
+    let data = saved.read();
+    assert_eq!(data.title, "新的任务标题");
+    assert_eq!(data.messages[0].text, "正在继续回复");
+    assert_eq!(data.revision, revision + 1);
+    assert_eq!(data.updated_at, updated_at);
+}
+
+#[test]
+fn summary_title_ignores_another_provider_or_thread() {
+    let saved = SavedCell::new();
+    let id = saved.read().thread_id.unwrap();
+    saved.title("codex", &id, "其他供应商").unwrap();
+    saved.title("claude", "00000000-0000-4000-8000-000000000002", "其他会话").unwrap();
+    assert_eq!(saved.read().title, "测试会话");
+    assert_eq!(saved.read().revision, 7);
+}
+
+#[test]
+fn summary_title_does_not_restore_a_deleted_session() {
+    let saved = SavedCell::new();
+    let id = saved.read().thread_id.unwrap();
+    fs::remove_file(&saved.0.path).unwrap();
+    assert!(saved.title("claude", &id, "迟到的摘要").is_err());
+    assert!(!saved.0.path.exists());
+    let data = saved.0.data.lock().unwrap();
+    assert_eq!(data.title, "测试会话");
+    assert_eq!(data.revision, 7);
+}
+
+fn stream(event: Value) -> Value { json!({"type": "stream_event", "event": event}) }
+fn start(id: &str) -> Value { stream(json!({"type": "message_start", "message": {"id": id}})) }
+fn block(index: u64, kind: &str) -> Value {
+    stream(json!({"type": "content_block_start", "index": index, "content_block": {"type": kind}}))
+}
+fn delta(index: u64, text: &str) -> Value {
+    stream(json!({"type": "content_block_delta", "index": index, "delta": {"type": "text_delta", "text": text}}))
+}
+fn stop(index: u64) -> Value { stream(json!({"type": "content_block_stop", "index": index})) }
+fn assistant(id: &str, content: Value) -> Value { json!({"type": "assistant", "message": {"id": id, "content": content}}) }
+/// 排队消息可原地编辑：只改队列里的文本，不新增消息、不动当前回合。
+#[test]
+fn pending_input_text_can_be_edited_in_place() {
+    let saved = SavedCell::new();
+    {
+        let mut data = saved.0.data.lock().unwrap();
+        data.pending_inputs = vec![
+            crate::models::ai_chat::PendingInput { text: "原始内容".into(), request_id: "req-1".into(), images: Vec::new() },
+            crate::models::ai_chat::PendingInput { text: "第二条".into(), request_id: "req-2".into(), images: Vec::new() },
+        ];
+    }
+    let before_messages = saved.0.data.lock().unwrap().messages.len();
+    change_pending_input_locked(&saved.0, "req-1", Some("改过的内容".into())).unwrap();
+    let data = saved.0.data.lock().unwrap();
+    assert_eq!(data.pending_inputs[0].text, "改过的内容");
+    assert_eq!(data.pending_inputs[1].text, "第二条", "其他排队消息不受影响");
+    assert_eq!(data.pending_inputs.len(), 2, "编辑不该改变队列长度");
+    assert_eq!(data.messages.len(), before_messages, "排队消息不是聊天记录，编辑不产生消息");
+}
+
+/// 编辑失败的两条边界：空文本被拒；已被 worker 取走的消息不能再改。
+#[test]
+fn pending_input_edit_rejects_blank_and_already_sent() {
+    // 空校验发生在加载会话之前，所以不存在的会话也能验证到这条分支。
+    let blank = update_pending_input("00000000-0000-4000-8000-000000000000", "o", "req-1", "  ".into());
+    assert_eq!(blank.err().as_deref(), Some("消息不能为空"));
+    let saved = SavedCell::new();
+    {
+        let mut data = saved.0.data.lock().unwrap();
+        data.pending_inputs = vec![
+            crate::models::ai_chat::PendingInput { text: "原始内容".into(), request_id: "req-1".into(), images: Vec::new() },
+        ];
+    }
+    // 已经被取走（队列里没有这个 requestId）时给出明确错误，而不是静默成功。
+    let missing = match change_pending_input_locked(&saved.0, "req-gone", Some("新内容".into())) {
+        Ok(_) => panic!("已被取走的消息不该编辑成功"),
+        Err(error) => error,
+    };
+    assert!(missing.contains("已发送或已移出队列"), "错误应说明原因：{missing}");
+    assert_eq!(saved.0.data.lock().unwrap().pending_inputs.len(), 1, "失败的编辑不改队列");
+}
+
+/// 思考是实时状态：随实时帧下发（metadata）但不落盘，避免每批 delta 重写会话文件。
+#[test]
+fn thinking_is_emitted_but_never_persisted() {
+    let saved = SavedCell::new();
+    {
+        let mut data = saved.0.data.lock().unwrap();
+        data.thinking = Some(crate::models::ai_chat::AiThinking {
+            text: "实时思考".into(), started_at: 1, updated_at: 2, active: true, blocks: 3, total_chars: 9,
+        });
+        touch(&mut data);
+    }
+    // 实时帧：metadata 必须带上思考快照，否则前端拿不到。
+    let metadata = saved.0.data.lock().unwrap().metadata();
+    assert_eq!(metadata.thinking.as_ref().map(|t| t.text.as_str()), Some("实时思考"));
+    assert_eq!(metadata.thinking.as_ref().map(|t| t.blocks), Some(3));
+    // 落盘：会话文件里不能出现 thinking 字段。
+    persist(&saved.0).unwrap();
+    let file = serde_json::from_slice::<Value>(&fs::read(&saved.0.path).unwrap()).unwrap();
+    assert!(file.get("thinking").is_none(), "思考不该写进磁盘");
+    assert_eq!(file["messages"].as_array().map(|m| m.len()), Some(0), "思考也不该进聊天记录");
+}
+
+/// 回合收尾清空思考快照：回合结束后不该再显示「正在想什么」。
+#[test]
+fn thinking_is_cleared_when_the_turn_finishes() {
+    let mut data = cell().data.lock().unwrap().clone();
+    data.thinking = Some(crate::models::ai_chat::AiThinking {
+        text: "旧思考".into(), started_at: 1, updated_at: 1, active: true, blocks: 1, total_chars: 3,
+    });
+    thinking_clear(&mut data);
+    assert!(data.thinking.is_none());
+}
+
+fn replay(events: &[Value]) -> Vec<AiMessage> {
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+    for event in events { apply_claude_event(&cell, "turn", &mut state, event).unwrap(); }
+    cell.data.into_inner().unwrap().messages
+}
+fn thinking_delta(index: u64, text: &str) -> Value {
+    stream(json!({"type": "content_block_delta", "index": index,
+        "delta": {"type": "thinking_delta", "thinking": text}}))
+}
+
+/// 思考不再被丢弃：delta 累积进会话级快照，且不写进 messages（不是聊天记录）。
+#[test]
+fn claude_thinking_deltas_fill_session_snapshot_without_becoming_messages() {
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+    for event in [start("msg-1"), block(0, "thinking"),
+        thinking_delta(0, "先看会话数据"), thinking_delta(0, "，再定位渲染逻辑")] {
+        apply_claude_event(&cell, "turn", &mut state, &event).unwrap();
+    }
+    let data = cell.data.lock().unwrap();
+    assert!(data.messages.is_empty(), "思考不应进入消息流");
+    let thinking = data.thinking.as_ref().expect("应记录思考快照");
+    assert_eq!(thinking.text, "先看会话数据，再定位渲染逻辑");
+    assert!(thinking.active);
+    assert_eq!(thinking.blocks, 1);
+}
+
+/// 正文开始后当前段思考收尾；再来的思考开新的一段并累加段数。
+#[test]
+fn claude_thinking_segments_close_on_text_and_restart() {
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+    for event in [start("msg-1"), block(0, "thinking"), thinking_delta(0, "第一段"),
+        stop(0), block(1, "text"), delta(1, "正文"), stop(1),
+        start("msg-2"), block(0, "thinking"), thinking_delta(0, "第二段")] {
+        apply_claude_event(&cell, "turn", &mut state, &event).unwrap();
+    }
+    let data = cell.data.lock().unwrap();
+    let thinking = data.thinking.as_ref().unwrap();
+    assert_eq!(thinking.text, "第二段", "新段应覆盖上一段的尾部内容");
+    assert_eq!(thinking.blocks, 2);
+    assert!(thinking.active, "正在输出的这一段是活动的");
+    assert!(data.messages.iter().any(|m| m.role == "assistant" && m.text == "正文"));
+}
+
+/// 思考过长时只保留尾部：整段（实测单段可达 2.3 万字）全量下发会撑爆 IPC。
+#[test]
+fn thinking_tail_keeps_only_the_end() {
+    let text = format!("开头应该被丢掉。{}", "尾部内容".repeat(2000));
+    let tail = thinking_tail(&text);
+    assert!(tail.chars().count() <= THINKING_TAIL_CHARS);
+    assert!(tail.contains("尾部内容"));
+    assert!(!tail.contains("开头应该被丢掉"));
+}
+
+/// 子代理摘要是长篇任务结果，实时帧只带预览；完整快照保持原值。
+#[test]
+fn realtime_payload_truncates_long_agent_summary() {
+    let cell = cell();
+    let long = "子代理结果".repeat(2000);
+    {
+        let mut data = cell.data.lock().unwrap();
+        data.agents.push(AiAgent {
+            task_id: "task-1".into(), tool_use_id: None, name: "Explore".into(), model: None,
+            description: None, status: "completed".into(), task_type: None, background: false,
+            parent_task_id: None, depth: 1, started_at: 0, ended_at: None,
+            summary: Some(long.clone()), duration_ms: None, tool_uses: None,
+        });
+    }
+    let mut meta = cell.data.lock().unwrap().metadata();
+    meta.trim_realtime_payload();
+    let summary = meta.agents[0].summary.as_ref().expect("预览仍然存在");
+    assert!(summary.chars().count() <= 241, "实时帧摘要应被截断到预览长度");
+    assert!(summary.ends_with('…'));
+    // 完整快照（GET / 落盘）不受影响。
+    assert_eq!(cell.data.lock().unwrap().agents[0].summary.as_deref(), Some(long.as_str()));
+}
+
+/// 只在 assistant 快照里出现的思考（没有 delta 流）也要能显示。
+#[test]
+fn claude_complete_thinking_block_without_deltas_is_kept() {
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+    apply_claude_event(&cell, "turn", &mut state,
+        &assistant("msg-1", json!([{"type": "thinking", "thinking": "整段思考"}])),).unwrap();
+    let data = cell.data.lock().unwrap();
+    let thinking = data.thinking.as_ref().expect("快照里的思考也要保留");
+    assert_eq!(thinking.text, "整段思考");
+    assert!(!thinking.active, "快照到达时该段已结束");
+}
+
+#[test]
+fn claude_text_after_thinking_replaces_streamed_message() {
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+    for event in [
+        start("msg-1"), block(0, "thinking"),
+        assistant("msg-1", json!([{"type": "thinking", "thinking": "分析中"}])), stop(0),
+        block(1, "text"), delta(1, "我先获取今天的市场数据"),
+    ] { apply_claude_event(&cell, "turn", &mut state, &event).unwrap(); }
+    let streamed_id = cell.data.lock().unwrap().messages[0].id.clone();
+    let text = "我先获取今天的市场数据再分析。";
+    apply_claude_event(&cell, "turn", &mut state,
+        &assistant("msg-1", json!([{"type": "text", "text": text}]))).unwrap();
+    apply_claude_event(&cell, "turn", &mut state, &json!({"type": "result", "result": text})).unwrap();
+    let data = cell.data.lock().unwrap();
+    assert_eq!(data.messages.len(), 1);
+    assert_eq!(data.messages[0].id, streamed_id);
+    assert_eq!(data.messages[0].text, text);
+}
+
+#[test]
+fn claude_completed_text_after_stop_reuses_original_index() {
+    let messages = replay(&[
+        start("msg-1"), block(0, "thinking"), stop(0), block(1, "text"), delta(1, "我先获取"), stop(1),
+        stream(json!({"type": "message_stop"})),
+        assistant("msg-1", json!([{"type": "text", "text": "我先获取今天的市场数据再分析。"}])),
+    ]);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text, "我先获取今天的市场数据再分析。");
+}
+
+#[test]
+fn claude_separate_text_blocks_keep_their_order_around_tools() {
+    let messages = replay(&[
+        start("msg-1"), block(0, "text"), delta(0, "先搜索。"),
+        assistant("msg-1", json!([{"type": "text", "text": "先搜索。"}])), stop(0),
+        block(1, "tool_use"),
+        assistant("msg-1", json!([{"type": "tool_use", "id": "tool-1", "name": "WebSearch", "input": {}}])), stop(1),
+        block(2, "text"), delta(2, "再分析。"),
+        assistant("msg-1", json!([{"type": "text", "text": "再分析。"}])), stop(2),
+        json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": "搜索结果"}]}}),
+    ]);
+    assert_eq!(messages.iter().map(|m| (m.role.as_str(), m.text.as_str())).collect::<Vec<_>>(),
+        vec![("assistant", "先搜索。"), ("tool", "WebSearch\n{}"), ("assistant", "再分析。"), ("tool", "搜索结果")]);
+    assert_ne!(messages[0].id, messages[2].id);
+}
+
+#[test]
+fn claude_complete_only_blocks_do_not_overwrite_each_other() {
+    let messages = replay(&[
+        assistant("msg-1", json!([{"type": "thinking", "thinking": "分析中"}])),
+        assistant("msg-1", json!([{"type": "text", "text": "第一段"}])),
+        assistant("msg-1", json!([{"type": "tool_use", "id": "tool-1", "name": "WebSearch", "input": {}}])),
+        assistant("msg-1", json!([{"type": "text", "text": "第二段"}])),
+        assistant("msg-2", json!([{"type": "text", "text": "第三段"}])),
+    ]);
+    let texts: Vec<_> = messages.iter().filter(|m| m.role == "assistant").map(|m| m.text.as_str()).collect();
+    assert_eq!(texts, vec!["第一段", "第二段", "第三段"]);
+}
+
+#[test]
+fn claude_text_without_deltas_and_full_snapshots_are_preserved() {
+    let messages = replay(&[
+        start("msg-1"), block(0, "thinking"), stop(0), block(1, "text"),
+        assistant("msg-1", json!([{"type": "text", "text": "完整回复"}])), stop(1),
+        start("msg-2"), block(0, "thinking"), stop(0), block(1, "text"), delta(1, "快照"),
+        assistant("msg-2", json!([{"type": "thinking", "thinking": "分析中"}, {"type": "text", "text": "快照回复"}])),
+    ]);
+    assert_eq!(messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), vec!["完整回复", "快照回复"]);
+}
+
+#[test]
+fn claude_equal_text_in_different_messages_is_not_deduplicated() {
+    let messages = replay(&[
+        start("msg-1"), block(0, "text"), delta(0, "继续分析。"),
+        assistant("msg-1", json!([{"type": "text", "text": "继续分析。"}])), stop(0),
+        stream(json!({"type": "message_stop"})),
+        start("msg-2"), block(0, "text"), delta(0, "继续分析。"),
+        assistant("msg-2", json!([{"type": "text", "text": "继续分析。"}])), stop(0),
+    ]);
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].text, messages[1].text);
+    assert_ne!(messages[0].id, messages[1].id);
+}
+
+fn push_user(cell: &Cell, text: &str) {
+    cell.data.lock().unwrap().messages.push(AiMessage {
+        id: "user-input".into(), role: "user".into(), text: text.into(), created_at: 0, skill_name: None, model_switch: None, subagent: None, subagent_key: None,
+        images: Vec::new(), todo: false,
+    });
+}
+
+#[test]
+fn claude_skill_expansion_is_marked_with_skill_name() {
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+    push_user(&cell, "/code-review src-tauri");
+    let expanded = "审查指令".repeat(1000);
+    let event = json!({"type": "user", "parent_tool_use_id": "forked-command-code-review",
+        "message": {"content": [{"type": "text", "text": expanded}]}});
+    apply_claude_event(&cell, "turn", &mut state, &event).unwrap();
+    let data = cell.data.lock().unwrap();
+    let skill = data.messages.iter().find(|message| message.skill_name.is_some()).expect("应生成 Skill 消息");
+    assert_eq!(skill.skill_name.as_deref(), Some("code-review"));
+    assert_eq!(skill.text, expanded);
+    assert_eq!(data.messages.len(), 2, "原始输入保留为独立气泡");
+}
+
+#[test]
+fn claude_skill_falls_back_to_length_without_parent_field() {
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+    push_user(&cell, "/code-review src-tauri");
+    // 字段缺失但文本显著长于原始输入：按 Skill 归类。
+    let expanded = "长内容".repeat(200);
+    apply_claude_event(&cell, "turn", &mut state, &json!({"type": "user", "message": {"content": expanded}})).unwrap();
+    let data = cell.data.lock().unwrap();
+    let skill = data.messages.iter().find(|message| message.skill_name.is_some()).expect("兜底应识别 Skill");
+    assert_eq!(skill.skill_name.as_deref(), Some("code-review"));
+}
+
+fn with_parent(mut value: Value, parent: &str) -> Value {
+    value["parent_tool_use_id"] = json!(parent);
+    value
+}
+
+#[test]
+fn claude_subagent_events_are_tagged_with_task_name() {
+    let messages = replay(&[
+        // 主线程发起 Task：登记 tool_use_id → subagent_type。
+        assistant("msg-1", json!([{"type": "tool_use", "id": "toolu-task", "name": "Task",
+            "input": {"subagent_type": "Explore", "description": "检索代码", "prompt": "找相关代码"}}])),
+        // 子代理流式文本（静默写入，随后被完整消息替换）。
+        with_parent(stream(json!({"type": "message_start", "message": {"id": "sub-1"}})), "toolu-task"),
+        with_parent(block(0, "text"), "toolu-task"),
+        with_parent(delta(0, "子代理正在检索"), "toolu-task"),
+        with_parent(assistant("sub-1", json!([{"type": "text", "text": "找到了三个相关文件"}])), "toolu-task"),
+        // 子代理自己的工具调用与结果。
+        with_parent(assistant("sub-2", json!([{"type": "tool_use", "id": "toolu-sub-read", "name": "Read",
+            "input": {"path": "src/a.rs"}}])), "toolu-task"),
+        with_parent(json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu-sub-read", "content": "文件内容"}]}}), "toolu-task"),
+        // 子代理收尾 result：文本归入子代理分组，不结算主回合。
+        with_parent(json!({"type": "result", "result": "共 3 个文件相关", "is_error": false}), "toolu-task"),
+        // 主线程收尾。
+        json!({"type": "result", "result": "检索完成", "is_error": false}),
+    ]);
+    // Task 调用本身是主线程工具消息，不带子代理标记。
+    let task = messages.iter().find(|message| message.id == "turn-tool-toolu-task").expect("Task 调用应入列");
+    assert_eq!(task.subagent, None);
+    // 子代理的文本（完整消息替换了流式增量）、工具调用、结果与收尾全部带标记。
+    let tagged: Vec<&AiMessage> = messages.iter()
+        .filter(|message| message.subagent.as_deref() == Some("Explore")).collect();
+    assert_eq!(tagged.len(), 4, "子代理应有四条消息：文本、工具、结果、收尾");
+    assert!(tagged.iter().any(|message| message.role == "assistant" && message.text == "找到了三个相关文件"));
+    assert!(tagged.iter().any(|message| message.role == "tool" && message.text.starts_with("Read")));
+    assert!(tagged.iter().any(|message| message.role == "tool" && message.text.contains("文件内容")));
+    assert!(tagged.iter().any(|message| message.text == "共 3 个文件相关"));
+    // 主线程 result 文本正常补为 assistant 气泡，不受子代理干扰。
+    assert!(messages.iter().any(|message| message.role == "assistant" && message.text == "检索完成" && message.subagent.is_none()));
+}
+
+#[test]
+fn claude_subagent_long_text_is_not_mistaken_for_skill() {
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+    push_user(&cell, "/review");
+    let long_text = "子代理回传".repeat(150);
+    let event = json!({"type": "user", "parent_tool_use_id": "toolu-task",
+        "message": {"content": [{"type": "text", "text": long_text}]}});
+    apply_claude_event(&cell, "turn", &mut state, &event).unwrap();
+    let data = cell.data.lock().unwrap();
+    assert!(data.messages.iter().all(|message| message.skill_name.is_none()),
+        "带非 forked parent 的长文本不是 Skill 展开");
+}
+
+#[test]
+fn claude_short_user_text_is_ignored() {
+    // 短文本不判定为 Skill，也不产生气泡（避免普通回传刷屏）。
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+    push_user(&cell, "/code-review src-tauri");
+    apply_claude_event(&cell, "turn", &mut state, &json!({"type": "user", "message": {"content": "短回传"}})).unwrap();
+    assert_eq!(cell.data.lock().unwrap().messages.len(), 1);
+}
+
+#[test]
+fn claude_init_event_caches_slash_catalog() {
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+    let init = json!({"type": "system", "subtype": "init",
+        "skills": ["code-review", "simplify"],
+        "slash_commands": ["cost", "model", "code-review", "simplify"],
+        "terminal_slash_commands": ["doctor", "color"]});
+    apply_claude_event(&cell, "turn", &mut state, &init).unwrap();
+    let catalog = cell.data.lock().unwrap().slash_catalog.clone().expect("init 应写入清单");
+    assert_eq!(catalog.skills, vec!["code-review", "simplify"]);
+    assert_eq!(catalog.slash_commands, vec!["cost", "model", "code-review", "simplify"]);
+    assert_eq!(catalog.terminal_slash_commands, vec!["doctor", "color"]);
+}
+
+#[test]
+fn claude_result_only_still_provides_a_reply() {
+    let messages = replay(&[json!({"type": "result", "result": "最终回复"})]);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].role, "assistant");
+    assert_eq!(messages[0].text, "最终回复");
+}
+#[test]
+fn claude_delayed_completion_uses_pending_block_instead_of_latest_block() {
+    let messages = replay(&[
+        start("msg-1"), block(0, "text"), delta(0, "第一段"), stop(0),
+        block(1, "text"), delta(1, "第二段"),
+        assistant("msg-1", json!([{"type": "text", "text": "第一段完整内容"}])),
+        assistant("msg-1", json!([{"type": "text", "text": "第二段完整内容"}])),
+    ]);
+    assert_eq!(messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), vec!["第一段完整内容", "第二段完整内容"]);
+}
+
+#[test]
+fn claude_replayed_completion_uuid_is_idempotent_without_stream_events() {
+    let mut event = assistant("msg-1", json!([{"type": "text", "text": "只显示一次"}]));
+    event["uuid"] = json!("assistant-event-1");
+    let messages = replay(&[event.clone(), event]);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text, "只显示一次");
+}
+
+#[test]
+fn claude_replayed_stream_uuid_and_late_delta_do_not_duplicate_text() {
+    let mut chunk = delta(0, "正文");
+    chunk["uuid"] = json!("stream-event-1");
+    let messages = replay(&[
+        start("msg-1"), block(0, "text"), chunk.clone(), chunk,
+        assistant("msg-1", json!([{"type": "text", "text": "完整正文"}])), delta(0, "迟到片段"),
+    ]);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text, "完整正文");
+}
+
+#[test]
+fn claude_text_in_content_block_start_is_preserved_once() {
+    let initial = stream(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "开头"}}));
+    let messages = replay(&[start("msg-1"), initial.clone(), initial, delta(0, "正文")]);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text, "开头正文");
+}
+
+fn codex(method: &str, mut params: Value) -> Value {
+    if params.get("threadId").is_none() { params["threadId"] = json!("thread-1"); }
+    if params.get("turnId").is_none() { params["turnId"] = json!("turn-1"); }
+    json!({"method": method, "params": params})
+}
+fn codex_state() -> CodexOutputState {
+    CodexOutputState { thread_id: Some("thread-1".into()), turn_id: Some("turn-1".into()), ..Default::default() }
+}
+fn replay_codex(events: &[Value]) -> Vec<AiMessage> {
+    let cell = cell(); let mut state = codex_state();
+    for event in events { apply_codex_event(&cell, "turn", &mut state, event).unwrap(); }
+    cell.data.into_inner().unwrap().messages
+}
+
+#[test]
+fn codex_completion_replaces_deltas_and_ignores_late_chunks() {
+    let completed = codex("item/completed", json!({"item": {"id": "answer-1", "type": "agentMessage", "text": "完整回复"}}));
+    let messages = replay_codex(&[
+        codex("item/agentMessage/delta", json!({"itemId": "answer-1", "delta": "完整"})),
+        codex("item/agentMessage/delta", json!({"itemId": "answer-1", "delta": "回复"})),
+        completed.clone(), completed,
+        codex("item/agentMessage/delta", json!({"itemId": "answer-1", "delta": "完整回复"})),
+    ]);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].role, "assistant");
+    assert_eq!(messages[0].text, "完整回复");
+}
+
+#[test]
+fn codex_command_start_output_and_completion_share_one_message() {
+    let started = codex("item/started", json!({"item": {"id": "cmd-1", "type": "commandExecution", "command": "echo hello", "aggregatedOutput": ""}}));
+    let completed = codex("item/completed", json!({"item": {"id": "cmd-1", "type": "commandExecution", "command": "echo hello", "aggregatedOutput": "hello"}}));
+    let messages = replay_codex(&[
+        started.clone(), codex("item/commandExecution/outputDelta", json!({"itemId": "cmd-1", "delta": "hel"})),
+        codex("item/commandExecution/outputDelta", json!({"itemId": "cmd-1", "delta": "lo"})),
+        completed.clone(), completed, started,
+        codex("item/commandExecution/outputDelta", json!({"itemId": "cmd-1", "delta": "hello"})),
+    ]);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].role, "tool");
+    assert_eq!(messages[0].text, "echo hello\nhello");
+}
+
+#[test]
+fn codex_output_before_started_is_kept_in_same_command_message() {
+    let messages = replay_codex(&[
+        codex("item/commandExecution/outputDelta", json!({"itemId": "cmd-1", "delta": "hello"})),
+        codex("item/started", json!({"item": {"id": "cmd-1", "type": "commandExecution", "command": "echo hello", "aggregatedOutput": ""}})),
+    ]);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text, "echo hello\nhello");
+}
+
+#[test]
+fn codex_turn_snapshot_updates_existing_reply_without_adding_another() {
+    let messages = replay_codex(&[
+        codex("item/agentMessage/delta", json!({"itemId": "answer-1", "delta": "回复"})),
+        codex("turn/completed", json!({"turn": {"id": "turn-1", "status": "completed", "items": [
+            {"id": "answer-1", "type": "agentMessage", "text": "回复完整内容"},
+        ]}})),
+    ]);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text, "回复完整内容");
+}
+
+#[test]
+fn codex_foreign_thread_and_turn_do_not_add_or_finish_current_reply() {
+    let cell = cell(); let mut state = codex_state();
+    for event in [
+        codex("item/agentMessage/delta", json!({"threadId": "subagent-thread", "itemId": "answer-2", "delta": "其它线程"})),
+        codex("item/completed", json!({"turnId": "previous-turn", "item": {"id": "answer-3", "type": "agentMessage", "text": "旧回合"}})),
+        codex("turn/completed", json!({"threadId": "subagent-thread", "turn": {"id": "turn-1", "status": "completed"}})),
+    ] { assert!(!apply_codex_event(&cell, "turn", &mut state, &event).unwrap()); }
+    assert!(cell.data.lock().unwrap().messages.is_empty());
+}
+
+#[test]
+fn codex_equal_text_from_distinct_items_is_preserved() {
+    let messages = replay_codex(&[
+        codex("item/completed", json!({"item": {"id": "answer-1", "type": "agentMessage", "text": "继续分析"}})),
+        codex("item/completed", json!({"item": {"id": "answer-2", "type": "agentMessage", "text": "继续分析"}})),
+    ]);
+    assert_eq!(messages.len(), 2);
+    assert_ne!(messages[0].id, messages[1].id);
+}
+
+#[test]
+fn codex_missing_item_ids_are_ignored_instead_of_sharing_a_null_key() {
+    let messages = replay_codex(&[
+        codex("item/agentMessage/delta", json!({"delta": "无标识片段"})),
+        codex("item/completed", json!({"item": {"type": "agentMessage", "text": "无标识快照"}})),
+    ]);
+    assert!(messages.is_empty());
+}
+
+/// 原生会话切换供应商/模型：配置更新 + 写入可渲染的切换分段；执行中被拒绝。
+#[test]
+fn switch_model_updates_config_and_writes_divider() {
+    use crate::models::llm_provider::{LlmModelConfig, LlmProviderInput};
+    let directory = std::env::temp_dir().join(format!("ai-switch-test-{}", Uuid::new_v4()));
+    fs::create_dir_all(&directory).unwrap();
+    crate::services::PathService::set_test_data_dir(Some(directory.clone()));
+    let verify = || {
+        let saved = crate::services::llm_provider_service::save_provider(LlmProviderInput {
+            id: String::new(), name: "切换中转".into(), base_url: "https://a.example/v1".into(),
+            auth_type: "ANTHROPIC_AUTH_TOKEN".into(), api_key: Some("secret".into()), is_default: true,
+            default_effort_level: "high".into(), default_model: String::new(), models_url: String::new(),
+            enabled_models: vec![
+                LlmModelConfig { id: "m1".into(), enabled: true, context_window: 0, effort_level: String::new(), max_output_tokens: 0 },
+                LlmModelConfig { id: "m2".into(), enabled: true, context_window: 0, effort_level: String::new(), max_output_tokens: 0 },
+            ],
+            sort_index: 0,
+        }).unwrap();
+        let provider_id = format!("llm:{}", saved.id);
+        let data = create("switch-owner", CreateAiSession {
+            provider: "claude".into(), provider_id: Some(provider_id.clone()), project_path: "/tmp".into(),
+            model: Some("m1".into()), reasoning_effort: None, resume_session_id: None,
+        }).unwrap();
+
+        let switched = switch_model(&data.id, "switch-owner", &provider_id, "m2").unwrap();
+        assert_eq!(switched.model.as_deref(), Some("m2"));
+        let divider = switched.messages.iter().find(|m| m.role == "system").expect("应写入切换分段");
+        let info = divider.model_switch.as_ref().unwrap();
+        assert_eq!(info.from_model.as_deref(), Some("m1"));
+        assert_eq!(info.to_model.as_deref(), Some("m2"));
+        assert_eq!(info.to_provider.as_deref(), Some("切换中转"));
+        // 携带可读文本：旧客户端（不认识 modelSwitch）也能显示切换说明。
+        assert!(divider.text.contains("m1") && divider.text.contains("m2"));
+        // 相同配置重复切换是幂等的，不再叠加分段。
+        let again = switch_model(&data.id, "switch-owner", &provider_id, "m2").unwrap();
+        assert_eq!(again.messages.iter().filter(|m| m.role == "system").count(), 1);
+
+        // 执行中拒绝切换。
+        let cell = registry().lock().unwrap().values()
+            .find(|c| c.path.file_stem().and_then(|s| s.to_str()) == Some(data.id.as_str()))
+            .cloned().expect("会话应已注册");
+        cell.data.lock().unwrap().status = "running".into();
+        let rejected = switch_model(&data.id, "switch-owner", &provider_id, "m1");
+        assert!(rejected.is_err());
+    };
+    verify();
+    crate::services::PathService::set_test_data_dir(None);
+    let _ = fs::remove_dir_all(&directory);
+}
+
