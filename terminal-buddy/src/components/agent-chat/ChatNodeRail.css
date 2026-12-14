@@ -1,0 +1,135 @@
+/* 输入节点导轨：独立样式表，供原生对话页与 TUI 终端共同复用，避免懒加载页未挂载时丢失样式。 */
+.agent-node-rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 12px;
+  width: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 6;
+  /* 导轨本身不拦截滚动/选中，只有条目接收事件。 */
+  pointer-events: none;
+}
+
+/* 容器过窄或没有节点时只隐藏内容，保留外壳供 ResizeObserver 观察。 */
+.agent-node-rail.hidden {
+  display: none;
+}
+
+.agent-node-rail-list {
+  pointer-events: auto;
+  max-height: calc(100% - 96px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0;
+}
+
+.agent-node-rail-list::-webkit-scrollbar {
+  display: none;
+}
+
+.agent-node-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 36px;
+  height: 10px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.agent-node-bar:focus-visible {
+  outline: none;
+}
+
+.agent-node-bar:focus-visible .agent-node-bar-fill {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+/* ZCode：span 默认 12x2、scaleX(1)、opacity 0.58，150ms ease-out 过渡；
+   悬停项由内联样式放大到 2.6 倍，相邻项依次 1.7 / 1.25。 */
+.agent-node-bar-fill {
+  display: block;
+  width: 12px;
+  height: 2px;
+  border-radius: 999px;
+  background-color: var(--text-secondary);
+  transform-origin: right center;
+  transition:
+    height 0.15s ease-out,
+    opacity 0.15s ease-out,
+    transform 0.15s ease-out,
+    background-color 0.15s ease-out;
+}
+
+/* 悬停中心与当前滚动位置的横线用主文字色，其余用次级色 + 更低不透明度。 */
+.agent-node-bar.focus .agent-node-bar-fill {
+  background-color: var(--text-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-node-bar-fill {
+    transition: none;
+  }
+}
+
+/* 悬停浮层：ZCode 的 w-80 / p-3 规格，展示输入（2 行）与助手回复（3 行）。 */
+.agent-node-tip {
+  position: absolute;
+  right: calc(100% + 8px);
+  top: 0;
+  transform: translateY(-50%);
+  width: 320px;
+  max-width: calc(100vw - 2rem);
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+  pointer-events: none;
+  z-index: 8;
+  animation: agent-node-tip-in 0.12s ease;
+}
+
+/* 浮层淡入：横线之间切换时组件不卸载，动画不会重播 */
+@keyframes agent-node-tip-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* 首帧还没算好位置时先隐藏，避免浮层从导轨顶部闪一下。 */
+.agent-node-tip.pending {
+  visibility: hidden;
+}
+
+.agent-node-tip-user,
+.agent-node-tip-reply {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.agent-node-tip-user {
+  -webkit-line-clamp: 2;
+  font-weight: 500;
+}
+
+.agent-node-tip-reply {
+  -webkit-line-clamp: 3;
+  margin-top: 8px;
+  color: var(--text-secondary);
+}

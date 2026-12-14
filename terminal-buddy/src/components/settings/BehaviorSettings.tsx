@@ -229,6 +229,26 @@ export const BehaviorSettings: FC<BehaviorSettingsProps> = ({ settings, updateSe
 
         <div className="settings-row">
           <div className="settings-row-info">
+            <div className="settings-row-title">用户消息快捷定位</div>
+            <p className="settings-row-desc">
+              在原生会话与 AI 终端右侧显示用户消息导轨，悬停预览每轮问答，点击快速定位
+              （全屏 TUI 下弹出轻量抽屉查看，普通终端直接跳转对应行）。
+            </p>
+          </div>
+          <div className="settings-row-ctrl">
+            <label className="settings-toggle">
+              <input
+                type="checkbox"
+                checked={settings.messageQuickJump}
+                onChange={e => updateSetting('messageQuickJump', e.target.checked)}
+              />
+              <span className="settings-sr-only">用户消息快捷定位</span>
+            </label>
+          </div>
+        </div>
+
+        <div className="settings-row">
+          <div className="settings-row-info">
             <div className="settings-row-title">会话自动归档</div>
             <p className="settings-row-desc">
               开启后，超过设定天数未使用的 Claude / Codex 历史会话会自动标记为已归档；

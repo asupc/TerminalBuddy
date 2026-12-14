@@ -324,4 +324,118 @@ html.tb-ctrl-pressed .terminal-instance .xterm-hyperlink,
   border-color: color-mix(in srgb, var(--list-active-fg) 38%, transparent);
 }
 
+/* ===== 全屏 TUI 虚拟速滚条（alternate buffer 无原生滚动条时的替代控件） ===== */
+.terminal-tui-scroll-rail {
+  position: absolute;
+  right: 4px;
+  top: 12px;
+  bottom: 52px;
+  width: 14px;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  opacity: 0.32;
+  transition: opacity 0.16s ease;
+  user-select: none;
+}
 
+.terminal-tui-scroll-rail.offset-bottom {
+  bottom: 84px;
+}
+
+.terminal-tui-scroll-rail:hover,
+.terminal-tui-scroll-rail.dragging {
+  opacity: 0.92;
+}
+
+.terminal-tui-scroll-btn {
+  width: 14px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--bg-elevated, #252526) 72%, transparent);
+  color: var(--text-secondary, #a1a1aa);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.terminal-tui-scroll-btn:hover {
+  background: var(--bg-tertiary, rgba(255, 255, 255, 0.14));
+  color: var(--text-primary, #e4e4e7);
+}
+
+.terminal-tui-scroll-track {
+  flex: 1;
+  width: 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--scrollbar-thumb, #6b7280) 20%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  cursor: pointer;
+}
+
+.terminal-tui-scroll-thumb {
+  width: 6px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--scrollbar-thumb, #7a7a7a);
+  cursor: ns-resize;
+  transition: background-color 0.12s, width 0.12s, transform 0.14s ease-out;
+}
+
+.terminal-tui-scroll-rail.dragging .terminal-tui-scroll-thumb {
+  width: 8px;
+  background: var(--accent, #4da3ff);
+  transition: background-color 0.12s, width 0.12s;
+}
+
+.terminal-tui-scroll-thumb:hover {
+  width: 8px;
+  background: var(--scrollbar-thumb-hover, #a1a1aa);
+}
+
+/* ===== 统一「快速回到底部」悬浮按钮 ===== */
+.terminal-scroll-bottom-btn {
+  position: absolute;
+  right: 26px;
+  bottom: 14px;
+  z-index: 16;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent, #0078d4) 36%, var(--border, #444));
+  background: color-mix(in srgb, var(--bg-elevated, #1e1e1e) 90%, transparent);
+  color: var(--text-primary, #e4e4e7);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(8px);
+  transition: background-color 0.14s, border-color 0.14s, transform 0.12s;
+}
+
+.terminal-scroll-bottom-btn.offset-bottom {
+  bottom: 46px;
+}
+
+.terminal-scroll-bottom-btn:hover {
+  background: color-mix(in srgb, var(--accent, #0078d4) 18%, var(--bg-elevated, #1e1e1e));
+  border-color: var(--accent, #0078d4);
+  transform: translateY(-1px);
+}
+
+.terminal-scroll-bottom-btn:active {
+  transform: translateY(0);
+}

@@ -38,6 +38,8 @@ import type { WebTerminalResizePayload } from './terminal-helpers';
 import { usePtyResize } from './hooks/usePtyResize';
 import { useDragDrop } from './hooks/useDragDrop';
 import { TerminalUploadProgress } from './TerminalUploadProgress';
+import { TerminalScrollControls } from './TerminalScrollControls';
+import { TuiMessageNavigator } from './TuiMessageNavigator';
 import { installBrowserClipboard, isTerminalCopyShortcut, isBrowserPasteShortcut } from './browser-clipboard';
 import { uploadFiles } from '../../services/browser/connection';
 
@@ -332,6 +334,139 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     const lightOptimized = !!currentTheme?.lightOptimized;
     term.options.theme = toXtermCanvasTheme(currentTheme || { background: bg, foreground: fg });
     term.options.minimumContrastRatio = lightOptimized ? 4.5 : 1;
+  }, []);
+
+  // --- 滚动增强（统一回到底部 + 全屏 TUI 虚拟速滚条）与用户消息快捷定位 ---
+  const [inAltBuffer, setInAltBuffer] = useState(false);
+  const [normalAwayFromBottom, setNormalAwayFromBottom] = useState(false);
+  const normalAwayFromBottomRef = useRef(false);
+  const [altScrolledUp, setAltScrolledUp] = useState(false);
+  const altScrolledUpRef = useRef(false);
+  const altScrollBurstTimerRef = useRef<number | null>(null);
+  const [tuiActivityTick, setTuiActivityTick] = useState(0);
+  const [messageQuickJump, setMessageQuickJump] = useState(() => getAppSettings().messageQuickJump);
+
+  useEffect(() => {
+    const sync = () => setMessageQuickJump(getAppSettings().messageQuickJump);
+    window.addEventListener('app-settings-changed', sync);
+    return () => window.removeEventListener('app-settings-changed', sync);
+  }, []);
+
+  const stopAltScrollBurst = useCallback(() => {
+    if (altScrollBurstTimerRef.current !== null) {
+      window.clearInterval(altScrollBurstTimerRef.current);
+      altScrollBurstTimerRef.current = null;
+    }
+  }, []);
+
+  const sendAltScrollStep = useCallback((direction: 'up' | 'down', ticks: number) => {
+    const term = xtermRef.current;
+    if (!term || readOnlyRef.current || ticks <= 0) return;
+    if (direction === 'up') {
+      stopAltScrollBurst();
+      if (!altScrolledUpRef.current) {
+        altScrolledUpRef.current = true;
+        setAltScrolledUp(true);
+      }
+    }
+    const tracking = term.modes.mouseTrackingMode;
+    if (tracking && tracking !== 'none') {
+      const code = direction === 'up' ? 64 : 65;
+      const col = Math.max(1, Math.floor(term.cols / 2));
+      const row = Math.max(1, Math.floor(term.rows / 2));
+      onOutputRef.current(terminalId, `\x1b[<${code};${col};${row}M`.repeat(ticks));
+    } else {
+      const seq = direction === 'up' ? '\x1b[5~' : '\x1b[6~';
+      const count = Math.max(1, Math.round(ticks / 4));
+      onOutputRef.current(terminalId, seq.repeat(count));
+    }
+  }, [terminalId, stopAltScrollBurst]);
+
+  const triggerScrollToBottom = useCallback(() => {
+    const term = xtermRef.current;
+    if (!term) return;
+    stopAltScrollBurst();
+    if (!inAltBufferRef.current) {
+      term.scrollToBottom();
+      if (normalAwayFromBottomRef.current) {
+        normalAwayFromBottomRef.current = false;
+        setNormalAwayFromBottom(false);
+      }
+      term.focus();
+      return;
+    }
+    if (altScrolledUpRef.current) {
+      altScrolledUpRef.current = false;
+      setAltScrolledUp(false);
+    }
+    term.focus();
+    if (readOnlyRef.current) return;
+
+    const tracking = term.modes.mouseTrackingMode;
+    if (tracking && tracking !== 'none') {
+      const snapshotScreen = () => {
+        const buf = term.buffer.active;
+        const lines: string[] = [];
+        for (let r = 0; r < term.rows; r += 1) {
+          lines.push(buf.getLine(buf.viewportY + r)?.translateToString(true) ?? '');
+        }
+        return lines.join('\n');
+      };
+      const col = Math.max(1, Math.floor(term.cols / 2));
+      const row = Math.max(1, Math.floor(term.rows / 2));
+      const batchSeq = `\x1b[<65;${col};${row}M`.repeat(12);
+      let prevSnap = snapshotScreen();
+      let unchangedCount = 0;
+      let batches = 0;
+      onOutputRef.current(terminalId, batchSeq);
+      batches += 1;
+      altScrollBurstTimerRef.current = window.setInterval(() => {
+        if (!inAltBufferRef.current || batches >= 8) {
+          stopAltScrollBurst();
+          return;
+        }
+        const currSnap = snapshotScreen();
+        if (currSnap === prevSnap) {
+          unchangedCount += 1;
+          if (unchangedCount >= 2) {
+            stopAltScrollBurst();
+            return;
+          }
+        } else {
+          unchangedCount = 0;
+          prevSnap = currSnap;
+        }
+        onOutputRef.current(terminalId, batchSeq);
+        batches += 1;
+      }, 28);
+    } else {
+      onOutputRef.current(terminalId, '\x1b[F\x1b[6~\x1b[6~\x1b[6~');
+    }
+  }, [terminalId, stopAltScrollBurst]);
+
+  const triggerScrollToBottomRef = useRef(triggerScrollToBottom);
+  triggerScrollToBottomRef.current = triggerScrollToBottom;
+
+  const handleJumpNormalLine = useCallback((userText: string): boolean => {
+    const term = xtermRef.current;
+    if (!term || inAltBufferRef.current) return false;
+    const firstLine = userText.split(/\r?\n/).find((l) => l.trim())?.trim() ?? '';
+    const needle = firstLine.replace(/\s+/g, ' ').slice(0, 24);
+    if (needle.length < 3) return false;
+    const buf = term.buffer.normal;
+    const total = buf.length;
+    for (let i = total - 1; i >= 0; i -= 1) {
+      const lineStr = buf.getLine(i)?.translateToString(true).replace(/\s+/g, ' ') ?? '';
+      if (lineStr.includes(needle)) {
+        term.scrollToLine(Math.max(0, i - 2));
+        return true;
+      }
+    }
+    return false;
+  }, []);
+
+  const handleFocusTerminal = useCallback(() => {
+    xtermRef.current?.focus();
   }, []);
 
   // Resize-related refs (learned from VS Code's terminal implementation)
@@ -701,6 +836,17 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         }
         // 阻止 xterm 把 Ctrl+V / Cmd+V 编码成终端输入，保留浏览器默认粘贴。
         if (isBrowserClient() && isBrowserPasteShortcut(e)) return false;
+        // Ctrl+Shift+End：普通终端与全屏 TUI 统一快速回到底部
+        if (e.type === 'keydown' && e.ctrlKey && e.shiftKey && !e.altKey && e.key === 'End') {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerScrollToBottomRef.current();
+          return false;
+        }
+        if (e.type === 'keydown' && inAltBufferRef.current && e.key === 'PageUp' && !altScrolledUpRef.current) {
+          altScrolledUpRef.current = true;
+          setAltScrolledUp(true);
+        }
         // F11: 全屏切换；F2: 重命名（TabNav / ConfigNav / TerminalTabBar）
         // 返回 false 让这些键冒泡到 document，不被 xterm 消费
         if (e.type === 'keydown' && (e.key === 'F11' || e.key === 'F2')) return false;
@@ -987,6 +1133,14 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
           }, 100);
         }
         inAltBufferRef.current = inAlt;
+        setInAltBuffer(inAlt);
+        if (!inAlt) {
+          stopAltScrollBurst();
+          if (altScrolledUpRef.current) {
+            altScrolledUpRef.current = false;
+            setAltScrolledUp(false);
+          }
+        }
       };
       terminal.buffer.onBufferChange(checkAltBuffer);
       checkAltBuffer();
@@ -1010,6 +1164,10 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
           if (!scrollable) {
             scrollThumbHeightRef.current = 0;
             wrapper.style.display = 'none';
+            if (normalAwayFromBottomRef.current) {
+              normalAwayFromBottomRef.current = false;
+              setNormalAwayFromBottom(false);
+            }
             return;
           }
           const ratio = el.clientHeight / el.scrollHeight;
@@ -1017,6 +1175,11 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
           const maxTop = el.clientHeight - thumbH;
           const maxScrollTop = el.scrollHeight - el.clientHeight;
           const top = maxScrollTop > 0 ? (el.scrollTop / maxScrollTop) * maxTop : 0;
+          const away = maxScrollTop - el.scrollTop > 24;
+          if (away !== normalAwayFromBottomRef.current) {
+            normalAwayFromBottomRef.current = away;
+            setNormalAwayFromBottom(away);
+          }
           scrollThumbHeightRef.current = thumbH;
           wrapper.style.display = 'block';
           thumb.style.height = `${thumbH}px`;
@@ -1030,10 +1193,23 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         syncScrollbar();
         const ro = new ResizeObserver(syncScrollbar);
         ro.observe(xtermViewport);
+        const onTerminalWheel = (ev: WheelEvent) => {
+          if (!inAltBufferRef.current) return;
+          if (ev.deltaY < 0) {
+            stopAltScrollBurst();
+            if (!altScrolledUpRef.current) {
+              altScrolledUpRef.current = true;
+              setAltScrolledUp(true);
+            }
+          }
+        };
+        terminal.element!.addEventListener('wheel', onTerminalWheel, { passive: true, capture: true });
         cleanupFns.push(() => {
           if (scrollRaf) cancelAnimationFrame(scrollRaf);
           xtermViewport.removeEventListener('scroll', syncScrollbar);
+          terminal.element?.removeEventListener('wheel', onTerminalWheel, true);
           ro.disconnect();
+          stopAltScrollBurst();
         });
       }
 
@@ -1053,6 +1229,11 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         // Track command history on Enter
         if (data === '\r' || data === '\n') {
           handleClaudeTerminalInputActivity(terminalId);
+          setTuiActivityTick((v) => v + 1);
+          if (inAltBufferRef.current && altScrolledUpRef.current) {
+            altScrolledUpRef.current = false;
+            setAltScrolledUp(false);
+          }
           clearAutocomplete();
           // Enter 后稍等缓冲区刷新，检测 cd 命令并记录目录
           setTimeout(() => {
@@ -2042,6 +2223,25 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
           />
         </div>
       </div>
+      <TerminalScrollControls
+        inAltBuffer={inAltBuffer}
+        showScrollToBottom={inAltBuffer ? altScrolledUp : normalAwayFromBottom}
+        onScrollToBottom={triggerScrollToBottom}
+        onAltScrollStep={sendAltScrollStep}
+        offsetBottom={Boolean(isSsh)}
+      />
+      {!readOnly && (
+        <TuiMessageNavigator
+          terminalId={terminalId}
+          inAltBuffer={inAltBuffer}
+          isActive={Boolean(isActive)}
+          visible={Boolean(visible)}
+          enabled={messageQuickJump}
+          activityTick={tuiActivityTick}
+          onJumpNormalLine={handleJumpNormalLine}
+          onFocusTerminal={handleFocusTerminal}
+        />
+      )}
       {isSsh && <ServerMonitor terminalId={terminalId} isSsh isActive={Boolean(isActive)} />}
     </div>
   );

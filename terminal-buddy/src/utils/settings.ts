@@ -93,6 +93,8 @@ export interface AppSettings {
   webApiShareSessions: boolean;
   /** 新会话形态：true = 原生会话，false = 终端接力（默认）。只影响之后新建的会话。 */
   nativeChatSessions: boolean;
+  /** 用户消息快捷定位：在原生会话与 TUI 终端右侧显示用户消息导轨（默认开启）。 */
+  messageQuickJump: boolean;
   /** Agent 历史会话自动归档：开启后把超过 N 天未使用的会话标记为已归档。 */
   agentAutoArchiveEnabled: boolean;
   agentAutoArchiveDays: number;
@@ -151,6 +153,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   serverMonitorInterval: 3,
   webApiShareSessions: false,
   nativeChatSessions: false,
+  messageQuickJump: true,
   agentAutoArchiveEnabled: false,
   agentAutoArchiveDays: 30,
   agentIdleRecycleEnabled: true,

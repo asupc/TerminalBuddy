@@ -1,4 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import './ChatNodeRail.css';
 
 /**
  * 输入节点导轨，移植自 ZCode `packages/ui/src/v4/ConversationTurnNavigator.tsx`：
@@ -43,6 +44,8 @@ interface ChatNodeRailProps {
   /** 当前视口内的用户输入（scroll spy 上报），没有悬停时高亮对应横线。 */
   activeId: string | null;
   onJump: (id: string) => void;
+  /** 附加类名，便于在 TUI 终端内避让右侧滚动条。 */
+  className?: string;
 }
 
 /** 容器过窄时隐藏导轨（ZCode 的门槛是 864px 的左侧 48px 槽位，这里改为覆盖式，门槛更低）。 */
@@ -71,7 +74,7 @@ function barVisual(index: number, focusIndex: number | null, activeIndex: number
   return { opacity: 0.58, scale: 1, focus: false };
 }
 
-export const ChatNodeRail = memo(function ChatNodeRail({ nodes, activeId, onJump }: ChatNodeRailProps) {
+export const ChatNodeRail = memo(function ChatNodeRail({ nodes, activeId, onJump, className }: ChatNodeRailProps) {
   const railRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
@@ -155,7 +158,7 @@ export const ChatNodeRail = memo(function ChatNodeRail({ nodes, activeId, onJump
 
   return (
     <nav
-      className={`agent-node-rail${hidden ? ' hidden' : ''}`}
+      className={`agent-node-rail${className ? ` ${className}` : ''}${hidden ? ' hidden' : ''}`}
       ref={railRef}
       aria-label="输入节点导航"
     >

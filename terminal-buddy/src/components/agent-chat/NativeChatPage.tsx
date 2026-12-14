@@ -31,6 +31,7 @@ import { AgentChips } from './AgentChips';
 import { AgentDrawer } from './AgentDrawer';
 import { PendingItem } from './PendingItem';
 import { filterSlashCommands, SlashCompletions } from './SlashCompletions';
+import { getAppSettings } from '../../utils/settings';
 import './AgentChat.css';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -184,6 +185,12 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const listRef = useRef<AgentMessageListHandle>(null);
   // 右侧输入节点导轨：当前视口内的用户输入（scroll spy 驱动高亮）。
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
+  const [messageQuickJump, setMessageQuickJump] = useState(() => getAppSettings().messageQuickJump);
+  useEffect(() => {
+    const sync = () => setMessageQuickJump(getAppSettings().messageQuickJump);
+    window.addEventListener('app-settings-changed', sync);
+    return () => window.removeEventListener('app-settings-changed', sync);
+  }, []);
   // 子代理抽屉：记录选中的 (agent, subagentKey)。抽屉只读 messages，不影响主列表虚拟化。
   const [selected, setSelected] = useState<{ agent: AiAgent; key: string | null } | null>(null);
   // 关闭抽屉后把焦点还给触发它的 chip（按 taskId 找回；chip 可能已被淘汰，找不到就算了）。
@@ -659,11 +666,13 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           onActiveUserChange={setActiveNodeId}
           onOpenTask={openAgentByToolUseId}
         />
-        <ChatNodeRail
-          nodes={outlineNodes}
-          activeId={activeNodeId}
-          onJump={jumpToNode}
-        />
+        {messageQuickJump && (
+          <ChatNodeRail
+            nodes={outlineNodes}
+            activeId={activeNodeId}
+            onJump={jumpToNode}
+          />
+        )}
         {selected && drawerAgent && (
           <AgentDrawer
             agent={drawerAgent}
