@@ -5,41 +5,23 @@ import {
   useMemo,
   useRef,
   useState,
-  type FC,
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { listen } from './../../services/remoteWorkspace/events';
-import {
-  Archive,
-  ArchiveRestore,
-  Copy,
-  Download,
-  Eye,
-  FolderOpen,
-  Pencil,
-  Play,
-  RefreshCw,
-  Star,
-  StarOff,
-  Trash2,
-  X,
-  type LucideIcon,
-} from 'lucide-react';
+import { Play, RefreshCw, Star, X } from 'lucide-react';
 import { AgentIcon } from '../agent-chat/AgentIcon';
-import { ClaudeModelMenuSection } from '../shared/ClaudeModelMenuSection';
-import { AntigravityAccountMenuSection } from '../shared/AntigravityAccountMenuSection';
 import { ConfirmDialog } from '../shared/Dialog';
 import { ClaudeExportDialog } from '../claude-history/ClaudeExportDialog';
+import { SessionContextMenuItems } from '../claude-history/SessionContextMenuItems';
 import { resumeAntigravitySession } from '../claude-history/resumeAntigravitySession';
 import { AGENT_HISTORY_AUTO_ARCHIVED_EVENT, sessionHistory } from '../../services/sessionHistory';
 import {
   aiSessionResumeHistory,
-  openInExplorer,
   type ClaudeHistoryScanResult,
   type ClaudeSessionItem,
 } from '../../services/tauri';
-import { supportsSystemExplorerOpen } from '../../services/platform';
+import { formatSessionTokens } from '../../utils/asyncAction';
 import { useAppStore } from '../../stores/appStore';
 import { resumedAntigravitySessionId } from '../../utils/antigravityLaunch';
 import { getAppSettings } from '../../utils/settings';
@@ -68,27 +50,6 @@ interface ContextMenuState {
   item: ClaudeSessionItem;
 }
 
-interface PopoverMenuItemProps {
-  icon: LucideIcon;
-  label: string;
-  hint?: string;
-  danger?: boolean;
-  onClick: () => void;
-}
-
-const PopoverMenuItem: FC<PopoverMenuItemProps> = ({ icon: Icon, label, hint, danger, onClick }) => (
-  <div
-    className={`agent-history-context-item${danger ? ' danger' : ''}`}
-    onClick={onClick}
-  >
-    <span className="agent-history-context-icon">
-      <Icon size={14} strokeWidth={1.6} />
-    </span>
-    <span className="agent-history-context-label">{label}</span>
-    {hint && <span className="agent-history-context-hint">{hint}</span>}
-  </div>
-);
-
 function pad(value: number): string {
   return String(value).padStart(2, '0');
 }
@@ -106,11 +67,7 @@ function formatWhen(millis: number): string {
   return `${date.getMonth() + 1}-${date.getDate()} ${time}`;
 }
 
-function formatTokens(input: number, output: number): string {
-  const total = input + output;
-  if (total <= 0) return '';
-  return total >= 1000 ? `${Math.round(total / 1000)}k tok` : `${total} tok`;
-}
+const formatTokens = formatSessionTokens;
 
 function itemTitle(item: ClaudeSessionItem): string {
   return item.customTitle || item.title;
@@ -669,126 +626,24 @@ export function AgentHistoryPopover({
           onClick={event => event.stopPropagation()}
           onContextMenu={event => event.preventDefault()}
         >
-          <PopoverMenuItem
-            icon={Play}
-            label="恢复会话"
-            hint="（双击）"
-            onClick={() => {
-              setContextMenu(null);
-              void resumeItem(contextMenuItem);
+          <SessionContextMenuItems
+            provider={provider}
+            item={contextMenuItem}
+            classPrefix="agent-history"
+            onCloseMenu={() => setContextMenu(null)}
+            onBeforeOpenSettings={onClose}
+            onResume={item => { void resumeItem(item); }}
+            onResumeWithModel={(item, vendor) => { void resumeWithModel(item, vendor); }}
+            onResumeAntigravityWithAccount={(item, accountId) => { void resumeAntigravityWithAccount(item, accountId); }}
+            onReplay={handleReplay}
+            onExport={setExportTarget}
+            onStartRename={item => {
+              setRenameValue(itemTitle(item));
+              setRenamingId(item.sessionId);
             }}
+            onToggleFlag={(item, flags) => { void handleToggleFlag(item, flags); }}
+            onDelete={setDeleteTarget}
           />
-          {provider !== 'antigravity' && (
-            <ClaudeModelMenuSection
-              source={provider}
-              itemClassName="agent-history-context-item"
-              separatorClassName="agent-history-context-sep"
-              submenuClassName="agent-history-model-submenu"
-              title="指定模型恢复"
-              onPickModel={(providerId, modelId, reasoningEffort) => {
-                const item = contextMenuItem;
-                setContextMenu(null);
-                void resumeWithModel(item, { providerId, modelId, reasoningEffort });
-              }}
-              onGotoProviders={() => {
-                setContextMenu(null);
-                onClose();
-                useAppStore.getState().setProviderSettingsTab(provider);
-                useAppStore.getState().openSettingsDialog('llm-providers');
-              }}
-            />
-          )}
-          {provider === 'antigravity' && (
-            <AntigravityAccountMenuSection
-              itemClassName="agent-history-context-item"
-              separatorClassName="agent-history-context-sep"
-              title="指定账号恢复"
-              onPickAccount={(accountId) => {
-                const item = contextMenuItem;
-                setContextMenu(null);
-                void resumeAntigravityWithAccount(item, accountId);
-              }}
-              onManageAccounts={() => {
-                setContextMenu(null);
-                onClose();
-                useAppStore.getState().setProviderSettingsTab('antigravity');
-                useAppStore.getState().openSettingsDialog('llm-providers');
-              }}
-            />
-          )}
-          <PopoverMenuItem
-            icon={Eye}
-            label="查看详情 / 回放"
-            onClick={() => {
-              setContextMenu(null);
-              handleReplay(contextMenuItem);
-            }}
-          />
-          <PopoverMenuItem
-            icon={Download}
-            label="导出…"
-            onClick={() => {
-              setExportTarget(contextMenuItem);
-              setContextMenu(null);
-            }}
-          />
-          <div className="agent-history-context-sep" />
-          <PopoverMenuItem
-            icon={Pencil}
-            label="重命名…"
-            onClick={() => {
-              setRenameValue(itemTitle(contextMenuItem));
-              setRenamingId(contextMenuItem.sessionId);
-              setContextMenu(null);
-            }}
-          />
-          <PopoverMenuItem
-            icon={contextMenuItem.starred ? StarOff : Star}
-            label={contextMenuItem.starred ? '取消收藏' : '收藏'}
-            onClick={() => {
-              void handleToggleFlag(contextMenuItem, { starred: !contextMenuItem.starred });
-              setContextMenu(null);
-            }}
-          />
-          <PopoverMenuItem
-            icon={contextMenuItem.archived ? ArchiveRestore : Archive}
-            label={contextMenuItem.archived ? '取消归档' : '归档'}
-            onClick={() => {
-              void handleToggleFlag(contextMenuItem, { archived: !contextMenuItem.archived });
-              setContextMenu(null);
-            }}
-          />
-          <PopoverMenuItem
-            icon={Trash2}
-            label="删除记录…"
-            danger
-            onClick={() => {
-              setDeleteTarget(contextMenuItem);
-              setContextMenu(null);
-            }}
-          />
-          <div className="agent-history-context-sep" />
-          <PopoverMenuItem
-            icon={Copy}
-            label="复制会话 ID"
-            onClick={() => {
-              void navigator.clipboard.writeText(contextMenuItem.sessionId)
-                .then(() => showToast('会话 ID 已复制', 'success'))
-                .catch(copyError => showToast(`复制失败: ${String(copyError)}`, 'error'));
-              setContextMenu(null);
-            }}
-          />
-          {supportsSystemExplorerOpen() && (
-            <PopoverMenuItem
-              icon={FolderOpen}
-              label="打开所在文件夹"
-              onClick={() => {
-                void openInExplorer(contextMenuItem.filePath)
-                  .catch(openError => showToast(String(openError), 'error'));
-                setContextMenu(null);
-              }}
-            />
-          )}
         </div>,
         document.body,
       )}

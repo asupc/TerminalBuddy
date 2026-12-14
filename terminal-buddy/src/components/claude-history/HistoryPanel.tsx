@@ -5,13 +5,7 @@ import {
   ArchiveRestore,
   ChevronDown,
   ChevronRight,
-  Copy,
-  Download,
-  Eye,
   Folder,
-  FolderOpen,
-  Pencil,
-  Play,
   Star,
   StarOff,
   Trash2,
@@ -19,7 +13,6 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import {
-  openInExplorer,
   getBackendAppSettings,
   saveConfigNavWidth,
   saveFileNavWidth,
@@ -28,18 +21,17 @@ import {
   type ClaudeSessionItem,
   type ClaudeSearchHit,
 } from '../../services/tauri';
+import { formatSessionTokens } from '../../utils/asyncAction';
 import { useAppStore } from '../../stores/appStore';
 import { normalizeProjectPath, projectForDirectory } from '../../utils/projectPath';
 import { useActiveTabProjectDirectory } from '../../hooks/useActiveTabProjectDirectory';
 import { useResizablePanel } from '../../hooks/useResizablePanel';
 import { notifyTerminalPanelResize } from '../../utils/terminalResizeEvent';
 import { fitContextMenuToViewport } from '../../utils/contextMenu';
-import { supportsSystemExplorerOpen } from '../../services/platform';
 import { ConfirmDialog } from '../shared/Dialog';
-import { ClaudeModelMenuSection } from '../shared/ClaudeModelMenuSection';
-import { AntigravityAccountMenuSection } from '../shared/AntigravityAccountMenuSection';
 import { resumeAntigravitySession } from './resumeAntigravitySession';
 import { ClaudeExportDialog } from './ClaudeExportDialog';
+import { SessionContextMenuItems } from './SessionContextMenuItems';
 import { type ClaudeVendorRef } from './resumeClaudeSession';
 import type { Project, SessionHistoryProvider } from '../../types';
 import { AGENT_HISTORY_AUTO_ARCHIVED_EVENT, sessionHistory } from '../../services/sessionHistory';
@@ -94,11 +86,7 @@ function setGroupExpanded(
   return next;
 }
 
-function formatTokens(input: number, output: number): string {
-  const total = input + output;
-  if (total <= 0) return '';
-  return total >= 1000 ? `${Math.round(total / 1000)}k tok` : `${total} tok`;
-}
+const formatTokens = formatSessionTokens;
 
 interface MenuItemProps {
   icon: LucideIcon;
@@ -189,7 +177,6 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
 }> = ({ isSidebarMode = false, isActive = true, provider, providers, onProviderChange, focusToken }) => {
   const history = sessionHistory(provider);
   const showToast = useAppStore(s => s.showToast);
-  const openSettingsDialog = useAppStore(s => s.openSettingsDialog);
   const refreshClaudeLaunchTargets = useAppStore(s => s.refreshClaudeLaunchTargets);
   const refreshCodexLaunchTargets = useAppStore(s => s.refreshCodexLaunchTargets);
   const sessions = useAppStore(s => s.sessions);
@@ -906,105 +893,23 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
             <MenuItem icon={ArchiveRestore} label="批量取消归档" onClick={() => { void handleBulkFlag(selectedItems, { archived: false }); setContextMenu(null); }} />
             <MenuItem icon={Trash2} label="批量删除…" danger onClick={() => { setDeleteTarget(selectedItems); setContextMenu(null); }} />
           </> : <>
-          <MenuItem
-            icon={Play}
-            label="恢复会话"
-            hint="（双击）"
-            onClick={() => { handleResume(contextMenuItem); setContextMenu(null); }}
-          />
-          {provider !== 'antigravity' && (
-            <ClaudeModelMenuSection
-              source={provider}
-              itemClassName="claude-hist-context-item"
-              separatorClassName="claude-hist-context-sep"
-              title="指定模型恢复"
-              onPickModel={(providerId, modelId, reasoningEffort) => {
-                const item = contextMenuItem;
-                setContextMenu(null);
-                handleResumeWithModel(item, { providerId, modelId, reasoningEffort });
-              }}
-              onGotoProviders={() => { setContextMenu(null); useAppStore.getState().setProviderSettingsTab(provider); openSettingsDialog('llm-providers'); }}
-            />
-          )}
-          {provider === 'antigravity' && (
-            <AntigravityAccountMenuSection
-              itemClassName="claude-hist-context-item"
-              separatorClassName="claude-hist-context-sep"
-              title="指定账号恢复"
-              onPickAccount={(accountId) => {
-                const item = contextMenuItem;
-                setContextMenu(null);
-                handleResumeAntigravityWithAccount(item, accountId);
-              }}
-              onManageAccounts={() => { setContextMenu(null); useAppStore.getState().setProviderSettingsTab('antigravity'); openSettingsDialog('llm-providers'); }}
-            />
-          )}
-          <MenuItem
-            icon={Eye}
-            label="查看详情 / 回放"
-            onClick={() => {
-              handleReplay(contextMenuItem.sessionId, itemTitle(contextMenuItem), contextMenuItem.projectDir);
-              setContextMenu(null);
+          <SessionContextMenuItems
+            provider={provider}
+            item={contextMenuItem}
+            classPrefix="claude-hist"
+            onCloseMenu={() => setContextMenu(null)}
+            onResume={handleResume}
+            onResumeWithModel={handleResumeWithModel}
+            onResumeAntigravityWithAccount={handleResumeAntigravityWithAccount}
+            onReplay={item => handleReplay(item.sessionId, itemTitle(item), item.projectDir)}
+            onExport={setExportTarget}
+            onStartRename={item => {
+              setRenameValue(itemTitle(item));
+              setRenamingId(item.sessionId);
             }}
+            onToggleFlag={(item, flags) => { void handleToggleFlag(item, flags); }}
+            onDelete={item => setDeleteTarget([item])}
           />
-          <MenuItem
-            icon={Download}
-            label="导出…"
-            onClick={() => { setExportTarget(contextMenuItem); setContextMenu(null); }}
-          />
-          <div className="claude-hist-context-sep" />
-          <MenuItem
-            icon={Pencil}
-            label="重命名…"
-            onClick={() => {
-              setRenameValue(itemTitle(contextMenuItem));
-              setRenamingId(contextMenuItem.sessionId);
-              setContextMenu(null);
-            }}
-          />
-          <MenuItem
-            icon={contextMenuItem.starred ? StarOff : Star}
-            label={contextMenuItem.starred ? '取消收藏' : '收藏'}
-            onClick={() => {
-              void handleToggleFlag(contextMenuItem, { starred: !contextMenuItem.starred });
-              setContextMenu(null);
-            }}
-          />
-          <MenuItem
-            icon={contextMenuItem.archived ? ArchiveRestore : Archive}
-            label={contextMenuItem.archived ? '取消归档' : '归档'}
-            onClick={() => {
-              void handleToggleFlag(contextMenuItem, { archived: !contextMenuItem.archived });
-              setContextMenu(null);
-            }}
-          />
-          <MenuItem
-            icon={Trash2}
-            label="删除记录…"
-            danger
-            onClick={() => { setDeleteTarget([contextMenuItem]); setContextMenu(null); }}
-          />
-          <div className="claude-hist-context-sep" />
-          <MenuItem
-            icon={Copy}
-            label="复制会话 ID"
-            onClick={() => {
-              void navigator.clipboard.writeText(contextMenuItem.sessionId)
-                .then(() => showToast('会话 ID 已复制', 'success'))
-                .catch(error => showToast(`复制失败: ${String(error)}`, 'error'));
-              setContextMenu(null);
-            }}
-          />
-          {supportsSystemExplorerOpen() && (
-          <MenuItem
-            icon={FolderOpen}
-            label="打开所在文件夹"
-            onClick={() => {
-              void openInExplorer(contextMenuItem.filePath).catch(error => showToast(String(error), 'error'));
-              setContextMenu(null);
-            }}
-          />
-          )}
           </>}
         </div>
       )}

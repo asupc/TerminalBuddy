@@ -1,10 +1,8 @@
 import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChatNodeRail, type ChatNode } from '../agent-chat/ChatNodeRail';
 import { useAppStore } from '../../stores/appStore';
-import { getClaudeReplay, type ClaudeReplayMessage } from '../../services/tauri/claudeHistory';
-import { getCodexReplay } from '../../services/tauri/codexHistory';
-import { getAntigravityReplay } from '../../services/tauri/antigravityHistory';
-import type { AgentSessionBinding } from '../../types';
+import type { ClaudeReplayMessage } from '../../services/tauri/claudeHistory';
+import { sessionHistory } from '../../services/sessionHistory';
 import './TuiMessageNavigator.css';
 
 export interface TuiTurnSummary {
@@ -33,15 +31,7 @@ interface TuiMessageNavigatorProps {
 const MAX_REPLAY_MESSAGES = 500;
 const POLL_INTERVAL_MS = 6000;
 
-function fetchReplayPage(binding: AgentSessionBinding, offset: number, limit: number) {
-  if (binding.provider === 'codex') {
-    return getCodexReplay(binding.sessionId, offset, limit);
-  }
-  if (binding.provider === 'antigravity') {
-    return getAntigravityReplay(binding.sessionId, offset, limit);
-  }
-  return getClaudeReplay(binding.sessionId, offset, limit);
-}
+
 
 function buildTurnsFromReplay(messages: ClaudeReplayMessage[]): TuiTurnSummary[] {
   const turns: TuiTurnSummary[] = [];
@@ -102,11 +92,12 @@ export const TuiMessageNavigator: FC<TuiMessageNavigatorProps> = ({
     if (!enabled || !binding || inFlightRef.current) return;
     inFlightRef.current = true;
     try {
-      const first = await fetchReplayPage(binding, 0, MAX_REPLAY_MESSAGES);
+      const history = sessionHistory(binding.provider);
+      const first = await history.replay(binding.sessionId, 0, MAX_REPLAY_MESSAGES);
       let messages = first.messages ?? [];
       if (first.total > MAX_REPLAY_MESSAGES) {
         const tailOffset = Math.max(0, first.total - MAX_REPLAY_MESSAGES);
-        const tail = await fetchReplayPage(binding, tailOffset, MAX_REPLAY_MESSAGES);
+        const tail = await history.replay(binding.sessionId, tailOffset, MAX_REPLAY_MESSAGES);
         messages = tail.messages ?? messages;
       }
       const nextTurns = buildTurnsFromReplay(messages);
