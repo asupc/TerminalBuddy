@@ -345,8 +345,8 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
 
       const tBuildNum = performance.now();
       const [buildNumber, terminalLoadingMode] = await Promise.all([
-        getWindowsBuildNumber(),
-        getTerminalLoadingMode(terminalId),
+        getWindowsBuildNumber().catch(() => 0),
+        getTerminalLoadingMode(terminalId).catch(() => 'default' as const),
       ]);
       // traits 查询的 await 窗口内组件可能已卸载（M-25）：继续执行会对 null
       // 容器 terminal.open() 抛异常并泄漏已注册的监听。
@@ -731,7 +731,9 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     })();
 
     void bootLog(`initTerminal[${terminalId}]: calling initTerminal()`);
-    initTerminal();
+    void initTerminal().catch((err) => {
+      console.error(`initTerminal[${terminalId}] failed:`, err);
+    });
 
     return () => {
       disposed = true;

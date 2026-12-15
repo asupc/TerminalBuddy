@@ -1,4 +1,5 @@
-import { isRemoteWorkspace } from './config';
+import { isRemoteWorkspace, remoteProxyOrigin } from './config';
+import { remoteSocketUrl } from './http';
 
 type Callback = (event: { event: string; id: number; payload: unknown }) => void;
 const listeners = new Map<string, Set<Callback>>();
@@ -9,17 +10,9 @@ export function emitRemoteEvent(event: string, payload: unknown): void {
   listeners.get(event)?.forEach(callback => callback({ event, id: 0, payload }));
 }
 
-function socketUrl(): string {
-  const origin = new URL(window.location.href);
-  origin.protocol = origin.protocol === 'https:' ? 'wss:' : 'ws:';
-  origin.pathname = '/__tb_remote/ws/events';
-  origin.search = '';
-  return origin.toString();
-}
-
 function connect(): void {
-  if (socket || !isRemoteWorkspace() || listeners.size === 0) return;
-  const current = new WebSocket(socketUrl());
+  if (socket || !isRemoteWorkspace() || !remoteProxyOrigin() || listeners.size === 0) return;
+  const current = new WebSocket(remoteSocketUrl('/ws/events'));
   socket = current;
   current.onopen = () => {
     emitRemoteEvent('web-connected', null);

@@ -126,7 +126,22 @@ export async function remoteInvoke<T>(command: string, args: Record<string, unkn
   if (command === 'read_clipboard_file_paths') return await readClipboardFilePaths() as T;
   if (command === 'read_clipboard_image_as_file') return await readClipboardImageAsFile() as T;
   if (command === 'save_clipboard_image_to_claude_cache') return await saveClipboardImageToClaudeCache() as T;
-  if (command === 'get_windows_build_number') return await getWindowsBuildNumber() as T;
+  if (command === 'get_windows_build_number') {
+    const { serverPlatform } = await import('../browser/connection');
+    return (serverPlatform === 'windows' ? await getWindowsBuildNumber() : 0) as T;
+  }
+  if (command === 'get_terminal_loading_mode') {
+    const { serverPlatform } = await import('../browser/connection');
+    if (serverPlatform !== 'windows') return 'default' as T;
+    try {
+      return await remoteRequest<T>(
+        `/api/desktop/invoke/${encodeURIComponent(command)}`,
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args) },
+      );
+    } catch {
+      return 'default' as T;
+    }
+  }
   if (command === 'get_default_terminal_status') return await getDefaultTerminalStatus() as T;
   if (command === 'sync_launch_at_login') return await syncLaunchAtLogin() as T;
   if (command === 'show_claude_code_notification') return await showDesktopNotification(args) as T;
