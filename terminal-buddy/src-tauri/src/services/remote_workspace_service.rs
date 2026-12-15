@@ -305,7 +305,9 @@ impl RemoteWorkspaceService {
             .allow_origin([
                 origin("tauri://localhost"),
                 origin("http://tauri.localhost"),
+                origin("https://tauri.localhost"),
                 origin("http://127.0.0.1:1450"),
+                origin("http://localhost:1450"),
             ].into_iter().flatten().collect::<Vec<_>>())
             .allow_methods(tower_http::cors::Any)
             .allow_headers(tower_http::cors::Any);
@@ -743,7 +745,11 @@ async fn proxy_socket(
         .is_some_and(|origin| {
             matches!(
                 origin,
-                "tauri://localhost" | "http://tauri.localhost" | "http://127.0.0.1:1450"
+                "tauri://localhost"
+                    | "http://tauri.localhost"
+                    | "https://tauri.localhost"
+                    | "http://127.0.0.1:1450"
+                    | "http://localhost:1450"
             )
         });
     if !origin_allowed {

@@ -21,6 +21,8 @@ interface TerminalConnection {
   retry?: ReturnType<typeof setTimeout>;
   backoffMs: number;
   closed: boolean;
+  hasOutput: boolean;
+  lastError?: string;
 }
 const terminals = new Map<string, TerminalConnection>();
 
@@ -29,7 +31,7 @@ export async function subscribeRemoteTerminal(id: string, callback: (output: str
   if (!connection) {
     connection = {
       socket: new WebSocket(remoteSocketUrl(`/ws/terminal/${encodeURIComponent(id)}?viewport=1&takeover=0`)),
-      callbacks: new Set(), rows: 30, cols: 100, backoffMs: INITIAL_RECONNECT_DELAY_MS, closed: false,
+      callbacks: new Set(), rows: 30, cols: 100, backoffMs: INITIAL_RECONNECT_DELAY_MS, closed: false, hasOutput: false,
     };
     terminals.set(id, connection);
     attach(id, connection);
@@ -68,9 +70,16 @@ function attach(id: string, connection: TerminalConnection): void {
         emitRemoteEvent(message.takeover ? 'terminal-web-resize' : 'terminal-web-takeover-ended',
           message.takeover ? { terminalId: id, rows: message.rows, cols: message.cols } : id);
       } else if (message.type === 'output') {
+        if (message.data) connection.hasOutput = true;
+        connection.lastError = undefined;
         connection.callbacks.forEach(callback => callback(message.data ?? ''));
       } else if (message.type === 'error') {
-        console.error(message.message);
+        const text = message.message || '远程终端连接失败';
+        console.error(text);
+        if (!connection.hasOutput && connection.lastError !== text) {
+          connection.lastError = text;
+          connection.callbacks.forEach(callback => callback(`\r\n\x1b[31m[远程终端] ${text}\x1b[0m\r\n`));
+        }
       } else if (message.type === 'exited') {
         connection.closed = true;
         emitRemoteEvent('terminal-closed', id);
