@@ -9,6 +9,8 @@
 [![React](https://img.shields.io/badge/React-19-blue)](terminal-buddy/package.json)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
+[文档索引](docs/README.md) · [完整使用指南](docs/guides/完整使用与配置指南.md) · [Docker 与远程工作区](docs/guides/Docker与完整网页界面.md) · [Android 客户端](android/README.md) · [更新日志](CHANGELOG.md)
+
 <br />
 
 <img src="docs/images/01-overview-main.png" alt="TerminalBuddy 主界面全景" width="100%" />
