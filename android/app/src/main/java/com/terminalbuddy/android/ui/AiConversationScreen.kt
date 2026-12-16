@@ -36,7 +36,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
@@ -49,6 +51,7 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.terminalbuddy.android.AiReplyTarget
 import com.terminalbuddy.android.AiUiState
 import com.terminalbuddy.android.AiViewModel
 import com.terminalbuddy.android.data.*
@@ -203,6 +206,9 @@ private fun AiConversation(
     val session = ui.selected ?: return
     val tabletLandscape = isTabletLandscape()
     var usageExpanded by rememberSaveable(session.id) { mutableStateOf(true) }
+    var selectedAgentTaskId by rememberSaveable(session.id) { mutableStateOf<String?>(null) }
+    var collapsedTurns by remember(session.id) { mutableStateOf(setOf<String>()) }
+    val clipboard = LocalClipboardManager.current
     val approvals = session.approvals.filterNot { it.id in ui.answeringApprovalIds }
     val activeApproval = approvals.firstOrNull()
     val focus = LocalFocusManager.current
@@ -237,12 +243,93 @@ private fun AiConversation(
                     contentPadding = PaddingValues(horizontal = if (tabletLandscape) 24.dp else 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    val turnNonUserCounts = entries.filterNot { it is AiConversationEntry.Message && it.message.role == "user" }
+                        .groupingBy { it.turnId }.eachCount()
+                    val visibleEntries = entries.filter { entry ->
+                        val isUser = entry is AiConversationEntry.Message && entry.message.role == "user"
+                        isUser || entry.turnId !in collapsedTurns
+                    }
                     // 流式内容使用实际布局位置，逐字显示与底部跟随负责平滑过渡。
-                    items(entries, key = { it.id }) { entry ->
+                    items(visibleEntries, key = { it.id }) { entry ->
                         when (entry) {
-                            is AiConversationEntry.Message -> AiMessageBubble(entry.message, session.providerLabel,
-                                sending = ui.sending && entry.message.id.startsWith("local-"), imageUrl = vm::imageUrl)
+                            is AiConversationEntry.Message -> {
+                                val msg = entry.message
+                                when {
+                                    msg.systemNotice != null -> AiSystemNoticeRow(msg.systemNotice!!, msg.text)
+                                    msg.modelSwitch != null -> AiModelSwitchDivider(msg.modelSwitch!!, msg.text)
+                                    else -> {
+                                        val isUser = msg.role == "user"
+                                        val turnCollapsed = entry.turnId in collapsedTurns
+                                        val hiddenCount = turnNonUserCounts[entry.turnId] ?: 0
+                                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            AiMessageBubble(
+                                                msg,
+                                                session.providerLabel,
+                                                sending = ui.sending && msg.id.startsWith("local-"),
+                                                imageUrl = vm::imageUrl,
+                                                onCopy = msg.text.takeIf(String::isNotBlank)?.let { txt -> { clipboard.setText(AnnotatedString(txt)) } },
+                                                onReply = if (msg.text.isNotBlank() || msg.images.isNotEmpty()) {
+                                                    { vm.setReplyTo(msg.id, msg.text, msg.images.size) }
+                                                } else null,
+                                                onToggleTurn = if (isUser && hiddenCount > 0) {
+                                                    {
+                                                        collapsedTurns = if (turnCollapsed) collapsedTurns - entry.turnId else collapsedTurns + entry.turnId
+                                                    }
+                                                } else null,
+                                                turnCollapsed = turnCollapsed,
+                                            )
+                                            if (isUser && turnCollapsed && hiddenCount > 0) {
+                                                Surface(
+                                                    Modifier.padding(start = 38.dp)
+                                                        .clickable(role = Role.Button) { collapsedTurns = collapsedTurns - entry.turnId },
+                                                    color = TbColors.CanvasSoft,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    border = BorderStroke(1.dp, TbColors.Border),
+                                                ) {
+                                                    Row(
+                                                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(14.dp), tint = TbColors.TextMuted)
+                                                        Text("已折叠本轮 $hiddenCount 条内容，点击展开", style = MaterialTheme.typography.labelSmall, color = TbColors.TextMuted)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             is AiConversationEntry.Tools -> AiToolGroup(entry.messages, Modifier) { scroll.following = false }
+                            is AiConversationEntry.Subagent -> {
+                                val matchedAgent = session.agents.find { a ->
+                                    (!a.toolUseId.isNullOrBlank() && entry.subagentKey?.endsWith(":${a.toolUseId}") == true) ||
+                                        a.name == entry.label
+                                }
+                                Surface(
+                                    Modifier.fillMaxWidth().padding(start = 38.dp)
+                                        .clickable(enabled = matchedAgent != null, role = Role.Button) {
+                                            matchedAgent?.let { selectedAgentTaskId = it.taskId }
+                                        },
+                                    color = TbColors.CanvasSoft,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, TbColors.Border),
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.AccountTree, null, Modifier.size(15.dp), tint = TbColors.Accent)
+                                        Text("子代理 · ${entry.label}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = TbColors.Text)
+                                        Text("${entry.messages.size} 条记录", style = MaterialTheme.typography.labelSmall, color = TbColors.TextMuted)
+                                        if (matchedAgent != null) {
+                                            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = TbColors.TextMuted)
+                                        }
+                                    }
+                                }
+                            }
+                            is AiConversationEntry.TurnDiff -> AiTurnDiffCard(entry.turnId, entry.changes)
                         }
                     }
                     if (showReplyIndicator) item(key = "ai-status") {
@@ -312,7 +399,26 @@ private fun AiConversation(
                     color = TbColors.Danger, style = MaterialTheme.typography.bodySmall,
                 )
             }
-            AiQueuedMessages(ui, session, vm::sendQueuedNow, vm::deleteQueuedMessage)
+            if (session.todos.isNotEmpty() || topLevelSubagents(session.agents).isNotEmpty()) {
+                Box(
+                    Modifier.fillMaxWidth().padding(horizontal = if (tabletLandscape) 24.dp else 10.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        (if (tabletLandscape) Modifier else Modifier.widthIn(max = 760.dp)).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AiTodoCard(session.id, session.todos, session.running)
+                        AiAgentChips(
+                            agents = session.agents,
+                            selectedTaskId = selectedAgentTaskId,
+                            parentWaitingApproval = activeApproval != null,
+                            onSelect = { selectedAgentTaskId = it.taskId },
+                        )
+                    }
+                }
+            }
+            AiQueuedMessages(ui, session, vm::sendQueuedNow, vm::deleteQueuedMessage, vm::resumePausedQueue, vm::flushAllQueued)
             Box(
                 Modifier.fillMaxWidth().padding(horizontal = if (tabletLandscape) 24.dp else 10.dp),
                 contentAlignment = Alignment.Center,
@@ -324,6 +430,21 @@ private fun AiConversation(
             AiComposer(ui, session, vm, { scroll.following = true; vm.send() }, vm::stop, vm::draft)
         }
     }
+    val drawerAgent = selectedAgentTaskId?.let { tid -> session.agents.find { it.taskId == tid } }
+    if (drawerAgent != null) {
+        AiAgentDrawerSheet(
+            agent = drawerAgent,
+            siblings = topLevelSubagents(session.agents),
+            messages = session.messages,
+            parentNeedsApproval = activeApproval != null,
+            onSwitchAgent = { selectedAgentTaskId = it.taskId },
+            onJumpToApproval = {
+                selectedAgentTaskId = null
+                scroll.following = true
+            },
+            onDismiss = { selectedAgentTaskId = null },
+        )
+    }
 }
 
 /** 服务端排队消息：单行预览，右侧依次为删除和插话。 */
@@ -331,6 +452,7 @@ private fun AiConversation(
 @Composable
 private fun AiQueuedMessages(
     ui: AiUiState, session: AiSession, sendNow: (String) -> Unit, delete: (String) -> Unit,
+    resumeQueue: () -> Unit, flushAll: () -> Unit,
 ) {
     if (session.pendingInputs.isEmpty()) return
     // 中断进行中或动作在途时禁用，避免与停止请求竞争；等待中的排队仍可查看。
@@ -345,11 +467,59 @@ private fun AiQueuedMessages(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                "排队中 · 当前回合任务完成后自动发送", Modifier.padding(start = 12.dp),
-                style = MaterialTheme.typography.labelMedium, color = TbColors.TextMuted,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            if (session.queuePaused) {
+                Surface(
+                    color = Color(0xFFD97706).copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Color(0xFFD97706).copy(alpha = 0.4f)),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Outlined.WarningAmber, null, Modifier.size(15.dp), tint = Color(0xFFD97706))
+                        Text(
+                            "上一轮异常，队列已暂停",
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TbColors.Text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        TextButton(
+                            onClick = resumeQueue, enabled = enabled,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) { Text("继续执行", style = MaterialTheme.typography.labelMedium, color = TbColors.Accent) }
+                        if (session.pendingInputs.size >= 2) {
+                            TextButton(
+                                onClick = flushAll, enabled = enabled,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) { Text("全部合并", style = MaterialTheme.typography.labelMedium, color = Color(0xFFD97706)) }
+                        }
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (session.queuePaused) "排队中（${session.pendingInputs.size} 条已暂停）" else "排队中 · 当前回合任务完成后自动发送",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium, color = TbColors.TextMuted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                if (!session.queuePaused && session.pendingInputs.size >= 2) {
+                    TextButton(
+                        onClick = flushAll, enabled = enabled,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 28.dp),
+                    ) {
+                        Text("全部合并发送", style = MaterialTheme.typography.labelSmall, color = TbColors.Accent)
+                    }
+                }
+            }
             CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 32.dp) {
                 session.pendingInputs.forEach { item ->
                     val submitting = item.requestId.startsWith("local-")
@@ -423,6 +593,8 @@ private fun AiComposer(
             pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         },
         onRemoveImage = vm::removeAttachment,
+        replyTo = ui.replyTo,
+        onClearReply = vm::clearReplyTo,
     )
 }
 
@@ -485,6 +657,7 @@ internal fun AiMessageComposer(
     slashItems: List<AiSlashItem> = emptyList(), onPickSlash: (String) -> Unit = {},
     attachments: List<AiDraftImage> = emptyList(),
     onPickImages: (() -> Unit)? = null, onRemoveImage: (String) -> Unit = {},
+    replyTo: AiReplyTarget? = null, onClearReply: () -> Unit = {},
 ) {
     val tabletLandscape = isTabletLandscape()
     Surface(color = TbColors.Surface) {
@@ -496,6 +669,33 @@ internal fun AiMessageComposer(
                 (if (tabletLandscape) Modifier else Modifier.widthIn(max = 760.dp)).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (replyTo != null) {
+                    Surface(
+                        Modifier.fillMaxWidth(),
+                        color = TbColors.CanvasSoft,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, TbColors.Border),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Outlined.Reply, null, Modifier.size(15.dp), tint = TbColors.Accent)
+                            Text(
+                                "回复：${replyTo.preview}",
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TbColors.TextSoft,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            IconButton(onClick = onClearReply, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Outlined.Close, "取消引用", Modifier.size(15.dp), tint = TbColors.TextMuted)
+                            }
+                        }
+                    }
+                }
                 AiSlashSuggestions(slashItems, onPickSlash)
                 // 与 ZCode 一致的附件区：选择后的图片缩略图排在输入框上方，可逐张移除。
                 if (attachments.isNotEmpty()) {
@@ -584,6 +784,10 @@ private val AiAvatarSize = 28.dp
 internal fun AiMessageBubble(
     message: AiAnimatedMessage, provider: String, modifier: Modifier = Modifier, sending: Boolean = false,
     imageUrl: (String) -> String = { it },
+    onCopy: (() -> Unit)? = null,
+    onReply: (() -> Unit)? = null,
+    onToggleTurn: (() -> Unit)? = null,
+    turnCollapsed: Boolean = false,
 ) {
     val mine = message.role == "user"
     val entrance by animateFloatAsState(
@@ -629,6 +833,15 @@ internal fun AiMessageBubble(
                 }
             }
         }
+        if (!sending && (onCopy != null || onReply != null || onToggleTurn != null)) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AiMessageActionBar(onCopy = onCopy, onReply = onReply, onToggleTurn = onToggleTurn, turnCollapsed = turnCollapsed)
+            }
+        }
     } else {
         val tabletLandscape = isTabletLandscape()
         val textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -640,12 +853,63 @@ internal fun AiMessageBubble(
             AiAvatar(provider, Modifier.alignBy { it.measuredHeight / 2 })
             // 横屏满宽时只放宽消息区，正文仍限制单条宽度，避免一行铺满整块屏幕。
             val body = if (tabletLandscape) Modifier.weight(1f, fill = false).widthIn(max = 680.dp) else Modifier.weight(1f)
-            if (message.role == "assistant") {
-                AiMarkdownContent(message, textStyle, body.alignBy(AiMessageFirstLineCenter))
-            } else {
-                SelectionContainer(body.alignBy(AiMessageFirstLineCenter).aiMessageFirstLine(textStyle)) {
-                    Text(message.text, style = textStyle)
+            Column(body.alignBy(AiMessageFirstLineCenter), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (message.role == "assistant") {
+                    AiMarkdownContent(message, textStyle, Modifier.fillMaxWidth())
+                } else {
+                    SelectionContainer(Modifier.fillMaxWidth().aiMessageFirstLine(textStyle)) {
+                        Text(message.text, style = textStyle)
+                    }
                 }
+                if (message.role == "assistant" && !message.isRevealing && (onCopy != null || onReply != null)) {
+                    AiMessageActionBar(onCopy = onCopy, onReply = onReply)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiMessageActionBar(
+    onCopy: (() -> Unit)? = null,
+    onReply: (() -> Unit)? = null,
+    onToggleTurn: (() -> Unit)? = null,
+    turnCollapsed: Boolean = false,
+) {
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            kotlinx.coroutines.delay(1400)
+            copied = false
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        onCopy?.let { copy ->
+            IconButton(
+                onClick = { copy(); copied = true },
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                    "复制正文",
+                    Modifier.size(14.dp),
+                    tint = if (copied) Color(0xFF16A34A) else TbColors.TextMuted.copy(alpha = 0.75f),
+                )
+            }
+        }
+        onReply?.let { reply ->
+            IconButton(onClick = reply, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Outlined.Reply, "引用回复", Modifier.size(14.dp), tint = TbColors.TextMuted.copy(alpha = 0.75f))
+            }
+        }
+        onToggleTurn?.let { toggle ->
+            IconButton(onClick = toggle, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    if (turnCollapsed) Icons.Outlined.UnfoldMore else Icons.Outlined.UnfoldLess,
+                    if (turnCollapsed) "展开本轮" else "折叠本轮",
+                    Modifier.size(14.dp),
+                    tint = TbColors.TextMuted.copy(alpha = 0.75f),
+                )
             }
         }
     }

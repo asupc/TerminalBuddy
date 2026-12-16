@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CircleStop, ImagePlus, Layers, Play, Reply, Send, X } from 'lucide-react';
+import { AlertTriangle, AtSign, CircleStop, FileText, Layers, Paperclip, Play, Reply, Send, X } from 'lucide-react';
 import { AgentIcon } from './AgentIcon';
 import { ChatNodeRail, type ChatNode } from './ChatNodeRail';
 import { ModelSwitcher } from './ModelSwitcher';
@@ -17,7 +17,10 @@ import {
   aiSessionStop,
   aiSessionSwitchModel,
   aiSessionSetConfigOption,
+  aiSessionProbeConfigOptions,
+  searchWorkspaceFiles,
   listenTauri,
+  type WorkspaceFileMatch,
   type AiAgent,
   type AiMessage,
   type AiSession,
@@ -32,6 +35,7 @@ import { AgentChips } from './AgentChips';
 import { AgentDrawer } from './AgentDrawer';
 import { PendingItem } from './PendingItem';
 import { filterSlashCommands, SlashCompletions } from './SlashCompletions';
+import { detectActiveMention, MentionCompletions, type ActiveMention } from './MentionCompletions';
 import { getAppSettings } from '../../utils/settings';
 import './AgentChat.css';
 
@@ -126,6 +130,45 @@ function subagentKeyFor(messages: { subagentKey?: string }[], toolUseId: string)
 /** 输入框上方待发送的图片：dataUrl 用于即时预览，data 是交给服务端的 base64。 */
 const MAX_DRAFT_IMAGES = 8;
 const MAX_DRAFT_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_DRAFT_FILE_BYTES = 256 * 1024;
+
+interface DraftFileAttachment {
+  id: string;
+  name: string;
+  /** 项目相对路径或文件名（@引用形式） */
+  path: string;
+  /** 非工作区文本/代码文件时内联其正文内容 */
+  inlineText?: string;
+}
+
+function normalizeRelativePath(filePath: string, projectPath: string): string {
+  const normFile = filePath.replace(/\\/g, '/');
+  const normProj = projectPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (normProj && normFile.toLowerCase().startsWith(`${normProj.toLowerCase()}/`)) {
+    return normFile.slice(normProj.length + 1);
+  }
+  return normFile;
+}
+
+function readTextFileAttachment(file: File): Promise<DraftFileAttachment> {
+  return new Promise((resolve, reject) => {
+    if (file.size > MAX_DRAFT_FILE_BYTES) {
+      reject(new Error(`文件「${file.name}」超过 256KB，请改用 @ 引用项目内路径`));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      resolve({
+        id: crypto.randomUUID(),
+        name: file.name,
+        path: file.name,
+        inlineText: String(reader.result ?? ''),
+      });
+    };
+    reader.onerror = () => reject(new Error(`读取文件「${file.name}」失败`));
+    reader.readAsText(file);
+  });
+}
 /** 无图片时复用同一空数组，避免每次取 store 都生成新引用触发重渲染。 */
 const EMPTY_DRAFT_IMAGES: AgentDraftImage[] = [];
 
@@ -173,6 +216,13 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const setDraft = useCallback((text: string) => setAgentDraft(tab.key, text), [setAgentDraft, tab.key]);
   const [sending, setSending] = useState(false);
   const [replyTo, setReplyTo] = useState<{ id: string; preview: string } | null>(null);
+  const [attachedFiles, setAttachedFiles] = useState<DraftFileAttachment[]>([]);
+  const [activeMention, setActiveMention] = useState<ActiveMention | null>(null);
+  const [mentionItems, setMentionItems] = useState<WorkspaceFileMatch[]>([]);
+  const [mentionLoading, setMentionLoading] = useState(false);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [probingModels, setProbingModels] = useState(false);
+  const probedSessionRef = useRef<string | null>(null);
   const historyIndexRef = useRef<number>(-1);
   const loadedSessionIdRef = useRef<string | null>(null);
   // 待发送图片与文本草稿同存 store：切换标签导致本页重挂载时不丢图。
@@ -212,6 +262,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       loadedSessionIdRef.current = tab.sessionId;
       setSession(null);
       setReplyTo(null);
+      setAttachedFiles([]);
+      setActiveMention(null);
+      setMentionItems([]);
       historyIndexRef.current = -1;
     }
     setError(null);
@@ -479,28 +532,160 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   );
 
   const handleReply = useCallback((message: AiMessage) => {
-    const firstLine = message.text.split('
-').find(line => line.trim())?.trim() ?? '';
+    const firstLine = message.text.split('\n').find(line => line.trim())?.trim() ?? '';
     const preview = firstLine.slice(0, 120) || (message.images?.length ? `[${message.images.length} 张图片]` : '');
     if (!preview) return;
     setReplyTo({ id: message.id, preview });
     inputRef.current?.focus();
   }, []);
 
+  const addAttachments = useCallback(async (files: File[]) => {
+    if (files.length === 0) return;
+    const imageFiles = files.filter(file => file.type.startsWith('image/'));
+    const otherFiles = files.filter(file => !file.type.startsWith('image/'));
+    if (imageFiles.length > 0) {
+      await addImages(imageFiles);
+    }
+    if (otherFiles.length > 0) {
+      setError(null);
+      const next: DraftFileAttachment[] = [];
+      for (const file of otherFiles) {
+        // Tauri 桌面端拖拽或选择的 File 可能带有 path 属性；若在项目目录内直接转为 @相对路径 引用。
+        const nativePath = (file as File & { path?: string }).path;
+        if (nativePath && tab.projectPath) {
+          const rel = normalizeRelativePath(nativePath, tab.projectPath);
+          next.push({ id: crypto.randomUUID(), name: file.name, path: rel });
+          continue;
+        }
+        try {
+          next.push(await readTextFileAttachment(file));
+        } catch (reason) {
+          setError(reason instanceof Error ? reason.message : String(reason));
+        }
+      }
+      if (next.length > 0) {
+        setAttachedFiles(prev => {
+          const existing = new Set(prev.map(item => item.path));
+          return [...prev, ...next.filter(item => !existing.has(item.path))];
+        });
+      }
+    }
+  }, [addImages, tab.projectPath]);
+
+  const removeAttachedFile = useCallback((id: string) => {
+    setAttachedFiles(prev => prev.filter(item => item.id !== id));
+  }, []);
+
+  // @ 文件引用防抖检索
+  useEffect(() => {
+    if (!activeMention || !tab.projectPath) {
+      setMentionItems([]);
+      setMentionLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setMentionLoading(true);
+    const timer = window.setTimeout(() => {
+      searchWorkspaceFiles(tab.projectPath, activeMention.query, 25)
+        .then(results => {
+          if (!cancelled) {
+            setMentionItems(results);
+            setMentionIndex(0);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setMentionItems([]);
+        })
+        .finally(() => {
+          if (!cancelled) setMentionLoading(false);
+        });
+    }, 90);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeMention?.query, tab.projectPath]);
+
+  const pickMention = useCallback((item: WorkspaceFileMatch) => {
+    if (!activeMention) return;
+    const mentionToken = `@${item.path} `;
+    const nextDraft = `${draft.slice(0, activeMention.start)}${mentionToken}${draft.slice(activeMention.end)}`;
+    const nextCursor = activeMention.start + mentionToken.length;
+    setDraft(nextDraft);
+    setActiveMention(null);
+    setMentionItems([]);
+    window.requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  }, [activeMention, draft, setDraft]);
+
+  const triggerAtMention = useCallback(() => {
+    const el = inputRef.current;
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? draft.length;
+    const needSpace = start > 0 && !/\s/.test(draft[start - 1]);
+    const insert = needSpace ? ' @' : '@';
+    const nextDraft = `${draft.slice(0, start)}${insert}${draft.slice(end)}`;
+    const nextCursor = start + insert.length;
+    setDraft(nextDraft);
+    setActiveMention({ start: nextCursor - 1, end: nextCursor, query: '' });
+    window.requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  }, [draft, setDraft]);
+
+  const probeConfigOptions = useCallback(async () => {
+    if (tab.provider !== 'antigravity' || probingModels) return;
+    setProbingModels(true);
+    try {
+      const snapshot = await aiSessionProbeConfigOptions(tab.sessionId);
+      setSession(previous => (previous && previous.revision > snapshot.revision ? previous : stripAnswered(snapshot)));
+    } catch {
+      // 探测失败不打断聊天，首条消息启动 ACP 后仍会自动下发 configOptions。
+    } finally {
+      setProbingModels(false);
+    }
+  }, [tab.provider, tab.sessionId, probingModels, stripAnswered]);
+
+  // 新建的 Antigravity 会话尚无 configOptions 时，后台自动探测一次可用模型（借鉴 Orca）。
+  useEffect(() => {
+    if (tab.provider !== 'antigravity' || !session) return;
+    if ((session.configOptions?.length ?? 0) > 0) return;
+    if (probedSessionRef.current === tab.sessionId) return;
+    probedSessionRef.current = tab.sessionId;
+    void probeConfigOptions();
+  }, [tab.provider, tab.sessionId, session?.id, session?.configOptions?.length, probeConfigOptions]);
+
   const send = useCallback(async (steer = false) => {
     const rawText = draft.trim();
     const images = draftImages;
-    if ((!rawText && images.length === 0) || sending) return;
+    const files = attachedFiles;
+    if ((!rawText && images.length === 0 && files.length === 0) || sending) return;
     const activeReply = replyTo;
-    const text = activeReply
-      ? (rawText ? `> ${activeReply.preview}
-
-${rawText}` : `> ${activeReply.preview}`)
-      : rawText;
+    const parts: string[] = [];
+    if (activeReply) parts.push(`> ${activeReply.preview}`);
+    const refPaths = files.filter(f => !f.inlineText).map(f => `@${f.path}`);
+    if (refPaths.length > 0) parts.push(refPaths.join(' '));
+    const inlineFiles = files.filter(f => f.inlineText != null);
+    for (const file of inlineFiles) {
+      parts.push(`[附件: ${file.name}]\n\`\`\`\n${file.inlineText}\n\`\`\``);
+    }
+    if (rawText) parts.push(rawText);
+    const text = parts.join('\n\n');
     setSending(true);
     setError(null);
     setDraft('');
     setDraftImages([]);
+    setAttachedFiles([]);
+    setActiveMention(null);
+    setMentionItems([]);
     setReplyTo(null);
     historyIndexRef.current = -1;
     stickToBottom.current = true;
@@ -516,11 +701,12 @@ ${rawText}` : `> ${activeReply.preview}`)
       setError(String(reason));
       setDraft(rawText);
       setDraftImages(images);
+      setAttachedFiles(files);
       setReplyTo(activeReply);
     } finally {
       setSending(false);
     }
-  }, [draft, draftImages, replyTo, sending, tab.sessionId, setDraft, setDraftImages, stripAnswered]);
+  }, [draft, draftImages, attachedFiles, replyTo, sending, tab.sessionId, setDraft, setDraftImages, stripAnswered]);
 
   const flushAll = useCallback(() => {
     void aiSessionFlushAll(tab.sessionId)
@@ -602,6 +788,29 @@ ${rawText}` : `> ${activeReply.preview}`)
         return;
       }
     }
+    if (activeMention && mentionItems.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setMentionIndex(index => (index + 1) % mentionItems.length);
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setMentionIndex(index => (index - 1 + mentionItems.length) % mentionItems.length);
+        return;
+      }
+      if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
+        event.preventDefault();
+        pickMention(mentionItems[mentionIndex] ?? mentionItems[0]);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setActiveMention(null);
+        setMentionItems([]);
+        return;
+      }
+    }
     if (event.key === 'Escape' && replyTo) {
       event.preventDefault();
       setReplyTo(null);
@@ -639,7 +848,7 @@ ${rawText}` : `> ${activeReply.preview}`)
       event.preventDefault();
       void send(false);
     }
-  }, [draft, draftImages.length, pickSlash, replyTo, send, setDraft, slashIndex, slashItems, tab.sessionId, userPrompts]);
+  }, [activeMention, draft, draftImages.length, mentionIndex, mentionItems, pickMention, pickSlash, replyTo, send, setDraft, slashIndex, slashItems, tab.sessionId, userPrompts]);
 
   const pending = session?.pendingInputs ?? [];
   // 发送中或 Agent 正在执行且不在等用户确认：显示「AI 正在思考中」，长时间无正文时也能看出进程仍在跑。
@@ -698,36 +907,39 @@ ${rawText}` : `> ${activeReply.preview}`)
               <span className={`agent-status-badge ${session?.status ?? 'idle'}`}>
                 {STATUS_LABEL[session?.status ?? 'idle'] ?? session?.status}
               </span>
-              {tab.provider === 'claude' ? (
-                <ModelSwitcher
-                  agent="claude"
-                  providerId={session?.providerId}
-                  providerName={session?.providerName}
-                  model={session?.model}
-                  disabled={busy || (session?.pendingInputs?.length ?? 0) > 0 || session == null}
-                  disabledReason={busy ? '执行中无法切换模型，请等待完成或先中断' : '有排队消息，请等待发出后再切换'}
-                  onPick={(providerId, model) => { void switchModel(providerId, model); }}
-                />
-              ) : session?.configOptions && session.configOptions.length > 0 ? (
+              <ModelSwitcher
+                agent={tab.provider}
+                providerId={session?.providerId}
+                providerName={session?.providerName}
+                model={session?.model}
+                configOptions={tab.provider === 'antigravity' ? session?.configOptions : undefined}
+                probing={probingModels}
+                onProbe={tab.provider === 'antigravity' ? () => { void probeConfigOptions(); } : undefined}
+                onPickConfigOption={tab.provider === 'antigravity' ? (configId, value) => { void setConfigOption(configId, value); } : undefined}
+                disabled={busy || (session?.pendingInputs?.length ?? 0) > 0 || session == null}
+                disabledReason={busy ? '执行中无法切换模型，请等待完成或先中断' : '有排队消息，请等待发出后再切换'}
+                onPick={(providerId, model) => { void switchModel(providerId, model); }}
+              />
+              {tab.provider === 'antigravity' && session?.configOptions && session.configOptions.some(opt => opt.category !== 'model' && opt.id !== 'model') && (
                 <span className="agent-acp-configs">
-                  {session.configOptions.map(opt => (
-                    <select
-                      key={opt.id}
-                      className="agent-acp-config-select"
-                      aria-label={opt.name}
-                      title={`${opt.name}（ACP 热切换）`}
-                      value={opt.currentValue}
-                      disabled={session == null}
-                      onChange={event => { void setConfigOption(opt.id, event.target.value); }}
-                    >
-                      {opt.options.map(choice => (
-                        <option key={choice.value} value={choice.value}>{choice.name}</option>
-                      ))}
-                    </select>
-                  ))}
+                  {session.configOptions
+                    .filter(opt => opt.category !== 'model' && opt.id !== 'model')
+                    .map(opt => (
+                      <select
+                        key={opt.id}
+                        className="agent-acp-config-select"
+                        aria-label={opt.name}
+                        title={`${opt.name}（ACP 热切换）`}
+                        value={opt.currentValue}
+                        disabled={session == null}
+                        onChange={event => { void setConfigOption(opt.id, event.target.value); }}
+                      >
+                        {opt.options.map(choice => (
+                          <option key={choice.value} value={choice.value}>{choice.name}</option>
+                        ))}
+                      </select>
+                    ))}
                 </span>
-              ) : (
-                session?.model && <span className="agent-chat-meta">{session.model}</span>
               )}
               <span className="agent-chat-meta agent-chat-path" title={tab.projectPath}>{tab.projectPath}</span>
             </div>
@@ -844,6 +1056,33 @@ ${rawText}` : `> ${activeReply.preview}`)
           {slashItems.length > 0 && (
             <SlashCompletions items={slashItems} activeIndex={slashIndex} onPick={pickSlash} />
           )}
+          {activeMention && slashItems.length === 0 && (
+            <MentionCompletions
+              items={mentionItems}
+              loading={mentionLoading}
+              activeIndex={mentionIndex}
+              onPick={pickMention}
+            />
+          )}
+          {attachedFiles.length > 0 && (
+            <div className="agent-file-chips" aria-label="待发送文件附件">
+              {attachedFiles.map(file => (
+                <span className="agent-file-chip" key={file.id} title={file.path}>
+                  <FileText aria-hidden="true" />
+                  <span className="agent-file-chip-name">{file.inlineText != null ? file.name : `@${file.path}`}</span>
+                  <button
+                    type="button"
+                    className="agent-file-chip-remove"
+                    title="移除附件"
+                    aria-label="移除附件"
+                    onClick={() => removeAttachedFile(file.id)}
+                  >
+                    <X aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           {/* 与 ZCode 一致的附件区：粘贴/选择后的图片缩略图排在输入框上方，可逐张移除。 */}
           {draftImages.length > 0 && (
             <div className="agent-attachments" aria-label="待发送图片">
@@ -866,14 +1105,13 @@ ${rawText}` : `> ${activeReply.preview}`)
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/*"
             multiple
             className="agent-image-input"
             onChange={event => {
               const files = Array.from(event.target.files ?? []);
               // 清空值，连续选择同一文件也能再次触发 change。
               event.target.value = '';
-              void addImages(files);
+              void addAttachments(files);
             }}
           />
           <textarea
@@ -881,8 +1119,23 @@ ${rawText}` : `> ${activeReply.preview}`)
             className="agent-input"
             value={draft}
             rows={3}
-            placeholder="Enter 发送，Ctrl+Enter 插话，Shift+Enter 换行，空行按 ↑ 回溯提问"
-            onChange={event => { historyIndexRef.current = -1; setDraft(event.target.value); }}
+            placeholder="Enter 发送，Ctrl+Enter 插话，Shift+Enter 换行，输入 @ 搜索项目文件"
+            onChange={event => {
+              historyIndexRef.current = -1;
+              const nextVal = event.target.value;
+              setDraft(nextVal);
+              setActiveMention(detectActiveMention(nextVal, event.target.selectionStart ?? nextVal.length));
+            }}
+            onClick={event => {
+              const target = event.currentTarget;
+              setActiveMention(detectActiveMention(target.value, target.selectionStart ?? target.value.length));
+            }}
+            onKeyUp={event => {
+              if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                const target = event.currentTarget;
+                setActiveMention(detectActiveMention(target.value, target.selectionStart ?? target.value.length));
+              }
+            }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
             onDragOver={event => {
@@ -890,11 +1143,10 @@ ${rawText}` : `> ${activeReply.preview}`)
               if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
             }}
             onDrop={event => {
-              const files = Array.from(event.dataTransfer?.files ?? [])
-                .filter(file => file.type.startsWith('image/'));
+              const files = Array.from(event.dataTransfer?.files ?? []);
               if (files.length === 0) return;
               event.preventDefault();
-              void addImages(files);
+              void addAttachments(files);
             }}
             onCompositionStart={() => { composing.current = true; }}
             onCompositionEnd={() => { composing.current = false; }}
@@ -904,16 +1156,26 @@ ${rawText}` : `> ${activeReply.preview}`)
               <button
                 type="button"
                 className="agent-btn"
-                title="添加图片"
-                aria-label="添加图片"
+                title="引用项目文件 (@)"
+                aria-label="引用项目文件"
+                disabled={sending}
+                onClick={triggerAtMention}
+              >
+                <AtSign aria-hidden="true" />文件
+              </button>
+              <button
+                type="button"
+                className="agent-btn"
+                title="添加图片或文本附件"
+                aria-label="添加附件"
                 disabled={sending}
                 onClick={() => fileInputRef.current?.click()}
               >
-                <ImagePlus aria-hidden="true" />图片
+                <Paperclip aria-hidden="true" />附件
               </button>
               <button
                 className="agent-btn primary"
-                disabled={sending || (!draft.trim() && draftImages.length === 0)}
+                disabled={sending || (!draft.trim() && draftImages.length === 0 && attachedFiles.length === 0)}
                 onClick={() => { void send(); }}
               >
                 <Send aria-hidden="true" />发送

@@ -531,3 +531,100 @@ mod tests {
         assert!(err.contains("空格或点结尾"), "实际错误：{}", err);
     }
 }
+
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileMatch {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+}
+
+const WORKSPACE_SEARCH_SKIP_DIRS: &[&str] = &[
+    ".git", "node_modules", "target", "dist", "build", ".next", ".nuxt",
+    "__pycache__", ".venv", "venv", ".gradle", ".idea", ".vscode", "out", "coverage",
+];
+
+fn is_subsequence(needle: &str, haystack: &str) -> bool {
+    let mut chars = needle.chars();
+    let Some(mut target) = chars.next() else { return true; };
+    for ch in haystack.chars() {
+        if ch == target {
+            match chars.next() {
+                Some(next) => target = next,
+                None => return true,
+            }
+        }
+    }
+    false
+}
+
+/// 递归检索项目工作区内的文件与目录（供原生会话 `@` 文件引用补全使用）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn search_workspace_files(
+    project_path: String,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<WorkspaceFileMatch>, String> {
+    let root = std::path::PathBuf::from(project_path.trim());
+    if !root.is_dir() {
+        return Err("项目目录不存在".into());
+    }
+    let needle = query.trim().replace('\\', "/").to_lowercase();
+    let max_results = limit.unwrap_or(25).clamp(1, 100);
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back((root.clone(), String::new(), 0usize));
+    let mut visited = 0usize;
+    let mut scored: Vec<(u8, usize, WorkspaceFileMatch)> = Vec::new();
+
+    while let Some((dir, rel_prefix, depth)) = queue.pop_front() {
+        if visited >= 4000 || depth > 8 {
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else { continue; };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited >= 4000 { break; }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Ok(file_type) = entry.file_type() else { continue; };
+            let is_dir = file_type.is_dir();
+            if is_dir && WORKSPACE_SEARCH_SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            let rel_path = if rel_prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel_prefix}/{name}")
+            };
+            if is_dir && depth < 8 {
+                queue.push_back((entry.path(), rel_path.clone(), depth + 1));
+            }
+            let name_lower = name.to_lowercase();
+            let path_lower = rel_path.to_lowercase();
+            let rank = if needle.is_empty() {
+                Some(if is_dir { 2 } else { 1 })
+            } else if name_lower.starts_with(&needle) {
+                Some(0)
+            } else if name_lower.contains(&needle) {
+                Some(1)
+            } else if path_lower.contains(&needle) {
+                Some(2)
+            } else if is_subsequence(&needle, &path_lower) {
+                Some(3)
+            } else {
+                None
+            };
+            if let Some(score) = rank {
+                scored.push((score, rel_path.len(), WorkspaceFileMatch {
+                    path: rel_path,
+                    name,
+                    is_dir,
+                }));
+            }
+        }
+    }
+
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.path.cmp(&b.2.path)));
+    Ok(scored.into_iter().take(max_results).map(|(_, _, item)| item).collect())
+}

@@ -10,6 +10,9 @@ data class AiLaunchModel(val provider: AiProvider, val model: AiModel) {
 /** 简版历史 Tab 的条目：历史记录来自哪个助手，与快速开始当前选中的助手无关。 */
 data class AiHistoryEntry(val agent: String, val session: AiHistorySession)
 
+/** 引用回复目标：发送时自动拼接为 Markdown 引用块。 */
+data class AiReplyTarget(val id: String, val preview: String)
+
 /**
  * AI 页面状态。登录、项目 / Agent / 模型选择和当前会话各自独立，
  * 首页同步不会覆盖正在进行的对话；关闭 App 后重新打开回到选择首页。
@@ -28,6 +31,8 @@ data class AiUiState(
     val slashCatalogFallback: AiSlashCatalog? = null,
     /** 输入框上方待发送的图片：与草稿一起在发送成功后清空。 */
     val attachments: List<AiDraftImage> = emptyList(),
+    /** 当前引用的消息目标；发送成功后清空。 */
+    val replyTo: AiReplyTarget? = null,
     val connected: Boolean = false, val working: Boolean = false, val error: String? = null,
     val answeringApprovalIds: Set<String> = emptySet(),
     val reconnecting: Boolean = false,

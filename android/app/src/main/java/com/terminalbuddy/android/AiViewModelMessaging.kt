@@ -180,9 +180,13 @@ internal fun AiViewModel.clearOutgoing(restoreDraft: Boolean) {
 internal fun AiViewModel.sendImpl() {
     val ui = mutable.value
     val session = ui.selected ?: return
-    val text = ui.draft.trim()
+    val rawText = ui.draft.trim()
+    val replyTarget = ui.replyTo
     val attachments = ui.attachments
-    if ((text.isEmpty() && attachments.isEmpty()) || !session.canSend || ui.sending || ui.loadingSession || sendJob?.isActive == true) return
+    if ((rawText.isEmpty() && attachments.isEmpty()) || !session.canSend || ui.sending || ui.loadingSession || sendJob?.isActive == true) return
+    val text = if (replyTarget != null) {
+        if (rawText.isNotEmpty()) "> ${replyTarget.preview}\n\n$rawText" else "> ${replyTarget.preview}"
+    } else rawText
     val launch = if (pending?.id == session.id) {
         val project = ui.launchProject ?: return
         val provider = ui.launchProvider ?: return
@@ -208,7 +212,7 @@ internal fun AiViewModel.sendImpl() {
     drafts[session.id] = ""
     // 任务未结束时只在下方队列显示，发送确认后即可继续添加下一条。
     mutable.update {
-        it.copy(selected = message.display(session), draft = "", attachments = emptyList(), sending = true, error = null)
+        it.copy(selected = message.display(session), draft = "", attachments = emptyList(), replyTo = null, sending = true, error = null)
     }
     val notificationAccountId = repository.accounts.activeId
     notificationAccountId?.let { taskNotifications.expectTask(it, session) }
@@ -286,6 +290,27 @@ internal fun AiViewModel.sendImpl() {
 /** 插话排队消息：服务端把该消息直接交给运行中的 CLI 进程，不中断当前任务。 */
 internal fun AiViewModel.sendQueuedNowImpl(requestId: String) {
     action { receiveMetadata(repository.flush(it.id, requestId)) }
+}
+
+/** 队列因上一轮失败暂停时，点击「继续执行」恢复队首出队。 */
+internal fun AiViewModel.resumePausedQueueImpl() {
+    action { receiveMetadata(repository.flush(it.id, null)) }
+}
+
+/** 将全部排队消息合并为一条立即发送。 */
+internal fun AiViewModel.flushAllQueuedImpl() {
+    action { receiveMetadata(repository.flushAll(it.id)) }
+}
+
+internal fun AiViewModel.setReplyToImpl(id: String, text: String, imageCount: Int) {
+    val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    val preview = firstLine.take(120).ifBlank { if (imageCount > 0) "[$imageCount 张图片]" else "" }
+    if (preview.isEmpty()) return
+    mutable.update { it.copy(replyTo = AiReplyTarget(id, preview)) }
+}
+
+internal fun AiViewModel.clearReplyToImpl() {
+    mutable.update { it.copy(replyTo = null) }
 }
 
 internal fun AiViewModel.deleteQueuedMessageImpl(requestId: String) {

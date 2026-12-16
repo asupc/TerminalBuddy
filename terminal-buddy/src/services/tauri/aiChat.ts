@@ -291,6 +291,9 @@ export const aiSessionSwitchModel = (id: string, providerId: string, model: stri
 /** ACP 会话内动态切换配置项（模型、模式、推理强度等），不重启进程。 */
 export const aiSessionSetConfigOption = (id: string, configId: string, value: string) =>
   invoke<AiSession>('ai_session_set_config_option', { id, configId, value });
+
+export const aiSessionProbeConfigOptions = (id: string) =>
+  invoke<AiSession>('ai_session_probe_config_options', { id });
 export const aiSessionAnswer = (id: string, input: AnswerAiApproval) => invoke<void>('ai_session_answer', { id, input });
 export const aiSessionDelete = (id: string) => invoke<void>('ai_session_delete', { id });
 export const aiSessionPendingUpdate = (id: string, requestId: string, text: string) =>

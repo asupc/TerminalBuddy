@@ -453,6 +453,13 @@ class AiRepository(context: Context) {
             }, client = controlHttp, query = mapOf("compact" to "true"))
         )
 
+    /** 将全部排队消息合并为一条立即发送。 */
+    suspend fun flushAll(id: String): AiSession =
+        ApiJson.decodeFromJsonElement(
+            request("POST", listOf("ai", "sessions", id, "flush-all"),
+                client = controlHttp, query = mapOf("compact" to "true"))
+        )
+
     suspend fun deletePendingInput(id: String, requestId: String): AiSession =
         ApiJson.decodeFromJsonElement(
             request("DELETE", listOf("ai", "sessions", id, "pending", requestId),

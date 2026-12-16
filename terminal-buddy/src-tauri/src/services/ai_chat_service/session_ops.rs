@@ -389,40 +389,21 @@ fn settle_agents(data: &mut AiSession, status: &str) {
     }
 }
 
-/// 会话中途切换供应商与模型（仅 Claude 原生会话）。
-///
-/// 空闲时才允许：先让常驻 CLI 进程退出，再写入新配置与切换分段。下一条消息由
-/// `run_turn` 按新配置 `prepare()` 并带 `--resume thread_id` 拉起新进程，上下文续接，对用户无感。
-pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Result<AiSession> {
-    let cell = load(id, owner)?;
-    // 与发送、删除、回合交接共用 control 锁：不会与 start_turn 交错。
-    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
-    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-    if data.provider != "claude" {
-        return Err("当前仅 Claude 会话支持切换模型，Codex 会话请新建".into());
-    }
-    // 空闲会话的 CLI 进程仍常驻（control = Some）：允许切换，先让它退出。
-    if data.status != "idle" || !data.pending_inputs.is_empty() {
-        return Err("会话正在执行或有排队消息，请等待完成（或先中断）后再切换模型".into());
-    }
-    let selection = super::ai_catalog_service::selection(&data.provider, Some(provider_id), Some(model))?;
-    let (to_provider, to_name) = selection.ok_or("所选供应商无效，请刷新后重新选择")?;
-    if data.provider_id.as_deref() == Some(to_provider.as_str()) && data.model.as_deref() == Some(model) {
-        return Ok(data.clone());
-    }
-    // 先结束常驻进程（不会写回文件），再修改配置，避免旧进程在新配置下继续接收消息。
-    if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
-    let before = data.clone();
+fn push_model_switch_divider(data: &mut AiSession, before: &AiSession, to_provider_name: Option<String>, to_model: Option<String>) {
     let from_label = [before.model.clone(), before.provider_name.clone()].into_iter()
-        .flatten().collect::<Vec<_>>().join(" · ");
-    let to_label = [Some(model.to_string()), Some(to_name.clone())].into_iter()
-        .flatten().collect::<Vec<_>>().join(" · ");
-    let switch_text = format!("模型切换：{} → {}", if from_label.is_empty() { "服务端默认" } else { &from_label }, to_label);
+        .flatten().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(" · ");
+    let to_label = [to_model.clone(), to_provider_name.clone()].into_iter()
+        .flatten().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(" · ");
+    let switch_text = format!(
+        "模型切换：{} → {}",
+        if from_label.is_empty() { "服务端默认" } else { &from_label },
+        if to_label.is_empty() { "服务端默认" } else { &to_label }
+    );
     let switch = crate::models::ai_chat::ModelSwitch {
         from_provider: before.provider_name.clone(),
         from_model: before.model.clone(),
-        to_provider: Some(to_name.clone()),
-        to_model: Some(model.to_string()),
+        to_provider: to_provider_name,
+        to_model,
     };
     data.messages.push(AiMessage {
         id: format!("switch-{}", Uuid::new_v4()),
@@ -437,9 +418,72 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
         todo: false,
         system_notice: None,
     });
+}
+
+/// 会话中途切换供应商与模型（支持 Claude / Codex / Antigravity 原生会话）。
+///
+/// - Claude / Codex：空闲时退休常驻 CLI 进程，写入新配置与切换分段；下一条消息由
+///   `run_turn` 按新配置 `prepare()` 并续接上下文（Claude `--resume` / Codex `thread/resume`）。
+/// - Antigravity：同账号仅切模型时若 ACP 进程存活则直接热发 `session/set_config_option`；
+///   切换账号或尚无常驻进程时写入新配置并在下次启动后自动应用目标模型。
+pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Result<AiSession> {
+    let cell = load(id, owner)?;
+    // 与发送、删除、回合交接共用 control 锁：不会与 start_turn 交错。
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if !matches!(data.provider.as_str(), "claude" | "codex" | "antigravity") {
+        return Err("当前会话类型不支持切换模型".into());
+    }
+    let normalized_model = model.trim().to_string();
+    let model_opt = if normalized_model.is_empty() { None } else { Some(normalized_model.clone()) };
+    let effective_provider_id = if provider_id.trim().is_empty() {
+        data.provider_id.as_deref().unwrap_or(if data.provider == "antigravity" { "default:antigravity" } else { "" })
+    } else {
+        provider_id.trim()
+    };
+    let selection = super::ai_catalog_service::selection(&data.provider, Some(effective_provider_id), Some(&normalized_model))?;
+    let (to_provider, to_name) = selection.ok_or("所选供应商无效，请刷新后重新选择")?;
+    if data.provider_id.as_deref() == Some(to_provider.as_str()) && data.model.as_deref() == model_opt.as_deref() {
+        return Ok(data.clone());
+    }
+    let same_agy_account = data.provider == "antigravity"
+        && data.provider_id.as_deref().unwrap_or("default:antigravity") == to_provider.as_str();
+    if !same_agy_account && (data.status != "idle" || !data.pending_inputs.is_empty()) {
+        return Err("会话正在执行或有排队消息，请等待完成（或先中断）后再切换模型".into());
+    }
+    let before = data.clone();
+    if same_agy_account {
+        if let Some(ref m) = model_opt {
+            if let Some(opt) = data.config_options.iter_mut().find(|item| item.category.as_deref() == Some("model") || item.id == "model") {
+                opt.current_value = m.clone();
+            }
+            if let Some(worker) = control.as_ref() {
+                let model_config_id = data.config_options.iter()
+                    .find(|item| item.category.as_deref() == Some("model") || item.id == "model")
+                    .map(|item| item.id.clone())
+                    .unwrap_or_else(|| "model".into());
+                let _ = worker.tx.send(Control::SetConfigOption {
+                    config_id: model_config_id,
+                    value: m.clone(),
+                });
+            }
+        }
+    } else {
+        // 先结束常驻进程（不会写回文件），再修改配置，避免旧进程在新配置下继续接收消息。
+        if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
+        if data.provider == "antigravity" {
+            data.config_options.clear();
+        }
+    }
+    push_model_switch_divider(&mut data, &before, Some(to_name.clone()), model_opt.clone());
     data.provider_id = Some(to_provider);
     data.provider_name = Some(to_name);
-    data.model = Some(model.to_string());
+    data.model = model_opt;
+    if data.provider == "codex" {
+        // 切换 Codex 供应商或模型后清空会话级推理档位覆盖，回落到新模型自身配置。
+        data.reasoning_effort = None;
+    }
+    seed_context_window(&mut data);
     touch(&mut data);
     if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
     let snapshot = data.clone();
@@ -468,7 +512,10 @@ pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) ->
         if opt.category.as_deref() == Some("model") { is_model = true; }
         opt.current_value = value.to_string();
     }
-    if is_model {
+    if is_model && before.model.as_deref() != Some(value) {
+        push_model_switch_divider(&mut data, &before, data.provider_name.clone(), Some(value.to_string()));
+        data.model = Some(value.to_string());
+    } else if is_model {
         data.model = Some(value.to_string());
     }
     touch(&mut data);
@@ -482,6 +529,49 @@ pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) ->
     let snapshot = data.clone();
     drop(data);
     drop(control);
+    emit_update(&cell);
+    Ok(snapshot)
+}
+
+/// 探测并填充 Antigravity 会话的 ACP 动态配置项（用于新建尚未发首条消息前展示真实模型列表）。
+pub fn probe_config_options(id: &str, owner: &str) -> Result<AiSession> {
+    let cell = load(id, owner)?;
+    let (project_path, provider_id, already_has) = {
+        let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if data.provider != "antigravity" {
+            return Ok(data.clone());
+        }
+        if !data.config_options.is_empty() {
+            return Ok(data.clone());
+        }
+        (data.project_path.clone(), data.provider_id.clone(), false)
+    };
+    let _ = already_has;
+    let cached = cached_acp_config_options();
+    let options = if !cached.is_empty() {
+        cached
+    } else {
+        probe_acp_config_options(&project_path, provider_id.as_deref())?
+    };
+    if options.is_empty() {
+        return get(id, owner);
+    }
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if data.config_options.is_empty() {
+        let mut next_opts = options;
+        if let Some(ref m) = data.model {
+            if let Some(opt) = next_opts.iter_mut().find(|o| o.category.as_deref() == Some("model") || o.id == "model") {
+                opt.current_value = m.clone();
+            }
+        } else if let Some(model) = acp::current_model_from_options(&next_opts) {
+            data.model = Some(model);
+        }
+        data.config_options = next_opts;
+        touch(&mut data);
+        let _ = persist_data(&cell, &data);
+    }
+    let snapshot = data.clone();
+    drop(data);
     emit_update(&cell);
     Ok(snapshot)
 }

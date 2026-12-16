@@ -729,13 +729,20 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
     let selection = super::ai_catalog_service::session_selection(&input)?;
     let id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().timestamp_millis();
+    let initial_model = input.model.filter(|m| !m.trim().is_empty());
+    let mut initial_config_options = if input.provider == "antigravity" { cached_acp_config_options() } else { Vec::new() };
+    if let Some(ref m) = initial_model {
+        if let Some(opt) = initial_config_options.iter_mut().find(|o| o.category.as_deref() == Some("model") || o.id == "model") {
+            opt.current_value = m.clone();
+        }
+    }
     let data = AiSession { id: id.clone(), title: "新对话".into(), provider: input.provider,
         provider_id: selection.as_ref().map(|(id, _)| id.clone()), provider_name: selection.map(|(_, name)| name),
-        project_path: input.project_path, model: input.model.filter(|m| !m.trim().is_empty()), reasoning_effort: input.reasoning_effort,
+        project_path: input.project_path, model: initial_model, reasoning_effort: input.reasoning_effort,
         status: "idle".into(), messages: Vec::new(), approvals: Vec::new(), error: None,
         usage: Some(usage::initial()), usage_checkpoint: None,
         created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), pending_inputs: Vec::new(), queue_paused: false,
-        slash_catalog: None, todos: Vec::new(), agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: Vec::new() };
+        slash_catalog: None, todos: Vec::new(), agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: initial_config_options };
     Ok(data)
 }
 /// 创建/恢复会话时就把配置里已知的上下文窗口写进用量：首条消息发出前，

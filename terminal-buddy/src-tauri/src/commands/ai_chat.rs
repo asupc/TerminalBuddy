@@ -68,6 +68,11 @@ pub async fn ai_session_set_config_option(id: String, config_id: String, value: 
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_session_probe_config_options(id: String) -> Result<AiSession, String> {
+    claude_task(move || service::probe_config_options(&id, &desktop_owner())).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ai_session_answer(id: String, input: AnswerAiApproval) -> Result<(), String> {
     claude_task(move || service::answer(&id, &desktop_owner(), input)).await
 }
