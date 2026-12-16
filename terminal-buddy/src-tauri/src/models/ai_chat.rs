@@ -31,6 +31,23 @@ pub struct AiMessage {
     /// 前端分组时连同其 tool_result 一起跳过渲染（清单由底部清单卡呈现）。
     #[serde(default, skip_serializing_if = "is_false")]
     pub todo: bool,
+    /// 系统事件通知（上下文压缩分隔条、已回答审批回执卡等）；普通消息为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_notice: Option<AiSystemNotice>,
+}
+
+/// 原生会话内的结构化系统通知（压缩分隔条、审批/提问回执卡）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSystemNotice {
+    /// "compaction" | "approvalReceipt"
+    pub kind: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// 审批回执决定："accept" | "decline"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool { !*value }
@@ -112,6 +129,15 @@ pub struct AiAgent {
     pub duration_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_uses: Option<i64>,
+    /// 主线程派发该子代理时的初始 Prompt（resume 续跑时保留不覆盖）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// 子代理当前正在执行的最新工具动作短行（终态时清空）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_action: Option<String>,
+    /// 子代理最近一次输出或工具活动的时间戳（毫秒），用于区分活跃与停滞。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<i64>,
 }
 
 /// 已落盘的图片附件。消息与排队项只保存元数据，不内嵌 base64，
@@ -252,6 +278,9 @@ pub struct AiSession {
     /// 排队待发消息（非空时对客户端可见，手机端据此显示「N 条排队中」）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_inputs: Vec<PendingInput>,
+    /// 回合失败或中断后自动暂停排队出队，等待用户点击继续、合并发送或发新消息解除。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub queue_paused: bool,
     /// `/` 补全清单，来自 `system/init`，随会话启动自动刷新。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slash_catalog: Option<SlashCatalog>,
@@ -283,18 +312,24 @@ fn is_zero_u32(value: &u32) -> bool { *value == 0 }
 /// 几十 KB，在 Tauri `eval` 投递链路上堆积成 GB 级的内存。完整摘要仍可从
 /// `get` / 历史会话快照读取，界面只在 chip 的 title 里用它的开头。
 const AGENT_SUMMARY_PREVIEW_CHARS: usize = 240;
+const AGENT_PROMPT_PREVIEW_CHARS: usize = 2000;
+
+fn trim_preview(slot: &mut Option<String>, limit: usize) {
+    let Some(text) = slot.as_ref() else { return };
+    let mut chars = text.chars();
+    let preview: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        *slot = Some(format!("{preview}…"));
+    }
+}
 
 impl AiSession {
-    /// 剥离实时帧不需要的大字段：当前只有子代理 `summary` 会随任务结果无限增长。
+    /// 剥离实时帧不需要的大字段：子代理 `summary` 与 `prompt` 限制在预览长度内。
     /// 流式更新（Tauri emit / WS update / 会话列表）统一走这里，完整快照保持原样。
     pub fn trim_realtime_payload(&mut self) {
         for agent in &mut self.agents {
-            let Some(summary) = agent.summary.as_ref() else { continue };
-            let mut chars = summary.chars();
-            let preview: String = chars.by_ref().take(AGENT_SUMMARY_PREVIEW_CHARS).collect();
-            if chars.next().is_some() {
-                agent.summary = Some(format!("{preview}…"));
-            }
+            trim_preview(&mut agent.summary, AGENT_SUMMARY_PREVIEW_CHARS);
+            trim_preview(&mut agent.prompt, AGENT_PROMPT_PREVIEW_CHARS);
         }
     }
 
@@ -311,7 +346,7 @@ impl AiSession {
             usage: self.usage.clone(), usage_checkpoint: None, owner: self.owner.clone(),
             thread_id: None, request_ids: Vec::new(),
             // 排队消息是客户端可见的元数据：实时帧需要它来刷新「N 条排队中」。
-            pending_inputs: self.pending_inputs.clone(),
+            pending_inputs: self.pending_inputs.clone(), queue_paused: self.queue_paused,
             slash_catalog: self.slash_catalog.clone(),
             // 任务清单与子代理状态是底部面板的实时数据源，必须随每一帧下发；
             // 思考快照同理（流式中每秒都在变，长回合靠它判断模型仍在推进）。

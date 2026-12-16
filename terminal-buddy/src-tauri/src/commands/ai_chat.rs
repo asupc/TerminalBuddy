@@ -93,6 +93,12 @@ pub async fn ai_session_flush(id: String, request_id: Option<String>) -> Result<
     claude_task(move || service::flush(&id, &desktop_owner(), request_id.as_deref())).await
 }
 
+/// 将所有排队消息合并为一条立即发送。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_session_flush_all(id: String) -> Result<AiSession, String> {
+    claude_task(move || service::flush_all(&id, &desktop_owner())).await
+}
+
 /// 供应商与模型目录（不含密钥）。
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ai_catalog() -> Result<AiCatalog, String> {

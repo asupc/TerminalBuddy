@@ -124,6 +124,13 @@ pub async fn flush(claims: ClaimsFromRequest, Path(id): Path<String>, Query(quer
         snapshot.map(Json).map_err(service_error)
     }).await.map_err(|e| ApiError::Internal(e.to_string()))?
 }
+pub async fn flush_all(claims: ClaimsFromRequest, Path(id): Path<String>, Query(query): Query<SessionQuery>) -> Result<Json<AiSession>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
+        super::ensure_project_scope(&session.project_path)?;
+        service::flush_all_response(&id, &claims.0.sub, query.compact).map(Json).map_err(service_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
+}
 pub async fn update_pending_input(
     claims: ClaimsFromRequest, Path((id, request_id)): Path<(String, String)>, Json(input): Json<UpdateAiPendingInput>,
 ) -> Result<Json<AiSession>, ApiError> {

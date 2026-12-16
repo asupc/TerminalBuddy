@@ -101,6 +101,14 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
                 crate::services::ai_chat_service::flush(&id, &owner, request_id.as_deref()).map_err(ApiError::BadRequest)
             }).await
         }
+        "ai_session_flush_all" => {
+            let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                crate::web::handlers::ensure_project_scope(&session.project_path)?;
+                crate::services::ai_chat_service::flush_all(&id, &owner).map_err(ApiError::BadRequest)
+            }).await
+        }
         "ai_catalog" => run(crate::services::ai_catalog_service::catalog).await,
         // 定时任务：桌面端与浏览器共用同一服务层，项目范围在保存时校验。
         "scheduled_task_list" => run(crate::services::scheduled_task_service::list).await,

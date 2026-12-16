@@ -27,6 +27,16 @@ export interface AiMessage {
   /** TodoWrite 的工具调用/结果：正文保留原始 input 供历史回填，
    * 前端分组时连同其结果一起跳过渲染（清单由底部清单卡呈现）。 */
   todo?: boolean;
+  /** 结构化系统事件通知（上下文压缩分隔条、已回答审批/提问回执卡）。 */
+  systemNotice?: AiSystemNotice | null;
+}
+
+/** 原生会话内的结构化系统通知。 */
+export interface AiSystemNotice {
+  kind: 'compaction' | 'approvalReceipt' | string;
+  title: string;
+  detail?: string | null;
+  decision?: 'accept' | 'decline' | string | null;
 }
 
 /** 会话当前任务清单：TodoWrite 全量快照的直接投影。 */
@@ -59,6 +69,12 @@ export interface AiAgent {
   summary?: string | null;
   durationMs?: number | null;
   toolUses?: number | null;
+  /** 主线程派发该子代理时的初始 Prompt。 */
+  prompt?: string | null;
+  /** 子代理当前正在执行的最新工具动作短行。 */
+  currentAction?: string | null;
+  /** 子代理最近一次输出或工具活动时间戳（毫秒）。 */
+  lastActivityAt?: number | null;
 }
 
 /** 主线程当前思考的实时快照（Claude thinking 块）。不落盘、不进聊天记录：
@@ -176,6 +192,8 @@ export interface AiSession {
   desktopOpen?: boolean;
   /** ACP 动态配置项（模型、模式、推理强度等）。 */
   configOptions?: AiConfigOption[];
+  /** 上一轮异常结束且仍有排队消息时暂停自动续发。 */
+  queuePaused?: boolean;
 }
 
 export interface AiProviderOption {
@@ -281,6 +299,8 @@ export const aiSessionPendingDelete = (id: string, requestId: string) =>
   invoke<AiSession>('ai_session_pending_delete', { id, requestId });
 export const aiSessionFlush = (id: string, requestId?: string) =>
   invoke<void>('ai_session_flush', { id, requestId: requestId ?? null });
+export const aiSessionFlushAll = (id: string) =>
+  invoke<AiSession>('ai_session_flush_all', { id });
 export const aiCatalog = () => invoke<AiCatalog>('ai_catalog');
 export const aiSessionHistory = (agent: 'claude' | 'codex', includeArchived = false, projectDir?: string) =>
   invoke<AgentHistoryItem[]>('ai_session_history', { agent, includeArchived, projectDir: projectDir ?? null });

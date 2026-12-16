@@ -50,9 +50,11 @@ interface Props {
   onSelect: (agent: AiAgent) => void;
   /** 会话切换时重置「展开全部」。 */
   sessionId: string;
+  /** 主会话正在等待审批时，运行中的子代理显示「等待审批」态。 */
+  parentWaitingApproval?: boolean;
 }
 
-export const AgentChips = memo(function AgentChips({ agents, selectedKey, onSelect, sessionId }: Props) {
+export const AgentChips = memo(function AgentChips({ agents, selectedKey, onSelect, sessionId, parentWaitingApproval }: Props) {
   const [expanded, setExpanded] = useState(false);
   // 淘汰已结束超过保留时长的 chip：只是显示层过滤。
   const [sweep, setSweep] = useState(() => Date.now());
@@ -92,25 +94,31 @@ export const AgentChips = memo(function AgentChips({ agents, selectedKey, onSele
     <div className="agent-chips">
       {shown.map(agent => {
         const state = chipState(agent);
+        const waiting = Boolean(parentWaitingApproval && state === 'running');
         const duration = state === 'running'
           ? null
           : durationText(agent.durationMs ?? ((agent.endedAt ?? agent.startedAt) - agent.startedAt));
+        const tooltip = [agent.description ?? agent.summary ?? agent.name, agent.currentAction]
+          .filter(Boolean).join(' · ');
         return (
           <button
             key={agent.taskId}
             type="button"
-            className={`agent-chip ${state}`}
+            className={`agent-chip ${state}${waiting ? ' waiting' : ''}`}
             aria-pressed={selectedKey != null && agent.toolUseId === selectedKey}
-            aria-label={`${agent.name}${agent.model ? `，模型 ${agent.model}` : ''}，${state === 'running' ? '执行中' : state === 'completed' ? '已完成' : state === 'failed' ? '失败' : '已停止'}，${state === 'running' ? '实时计时' : duration}`}
-            title={agent.description ?? agent.summary ?? agent.name}
+            aria-label={`${agent.name}${agent.model ? `，模型 ${agent.model}` : ''}，${waiting ? '等待审批' : state === 'running' ? '执行中' : state === 'completed' ? '已完成' : state === 'failed' ? '失败' : '已停止'}，${state === 'running' ? '实时计时' : duration}`}
+            title={tooltip}
             onClick={() => onSelect(agent)}
             data-task-id={agent.taskId}
           >
             <span className="agent-chip-dot" aria-hidden="true" />
             <span className="agent-chip-name">{agent.name}</span>
             {agent.model && <span className="agent-chip-model" title={agent.model}>{agent.model}</span>}
+            {state === 'running' && agent.currentAction && !waiting && (
+              <span className="agent-chip-action">{agent.currentAction}</span>
+            )}
             <span className="agent-chip-meta">
-              {state === 'running' ? <>执行中 <ChipClock since={agent.startedAt} /></> : null}
+              {waiting ? '等待审批' : state === 'running' ? <>执行中 <ChipClock since={agent.startedAt} /></> : null}
               {state === 'completed' ? <>已完成 {duration}</> : null}
               {state === 'failed' ? '失败' : null}
               {state === 'stopped' ? '已停止' : null}

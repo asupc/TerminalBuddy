@@ -33,19 +33,19 @@ fn begin_pending_turn(data: &mut AiSession) -> Option<PendingInput> {
     let next = data.pending_inputs.remove(0);
     data.messages.push(AiMessage { id: next.request_id.clone(), role: "user".into(), text: next.text.clone(),
         created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None,
-        images: next.images.clone(), todo: false });
+        images: next.images.clone(), todo: false, system_notice: None });
     if data.title == "新对话" { data.title = input_title(&next.text, &next.images); }
     usage::begin_turn(data);
     // 新一轮任务开始：上一轮的任务清单、子代理与思考快照不再对应当前上下文，清空以免残留误导。
     data.todos.clear(); data.agents.clear();
     data.thinking = None;
-    data.status = "running".into(); data.error = None; data.approvals.clear(); data.result_revision = 0; touch(data);
+    data.queue_paused = false; data.status = "running".into(); data.error = None; data.approvals.clear(); data.result_revision = 0; touch(data);
     Some(next)
 }
 /// 常驻进程空闲后持续检查队列，覆盖结算事件之后才到达的新消息。
 fn take_pending_if_idle(cell: &Cell) -> Result<Option<PendingInput>> {
     let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-    if data.status != "idle" || data.pending_inputs.is_empty() { return Ok(None); }
+    if data.status != "idle" || data.pending_inputs.is_empty() || data.queue_paused { return Ok(None); }
     let before = data.clone();
     let next = begin_pending_turn(&mut data);
     if let Err(error) = persist_data(cell, &data) { *data = before; return Err(error); }
@@ -105,7 +105,7 @@ fn finish(cell: &Arc<Cell>, worker_id: u64, result: Result<()>) {
     thinking_clear(&mut data);
     match result {
         Ok(()) => { data.status = "idle".into(); data.error = None; }
-        Err(error) => { data.status = if error == "已中断" { "interrupted" } else { "error" }.into(); data.error = Some(error); }
+        Err(error) => { data.status = if error == "已中断" { "interrupted" } else { "error" }.into(); data.error = Some(error); if !data.pending_inputs.is_empty() { data.queue_paused = true; } }
     }
     touch(&mut data);
     // 空闲常驻进程退出时不重复生成正常完成事件。
@@ -158,7 +158,7 @@ fn message(cell: &Cell, key: &str, role: &str, text: &str, append: bool) {
             if append { item.text.push_str(text); } else { item.text = text.into(); }
         } else {
             data.messages.push(AiMessage { id: key.into(), role: role.into(), text: text.into(),
-                created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false });
+                created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
         }
     });
 }
@@ -173,7 +173,7 @@ fn message_todo(cell: &Cell, key: &str, role: &str, text: &str) {
         } else {
             data.messages.push(AiMessage { id: key.into(), role: role.into(), text: text.into(),
                 created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None,
-                subagent_key: None, subagent: None, images: Vec::new(), todo: true });
+                subagent_key: None, subagent: None, images: Vec::new(), todo: true, system_notice: None });
         }
     });
 }
@@ -345,7 +345,7 @@ fn message_with_skill(cell: &Cell, key: &str, name: &str, text: &str) {
             item.skill_name = Some(name.into());
         } else {
             data.messages.push(AiMessage { id: key.into(), role: "user".into(), text: text.into(),
-                created_at: chrono::Utc::now().timestamp_millis(), skill_name: Some(name.into()), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false });
+                created_at: chrono::Utc::now().timestamp_millis(), skill_name: Some(name.into()), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
         }
     });
 }
@@ -359,7 +359,7 @@ fn message_append_quiet(cell: &Cell, key: &str, text: &str) {
             item.text.push_str(text);
         } else {
             data.messages.push(AiMessage { id: key.into(), role: "assistant".into(), text: text.into(),
-                created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false });
+                created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
         }
         touch(&mut data);
     }
@@ -377,7 +377,7 @@ fn message_with_subagent(cell: &Cell, key: &str, group: &str, role: &str, text: 
         } else {
             data.messages.push(AiMessage { id: key.into(), role: role.into(), text: text.into(),
                 created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None,
-                subagent: Some(agent.into()), subagent_key: Some(group.into()), images: Vec::new(), todo: false });
+                subagent: Some(agent.into()), subagent_key: Some(group.into()), images: Vec::new(), todo: false, system_notice: None });
         }
     });
 }
@@ -392,7 +392,7 @@ fn message_sub_quiet(cell: &Cell, key: &str, group: &str, text: &str, agent: &st
         } else {
             data.messages.push(AiMessage { id: key.into(), role: "assistant".into(), text: text.into(),
                 created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None,
-                subagent: Some(agent.into()), subagent_key: Some(group.into()), images: Vec::new(), todo: false });
+                subagent: Some(agent.into()), subagent_key: Some(group.into()), images: Vec::new(), todo: false, system_notice: None });
         }
         touch(&mut data);
     }
@@ -611,7 +611,7 @@ fn write_claude_user(stdin: &mut impl Write, session_id: &str, text: &str, image
 /// 当前回合任务全部结束后，把队首消息直接写入同一个 Claude 进程。
 fn take_pending_for_claude(cell: &Cell, stdin: &mut impl Write) -> Result<Option<()>> {
     let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-    if data.status != "idle" || data.pending_inputs.is_empty() { return Ok(None); }
+    if data.status != "idle" || data.pending_inputs.is_empty() || data.queue_paused { return Ok(None); }
     let before = data.clone();
     let next = begin_pending_turn(&mut data).ok_or("没有排队中的消息")?;
     let session_id = data.thread_id.clone().unwrap_or_default();
@@ -753,6 +753,8 @@ struct ClaudeOutputState {
     /// Task 工具的 tool_use_id → 子代理显示名（subagent_type，缺失时回落 description）。
     /// 带 parent_tool_use_id 的消息据此打上 subagent 标记。
     subagents: HashMap<String, String>,
+    /// tool_use_id → 派发子代理时的初始 Prompt。
+    subagent_prompts: HashMap<String, String>,
     /// 主线程 TodoWrite 的 tool_use_id：对应的 tool_result 也要打 `todo` 标记，
     /// 与工具调用成对跳过渲染。
     todo_tools: HashSet<String>,

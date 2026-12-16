@@ -1,5 +1,5 @@
-import { memo, useEffect, useMemo, useRef } from 'react';
-import { CornerDownLeft } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, CornerDownLeft } from 'lucide-react';
 import { ChatMarkdown } from './ChatMarkdown';
 import type { AiAgent, AiMessage } from '../../services/tauri';
 
@@ -40,6 +40,27 @@ function statusText(status: string): string {
   return STATUS_TEXT[status] ?? status;
 }
 
+/** 运行中子代理的活动/停滞状态行：每 5 秒检查最近活动时间，超过 30 秒提示静默。 */
+const SubagentLiveBar = memo(function SubagentLiveBar({ currentAction, lastActivityAt }: {
+  currentAction?: string | null;
+  lastActivityAt?: number | null;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 5000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const idleSec = lastActivityAt ? Math.max(0, Math.floor((now - lastActivityAt) / 1000)) : 0;
+  const stalled = idleSec >= 30;
+  if (!currentAction && !stalled) return null;
+  return (
+    <div className={`agent-drawer-live${stalled ? ' stalled' : ''}`}>
+      {currentAction && <span className="agent-drawer-live-action">正在执行：{currentAction}</span>}
+      {stalled && <span className="agent-drawer-live-stall">已静默 {idleSec}s</span>}
+    </div>
+  );
+});
+
 /** 抽屉内的工具条目：默认收起，长结果截断（与主列表一致）。 */
 const DrawerTool = memo(function DrawerTool({ message }: { message: AiMessage }) {
   const newline = message.text.indexOf('\n');
@@ -60,9 +81,24 @@ interface Props {
   subagentKey: string | null;
   messages: AiMessage[];
   onClose: () => void;
+  /** 同会话内可切换的其他子代理列表。 */
+  siblings?: AiAgent[];
+  onSwitchAgent?: (agent: AiAgent) => void;
+  /** 主会话正在等待审批时在抽屉顶部提示并返回主会话。 */
+  parentNeedsApproval?: boolean;
+  onJumpToApproval?: () => void;
 }
 
-export const AgentDrawer = memo(function AgentDrawer({ agent, subagentKey, messages, onClose }: Props) {
+export const AgentDrawer = memo(function AgentDrawer({
+  agent,
+  subagentKey,
+  messages,
+  onClose,
+  siblings,
+  onSwitchAgent,
+  parentNeedsApproval,
+  onJumpToApproval,
+}: Props) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
@@ -106,12 +142,53 @@ export const AgentDrawer = memo(function AgentDrawer({ agent, subagentKey, messa
         <span className="agent-drawer-spacer" />
         <button ref={closeRef} type="button" className="agent-btn small" onClick={onClose}>✕ 关闭</button>
       </div>
+      {parentNeedsApproval && (
+        <div className="agent-drawer-approval-banner" role="alert">
+          <AlertTriangle aria-hidden="true" />
+          <span>主会话正在等待你的审批</span>
+          {onJumpToApproval && (
+            <button type="button" className="agent-btn small primary" onClick={onJumpToApproval}>
+              前往处理
+            </button>
+          )}
+        </div>
+      )}
+      {siblings && siblings.length > 1 && onSwitchAgent && (
+        <div className="agent-drawer-siblings" role="tablist" aria-label="切换子代理">
+          {siblings.map(item => {
+            const active = item.taskId === agent.taskId;
+            return (
+              <button
+                key={item.taskId}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`agent-drawer-sibling${active ? ' active' : ''}`}
+                onClick={() => { if (!active) onSwitchAgent(item); }}
+                title={item.description ?? item.name}
+              >
+                <span className={`agent-drawer-dot ${item.status}`} aria-hidden="true" />
+                <span>{item.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
       {meta.length > 0 && (
         <div className="agent-drawer-meta">
           {meta.map(text => <span key={text}>{text}</span>)}
         </div>
       )}
+      {agent.status === 'running' && (
+        <SubagentLiveBar currentAction={agent.currentAction} lastActivityAt={agent.lastActivityAt} />
+      )}
       <div className="agent-drawer-body" ref={bodyRef}>
+        {agent.prompt && (
+          <details className="agent-drawer-prompt">
+            <summary>初始任务 Prompt</summary>
+            <pre>{agent.prompt}</pre>
+          </details>
+        )}
         {own.length === 0 && <div className="agent-drawer-empty">该子代理尚未产生输出</div>}
         {own.map(message => message.role === 'tool'
           ? <DrawerTool key={message.id} message={message} />

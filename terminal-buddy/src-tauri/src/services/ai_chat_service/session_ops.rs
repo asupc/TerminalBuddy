@@ -88,7 +88,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         usage: Some(usage::initial()), usage_checkpoint: None,
         created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
         owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), pending_inputs: Vec::new(),
-        slash_catalog: None, todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: Vec::new() };
+        slash_catalog: None, todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: Vec::new(), queue_paused: false };
     seed_context_window(&mut data);
     let cell = Cell::new(data.clone(), path);
     persist(&cell)?;
@@ -168,13 +168,13 @@ fn prefill_history_messages(provider: &str, session_id: &str, total: usize) -> R
             if !item.text.trim().is_empty() {
                 // Skill 展开在历史里已被解析成 `skill_name`：沿用该标记，恢复后渲染成
                 // 可折叠的 skill 卡片，而不是把整段技能原文当成用户发送的消息。
-                messages.push(AiMessage { id: format!("history-{}", item.seq), role: item.role.clone(), text: item.text.clone(), created_at: item.timestamp.unwrap_or(0), skill_name: item.skill_name.clone(), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false });
+                messages.push(AiMessage { id: format!("history-{}", item.seq), role: item.role.clone(), text: item.text.clone(), created_at: item.timestamp.unwrap_or(0), skill_name: item.skill_name.clone(), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
             }
             // 任务类工具的入参在历史里以工具摘要形式保留：单独成条并打标记供回填清单。
             for (index, tool) in item.tools.iter().enumerate() {
                 if !is_task_tool(&tool.name) { continue; }
                 let text = if tool.summary.is_empty() { tool.name.clone() } else { format!("{}\n{}", tool.name, tool.summary) };
-                messages.push(AiMessage { id: format!("history-{}-{index}", item.seq), role: "tool".into(), text, created_at: item.timestamp.unwrap_or(0), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: true });
+                messages.push(AiMessage { id: format!("history-{}-{index}", item.seq), role: "tool".into(), text, created_at: item.timestamp.unwrap_or(0), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: true, system_notice: None });
             }
         }
         if !advanced { break; }
@@ -192,7 +192,7 @@ fn history_messages(session_id: &str, history: &crate::models::session_history::
         if !message.text.trim().is_empty() {
             result.push(AiMessage { id: format!("history-{session_id}-{}", message.seq), role: message.role.clone(),
                 text: message.text.clone(), created_at: message.timestamp.unwrap_or(history.updated_at),
-                skill_name: message.skill_name.clone(), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false });
+                skill_name: message.skill_name.clone(), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
         }
         // 每个工具单独成一条 `工具名\n入参摘要`：任务类工具据此打标记并回填清单，
         // 与实时链路的正文格式完全一致（此前 join 进同一条消息会让回填无从识别）。
@@ -201,7 +201,7 @@ fn history_messages(session_id: &str, history: &crate::models::session_history::
             result.push(AiMessage { id: format!("history-{session_id}-{}-{}", message.seq, index), role: "tool".into(),
                 text, created_at: message.timestamp.unwrap_or(history.updated_at),
                 skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(),
-                todo: is_task_tool(&tool.name) });
+                todo: is_task_tool(&tool.name), system_notice: None });
         }
     }
     result
@@ -381,6 +381,7 @@ fn settle_agents(data: &mut AiSession, status: &str) {
     let now = chrono::Utc::now().timestamp_millis();
     for agent in data.agents.iter_mut().filter(|agent| agent.status == "running") {
         agent.status = status.into();
+        agent.current_action = None;
         agent.ended_at.get_or_insert(now);
         if agent.duration_ms.is_none() {
             agent.duration_ms = Some(now.saturating_sub(agent.started_at).max(0));
@@ -434,6 +435,7 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
         model_switch: Some(switch),
         images: Vec::new(),
         todo: false,
+        system_notice: None,
     });
     data.provider_id = Some(to_provider);
     data.provider_name = Some(to_name);
@@ -483,6 +485,76 @@ pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) ->
     emit_update(&cell);
     Ok(snapshot)
 }
+fn build_approval_receipt(pending: &AiApproval, input: &AnswerAiApproval) -> AiMessage {
+    let accepted = matches!(input.decision.as_str(), "accept" | "acceptForSession" | "allow" | "approve");
+    let decision = if accepted { "accept" } else { "decline" }.to_string();
+    let is_question = pending.details.get("questions").and_then(Value::as_array).is_some_and(|q| !q.is_empty())
+        || pending.method == approval::CLAUDE_HOOK_METHOD
+        || pending.method.contains("requestUserInput");
+    let title = if is_question {
+        if accepted { "已回答问题" } else { "已跳过问题" }
+    } else if accepted {
+        "已允许操作"
+    } else {
+        "已拒绝操作"
+    }.to_string();
+    let detail = if is_question && accepted {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(map) = input.answers.as_object() {
+            for (k, v) in map {
+                let ans = v.as_str().map(str::to_string).or_else(|| {
+                    v.get("answers").and_then(Value::as_array).map(|arr| {
+                        arr.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("、")
+                    })
+                }).unwrap_or_default();
+                let ans = ans.trim();
+                if !ans.is_empty() {
+                    let key_short: String = k.trim().chars().take(24).collect();
+                    let ans_short: String = ans.chars().take(60).collect();
+                    parts.push(if key_short.is_empty() { ans_short } else { format!("{key_short}: {ans_short}") });
+                }
+            }
+        }
+        parts.join("；")
+    } else {
+        let raw = pending.details["command"].as_str()
+            .or_else(|| pending.details["parsedCmd"].as_str())
+            .or_else(|| pending.details["toolName"].as_str())
+            .or_else(|| pending.details["tool_name"].as_str())
+            .or_else(|| pending.details["filePath"].as_str())
+            .or_else(|| pending.details["reason"].as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let first_line = raw.lines().next().unwrap_or(raw).trim();
+        let mut short: String = first_line.chars().take(90).collect();
+        if first_line.chars().count() > 90 { short.push('…'); }
+        short
+    };
+    let text = if detail.is_empty() { title.clone() } else { format!("{title}：{detail}") };
+    AiMessage {
+        id: format!("sys-approval-{}", pending.id),
+        role: "system".into(),
+        text,
+        created_at: chrono::Utc::now().timestamp_millis(),
+        skill_name: None,
+        subagent: None,
+        subagent_key: None,
+        model_switch: None,
+        images: Vec::new(),
+        todo: false,
+        system_notice: Some(crate::models::ai_chat::AiSystemNotice {
+            kind: "approvalReceipt".into(),
+            title,
+            detail: (!detail.is_empty()).then_some(detail),
+            decision: Some(decision),
+        }),
+    }
+}
+fn append_approval_receipt(data: &mut AiSession, receipt: AiMessage) {
+    if !data.messages.iter().any(|m| m.id == receipt.id) {
+        data.messages.push(receipt);
+    }
+}
 pub fn answer(id: &str, owner: &str, input: AnswerAiApproval) -> Result<()> {
     let cell = load(id, owner)?;
     let pending = {
@@ -491,18 +563,23 @@ pub fn answer(id: &str, owner: &str, input: AnswerAiApproval) -> Result<()> {
         approval::validate(pending, &input)?;
         pending.clone()
     };
+    let receipt = build_approval_receipt(&pending, &input);
     if pending.method == approval::CLAUDE_HOOK_METHOD {
         if input.decision == "accept" {
             super::ClaudeHookService::answer_all(&input.approval_id, approval::claude_hook_answers(&pending, &input)?)?;
         } else { super::ClaudeHookService::decline(&input.approval_id)?; }
         update(&cell, |data| {
             data.approvals.retain(|item| item.id != input.approval_id);
+            append_approval_receipt(data, receipt);
             if data.status == "approval" && data.approvals.is_empty() { data.status = "running".into(); }
         });
         return Ok(());
     }
     let result = cell.control.lock().map_err(|_| "AI 会话状态不可用")?.as_ref().ok_or("执行已经结束")?
         .tx.send(Control::Approval(input)).map_err(|_| "执行已经结束".to_string());
+    if result.is_ok() {
+        update(&cell, |data| append_approval_receipt(data, receipt));
+    }
     result
 }
 /// 单条消息最多附带的图片数量与体积：base64 解码后校验，防止超大附件拖垮会话与 CLI。
@@ -668,6 +745,7 @@ fn flush_locked(cell: &Arc<Cell>, request_id: Option<&str>) -> Result<()> {
     if let Some(worker) = control.as_ref() {
         // 运行中或空闲常驻：直接把选中的消息交给当前 CLI 进程，不重置队列顺序，也不打断当前任务。
         let item = data.pending_inputs.remove(index);
+        data.queue_paused = false;
         accept_input(&mut data, &item.request_id, &item.text, &item.images);
         if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
         if worker.tx.send(Control::Message { text: item.text, request_id: item.request_id, images: item.images }).is_err() {
@@ -692,6 +770,57 @@ fn flush_locked(cell: &Arc<Cell>, request_id: Option<&str>) -> Result<()> {
         return Err(error);
     }
     Ok(())
+}
+
+/// 将所有排队消息按序合并为一条立即发送（空行拼接文本、依次合并图片），并解除队列暂停。
+pub fn flush_all(id: &str, owner: &str) -> Result<AiSession> {
+    flush_all_response(id, owner, false)
+}
+pub fn flush_all_response(id: &str, owner: &str, compact: bool) -> Result<AiSession> {
+    let cell = load(id, owner)?;
+    let outcome = flush_all_locked(&cell, compact);
+    emit_update(&cell);
+    outcome
+}
+fn flush_all_locked(cell: &Arc<Cell>, compact: bool) -> Result<AiSession> {
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if !cell.path.is_file() { return Err("AI 会话不存在".into()); }
+    if data.status == "stopping" || data.status == "forceStopped" { return Err("请发送新消息后再操作排队消息".into()); }
+    if data.pending_inputs.is_empty() { return Err("没有排队中的消息".into()); }
+    let before = data.clone();
+    let drained: Vec<PendingInput> = data.pending_inputs.drain(..).collect();
+    let request_id = if drained.len() == 1 { drained[0].request_id.clone() } else { Uuid::new_v4().to_string() };
+    let text = drained.iter()
+        .map(|item| item.text.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let images: Vec<AiImage> = drained.into_iter().flat_map(|item| item.images).collect();
+    data.queue_paused = false;
+    if let Some(worker) = control.as_ref() {
+        accept_input(&mut data, &request_id, &text, &images);
+        let snapshot = response_snapshot(&data, compact);
+        if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+        if worker.tx.send(Control::Message { text, request_id, images }).is_err() {
+            *data = before;
+            persist_data(&cell, &data)?;
+            return Err("服务端进程已退出，请再次发送消息".into());
+        }
+        return Ok(snapshot);
+    }
+    data.pending_inputs.push(PendingInput { text, request_id, images });
+    let next = begin_pending_turn(&mut data).ok_or("没有排队中的消息")?;
+    let snapshot = response_snapshot(&data, compact);
+    if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    if let Err(error) = start_turn(cell, next, &mut control) {
+        *data = before;
+        data.status = "error".into(); data.error = Some(error.clone()); touch(&mut data);
+        data.result_revision = data.revision;
+        persist_data(&cell, &data)?;
+        return Err(error);
+    }
+    Ok(snapshot)
 }
 
 /// 直接交付给运行中的 CLI：消息立即进入聊天记录并置为执行中，
@@ -724,7 +853,7 @@ fn accept_input(data: &mut AiSession, request_id: &str, text: &str, images: &[Ai
     if !data.request_ids.iter().any(|id| id == request_id) { data.request_ids.push(request_id.to_string()); }
     data.messages.push(AiMessage { id: request_id.to_string(), role: "user".into(), text: text.into(),
         created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None,
-        images: images.to_vec(), todo: false });
+        images: images.to_vec(), todo: false, system_notice: None });
     if new_turn { data.todos.clear(); data.agents.clear(); }
     if data.title == "新对话" { data.title = input_title(text, images); }
     // 等待确认时保留 approval 状态，让决策卡片继续显示；其余情况视为执行中。

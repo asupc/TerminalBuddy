@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CircleStop, ImagePlus, Send, X } from 'lucide-react';
+import { AlertTriangle, CircleStop, ImagePlus, Layers, Play, Reply, Send, X } from 'lucide-react';
 import { AgentIcon } from './AgentIcon';
 import { ChatNodeRail, type ChatNode } from './ChatNodeRail';
 import { ModelSwitcher } from './ModelSwitcher';
@@ -8,6 +8,7 @@ import {
   AI_SESSION_UPDATE_EVENT,
   aiSessionAnswer,
   aiSessionFlush,
+  aiSessionFlushAll,
   aiSessionGet,
   aiSessionList,
   aiSessionPendingDelete,
@@ -171,6 +172,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const setAgentDraft = useAppStore(state => state.setAgentDraft);
   const setDraft = useCallback((text: string) => setAgentDraft(tab.key, text), [setAgentDraft, tab.key]);
   const [sending, setSending] = useState(false);
+  const [replyTo, setReplyTo] = useState<{ id: string; preview: string } | null>(null);
+  const historyIndexRef = useRef<number>(-1);
+  const loadedSessionIdRef = useRef<string | null>(null);
   // 待发送图片与文本草稿同存 store：切换标签导致本页重挂载时不丢图。
   const draftImages = useAppStore(state => state.agentDraftImages[tab.key] ?? EMPTY_DRAFT_IMAGES);
   const setAgentDraftImages = useAppStore(state => state.setAgentDraftImages);
@@ -203,7 +207,13 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
 
   useEffect(() => {
     let disposed = false;
-    setSession(null);
+    // 同会话重连时保留当前已渲染消息，避免闪烁或白屏；切换会话时才清空。
+    if (loadedSessionIdRef.current !== tab.sessionId) {
+      loadedSessionIdRef.current = tab.sessionId;
+      setSession(null);
+      setReplyTo(null);
+      historyIndexRef.current = -1;
+    }
     setError(null);
     lastEventAtRef.current = 0;
     aiSessionGet(tab.sessionId)
@@ -305,6 +315,10 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       }
       return { agent, key };
     });
+  }, []);
+  const switchDrawerAgent = useCallback((agent: AiAgent) => {
+    const key = agent.toolUseId ? subagentKeyFor(messagesRef.current, agent.toolUseId) : null;
+    setSelected({ agent, key });
   }, []);
   const closeDrawer = useCallback(() => {
     restoreFocus.current = selectedRef.current?.agent.taskId ?? null;
@@ -459,30 +473,60 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     void addImages(files);
   }, [addImages]);
 
-  const send = useCallback(async () => {
-    const text = draft.trim();
+  const userPrompts = useMemo(
+    () => messages.filter(m => m.role === 'user' && !m.skillName && m.text.trim()).map(m => m.text),
+    [messages],
+  );
+
+  const handleReply = useCallback((message: AiMessage) => {
+    const firstLine = message.text.split('
+').find(line => line.trim())?.trim() ?? '';
+    const preview = firstLine.slice(0, 120) || (message.images?.length ? `[${message.images.length} 张图片]` : '');
+    if (!preview) return;
+    setReplyTo({ id: message.id, preview });
+    inputRef.current?.focus();
+  }, []);
+
+  const send = useCallback(async (steer = false) => {
+    const rawText = draft.trim();
     const images = draftImages;
-    if ((!text && images.length === 0) || sending) return;
+    if ((!rawText && images.length === 0) || sending) return;
+    const activeReply = replyTo;
+    const text = activeReply
+      ? (rawText ? `> ${activeReply.preview}
+
+${rawText}` : `> ${activeReply.preview}`)
+      : rawText;
     setSending(true);
     setError(null);
     setDraft('');
     setDraftImages([]);
+    setReplyTo(null);
+    historyIndexRef.current = -1;
     stickToBottom.current = true;
     try {
       const snapshot = await aiSessionSend(tab.sessionId, {
         text,
         requestId: crypto.randomUUID(),
+        steer: steer || undefined,
         images: images.map(image => ({ data: image.data, mediaType: image.mediaType, name: image.name })),
       });
       setSession(previous => (previous && previous.revision > snapshot.revision ? previous : stripAnswered(snapshot)));
     } catch (reason) {
       setError(String(reason));
-      setDraft(text);
+      setDraft(rawText);
       setDraftImages(images);
+      setReplyTo(activeReply);
     } finally {
       setSending(false);
     }
-  }, [draft, draftImages, sending, tab.sessionId, setDraft, setDraftImages]);
+  }, [draft, draftImages, replyTo, sending, tab.sessionId, setDraft, setDraftImages, stripAnswered]);
+
+  const flushAll = useCallback(() => {
+    void aiSessionFlushAll(tab.sessionId)
+      .then(snapshot => setSession(previous => (previous && previous.revision > snapshot.revision ? previous : stripAnswered(snapshot))))
+      .catch(reason => setError(String(reason)));
+  }, [tab.sessionId, stripAnswered]);
 
   const answer = useCallback(async (approval: AnswerAiApproval) => {
     try {
@@ -558,11 +602,44 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         return;
       }
     }
+    if (event.key === 'Escape' && replyTo) {
+      event.preventDefault();
+      setReplyTo(null);
+      return;
+    }
+    // 空输入框或历史回溯态：↑ / ↓ 回溯历史提问。
+    if (event.key === 'ArrowUp' && userPrompts.length > 0 && (draft === '' || historyIndexRef.current >= 0)) {
+      event.preventDefault();
+      const nextIdx = Math.min(userPrompts.length - 1, historyIndexRef.current + 1);
+      historyIndexRef.current = nextIdx;
+      setDraft(userPrompts[userPrompts.length - 1 - nextIdx]);
+      return;
+    }
+    if (event.key === 'ArrowDown' && historyIndexRef.current >= 0) {
+      event.preventDefault();
+      const nextIdx = historyIndexRef.current - 1;
+      historyIndexRef.current = nextIdx;
+      setDraft(nextIdx < 0 ? '' : userPrompts[userPrompts.length - 1 - nextIdx]);
+      return;
+    }
+    // Ctrl+Enter / Cmd+Enter：原生插话（有草稿时插话发送，空草稿且有排队时插话队首）。
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      if (draft.trim() || draftImages.length > 0) {
+        void send(true);
+      } else {
+        const firstPending = sessionRef.current?.pendingInputs?.[0];
+        if (firstPending) {
+          void aiSessionFlush(tab.sessionId, firstPending.requestId).catch(reason => setError(String(reason)));
+        }
+      }
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      void send();
+      void send(false);
     }
-  }, [pickSlash, send, slashIndex, slashItems]);
+  }, [draft, draftImages.length, pickSlash, replyTo, send, setDraft, slashIndex, slashItems, tab.sessionId, userPrompts]);
 
   const pending = session?.pendingInputs ?? [];
   // 发送中或 Agent 正在执行且不在等用户确认：显示「AI 正在思考中」，长时间无正文时也能看出进程仍在跑。
@@ -600,6 +677,16 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       : session?.agents?.find(item => item.taskId === selected.agent.taskId);
     return live ?? selected.agent;
   }, [selected, session?.agents]);
+
+  const drawerSiblings = useMemo(
+    () => (session?.agents ?? EMPTY_AGENTS).filter(a => a.depth === 1 && a.taskType !== 'local_bash' && a.taskType !== 'background_shell'),
+    [session?.agents],
+  );
+  const parentNeedsApproval = session?.status === 'approval' && (session?.approvals?.length ?? 0) > 0;
+  const jumpToApproval = useCallback(() => {
+    setSelected(null);
+    stickToBottom.current = true;
+  }, []);
 
   return (
     <div className="agent-chat-page">
@@ -665,6 +752,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           onAnswer={answer}
           onActiveUserChange={setActiveNodeId}
           onOpenTask={openAgentByToolUseId}
+          onReply={handleReply}
         />
         {messageQuickJump && (
           <ChatNodeRail
@@ -679,6 +767,10 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
             subagentKey={selected.key}
             messages={messages}
             onClose={closeDrawer}
+            siblings={drawerSiblings}
+            onSwitchAgent={switchDrawerAgent}
+            parentNeedsApproval={parentNeedsApproval}
+            onJumpToApproval={jumpToApproval}
           />
         )}
       </div>
@@ -690,10 +782,38 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           selectedKey={selected?.agent.toolUseId ?? null}
           onSelect={openAgent}
           sessionId={tab.sessionId}
+          parentWaitingApproval={parentNeedsApproval}
         />
         {pending.length > 0 && (
           <div className="agent-pending-list">
-            <div className="agent-pending-title">{pending.length} 条排队中</div>
+            {session?.queuePaused && (
+              <div className="agent-queue-paused" role="alert">
+                <AlertTriangle aria-hidden="true" />
+                <span>上一轮执行异常，排队消息已暂停自动发送</span>
+                <div className="agent-queue-paused-actions">
+                  <button
+                    type="button"
+                    className="agent-btn small primary"
+                    onClick={() => { void aiSessionFlush(tab.sessionId).catch(reason => setError(String(reason))); }}
+                  >
+                    <Play aria-hidden="true" />继续执行
+                  </button>
+                  {pending.length >= 2 && (
+                    <button type="button" className="agent-btn small" onClick={flushAll}>
+                      <Layers aria-hidden="true" />全部合并发送
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            <div className="agent-pending-header">
+              <div className="agent-pending-title">{pending.length} 条排队中</div>
+              {pending.length >= 2 && !session?.queuePaused && (
+                <button type="button" className="agent-btn small" onClick={flushAll} title="将全部排队消息合并为一条立即发送">
+                  <Layers aria-hidden="true" />全部合并发送
+                </button>
+              )}
+            </div>
             {pending.map(item => (
               <PendingItem
                 key={item.requestId}
@@ -706,6 +826,21 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           </div>
         )}
         <div className="agent-input-wrap">
+          {replyTo && (
+            <div className="agent-reply-strip">
+              <Reply aria-hidden="true" />
+              <span className="agent-reply-preview" title={replyTo.preview}>回复：{replyTo.preview}</span>
+              <button
+                type="button"
+                className="agent-reply-close"
+                title="取消引用 (Esc)"
+                aria-label="取消引用"
+                onClick={() => setReplyTo(null)}
+              >
+                <X aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {slashItems.length > 0 && (
             <SlashCompletions items={slashItems} activeIndex={slashIndex} onPick={pickSlash} />
           )}
@@ -746,8 +881,8 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
             className="agent-input"
             value={draft}
             rows={3}
-            placeholder="输入消息，Enter 发送，Shift+Enter 换行；可直接粘贴或拖入图片"
-            onChange={event => setDraft(event.target.value)}
+            placeholder="Enter 发送，Ctrl+Enter 插话，Shift+Enter 换行，空行按 ↑ 回溯提问"
+            onChange={event => { historyIndexRef.current = -1; setDraft(event.target.value); }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
             onDragOver={event => {

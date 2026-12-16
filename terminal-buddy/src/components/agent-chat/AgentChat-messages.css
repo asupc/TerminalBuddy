@@ -792,3 +792,344 @@
   gap: 6px;
 }
 
+
+
+/* ===== Orca 体验增强：系统通知、回执卡、轮次操作、折叠与 Diff 卡 ===== */
+.agent-model-divider.compaction .agent-model-divider-text {
+  color: var(--accent);
+}
+
+.agent-receipt-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(760px, 90%);
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.agent-receipt-card.accept {
+  border-color: color-mix(in srgb, #10b981 30%, var(--border-subtle));
+}
+
+.agent-receipt-card.accept .agent-receipt-icon {
+  color: #10b981;
+}
+
+.agent-receipt-card.decline {
+  border-color: color-mix(in srgb, #f59e0b 30%, var(--border-subtle));
+}
+
+.agent-receipt-card.decline .agent-receipt-icon {
+  color: #f59e0b;
+}
+
+.agent-receipt-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.agent-receipt-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+.agent-receipt-title {
+  font-weight: 600;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.agent-receipt-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.agent-receipt-time {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.agent-bubble-user-wrap {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: min(820px, 92%);
+}
+
+.agent-bubble-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 6px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+  flex-shrink: 0;
+}
+
+.agent-bubble-row.user:hover .agent-bubble-actions,
+.agent-bubble-row.user:focus-within .agent-bubble-actions {
+  opacity: 1;
+}
+
+.agent-bubble-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.agent-bubble-action:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-primary);
+}
+
+.agent-bubble-action svg {
+  width: 13px;
+  height: 13px;
+}
+
+.agent-collapsed-turn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.agent-collapsed-turn:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.agent-collapsed-turn svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* ── 本轮改动文件汇总与内联 Diff 卡 ─────────────────────────── */
+.agent-turn-diff {
+  margin-top: 8px;
+  max-width: 90%;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text-primary) 2.5%, transparent);
+  overflow: hidden;
+}
+
+.agent-turn-diff-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-turn-diff-head:hover {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  color: var(--text-primary);
+}
+
+.agent-turn-diff-head svg {
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.agent-turn-diff-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.agent-turn-diff-chev {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.agent-diff-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-diff-add {
+  color: #10b981;
+}
+
+.agent-diff-del {
+  color: #ef4444;
+}
+
+.agent-turn-diff-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.agent-diff-file + .agent-diff-file {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.agent-diff-file-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 6px;
+}
+
+.agent-diff-file-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-diff-file-toggle:hover {
+  color: var(--text-primary);
+}
+
+.agent-diff-file-toggle svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.agent-diff-file-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+}
+
+.agent-diff-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.agent-diff-copy:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-primary);
+}
+
+.agent-diff-copy svg {
+  width: 13px;
+  height: 13px;
+}
+
+.agent-diff-hunks {
+  padding: 0 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-diff-code {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-primary, rgba(0, 0, 0, 0.2));
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-x: auto;
+  max-height: 260px;
+}
+
+.agent-diff-line {
+  white-space: pre;
+  padding: 0 4px;
+  border-radius: 2px;
+}
+
+.agent-diff-line.add {
+  background: color-mix(in srgb, #10b981 14%, transparent);
+  color: #10b981;
+}
+
+.agent-diff-line.del {
+  background: color-mix(in srgb, #ef4444 14%, transparent);
+  color: #ef4444;
+}
+
+.agent-diff-line.meta {
+  color: var(--text-tertiary);
+  font-style: italic;
+}
+
+.agent-approval-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  margin-right: 4px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 22%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  line-height: 1;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}

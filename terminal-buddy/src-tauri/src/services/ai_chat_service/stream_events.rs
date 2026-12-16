@@ -47,7 +47,10 @@ impl ClaudeOutputState {
                     block.kind = event["content_block"]["type"].as_str().unwrap_or("").into();
                     if block.kind == "text" {
                         match &agent {
-                            Some(name) => message_sub_quiet(cell, &key, &group, event["content_block"]["text"].as_str().unwrap_or(""), name),
+                            Some(name) => {
+                                message_sub_quiet(cell, &key, &group, event["content_block"]["text"].as_str().unwrap_or(""), name);
+                                if let Some(parent_id) = parent { touch_subagent_activity(cell, parent_id, None); }
+                            }
                             None => message_append_quiet(cell, &key, event["content_block"]["text"].as_str().unwrap_or("")),
                         }
                     }
@@ -181,7 +184,10 @@ impl ClaudeOutputState {
                 let text = item["text"].as_str().unwrap_or("");
                 match &subagent {
                     // subagent 为 Some 时 parent 必为 Some，unwrap_or("") 仅满足类型。
-                    Some(name) => message_with_subagent(cell, &format!("{turn}-sub-text-{}-{id}-{index}", parent.unwrap_or("")), &format!("{turn}:{}", parent.unwrap_or("")), "assistant", text, name),
+                    Some(name) => {
+                        message_with_subagent(cell, &format!("{turn}-sub-text-{}-{id}-{index}", parent.unwrap_or("")), &format!("{turn}:{}", parent.unwrap_or("")), "assistant", text, name);
+                        if let Some(parent_id) = parent { touch_subagent_activity(cell, parent_id, None); }
+                    }
                     None => message(cell, &format!("{turn}-text-{id}-{index}"), "assistant", text, false),
                 }
                 // 正文已经落地：这段思考结束，实时状态不再展示。
@@ -204,6 +210,10 @@ impl ClaudeOutputState {
                             .filter(|name| !name.trim().is_empty())
                             .unwrap_or("subagent");
                         self.subagents.insert(tool_id.to_string(), display.to_string());
+                        if let Some(prompt) = item["input"]["prompt"].as_str().map(str::trim).filter(|p| !p.is_empty()) {
+                            self.subagent_prompts.insert(tool_id.to_string(), prompt.to_string());
+                            backfill_subagent_prompt(cell, tool_id, prompt);
+                        }
                     }
                 }
                 // 主线程 TodoWrite：全量快照直接投影到会话级 todos，消息本身打 `todo` 标记，
@@ -219,7 +229,13 @@ impl ClaudeOutputState {
                 }
                 let body = format!("{}\n{}", item["name"].as_str().unwrap_or("工具调用"), item["input"]);
                 match &subagent {
-                    Some(name) => message_with_subagent(cell, &format!("{turn}-sub-tool-{}-{tool_id}", parent.unwrap_or("")), &format!("{turn}:{}", parent.unwrap_or("")), "tool", &body, name),
+                    Some(sub_name) => {
+                        message_with_subagent(cell, &format!("{turn}-sub-tool-{}-{tool_id}", parent.unwrap_or("")), &format!("{turn}:{}", parent.unwrap_or("")), "tool", &body, sub_name);
+                        if let Some(parent_id) = parent {
+                            let action = format_subagent_action(name, &item["input"]);
+                            touch_subagent_activity(cell, parent_id, Some(action));
+                        }
+                    }
                     None if is_todo => message_todo(cell, &format!("{turn}-tool-{tool_id}"), "tool", &body),
                     None => message(cell, &format!("{turn}-tool-{tool_id}"), "tool", &body, false),
                 }
@@ -300,7 +316,11 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
                     let is_todo = state.todo_tools.contains(tool_id) && subagent.is_none();
                     if is_todo { state.apply_task_result(cell, tool_id, &body); }
                     match &subagent {
-                        Some(name) => message_with_subagent(cell, &format!("{turn}-sub-result-{}-{tool_id}", subagent_parent(value).unwrap_or("")), &format!("{turn}:{}", subagent_parent(value).unwrap_or("")), "tool", &body, name),
+                        Some(name) => {
+                            let parent_id = subagent_parent(value).unwrap_or("");
+                            message_with_subagent(cell, &format!("{turn}-sub-result-{parent_id}-{tool_id}"), &format!("{turn}:{parent_id}"), "tool", &body, name);
+                            if !parent_id.is_empty() { touch_subagent_activity(cell, parent_id, None); }
+                        }
                         None if is_todo => message_todo(cell, &format!("{turn}-result-{tool_id}"), "tool", &body),
                         None => message(cell, &format!("{turn}-result-{tool_id}"), "tool", &body, false),
                     }
@@ -312,6 +332,20 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
             if let Some((name, text)) = expanded_skill(value, &original) {
                 message_with_skill(cell, &format!("{turn}-skill-{name}"), &name, &text);
                 return Ok(false);
+            }
+        }
+        // 子代理启动或快照到达时，若对应 Task/Agent tool_use 已先到，回填初始 prompt（resume 不覆盖）。
+        "system" if matches!(value["subtype"].as_str(), Some("task_started" | "background_tasks_changed")) => {
+            if !state.subagent_prompts.is_empty() {
+                update(cell, |data| {
+                    for agent in data.agents.iter_mut() {
+                        if agent.prompt.is_none() {
+                            if let Some(prompt) = agent.tool_use_id.as_deref().and_then(|id| state.subagent_prompts.get(id)) {
+                                agent.prompt = Some(prompt.clone());
+                            }
+                        }
+                    }
+                });
             }
         }
         // CLI 每次启动（含 --resume）都会发 system/init，随会话缓存命令清单。
@@ -475,6 +509,9 @@ impl ClaudeAgents {
                 status: "running".into(), task_type: text_field(value, "task_type"),
                 background, parent_task_id, depth,
                 started_at: now, ended_at: None, summary: None, duration_ms: None, tool_uses: None,
+                prompt: text_field(value, "prompt"),
+                current_action: None,
+                last_activity_at: Some(now),
             });
         });
     }
@@ -498,6 +535,7 @@ impl ClaudeAgents {
             if is_terminal(&agent.status) { return; }
             agent.status = status.clone();
             if is_terminal(&status) {
+                agent.current_action = None;
                 agent.ended_at.get_or_insert(now);
                 if agent.duration_ms.is_none() {
                     agent.duration_ms = Some(now.saturating_sub(agent.started_at).max(0));
@@ -529,11 +567,15 @@ impl ClaudeAgents {
                     background: false, parent_task_id: None, depth: 1,
                     started_at: now.saturating_sub(duration_ms.unwrap_or(0)), ended_at: Some(now),
                     summary, duration_ms, tool_uses,
+                    prompt: text_field(value, "prompt"),
+                    current_action: None,
+                    last_activity_at: Some(now),
                 });
                 return;
             };
             // 同一 task 可收到多次通知（resume 或等待结束），后到的替换先到的展示内容。
             agent.status = status.into();
+            agent.current_action = None;
             agent.ended_at = Some(now);
             agent.summary = summary.or(agent.summary.take());
             agent.duration_ms = duration_ms.or(agent.duration_ms)
@@ -569,6 +611,9 @@ impl ClaudeAgents {
                 parent_task_id: text_field(task, "parent_task_id"),
                 depth: task["spawn_depth"].as_u64().map(|depth| depth as u32).unwrap_or(1),
                 started_at: now, ended_at: None, summary: None, duration_ms: None, tool_uses: None,
+                prompt: text_field(task, "prompt"),
+                current_action: None,
+                last_activity_at: Some(now),
             })
         }).collect();
         update(cell, |data| {
@@ -576,6 +621,7 @@ impl ClaudeAgents {
                 // 只在快照里消失、且仍在运行中的条目落终态；已结束的保持原样（不复活、不覆盖耗时）。
                 if agent.status == "running" && !ids.contains(&agent.task_id) {
                     agent.status = "stopped".into();
+                    agent.current_action = None;
                     agent.ended_at.get_or_insert(now);
                     if agent.duration_ms.is_none() {
                         agent.duration_ms = Some(now.saturating_sub(agent.started_at).max(0));
@@ -611,6 +657,50 @@ fn visible_task_id(value: &Value) -> Option<String> {
 }
 fn text_field(value: &Value, key: &str) -> Option<String> {
     value[key].as_str().map(str::trim).filter(|text| !text.is_empty()).map(str::to_string)
+}
+/// 回填主线程 Task/Agent tool_use 的初始 prompt 到对应 AiAgent（仅在为空时写入，resume 不覆盖）。
+fn backfill_subagent_prompt(cell: &Cell, tool_use_id: &str, prompt: &str) {
+    if let Ok(mut data) = cell.data.lock() {
+        if let Some(agent) = data.agents.iter_mut().find(|a| a.tool_use_id.as_deref() == Some(tool_use_id)) {
+            if agent.prompt.is_none() {
+                agent.prompt = Some(prompt.to_string());
+                touch(&mut data);
+            }
+        }
+    }
+}
+/// 刷新子代理的最近活动时间与当前工具动作短行（不触发立即落盘，随下一帧合并推送）。
+fn touch_subagent_activity(cell: &Cell, parent_tool_use_id: &str, action: Option<String>) {
+    let now = chrono::Utc::now().timestamp_millis();
+    if let Ok(mut data) = cell.data.lock() {
+        if let Some(agent) = data.agents.iter_mut().find(|a| a.tool_use_id.as_deref() == Some(parent_tool_use_id)) {
+            agent.last_activity_at = Some(now);
+            if let Some(act) = action {
+                if !is_terminal(&agent.status) {
+                    agent.current_action = Some(act);
+                }
+            }
+            touch(&mut data);
+        }
+    }
+}
+/// 为子代理工具调用生成简短可读的当前动作行（如 "Read src/app.ts" / "Bash cargo test"）。
+fn format_subagent_action(name: &str, input: &Value) -> String {
+    let arg = input["file_path"].as_str()
+        .or_else(|| input["path"].as_str())
+        .or_else(|| input["command"].as_str())
+        .or_else(|| input["pattern"].as_str())
+        .or_else(|| input["query"].as_str())
+        .or_else(|| input["url"].as_str())
+        .or_else(|| input["description"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let base = if name.trim().is_empty() { "工具调用" } else { name.trim() };
+    let Some(arg) = arg else { return base.to_string(); };
+    let one_line = arg.lines().next().unwrap_or(arg).trim();
+    let mut short: String = one_line.chars().take(60).collect();
+    if one_line.chars().count() > 60 { short.push('…'); }
+    format!("{base} {short}")
 }
 fn is_terminal(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "stopped" | "killed")

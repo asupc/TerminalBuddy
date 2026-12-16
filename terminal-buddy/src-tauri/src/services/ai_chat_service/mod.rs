@@ -398,6 +398,8 @@ struct PersistedAiSession<'a> {
     thread_id: &'a Option<String>,
     request_ids: &'a [String],
     pending_inputs: &'a [PendingInput],
+    #[serde(skip_serializing_if = "is_false_ref")]
+    queue_paused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     slash_catalog: &'a Option<SlashCatalog>,
     #[serde(skip_serializing_if = "is_empty_slice")]
@@ -434,6 +436,7 @@ impl<'a> From<&'a AiSession> for PersistedAiSession<'a> {
             thread_id: &data.thread_id,
             request_ids: &data.request_ids,
             pending_inputs: &data.pending_inputs,
+            queue_paused: data.queue_paused,
             slash_catalog: &data.slash_catalog,
             todos: &data.todos,
             agents: &data.agents,
@@ -731,7 +734,7 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
         project_path: input.project_path, model: input.model.filter(|m| !m.trim().is_empty()), reasoning_effort: input.reasoning_effort,
         status: "idle".into(), messages: Vec::new(), approvals: Vec::new(), error: None,
         usage: Some(usage::initial()), usage_checkpoint: None,
-        created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), pending_inputs: Vec::new(),
+        created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), pending_inputs: Vec::new(), queue_paused: false,
         slash_catalog: None, todos: Vec::new(), agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: Vec::new() };
     Ok(data)
 }

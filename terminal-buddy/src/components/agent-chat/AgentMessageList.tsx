@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Bot, ChevronUp, CornerDownLeft } from 'lucide-react';
+import { Bot, Check, ChevronDown, ChevronUp, Copy, CornerDownLeft, Reply, X } from 'lucide-react';
 import { convertFileSrc } from './../../services/remoteWorkspace/core';
 import { AgentIcon } from './AgentIcon';
 import { ChatMarkdown } from './ChatMarkdown';
@@ -7,7 +7,8 @@ import { SkillEntry } from './SkillEntry';
 import { ApprovalCard } from './ApprovalCard';
 import { ThinkingPanel } from './ThinkingPanel';
 import { ImageLightbox } from './ImageLightbox';
-import type { AiApproval, AiChatImage, AiMessage, AiModelSwitch, AiThinking, AnswerAiApproval } from '../../services/tauri';
+import { extractTurnChanges, TurnDiffCard, type TurnFileChange } from './TurnDiffCard';
+import type { AiApproval, AiChatImage, AiMessage, AiModelSwitch, AiSystemNotice, AiThinking, AnswerAiApproval } from '../../services/tauri';
 
 /**
  * 虚拟化消息列表：长会话（数千条消息、超大工具输出）全量常驻 DOM 是内存暴涨的主因，
@@ -26,6 +27,10 @@ export type ChatBlock =
   | { kind: 'message'; message: AiMessage }
   | { kind: 'tools'; messages: AiMessage[] }
   | { kind: 'subagent'; name: string; messages: AiMessage[] };
+
+type RenderBlock =
+  | (ChatBlock & { turnChanges?: TurnFileChange[] })
+  | { kind: 'collapsedTurn'; turnId: string; count: number };
 
 export interface AgentMessageListHandle {
   /** 滚动定位到指定消息并高亮（右侧输入节点导航使用）。 */
@@ -54,6 +59,8 @@ interface Props {
   onActiveUserChange: (id: string | null) => void;
   /** 正文 Task 组头点击：按 tool_use_id 打开子代理抽屉（与 chip 指向同一分组）。 */
   onOpenTask?: (toolUseId: string) => void;
+  /** 点击用户消息的「引用回复」按钮。 */
+  onReply?: (message: AiMessage) => void;
 }
 
 export function formatClock(at: number): string {
@@ -247,33 +254,102 @@ const ModelSwitchDivider = memo(function ModelSwitchDivider({ at, info }: { at: 
   );
 });
 
-const UserBubble = memo(function UserBubble({ text, skillName, images, onPreview }: {
-  text: string;
-  skillName?: string;
-  images?: AiChatImage[];
+/** 系统事件通知：上下文压缩分隔条 / 已回答审批与提问回执卡。 */
+const SystemNoticeBlock = memo(function SystemNoticeBlock({ at, notice }: { at: number; notice: AiSystemNotice }) {
+  if (notice.kind === 'compaction') {
+    return (
+      <div className="agent-model-divider compaction" role="separator">
+        {at > 0 && <span className="agent-model-divider-time">{formatClock(at)}</span>}
+        <span className="agent-model-divider-rule" />
+        <span className="agent-model-divider-text">{notice.title}</span>
+        <span className="agent-model-divider-rule" />
+      </div>
+    );
+  }
+  const accepted = notice.decision !== 'decline';
+  return (
+    <div className={`agent-receipt-card ${accepted ? 'accept' : 'decline'}`}>
+      <span className="agent-receipt-icon" aria-hidden="true">
+        {accepted ? <Check /> : <X />}
+      </span>
+      <span className="agent-receipt-title">{notice.title}</span>
+      {notice.detail && <span className="agent-receipt-detail" title={notice.detail}>{notice.detail}</span>}
+      {at > 0 && <span className="agent-receipt-time">{formatClock(at)}</span>}
+    </div>
+  );
+});
+
+const UserBubble = memo(function UserBubble({
+  message,
+  hasResponse,
+  collapsed,
+  onToggleCollapse,
+  onReply,
+  onPreview,
+}: {
+  message: AiMessage;
+  hasResponse: boolean;
+  collapsed: boolean;
+  onToggleCollapse: (turnId: string) => void;
+  onReply?: (message: AiMessage) => void;
   /** 点击缩略图：交给上层打开预览弹窗（不再新开浏览器标签页）。 */
   onPreview?: (images: AiChatImage[], index: number) => void;
 }) {
-  if (skillName) return <SkillEntry name={skillName} text={text} />;
+  const [copied, setCopied] = useState(false);
+  if (message.skillName) return <SkillEntry name={message.skillName} text={message.text} />;
+  const { text, images } = message;
+  const copyText = () => {
+    if (!text) return;
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    }).catch(() => {});
+  };
   return (
     <div className="agent-bubble-row user">
-      <div className="agent-bubble user">
-        {images && images.length > 0 && (
-          <div className="agent-message-images">
-            {images.map((image, index) => (
-              <button
-                key={`${image.path}-${index}`}
-                type="button"
-                className="agent-message-image"
-                title={image.name || `图片 ${index + 1}`}
-                onClick={() => onPreview?.(images, index)}
-              >
-                <img src={convertFileSrc(image.path)} alt={image.name || `图片 ${index + 1}`} loading="lazy" />
-              </button>
-            ))}
-          </div>
-        )}
-        {text && <div className="agent-bubble-text">{text}</div>}
+      <div className="agent-bubble-user-wrap">
+        <div className="agent-bubble-actions" role="toolbar" aria-label="消息操作">
+          {text && (
+            <button type="button" className="agent-bubble-action" onClick={copyText} title="复制消息" aria-label="复制消息">
+              {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+            </button>
+          )}
+          {onReply && (text || (images && images.length > 0)) && (
+            <button type="button" className="agent-bubble-action" onClick={() => onReply(message)} title="引用回复" aria-label="引用回复">
+              <Reply aria-hidden="true" />
+            </button>
+          )}
+          {hasResponse && (
+            <button
+              type="button"
+              className="agent-bubble-action"
+              onClick={() => onToggleCollapse(message.id)}
+              title={collapsed ? '展开本轮回复' : '折叠本轮回复'}
+              aria-label={collapsed ? '展开本轮回复' : '折叠本轮回复'}
+              aria-expanded={!collapsed}
+            >
+              {collapsed ? <ChevronDown aria-hidden="true" /> : <ChevronUp aria-hidden="true" />}
+            </button>
+          )}
+        </div>
+        <div className="agent-bubble user">
+          {images && images.length > 0 && (
+            <div className="agent-message-images">
+              {images.map((image, index) => (
+                <button
+                  key={`${image.path}-${index}`}
+                  type="button"
+                  className="agent-message-image"
+                  title={image.name || `图片 ${index + 1}`}
+                  onClick={() => onPreview?.(images, index)}
+                >
+                  <img src={convertFileSrc(image.path)} alt={image.name || `图片 ${index + 1}`} loading="lazy" />
+                </button>
+              ))}
+            </div>
+          )}
+          {text && <div className="agent-bubble-text">{text}</div>}
+        </div>
       </div>
     </div>
   );
@@ -372,17 +448,19 @@ const AssistantBubble = memo(function AssistantBubble({ text, streaming }: { tex
  * 减少未测量区占位虚增与滚动条跳动（审查 V-10）。 */
 const TOOL_ROW_ESTIMATE = 36;
 
-function estimateBlockHeight(block: ChatBlock): number {
+function estimateBlockHeight(block: RenderBlock): number {
+  if (block.kind === 'collapsedTurn') return 32;
   if (block.kind === 'tools') return Math.max(TOOL_ROW_ESTIMATE, TOOL_ROW_ESTIMATE * block.messages.length);
   if (block.kind === 'subagent') return TOOL_ROW_ESTIMATE;
   const message = block.message;
-  if (message.modelSwitch) return 32;
+  if (message.modelSwitch || message.systemNotice) return 36;
   if (message.role === 'user') return 64;
   if (message.role === 'assistant') return ESTIMATED_HEIGHT;
   return TOOL_ROW_ESTIMATE;
 }
 
-function blockKey(block: ChatBlock): string {
+function blockKey(block: RenderBlock): string {
+  if (block.kind === 'collapsedTurn') return `collapsed-${block.turnId}`;
   if (block.kind === 'tools') return `tools-${block.messages[0].id}`;
   if (block.kind === 'subagent') return `sub-${block.messages[0].id}`;
   return block.message.id;
@@ -404,6 +482,7 @@ export const AgentMessageList = memo(function AgentMessageList({
   onAnswer,
   onActiveUserChange,
   onOpenTask,
+  onReply,
 }: Props & { ref?: React.Ref<AgentMessageListHandle> }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<(HTMLDivElement | undefined)[]>([]);
@@ -412,6 +491,57 @@ export const AgentMessageList = memo(function AgentMessageList({
   const frameRef = useRef(0);
   const [range, setRange] = useState<[number, number]>([0, 0]);
   const [highlight, setHighlight] = useState<string | null>(null);
+  const [collapsedTurns, setCollapsedTurns] = useState<Set<string>>(() => new Set());
+  const toggleTurnCollapse = useCallback((turnId: string) => {
+    setCollapsedTurns(prev => {
+      const next = new Set(prev);
+      if (next.has(turnId)) next.delete(turnId);
+      else next.add(turnId);
+      return next;
+    });
+  }, []);
+
+  // 按用户轮次归并每轮的改动文件并应用折叠态：折叠时只收起本轮回复块，保留用户气泡、审批卡与底部思考态。
+  const { renderBlocks, turnHasResponse } = useMemo(() => {
+    const hasResp = new Set<string>();
+    const result: RenderBlock[] = [];
+    let i = 0;
+    while (i < blocks.length) {
+      const current = blocks[i];
+      if (current.kind === 'message' && current.message.role === 'user' && !current.message.skillName) {
+        const turnId = current.message.id;
+        let j = i + 1;
+        const turnToolMessages: AiMessage[] = [];
+        while (j < blocks.length) {
+          const next = blocks[j];
+          if (next.kind === 'message' && next.message.role === 'user' && !next.message.skillName) break;
+          if (next.kind === 'tools') turnToolMessages.push(...next.messages);
+          else if (next.kind === 'message' && next.message.role === 'tool') turnToolMessages.push(next.message);
+          j++;
+        }
+        const respCount = j - i - 1;
+        if (respCount > 0) hasResp.add(turnId);
+        result.push(current);
+        if (respCount > 0 && collapsedTurns.has(turnId)) {
+          result.push({ kind: 'collapsedTurn', turnId, count: respCount });
+        } else if (respCount > 0) {
+          const changes = extractTurnChanges(turnToolMessages, projectPath);
+          for (let k = i + 1; k < j; k++) {
+            if (k === j - 1 && changes.length > 0) {
+              result.push({ ...blocks[k], turnChanges: changes });
+            } else {
+              result.push(blocks[k]);
+            }
+          }
+        }
+        i = j;
+        continue;
+      }
+      result.push(current);
+      i++;
+    }
+    return { renderBlocks: result, turnHasResponse: hasResp };
+  }, [blocks, collapsedTurns, projectPath]);
   // 图片预览：记录被点击的那组图片与下标，点击缩略图时打开弹窗而不是新开标签页。
   const [preview, setPreview] = useState<{ images: AiChatImage[]; index: number } | null>(null);
   const openPreview = useCallback((images: AiChatImage[], index: number) => setPreview({ images, index }), []);
@@ -457,7 +587,7 @@ export const AgentMessageList = memo(function AgentMessageList({
   /** 计算视口覆盖的块区间 → 渲染窗口 + 当前视口内的用户节点（scroll spy）。 */
   const recompute = useCallback(() => {
     const container = scrollRef.current;
-    if (!container || blocks.length === 0) return;
+    if (!container || renderBlocks.length === 0) return;
     const containerTop = container.getBoundingClientRect().top;
     const viewTop = container.scrollTop;
     const viewBottom = viewTop + container.clientHeight;
@@ -468,7 +598,7 @@ export const AgentMessageList = memo(function AgentMessageList({
       return { top: rect.top - containerTop + container.scrollTop, height: rect.height };
     };
     // 文档流内块位置单调递增，二分定位第一个进入视口的块。
-    let lo = 0, hi = blocks.length - 1, first = blocks.length;
+    let lo = 0, hi = renderBlocks.length - 1, first = renderBlocks.length;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
       const position = positionOf(mid);
@@ -476,21 +606,21 @@ export const AgentMessageList = memo(function AgentMessageList({
       else { lo = mid + 1; }
     }
     let last = Math.max(0, first - 1);
-    for (let index = first; index < blocks.length; index++) {
+    for (let index = first; index < renderBlocks.length; index++) {
       const position = positionOf(index);
       if (!position || position.top > viewBottom) break;
       last = index;
     }
     const start = Math.max(0, first - ITEM_OVERSCAN);
-    const end = stickRef.current ? blocks.length : Math.min(blocks.length, last + 1 + ITEM_OVERSCAN);
+    const end = stickRef.current ? renderBlocks.length : Math.min(renderBlocks.length, last + 1 + ITEM_OVERSCAN);
     setRange(previous => (previous[0] === start && previous[1] === end ? previous : [start, end]));
     let activeId: string | null = null;
-    for (let index = first; index <= last && index < blocks.length; index++) {
-      const block = blocks[index];
+    for (let index = first; index <= last && index < renderBlocks.length; index++) {
+      const block = renderBlocks[index];
       if (block.kind === 'message' && block.message.role === 'user') { activeId = block.message.id; break; }
     }
     onActiveUserChange(activeId);
-  }, [blocks, onActiveUserChange, stickRef]);
+  }, [renderBlocks, onActiveUserChange, stickRef]);
 
   const onScroll = useCallback(() => {
     const element = scrollRef.current;
@@ -505,22 +635,22 @@ export const AgentMessageList = memo(function AgentMessageList({
   const previousLengthRef = useRef(0);
   useEffect(() => {
     const previous = previousLengthRef.current;
-    previousLengthRef.current = blocks.length;
-    if (blocks.length < previous) {
-      // 历史被整段替换（/clear、resume）：高度缓存全部作效。
+    previousLengthRef.current = renderBlocks.length;
+    if (renderBlocks.length < previous) {
+      // 历史被整段替换（/clear、resume、折叠）：高度缓存全部作效。
       heights.current.clear();
-      itemRefs.current.length = blocks.length;
+      itemRefs.current.length = renderBlocks.length;
     }
-    if (seededRef.current || blocks.length === 0) return;
+    if (seededRef.current || renderBlocks.length === 0) return;
     seededRef.current = true;
-    setRange([Math.max(0, blocks.length - INITIAL_TAIL), blocks.length]);
+    setRange([Math.max(0, renderBlocks.length - INITIAL_TAIL), renderBlocks.length]);
     // 尾部真身渲染完成后校准一次滚动位置：占位高度是估算值，直接落底可能差一截。
     requestAnimationFrame(() => {
       const element = scrollRef.current;
       if (element && stickRef.current) element.scrollTop = element.scrollHeight;
       recompute();
     });
-  }, [blocks.length]);
+  }, [renderBlocks.length]);
 
   // 流式追加时贴底跟随。两阶段校准：新块先以估算高度占位，第一帧把渲染窗口扩到尾部，
   // 第二帧真身进 DOM、总高度稳定后再贴底——使用持久 rAF 调度避免高频流式 chunk 持续取消重排。
@@ -562,9 +692,9 @@ export const AgentMessageList = memo(function AgentMessageList({
     return () => observer.disconnect();
   }, []);
 
-  // 高亮定位用最新 blocks 的只读视图（不进 effect 依赖，审查 V-2）。
-  const blocksRef = useRef(blocks);
-  blocksRef.current = blocks;
+  // 高亮定位用最新 renderBlocks 的只读视图（不进 effect 依赖，审查 V-2）。
+  const blocksRef = useRef(renderBlocks);
+  blocksRef.current = renderBlocks;
 
   const jumpTo = useCallback((messageId: string) => {
     const index = blocksRef.current.findIndex(block => block.kind === 'message' && block.message.id === messageId);
@@ -623,7 +753,7 @@ export const AgentMessageList = memo(function AgentMessageList({
           <div className="agent-chat-empty-hint">输入 / 可查看命令与 Skill 补全。</div>
         </div>
       )}
-      {blocks.map((block, index) => {
+      {renderBlocks.map((block, index) => {
         // 直接在 JSX map 中渲染（审查 V-15）：不再为全部 n 块分配中间包装对象，
         // 流式期间的重渲染少一层 O(n) 对象分配。
         const key = blockKey(block);
@@ -639,27 +769,55 @@ export const AgentMessageList = memo(function AgentMessageList({
             style={height == null ? undefined : { height }}
           >
             {visible ? (
-              block.kind === 'tools'
-                ? (block.messages.length > 1
-                  ? <ToolGroup messages={block.messages} projectPath={projectPath} />
-                  : (isSubagentToolMessage(block.messages[0].text)
-                    ? <TaskHead message={block.messages[0]} onOpen={onOpenTask} />
-                    : <ToolMessage message={block.messages[0]} />))
-                : block.kind === 'subagent'
-                  ? <SubagentGroup name={block.name} messages={block.messages} />
-                  : (() => {
-                  const message = block.message;
-                  if (message.modelSwitch) {
-                    return <ModelSwitchDivider at={message.createdAt} info={message.modelSwitch} />;
-                  }
-                  if (message.role === 'user') {
-                    return <UserBubble text={message.text} skillName={message.skillName} images={message.images} onPreview={openPreview} />;
-                  }
-                  if (message.role === 'assistant') {
-                    return <AssistantBubble text={message.text} streaming={message.id === streamingTailId} />;
-                  }
-                  return <ToolMessage message={message} />;
-                })()
+              block.kind === 'collapsedTurn' ? (
+                <button
+                  type="button"
+                  className="agent-collapsed-turn"
+                  onClick={() => toggleTurnCollapse(block.turnId)}
+                >
+                  <ChevronDown aria-hidden="true" />
+                  <span>已折叠本轮回复（{block.count} 项）· 点击展开</span>
+                </button>
+              ) : (
+                <>
+                  {block.kind === 'tools'
+                    ? (block.messages.length > 1
+                      ? <ToolGroup messages={block.messages} projectPath={projectPath} />
+                      : (isSubagentToolMessage(block.messages[0].text)
+                        ? <TaskHead message={block.messages[0]} onOpen={onOpenTask} />
+                        : <ToolMessage message={block.messages[0]} />))
+                    : block.kind === 'subagent'
+                      ? <SubagentGroup name={block.name} messages={block.messages} />
+                      : (() => {
+                      const message = block.message;
+                      if (message.modelSwitch) {
+                        return <ModelSwitchDivider at={message.createdAt} info={message.modelSwitch} />;
+                      }
+                      if (message.systemNotice) {
+                        return <SystemNoticeBlock at={message.createdAt} notice={message.systemNotice} />;
+                      }
+                      if (message.role === 'user') {
+                        return (
+                          <UserBubble
+                            message={message}
+                            hasResponse={turnHasResponse.has(message.id)}
+                            collapsed={collapsedTurns.has(message.id)}
+                            onToggleCollapse={toggleTurnCollapse}
+                            onReply={onReply}
+                            onPreview={openPreview}
+                          />
+                        );
+                      }
+                      if (message.role === 'assistant') {
+                        return <AssistantBubble text={message.text} streaming={message.id === streamingTailId} />;
+                      }
+                      return <ToolMessage message={message} />;
+                    })()}
+                  {block.turnChanges && block.turnChanges.length > 0 && (
+                    <TurnDiffCard changes={block.turnChanges} />
+                  )}
+                </>
+              )
             ) : null}
           </div>
         );

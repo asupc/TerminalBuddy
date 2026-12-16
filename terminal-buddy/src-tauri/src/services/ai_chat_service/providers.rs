@@ -360,6 +360,20 @@ fn apply_codex_event(cell: &Cell, turn: &str, state: &mut CodexOutputState, valu
             }
         }
         "item/started" | "item/completed" => state.item(cell, turn, &params["item"], method == "item/completed"),
+        "turn/plan/updated" => {
+            if let Some(items) = params["plan"].as_array() {
+                let todos: Vec<AiTodo> = items.iter().filter_map(|item| {
+                    let content = item["step"].as_str().map(str::trim).filter(|s| !s.is_empty())?.to_string();
+                    let status = match item["status"].as_str().unwrap_or("") {
+                        "inProgress" | "in_progress" => "in_progress",
+                        "completed" => "completed",
+                        _ => "pending",
+                    }.to_string();
+                    Some(AiTodo { content, status, active_form: None })
+                }).collect();
+                update(cell, |data| data.todos = todos);
+            }
+        }
         "turn/completed" => {
             state.finished = true;
             if let Some(items) = params["turn"]["items"].as_array() {

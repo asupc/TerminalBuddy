@@ -115,7 +115,30 @@ fn store_turn(data: &mut AiSession, base: &AiTokenUsage, tokens: AiTokenUsage, s
         .unwrap_or((None, None));
     usage.last_turn = Some(AiTurnUsage { tokens, state: state.into(), started_at, ended_at });
 }
-pub(super) fn invalidate_context(data: &mut AiSession) {
+pub(super) fn push_compaction_notice(data: &mut AiSession) {
+    let id = format!("sys-compact-{}", data.compactions);
+    if data.messages.iter().any(|m| m.id == id) { return; }
+    data.messages.push(crate::models::ai_chat::AiMessage {
+        id,
+        role: "system".into(),
+        text: format!("上下文已压缩（第 {} 次）", data.compactions),
+        created_at: chrono::Utc::now().timestamp_millis(),
+        skill_name: None,
+        subagent: None,
+        subagent_key: None,
+        model_switch: None,
+        images: Vec::new(),
+        todo: false,
+        system_notice: Some(crate::models::ai_chat::AiSystemNotice {
+            kind: "compaction".into(),
+            title: "上下文已压缩".into(),
+            detail: Some(format!("第 {} 次压缩", data.compactions)),
+            decision: None,
+        }),
+    });
+}
+
+fn invalidate_context(data: &mut AiSession) {
     let context = &mut ensure(data).context;
     // 压缩 / 切换后旧数字已不准确，但保留它并标记「待更新」比显示 0 更稳：
     // 客户端据此显示「上下文待更新」，等下一份报告到达再替换。
@@ -167,6 +190,7 @@ impl ClaudeUsageTracker {
                 // 只在边界事件计数，避免一次压缩被算两次。
                 if value["subtype"] == "compact_boundary" {
                     data.compactions = data.compactions.saturating_add(1);
+                    push_compaction_notice(data);
                 }
                 invalidate_context(data);
                 self.compacted = true;
@@ -287,6 +311,7 @@ impl CodexUsageTracker {
         let method = value["method"].as_str().unwrap_or("");
         if method == "thread/compacted" {
             data.compactions = data.compactions.saturating_add(1);
+            push_compaction_notice(data);
             invalidate_context(data);
             return true;
         }
@@ -372,7 +397,7 @@ mod tests {
             status: "idle".into(), messages: Vec::new(), approvals: Vec::new(), error: None,
             created_at: 0, updated_at: 0, revision: 1, result_revision: 0, usage: Some(initial()),
             usage_checkpoint: None, owner: "o".into(), thread_id: None, request_ids: Vec::new(),
-            pending_inputs: Vec::new(), slash_catalog: None, todos: Vec::new(), agents: Vec::new(), thinking: None,
+            pending_inputs: Vec::new(), queue_paused: false, slash_catalog: None, todos: Vec::new(), agents: Vec::new(), thinking: None,
             compactions: 0, desktop_open: false,
             config_options: Vec::new(),
         }

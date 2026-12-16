@@ -542,6 +542,7 @@ fn persisted_ai_session_round_trip_preserves_disk_fields_and_drops_ephemeral() {
         compactions: 2,
         desktop_open: true,
         config_options: Vec::new(),
+        queue_paused: false,
     };
     let bytes = serialize_persisted_session(&original).unwrap();
     let value: Value = serde_json::from_slice(&bytes).unwrap();
@@ -564,4 +565,117 @@ fn persisted_ai_session_round_trip_preserves_disk_fields_and_drops_ephemeral() {
     assert!(round_trip.messages[0].todo);
     assert!(round_trip.thinking.is_none());
     assert!(!round_trip.desktop_open);
+}
+
+#[test]
+fn codex_turn_plan_updated_populates_todos() {
+    let cell = cell();
+    let mut state = CodexOutputState::default();
+    let event = json!({
+        "method": "turn/plan/updated",
+        "params": {
+            "plan": [
+                { "step": "Read config", "status": "completed" },
+                { "step": "Update parser", "status": "inProgress" },
+                { "step": "Run tests", "status": "pending" }
+            ]
+        }
+    });
+    assert!(!apply_codex_event(&cell, "turn-1", &mut state, &event).unwrap());
+    let data = cell.data.lock().unwrap();
+    assert_eq!(data.todos.len(), 3);
+    assert_eq!(data.todos[0].content, "Read config");
+    assert_eq!(data.todos[0].status, "completed");
+    assert_eq!(data.todos[1].content, "Update parser");
+    assert_eq!(data.todos[1].status, "in_progress");
+    assert_eq!(data.todos[2].status, "pending");
+}
+
+#[test]
+fn subagent_captures_prompt_and_live_action_and_clears_on_complete() {
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+    let mut agents = ClaudeAgents::default();
+
+    let dispatch = json!({
+        "type": "assistant",
+        "message": {
+            "id": "msg-1",
+            "content": [{
+                "type": "tool_use",
+                "id": "toolu_sub_1",
+                "name": "Agent",
+                "input": { "subagent_type": "Explore", "prompt": "Find all API routes" }
+            }]
+        }
+    });
+    apply_claude_event(&cell, "turn-1", &mut state, &dispatch).unwrap();
+
+    let started = task_event("task_started", json!({
+        "task_id": "t-1",
+        "tool_use_id": "toolu_sub_1",
+        "subagent_type": "Explore",
+        "task_type": "local_agent"
+    }));
+    agents.observe(&cell, &started);
+    apply_claude_event(&cell, "turn-1", &mut state, &started).unwrap();
+
+    {
+        let data = cell.data.lock().unwrap();
+        assert_eq!(data.agents.len(), 1);
+        assert_eq!(data.agents[0].prompt.as_deref(), Some("Find all API routes"));
+        assert!(data.agents[0].last_activity_at.is_some());
+    }
+
+    let sub_tool = json!({
+        "type": "assistant",
+        "parent_tool_use_id": "toolu_sub_1",
+        "message": {
+            "id": "msg-sub-1",
+            "content": [{
+                "type": "tool_use",
+                "id": "toolu_read_1",
+                "name": "Read",
+                "input": { "file_path": "src/server.rs" }
+            }]
+        }
+    });
+    apply_claude_event(&cell, "turn-1", &mut state, &sub_tool).unwrap();
+    {
+        let data = cell.data.lock().unwrap();
+        assert_eq!(data.agents[0].current_action.as_deref(), Some("Read src/server.rs"));
+    }
+
+    let done = task_event("task_notification", json!({
+        "task_id": "t-1",
+        "status": "completed",
+        "summary": "Found 12 routes"
+    }));
+    agents.observe(&cell, &done);
+    {
+        let data = cell.data.lock().unwrap();
+        assert_eq!(data.agents[0].status, "completed");
+        assert!(data.agents[0].current_action.is_none());
+        assert_eq!(data.agents[0].prompt.as_deref(), Some("Find all API routes"));
+    }
+}
+
+#[test]
+fn approval_receipt_formats_question_and_command() {
+    let pending_cmd = AiApproval {
+        id: "appr-1".into(),
+        method: "item/commandExecution/requestApproval".into(),
+        details: json!({ "command": "cargo test --lib" }),
+    };
+    let ans_cmd = AnswerAiApproval {
+        approval_id: "appr-1".into(),
+        decision: "accept".into(),
+        answers: Value::Null,
+    };
+    let msg = build_approval_receipt(&pending_cmd, &ans_cmd);
+    assert_eq!(msg.role, "system");
+    let notice = msg.system_notice.expect("should have system_notice");
+    assert_eq!(notice.kind, "approvalReceipt");
+    assert_eq!(notice.decision.as_deref(), Some("accept"));
+    assert_eq!(notice.detail.as_deref(), Some("cargo test --lib"));
 }

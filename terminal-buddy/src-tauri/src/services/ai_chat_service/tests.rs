@@ -171,7 +171,7 @@ fn reused_prefill_refresh_skips_running_sessions() {
 fn prefill_differs_detects_append_and_rewrite() {
     let message = |id: &str, text: &str, at: i64| AiMessage {
         id: id.into(), role: "user".into(), text: text.into(), created_at: at, skill_name: None, model_switch: None, subagent: None, subagent_key: None,
-        images: Vec::new(), todo: false,
+        images: Vec::new(), todo: false, system_notice: None,
     };
     let old = vec![message("history-0", "第一问", 1)];
     // 条数相同、内容相同 → 不替换，避免无意义的落盘。
@@ -425,6 +425,7 @@ fn realtime_payload_truncates_long_agent_summary() {
             description: None, status: "completed".into(), task_type: None, background: false,
             parent_task_id: None, depth: 1, started_at: 0, ended_at: None,
             summary: Some(long.clone()), duration_ms: None, tool_uses: None,
+            prompt: None, current_action: None, last_activity_at: None,
         });
     }
     let mut meta = cell.data.lock().unwrap().metadata();
@@ -537,7 +538,7 @@ fn claude_equal_text_in_different_messages_is_not_deduplicated() {
 fn push_user(cell: &Cell, text: &str) {
     cell.data.lock().unwrap().messages.push(AiMessage {
         id: "user-input".into(), role: "user".into(), text: text.into(), created_at: 0, skill_name: None, model_switch: None, subagent: None, subagent_key: None,
-        images: Vec::new(), todo: false,
+        images: Vec::new(), todo: false, system_notice: None,
     });
 }
 

@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from 'react';
+import { useEffect, useState, type KeyboardEvent } from 'react';
 import { Check, ShieldQuestion, Wrench } from 'lucide-react';
 import type { AiApproval, AnswerAiApproval } from '../../services/tauri';
 
@@ -43,29 +43,9 @@ export function ApprovalCard({ approval, onAnswer }: {
     onAnswer(answer);
   };
 
-  if (questions.length === 0) {
-    const toolName = typeof details.toolName === 'string' ? details.toolName : '';
-    const command = typeof details.command === 'string' ? details.command : '';
-    return (
-      <div className="agent-approval-card">
-        <div className="agent-approval-title">
-          <Wrench aria-hidden="true" />
-          <span>需要授权：{toolName || '工具调用'}</span>
-        </div>
-        {command && <pre className="agent-approval-command">{command}</pre>}
-        <div className="agent-approval-actions">
-          <button className="agent-btn primary" disabled={busy}
-            onClick={() => submit({ approvalId: approval.id, decision: 'accept' })}>允许</button>
-          <button className="agent-btn" disabled={busy}
-            onClick={() => submit({ approvalId: approval.id, decision: 'decline' })}>拒绝</button>
-        </div>
-      </div>
-    );
-  }
-
   const selectionOf = (question: Question) => selected[question.id] ?? [];
   const customOf = (question: Question) => customAnswers[question.id] ?? '';
-  const allAnswered = questions.every(question => (
+  const allAnswered = questions.length > 0 && questions.every(question => (
     selectionOf(question).length > 0 || Boolean(customOf(question).trim())
   ));
 
@@ -77,17 +57,8 @@ export function ApprovalCard({ approval, onAnswer }: {
         : [label];
       return { ...previous, [question.id]: next };
     });
-    // 单选与自定义回答互斥：点选选项即放弃手动输入。
     if (!question.multiSelect && customOf(question)) {
       setCustomAnswers(previous => ({ ...previous, [question.id]: '' }));
-    }
-  };
-
-  const updateCustom = (question: Question, value: string) => {
-    setCustomAnswers(previous => ({ ...previous, [question.id]: value }));
-    // 单选时输入自定义回答即清空已选选项；多选允许两者并存。
-    if (!question.multiSelect && value.trim()) {
-      setSelected(previous => ({ ...previous, [question.id]: [] }));
     }
   };
 
@@ -96,12 +67,80 @@ export function ApprovalCard({ approval, onAnswer }: {
     submit({
       approvalId: approval.id,
       decision: 'accept',
-      // 后端按题目 ID 读取 `answers[id].answers`（数组）。
       answers: Object.fromEntries(questions.map(question => [
         question.id,
         { answers: answerValues(question, selectionOf(question), customOf(question)) },
       ])),
     });
+  };
+
+  // 键盘数字快捷键：焦点不在文本输入框时，1..9 快速选择选项或允许/拒绝，Enter 提交已答完的问题。
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (busy || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return;
+      }
+      if (questions.length === 0) {
+        if (event.key === '1') {
+          event.preventDefault();
+          submit({ approvalId: approval.id, decision: 'accept' });
+        } else if (event.key === '2') {
+          event.preventDefault();
+          submit({ approvalId: approval.id, decision: 'decline' });
+        }
+        return;
+      }
+      if (event.key >= '1' && event.key <= '9') {
+        const idx = Number(event.key) - 1;
+        const targetQuestion = questions.find(q => selectionOf(q).length === 0 && !customOf(q).trim()) ?? questions[0];
+        if (!targetQuestion) return;
+        const opts = questionOptions(targetQuestion);
+        if (idx < opts.length) {
+          event.preventDefault();
+          toggle(targetQuestion, opts[idx].label);
+        }
+      } else if (event.key === 'Enter' && allAnswered) {
+        event.preventDefault();
+        submitAnswers();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  });
+
+  if (questions.length === 0) {
+    const toolName = typeof details.toolName === 'string' ? details.toolName : '';
+    const command = typeof details.command === 'string' ? details.command : '';
+    return (
+      <div className="agent-approval-card">
+        <div className="agent-approval-title">
+          <Wrench aria-hidden="true" />
+          <span>需要授权：{toolName || '工具调用'}</span>
+          <span className="agent-approval-hint">按 1 允许 / 2 拒绝</span>
+        </div>
+        {command && <pre className="agent-approval-command">{command}</pre>}
+        <div className="agent-approval-actions">
+          <button className="agent-btn primary" disabled={busy}
+            onClick={() => submit({ approvalId: approval.id, decision: 'accept' })}>
+            <kbd className="agent-approval-keycap">1</kbd>允许
+          </button>
+          <button className="agent-btn" disabled={busy}
+            onClick={() => submit({ approvalId: approval.id, decision: 'decline' })}>
+            <kbd className="agent-approval-keycap">2</kbd>拒绝
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const updateCustom = (question: Question, value: string) => {
+    setCustomAnswers(previous => ({ ...previous, [question.id]: value }));
+    // 单选时输入自定义回答即清空已选选项；多选允许两者并存。
+    if (!question.multiSelect && value.trim()) {
+      setSelected(previous => ({ ...previous, [question.id]: [] }));
+    }
   };
 
   const handleCustomKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -130,7 +169,7 @@ export function ApprovalCard({ approval, onAnswer }: {
             <div className="agent-approval-text">{question.question}</div>
             {options.length > 0 && (
               <div className="agent-approval-options">
-                {options.map(option => {
+                {options.map((option, optIndex) => {
                   const checked = values.includes(option.label);
                   return (
                     <button key={option.label} type="button"
@@ -140,6 +179,7 @@ export function ApprovalCard({ approval, onAnswer }: {
                       <span className="agent-approval-radio" data-multi={question.multiSelect === true}>
                         {checked ? <Check aria-hidden="true" /> : null}
                       </span>
+                      {optIndex < 9 && <kbd className="agent-approval-keycap">{optIndex + 1}</kbd>}
                       <span>
                         <span className="agent-approval-option-label">{option.label}</span>
                         {option.description && <span className="agent-approval-option-desc">{option.description}</span>}
