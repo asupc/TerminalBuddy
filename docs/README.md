@@ -1,30 +1,15 @@
-# TerminalBuddy 文档中心
+# 文档索引
 
-本目录汇总 TerminalBuddy 的使用指南、API 文档、现行功能规范与配图资源；UI 交互原型与 Logo 矢量稿位于 [`design/`](../design/README.md)。
+| 要查什么 | 权威入口 |
+| --- | --- |
+| 给 AI 的开发规则、验证命令 | [AGENTS.md](../AGENTS.md) |
+| 运行时、数据、权限与源码索引 | [架构地图](architecture.md) |
+| 界面操作、快捷键、数据迁移与备份 | [使用与配置](guides/完整使用与配置指南.md) |
+| Docker、服务器更新、远程构建 | [部署与发布](../DEPLOY_README.md) |
+| Android 构建、客户端源码 | [Android](../android/README.md) |
+| 原生会话、审批、App 通知 | [原生 AI 会话 API](guides/原生AI会话API.md) |
+| PTY 转录与安全回复 | [终端 Agent 接力](specs/2026-11-01--terminal-agent-chat-relay.md) |
+| Cron、补跑、并发与停止 | [定时任务](specs/scheduled-tasks.md) |
+| UI 原型 / 已发布变化 | [设计资产](../design/README.md) · [更新日志](../CHANGELOG.md) |
 
-## 目录结构
-
-- `guides/`：使用、配置、Docker / 远程工作区与 API 接入指南
-- `specs/`：现行核心功能的设计规范（与后端实现保持同步）
-- `images/`：README 及文档配图（截图与演示动图）
-
-## 使用与接入指南（`guides/`）
-
-- [完整使用与配置指南](guides/完整使用与配置指南.md)（含快捷键速查与日常流程）
-- [Docker 与完整网页界面](guides/Docker与完整网页界面.md)（含桌面端远程工作区）
-- [原生 AI 会话 API](guides/原生AI会话API.md)
-
-## 现行功能规范（`specs/`）
-
-- [终端 Agent 对话接力设计](specs/2026-11-01--terminal-agent-chat-relay.md)
-- [定时任务设计规范](specs/scheduled-tasks.md)（原型：[`design/scheduled-tasks/`](../design/scheduled-tasks/)）
-
-## 仓库与子项目文档
-
-- [项目总览（README）](../README.md)
-- [更新日志（CHANGELOG）](../CHANGELOG.md)
-- [服务端部署说明（CentOS / fnOS / Docker）](../DEPLOY_README.md)
-- [Android 原生客户端说明](../android/README.md)
-- [远程构建环境说明（debian99）](../xcj/README-remote-build.md)
-- [AI 协作与开发约定（AGENTS.md）](../AGENTS.md)
-- [UI 原型与视觉预览索引](../design/README.md)
+维护原则：说明意图和跨模块约束，字段全集、依赖版本、环境变量全集链接到源码，不手抄。规格只保留当前承诺；历史计划与已替代方案查 Git，不做正文附录。
