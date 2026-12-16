@@ -10,4 +10,4 @@
 .web-login-error { margin: 12px 0; color: #ffb8b8; line-height: 1.5; }
 .web-login-hint { color: #9ca9ba; font-size: 13px; }
 .web-login-card input:read-only { color: #9ca9ba; }
-.web-demo-label { position: fixed; right: 150px; bottom: 8px; z-index: 10000; padding: 5px 10px; color: #fff; background: #845720e8; border-radius: 6px; font-size: 12px; pointer-events: none; }
+.web-demo-label { position: fixed; right: 12px; bottom: 32px; z-index: 10000; padding: 5px 10px; color: #fff; background: #845720e8; border-radius: 6px; font-size: 12px; pointer-events: none; }

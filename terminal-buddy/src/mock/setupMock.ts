@@ -10,25 +10,16 @@ import {
   MOCK_GIT_DIFF,
   MOCK_SERVER_STATS,
 } from './mockData';
+import type { ScheduledRun, ScheduledTaskOptions, ScheduledTaskView } from '../types/scheduledTask';
+import type { CodexProviderState } from '../services/tauri/codexProviders';
+import type { AntigravityAccountState } from '../services/tauri/antigravityAccounts';
+import type { LlmLaunchTarget } from '../services/tauri/claudeEnhance';
+import type { RemoteWorkspaceState } from '../services/remoteWorkspace/native';
 import { useAppStore } from '../stores/appStore';
 
 // 如果已经在真实 Tauri 环境中，不执行 mock
 if (import.meta.env.MODE === 'browser-demo' && typeof window !== 'undefined' && !(window as any).__TAURI_INTERNALS__) {
   console.log('⚡ [TerminalBuddy Mock] 正在安装浏览器端 1:1 Mock 运行时...');
-
-  // 初始化 localStorage 配置，默认启用高颜值的 VSCode 侧边栏模式 (sidebar)
-  try {
-    const existingRaw = localStorage.getItem('appSettings');
-    const existing = existingRaw ? JSON.parse(existingRaw) : {};
-    existing.uiStyle = 'sidebar';
-    existing.enableTabNavigation = false;
-    existing.themeSkin = 'dark';
-    existing.listSelectionStyle = 'idea';
-    existing.terminalFollowAppTheme = true;
-    localStorage.setItem('appSettings', JSON.stringify(existing));
-  } catch (e) {
-    console.warn('Failed to set mock default settings', e);
-  }
 
   // 1. 回调函数管理器
   const callbackRegistry = new Map<number, Function>();
@@ -176,6 +167,29 @@ if (import.meta.env.MODE === 'browser-demo' && typeof window !== 'undefined' && 
 
   let termCounter = 1;
 
+  const taskId = 'demo-frontend-check';
+  const taskName = '商城后台 · 每日质量巡检';
+  const now = Date.now();
+  const today = new Date(now);
+  today.setHours(9, 0, 0, 0);
+  const offset = today.getTime() > now ? 0 : 1;
+  const nextRunAt = new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset, 9).getTime();
+  const lastRunAt = new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset - 1, 9).getTime();
+  const lastRun: ScheduledRun = {
+    id: 'demo-frontend-check-run', taskId, taskName, trigger: 'scheduled', status: 'completed',
+    startedAt: lastRunAt, finishedAt: lastRunAt + 95_000, message: '类型检查与单元测试通过',
+    terminalId: null, sessionId: null, agent: 'codex', providerName: null, model: 'gpt-5.4',
+    inputTokens: 18_400, outputTokens: 2_300,
+  };
+  const scheduledTask: ScheduledTaskView = {
+    id: taskId, name: taskName, enabled: true,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    schedule: { kind: 'cron', expression: '0 9 * * *' },
+    target: { kind: 'agentPrompt', projectName: MOCK_PROJECTS[0].name, agent: 'codex', prompt: '检查类型、单元测试和构建结果。' },
+    notify: false, timeoutMinutes: 15, createdAt: lastRunAt, updatedAt: lastRunAt,
+    lastScheduledAt: lastRunAt, lastRunAt, nextRunAt, runningRunId: null, lastRun,
+  };
+
   // 5. 核心 Invoke 分发器
   async function mockInvoke(cmd: string, args: any = {}): Promise<any> {
 
@@ -187,6 +201,38 @@ if (import.meta.env.MODE === 'browser-demo' && typeof window !== 'undefined' && 
           codex: { status: 'installed', version: '0.116.0', message: null, update: null, updatedVersion: null },
           antigravity: { status: 'installed', version: '1.5.10', message: null, update: null, updatedVersion: null },
         };
+      case 'list_claude_launch_targets':
+        return [{
+          providerId: 'demo-claude', providerName: '演示模型', isDefault: true,
+          models: [{ id: 'claude-sonnet-4-6', effort: 'high', contextWindow: 200_000 }],
+        }] satisfies LlmLaunchTarget[];
+      case 'list_llm_providers':
+        return [];
+      case 'get_codex_provider_state':
+        return { providers: [], activeProviderId: null, configDir: '', configError: null } satisfies CodexProviderState;
+      case 'get_antigravity_account_state':
+        return { accounts: [], activeAccountId: null } satisfies AntigravityAccountState;
+      case 'get_remote_workspace_state':
+        return { active: false, connection: null, connections: [] } satisfies RemoteWorkspaceState;
+      case 'log_boot':
+      case 'set_desktop_open_sessions':
+        return null;
+
+      // ===== Scheduled Tasks (read-only demo) =====
+      case 'scheduled_task_list':
+        return [scheduledTask];
+      case 'scheduled_task_runs':
+        return args.id === taskId ? [lastRun] : [];
+      case 'scheduled_task_options':
+        return { projects: MOCK_PROJECTS, profiles: MOCK_PROFILES, catalog: { providers: [] } } satisfies ScheduledTaskOptions;
+      case 'scheduled_task_save':
+      case 'scheduled_task_delete':
+      case 'scheduled_task_set_enabled':
+      case 'scheduled_task_run_now':
+      case 'scheduled_task_stop':
+      case 'scheduled_task_preview':
+        throw new Error('演示模式中的定时任务仅供查看');
+
       case 'save_agent_commands':
         return null;
 
@@ -326,6 +372,10 @@ if (import.meta.env.MODE === 'browser-demo' && typeof window !== 'undefined' && 
       case 'write_to_terminal':
         // 回显简单的字符
         return null;
+      case 'get_terminal_loading_mode':
+        return 'default';
+      case 'terminal_agent_messages':
+        throw new Error('示例终端没有 Agent 转录');
       case 'get_windows_build_number':
         return 22631;
       case 'get_claude_sessions_for_terminals':
@@ -407,6 +457,8 @@ if (import.meta.env.MODE === 'browser-demo' && typeof window !== 'undefined' && 
         return MOCK_FILE_CONTENTS[args.path] || MOCK_FILE_CONTENTS['D:\\Projects\\shop-admin\\src\\App.vue'];
       case 'write_file_content':
         return true;
+      case 'get_file_size':
+        return new TextEncoder().encode(MOCK_FILE_CONTENTS[args.path] ?? '').byteLength;
       case 'get_file_meta':
         return { size: 1024, lastModified: Date.now() };
       case 'open_path':
@@ -506,9 +558,9 @@ if (import.meta.env.MODE === 'browser-demo' && typeof window !== 'undefined' && 
       // ===== Web API & Management =====
       case 'get_system_resources': {
         const memoryTotal = 16 * 1024 ** 3;
-        const memoryUsed = memoryTotal * (0.32 + Math.random() * 0.3);
+        const memoryUsed = memoryTotal * 0.38;
         return {
-          cpuUsage: 8 + Math.random() * 30,
+          cpuUsage: 24,
           cpuCount: 8,
           memoryUsed,
           memoryTotal,
@@ -524,9 +576,9 @@ if (import.meta.env.MODE === 'browser-demo' && typeof window !== 'undefined' && 
           pageTitle: '',
         };
       case 'get_web_server_address':
-        return 'http://192.168.10.88:9600';
+        return 'http://192.0.2.88:9600';
       case 'get_web_quick_access_url':
-        return 'http://192.168.10.88:9600/#/connect?auth=tb_token_demo_984f';
+        return 'http://192.0.2.88:9600/#/connect?auth=tb_token_demo_984f';
       case 'save_web_api_settings':
       case 'restart_web_server':
         return null;

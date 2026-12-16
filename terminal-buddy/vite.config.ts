@@ -95,7 +95,7 @@ export default defineConfig(({ mode }) => ({
     host: '127.0.0.1',
     port: 1450,
     strictPort: true,
-    proxy: {
+    proxy: mode === 'browser-demo' ? undefined : {
       '/api': { target: process.env.TERMINAL_BUDDY_BACKEND ?? 'http://127.0.0.1:9600', changeOrigin: true },
       '/ws': { target: process.env.TERMINAL_BUDDY_BACKEND ?? 'http://127.0.0.1:9600', ws: true, changeOrigin: true },
     },

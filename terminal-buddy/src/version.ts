@@ -1,6 +1,2 @@
-/**
- * 应用版本配置
- * 版本号需要与 package.json 和 tauri.conf.json 保持同步
- * 手动更新此处的版本号即可
- */
-export const APP_VERSION = '1.9.0';
+/** UI 显示及更新检查使用的应用版本；与 package.json 及 src-tauri/Cargo.toml 同步。 */
+export const APP_VERSION = '1.9.1';

@@ -13,7 +13,7 @@ import './styles/global.css';
 import './styles/cartoonAnime1.css';
 import './components/browser/WebEntry.css';
 
-// 桌面工作区入口仅桌面构建会渲染；browser / browser-demo 走 WebEntry。
+// 正式桌面模式渲染远程工作区入口；browser-demo 直接渲染使用 Mock 的桌面 App。
 // 通过懒加载隔离，桌面入口的 chunk 不会进入浏览器首屏执行路径。
 const RemoteWorkspaceEntry = lazy(() =>
   import('./components/remote/RemoteWorkspaceEntry')
