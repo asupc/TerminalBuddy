@@ -7,11 +7,66 @@ import kotlinx.serialization.json.JsonObject
  * 与 `src-tauri/src/models/ai_chat.rs` 一致的原生 AI 会话模型。
  * 字段全部为 camelCase；服务端不返回内部线程、账户归属和请求去重信息。
  */
+/** 会话时间线中的系统事件（上下文压缩、审批/问答回执）。 */
+@Serializable
+data class AiSystemNotice(
+    val kind: String,
+    val title: String,
+    val detail: String? = null,
+    val decision: String? = null,
+)
+
+/** 会话中途切换模型/供应商时写入的结构化分隔记录。 */
+@Serializable
+data class AiModelSwitch(
+    val fromProvider: String? = null,
+    val fromModel: String? = null,
+    val toProvider: String? = null,
+    val toModel: String? = null,
+)
+
+/** TodoWrite / TaskCreate / Codex Plan 任务条目。 */
+@Serializable
+data class AiTodo(
+    val content: String,
+    val status: String = "pending",
+    val activeForm: String? = null,
+)
+
+/** 子代理（Subagent）运行状态快照。 */
+@Serializable
+data class AiAgent(
+    val taskId: String,
+    val toolUseId: String? = null,
+    val name: String,
+    val model: String? = null,
+    val description: String? = null,
+    val status: String = "running",
+    val taskType: String? = null,
+    val background: Boolean = false,
+    val parentTaskId: String? = null,
+    val depth: Int = 1,
+    val startedAt: Long = 0,
+    val endedAt: Long? = null,
+    val summary: String? = null,
+    val durationMs: Long? = null,
+    val toolUses: Long? = null,
+    val prompt: String? = null,
+    val currentAction: String? = null,
+    val lastActivityAt: Long? = null,
+)
+
 @Serializable
 data class AiMessage(
     val id: String, val role: String, val text: String, val createdAt: Long = 0,
     /** 用户消息附带的图片：服务端落盘后只返回路径与元数据。 */
     val images: List<AiChatImage> = emptyList(),
+    val skillName: String? = null,
+    val subagent: String? = null,
+    val subagentKey: String? = null,
+    val modelSwitch: AiModelSwitch? = null,
+    val todo: Boolean = false,
+    val systemNotice: AiSystemNotice? = null,
 )
 
 /** 服务端已落盘的聊天图片；本地待发送预览用 `data:` URL 装在 path 里。 */
@@ -184,6 +239,14 @@ data class AiSession(
     val desktopOpen: Boolean = false,
     /** ACP 动态配置项（模型、模式、推理强度等）。 */
     val configOptions: List<AiConfigOption> = emptyList(),
+    /** 当前回合的任务清单（Claude TodoWrite/Task 与 Codex Plan）。 */
+    val todos: List<AiTodo> = emptyList(),
+    /** 本回合派发的子代理列表。 */
+    val agents: List<AiAgent> = emptyList(),
+    /** 本会话已发生的上下文压缩次数。 */
+    val compactions: Int = 0,
+    /** 上一轮异常结束时置 true，暂停排队消息自动出队。 */
+    val queuePaused: Boolean = false,
 ) {
     /** 服务端仍在该会话执行任务（含等待用户确认）。 */
     val running get() = status == "running" || status == "approval" || status == "background" || status == "stopping"

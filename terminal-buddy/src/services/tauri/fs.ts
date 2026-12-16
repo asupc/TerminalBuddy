@@ -41,3 +41,17 @@ export const readFileContent = (path: string) => invoke<string>('read_file_conte
 export const writeFileContent = (path: string, content: string) => invoke<boolean>('write_file_content', { path, content });
 export const getFileSize = (path: string) => invoke<number>('get_file_size', { path });
 export const getFileMeta = (path: string) => invoke<{ lastModified: number; size: number }>('get_file_meta', { path });
+
+export interface WorkspaceFileMatch {
+  path: string;
+  name: string;
+  isDir: boolean;
+}
+
+export async function searchWorkspaceFiles(
+  projectPath: string,
+  query: string,
+  limit = 25,
+): Promise<WorkspaceFileMatch[]> {
+  return invoke('search_workspace_files', { projectPath, query, limit });
+}

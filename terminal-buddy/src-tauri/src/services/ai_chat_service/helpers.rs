@@ -243,6 +243,7 @@ fn run_acp(
             if let Some(result) = value.get("result") {
                 let options = acp::parse_config_options(result);
                 if !options.is_empty() {
+                    cache_acp_config_options(&options);
                     update(cell, |data| {
                         data.config_options = options.clone();
                         if let Some(model) = acp::current_model_from_options(&options) {
@@ -321,6 +322,7 @@ fn run_acp(
                 "config_option_update" => {
                     let options = acp::parse_config_options(update_obj);
                     if !options.is_empty() {
+                        cache_acp_config_options(&options);
                         update(cell, |data| {
                             data.config_options = options.clone();
                             if let Some(model) = acp::current_model_from_options(&options) {
@@ -369,7 +371,85 @@ fn run_acp(
     }
 }
 
+fn last_acp_config_options() -> &'static Mutex<Vec<AiConfigOption>> {
+    static CACHE: OnceLock<Mutex<Vec<AiConfigOption>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn cache_acp_config_options(options: &[AiConfigOption]) {
+    if options.is_empty() { return; }
+    if let Ok(mut guard) = last_acp_config_options().lock() {
+        *guard = options.to_vec();
+    }
+}
+
+fn cached_acp_config_options() -> Vec<AiConfigOption> {
+    last_acp_config_options().lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// 轻量探测 Antigravity ACP 动态配置项（模型、模式、思考强度）：
+/// 拉起临时 `agy acp` 完成 initialize → session/new 读取 `configOptions` 后立即回收，
+/// 供新建尚未发送首条消息的 AGY 会话提前展示模型下拉（借鉴 Orca ACP 探测机制）。
+fn probe_acp_config_options(project_path: &str, provider_id: Option<&str>) -> Result<Vec<AiConfigOption>> {
+    let launch = super::ai_catalog_service::prepare("antigravity", provider_id, None, None)?;
+    let mut command = cli_command("antigravity");
+    for (key, value) in &launch.env {
+        command.env(key, value);
+    }
+    command.current_dir(PathService::normalize_child_process_path_str(project_path));
+    command.arg("acp").args(&launch.args);
+    let mut process = Process::spawn(&mut command, "antigravity")?;
+    let child = process.0.as_mut().ok_or("Antigravity 进程不可用")?;
+    let mut stdin = child.stdin.take().ok_or("Antigravity 输入通道不可用")?;
+    let stdout = child.stdout.take().ok_or("Antigravity 输出通道不可用")?;
+    let (tx, rx) = mpsc::channel::<Value>();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let mut bytes = Vec::new();
+            match reader.read_until(b'\n', &mut bytes) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                        if tx.send(v).is_err() { break; }
+                    }
+                }
+            }
+        }
+    });
+    write_json(&mut stdin, acp::initialize_request(1))?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut sent_new = false;
+    while Instant::now() < deadline {
+        let remain = deadline.saturating_duration_since(Instant::now());
+        let Ok(value) = rx.recv_timeout(remain.min(Duration::from_millis(250))) else {
+            continue;
+        };
+        let resp_id = value["id"].as_u64();
+        if resp_id == Some(1) && !sent_new {
+            if let Some(err) = value.get("error") {
+                return Err(err["message"].as_str().unwrap_or("ACP initialize 失败").into());
+            }
+            sent_new = true;
+            write_json(&mut stdin, acp::session_new_request(2, project_path))?;
+            continue;
+        }
+        if resp_id == Some(2) {
+            if let Some(err) = value.get("error") {
+                return Err(err["message"].as_str().unwrap_or("ACP session/new 失败").into());
+            }
+            let options = acp::parse_config_options(&value["result"]);
+            cache_acp_config_options(&options);
+            return Ok(options);
+        }
+    }
+    Err("探测 Antigravity 模型列表超时".into())
+}
+
 fn apply_acp_session_ready(cell: &Cell, session_id: &str, options: &[AiConfigOption]) {
+    if !options.is_empty() {
+        cache_acp_config_options(options);
+    }
     update(cell, |data| {
         if !session_id.is_empty() {
             data.thread_id = Some(session_id.to_string());

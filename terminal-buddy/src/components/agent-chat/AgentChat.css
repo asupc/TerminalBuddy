@@ -1,3 +1,121 @@
 @import './AgentChat-messages.css';
 @import './AgentChat-composer.css';
 @import './AgentChat-tasks.css';
+
+/* === ModelSwitcher AGY probe + @ Mention + File attachment chips === */
+.agent-model-group-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.agent-model-probe-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary, #8b949e);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.agent-model-probe-btn:hover:not(:disabled) {
+  color: var(--text-primary, #e6edf3);
+  background: rgba(127, 127, 127, 0.14);
+}
+.agent-model-probe-btn svg {
+  width: 11px;
+  height: 11px;
+}
+.agent-model-probe-btn svg.spin {
+  animation: agent-spin 1s linear infinite;
+}
+@keyframes agent-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.agent-mention-menu {
+  max-height: 240px;
+  overflow-y: auto;
+}
+.agent-mention-empty {
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--text-secondary, #8b949e);
+}
+.agent-mention-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+}
+.agent-mention-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-secondary, #8b949e);
+}
+.agent-mention-icon.dir {
+  color: var(--accent, #58a6ff);
+}
+.agent-mention-name {
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.agent-mention-path {
+  font-size: 11px;
+  color: var(--text-secondary, #8b949e);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-left: auto;
+}
+.agent-file-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px 2px;
+}
+.agent-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 260px;
+  padding: 3px 6px 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: rgba(127, 127, 127, 0.12);
+  border: 1px solid rgba(127, 127, 127, 0.22);
+  color: var(--text-primary, inherit);
+}
+.agent-file-chip svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  opacity: 0.75;
+}
+.agent-file-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, monospace);
+}
+.agent-file-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+  padding: 1px;
+  border-radius: 4px;
+}
+.agent-file-chip-remove:hover {
+  opacity: 1;
+  background: rgba(127, 127, 127, 0.2);
+}

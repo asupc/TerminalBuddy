@@ -598,7 +598,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         mutable.update {
             it.copy(
                 selected = initial, loading = false, loadingSession = cached == null,
-                draft = drafts[id].orEmpty(), attachments = emptyList(), sending = false, working = false, error = null,
+                draft = drafts[id].orEmpty(), attachments = emptyList(), replyTo = null, sending = false, working = false, error = null,
             )
         }
         selectJob = viewModelScope.launch restoreCache@{
@@ -634,7 +634,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         selectJob?.cancel(); cancelSend(); stopRealtime(); repository.lastSession = ""
         pending = null
         mutable.update {
-            it.copy(selected = null, draft = "", attachments = emptyList(), loadingSession = false, sending = false, working = false, error = null)
+            it.copy(selected = null, draft = "", attachments = emptyList(), replyTo = null, loadingSession = false, sending = false, working = false, error = null)
         }
         refresh()
     }
@@ -666,7 +666,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         mutable.update {
             it.copy(
                 selected = session, loading = false, loadingSession = false,
-                draft = "", attachments = emptyList(), sending = false, working = false, connected = false,
+                draft = "", attachments = emptyList(), replyTo = null, sending = false, working = false, connected = false,
                 reconnecting = false, error = null,
             )
         }
@@ -680,6 +680,10 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     fun send() = sendImpl()
     fun sendQueuedNow(requestId: String) = sendQueuedNowImpl(requestId)
     fun deleteQueuedMessage(requestId: String) = deleteQueuedMessageImpl(requestId)
+    fun resumePausedQueue() = resumePausedQueueImpl()
+    fun flushAllQueued() = flushAllQueuedImpl()
+    fun setReplyTo(id: String, text: String, imageCount: Int = 0) = setReplyToImpl(id, text, imageCount)
+    fun clearReplyTo() = clearReplyToImpl()
     fun setSendSteer(value: Boolean) = setSendSteerImpl(value)
     fun forceStop() = forceStopImpl()
     fun stop() = stopImpl()

@@ -33,12 +33,30 @@ internal class AiAnimatedMessage(message: AiMessage, animate: Boolean) {
     /** 用户消息附带的图片：本地占位是 data: URL，服务端确认后替换为落盘路径。 */
     var images by mutableStateOf(message.images)
         private set
+    var skillName by mutableStateOf(message.skillName)
+        private set
+    var subagent by mutableStateOf(message.subagent)
+        private set
+    var subagentKey by mutableStateOf(message.subagentKey)
+        private set
+    var modelSwitch by mutableStateOf(message.modelSwitch)
+        private set
+    var todo by mutableStateOf(message.todo)
+        private set
+    var systemNotice by mutableStateOf(message.systemNotice)
+        private set
 
     fun update(message: AiMessage, animate: Boolean) {
         // 服务端替换整段文本或缩短回复时必须立即对齐，不能装作还在增长。
         if (!animate || role != "assistant" || !message.text.startsWith(text)) text = message.text
         targetText = message.text
         images = message.images
+        skillName = message.skillName
+        subagent = message.subagent
+        subagentKey = message.subagentKey
+        modelSwitch = message.modelSwitch
+        todo = message.todo
+        systemNotice = message.systemNotice
     }
 
     fun revealNext() {
@@ -55,21 +73,55 @@ internal class AiAnimatedMessage(message: AiMessage, animate: Boolean) {
 @Stable
 internal class AiConversationMotion {
     val messages = mutableStateListOf<AiAnimatedMessage>()
-    // 只合并相邻的工具记录，用户消息和助手正文仍保持原有顺序。
+    // 过滤 todo 噪音工具消息，合并相邻工具记录与子代理消息，并在每轮末尾汇总文件改动。
     val entries by derivedStateOf {
         buildList<AiConversationEntry> {
+            var currentTurnId = "turn-0"
+            val turnTools = mutableListOf<AiAnimatedMessage>()
+
+            fun flushTurnDiff() {
+                if (turnTools.isNotEmpty()) {
+                    val changes = extractTurnFileChanges(turnTools)
+                    if (changes.isNotEmpty()) {
+                        add(AiConversationEntry.TurnDiff(currentTurnId, changes))
+                    }
+                    turnTools.clear()
+                }
+            }
+
             var index = 0
             while (index < messages.size) {
                 val message = messages[index]
-                if (message.role == "tool") {
+                if (message.todo) {
+                    index++
+                    continue
+                }
+                if (message.role == "user" && message.subagent == null) {
+                    flushTurnDiff()
+                    currentTurnId = message.id
+                    add(AiConversationEntry.Message(message, currentTurnId))
+                    index++
+                } else if (message.subagent != null) {
+                    val key = message.subagentKey ?: message.subagent!!
+                    val label = message.subagent!!
                     val start = index
-                    while (index < messages.size && messages[index].role == "tool") index++
-                    add(AiConversationEntry.Tools(messages.subList(start, index).toList()))
+                    while (index < messages.size && (messages[index].subagentKey ?: messages[index].subagent) == key && !messages[index].todo) {
+                        index++
+                    }
+                    add(AiConversationEntry.Subagent(label, message.subagentKey, messages.subList(start, index).toList(), currentTurnId))
+                } else if (message.role == "tool") {
+                    val start = index
+                    while (index < messages.size && messages[index].role == "tool" && messages[index].subagent == null && !messages[index].todo) {
+                        turnTools.add(messages[index])
+                        index++
+                    }
+                    add(AiConversationEntry.Tools(messages.subList(start, index).toList(), currentTurnId))
                 } else {
-                    add(AiConversationEntry.Message(message))
+                    add(AiConversationEntry.Message(message, currentTurnId))
                     index++
                 }
             }
+            flushTurnDiff()
         }
     }
     var initialized by mutableStateOf(false)
@@ -90,13 +142,30 @@ internal class AiConversationMotion {
 
 internal sealed interface AiConversationEntry {
     val id: String
+    val turnId: String
 
-    data class Message(val message: AiAnimatedMessage) : AiConversationEntry {
+    data class Message(val message: AiAnimatedMessage, override val turnId: String) : AiConversationEntry {
         override val id get() = "message:${message.id}"
     }
 
-    data class Tools(val messages: List<AiAnimatedMessage>) : AiConversationEntry {
+    data class Tools(val messages: List<AiAnimatedMessage>, override val turnId: String) : AiConversationEntry {
         override val id get() = "tools:${messages.first().id}"
+    }
+
+    data class Subagent(
+        val label: String,
+        val subagentKey: String?,
+        val messages: List<AiAnimatedMessage>,
+        override val turnId: String,
+    ) : AiConversationEntry {
+        override val id get() = "subagent:${messages.first().id}"
+    }
+
+    data class TurnDiff(
+        override val turnId: String,
+        val changes: List<AiTurnFileChange>,
+    ) : AiConversationEntry {
+        override val id get() = "diff:$turnId"
     }
 }
 

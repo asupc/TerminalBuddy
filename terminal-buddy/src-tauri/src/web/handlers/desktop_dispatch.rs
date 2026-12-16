@@ -69,6 +69,10 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
             let (config_id, value) = (argument::<String>(&args, "configId")?, argument::<String>(&args, "value")?);
             run(move || crate::services::ai_chat_service::set_config_option(&id, &owner, &config_id, &value)).await
         }
+        "ai_session_probe_config_options" => {
+            let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
+            run(move || crate::services::ai_chat_service::probe_config_options(&id, &owner)).await
+        }
         "ai_session_answer" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
             let input: crate::models::ai_chat::AnswerAiApproval = argument(&args, "input")?;
@@ -250,6 +254,15 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
         "read_client_data" => crate::runtime::async_runtime::spawn_blocking(move || result(crate::commands::client_data::read_client_data(argument(&args, "key")?))).await.map_err(|e| ApiError::Internal(e.to_string()))?,
         "write_client_data" => crate::runtime::async_runtime::spawn_blocking(move || result(crate::commands::client_data::write_client_data(argument(&args, "key")?, argument(&args, "content")?))).await.map_err(|e| ApiError::Internal(e.to_string()))?,
         "list_directory" => crate::runtime::async_runtime::spawn_blocking(move || result(crate::commands::fs::list_directory(argument(&args, "path")?, argument(&args, "exclusions")?))).await.map_err(|e| ApiError::Internal(e.to_string()))?,
+        "search_workspace_files" => {
+            let project_path = argument::<String>(&args, "projectPath")?;
+            let query = argument::<String>(&args, "query")?;
+            let limit: Option<usize> = serde_json::from_value(args.get("limit").cloned().unwrap_or(Value::Null)).unwrap_or(None);
+            run_api(move || {
+                crate::web::handlers::ensure_project_scope(&project_path)?;
+                crate::commands::fs::search_workspace_files(project_path, query, limit).map_err(ApiError::BadRequest)
+            }).await
+        }
         "delete_path" => crate::runtime::async_runtime::spawn_blocking(move || result(crate::commands::fs::delete_path(argument(&args, "path")?))).await.map_err(|e| ApiError::Internal(e.to_string()))?,
         "rename_path" => crate::runtime::async_runtime::spawn_blocking(move || result(crate::commands::fs::rename_path(argument(&args, "path")?, argument(&args, "newName")?))).await.map_err(|e| ApiError::Internal(e.to_string()))?,
         "read_file_content" => crate::runtime::async_runtime::spawn_blocking(move || result(crate::commands::fs::read_file_content(argument(&args, "path")?))).await.map_err(|e| ApiError::Internal(e.to_string()))?,

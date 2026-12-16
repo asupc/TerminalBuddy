@@ -1,29 +1,48 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown } from 'lucide-react';
-import { aiCatalog, type AiCatalog } from '../../services/tauri';
+import { ChevronDown, RefreshCw } from 'lucide-react';
+import { aiCatalog, type AiCatalog, type AiConfigOption } from '../../services/tauri';
 
 interface ModelSwitcherProps {
   /** 当前会话的供应商与模型（用于高亮与显示名称）。 */
   providerId?: string | null;
   providerName?: string | null;
   model?: string | null;
-  /** 只列出该 Agent 的供应商；原生会话按 Claude / Codex 过滤。 */
-  agent: 'claude' | 'codex';
-  /** 运行中或有排队消息时禁用，避免与正在执行的回合冲突。 */
+  /** 只列出该 Agent 的供应商；支持 Claude / Codex / Antigravity。 */
+  agent: 'claude' | 'codex' | 'antigravity';
+  /** 运行中或有排队消息时禁用（Antigravity 同账号热切换模型不受此限制）。 */
   disabled: boolean;
   disabledReason?: string;
+  /** Antigravity ACP 动态配置项（包含模型列表等）。 */
+  configOptions?: AiConfigOption[];
+  /** 是否正在探测 Antigravity 模型列表。 */
+  probing?: boolean;
+  onProbe?: () => void;
+  onPickConfigOption?: (configId: string, value: string) => void;
   onPick: (providerId: string, model: string) => void;
 }
 
-const MENU_WIDTH = 280;
+const MENU_WIDTH = 300;
 
 /**
- * 原生会话头部的供应商 / 模型下拉。数据源是服务端 `ai_catalog`（不含密钥），
- * 与手机首页的模型选择保持一致。头部副标题有 overflow: hidden，菜单经 portal
- * 挂到 body 上、按触发器定位，避免被裁剪。
+ * 原生会话头部的供应商 / 模型下拉。
+ * - Claude / Codex：数据源为服务端 `ai_catalog`（不含密钥），空闲时切换供应商与模型。
+ * - Antigravity：优先展示 ACP 动态模型选项（支持运行中热切换），下方同时提供 Google 账号切换
+ *   及按需探测可用模型能力（借鉴 Orca ACP 模型切换体验）。
  */
-export function ModelSwitcher({ providerId, providerName, model, agent, disabled, disabledReason, onPick }: ModelSwitcherProps) {
+export function ModelSwitcher({
+  providerId,
+  providerName,
+  model,
+  agent,
+  disabled,
+  disabledReason,
+  configOptions,
+  probing = false,
+  onProbe,
+  onPickConfigOption,
+  onPick,
+}: ModelSwitcherProps) {
   const [open, setOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [catalog, setCatalog] = useState<AiCatalog | null>(null);
@@ -40,19 +59,25 @@ export function ModelSwitcher({ providerId, providerName, model, agent, disabled
     return () => { disposed = true; };
   }, [open, catalog]);
 
+  const modelConfigOption = useMemo(
+    () => configOptions?.find(opt => opt.category === 'model' || opt.id === 'model') ?? null,
+    [configOptions],
+  );
+
   const openMenu = () => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (rect) {
       let top = rect.bottom + 6;
-      // 预估高度 360：下方放不下时翻到触发器上方。
-      if (top + 360 > window.innerHeight - 8) top = Math.max(8, rect.top - 366);
+      if (top + 380 > window.innerHeight - 8) top = Math.max(8, rect.top - 386);
       const left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - MENU_WIDTH - 8));
       setMenuPos({ left, top });
     }
     setOpen(true);
+    if (agent === 'antigravity' && (!modelConfigOption || modelConfigOption.options.length === 0) && !probing) {
+      onProbe?.();
+    }
   };
 
-  // 点击触发器与菜单之外的位置关闭；窗口缩放后坐标失效直接收起。
   useEffect(() => {
     if (!open) return;
     const onDown = (event: MouseEvent) => {
@@ -69,14 +94,32 @@ export function ModelSwitcher({ providerId, providerName, model, agent, disabled
     };
   }, [open]);
 
-  const providers = useMemo(
-    () => (catalog?.providers ?? []).filter(item => item.agent === agent && item.id !== `default:${agent}`),
-    [catalog, agent],
-  );
+  const providers = useMemo(() => {
+    const matched = (catalog?.providers ?? []).filter(item => item.agent === agent);
+    if (agent === 'antigravity') return matched;
+    const custom = matched.filter(item => item.id !== `default:${agent}`);
+    return custom.length > 0 ? custom : matched;
+  }, [catalog, agent]);
 
-  const label = model
-    ? `${model}${providerName ? ` · ${providerName}` : ''}`
-    : '服务端默认模型';
+  const activeAgyModelName = useMemo(() => {
+    if (agent !== 'antigravity') return null;
+    const currentId = modelConfigOption?.currentValue || model || '';
+    if (!currentId) return null;
+    return modelConfigOption?.options.find(item => item.value === currentId)?.name || currentId;
+  }, [agent, modelConfigOption, model]);
+
+  const label = agent === 'antigravity'
+    ? (activeAgyModelName
+        ? `${activeAgyModelName}${providerName ? ` · ${providerName}` : ''}`
+        : (providerName || 'Antigravity 默认模型'))
+    : (model
+        ? `${model}${providerName ? ` · ${providerName}` : ''}`
+        : (providerName ? `服务端默认模型 · ${providerName}` : '服务端默认模型'));
+
+  // Antigravity 同账号切模型支持 ACP 热切换，因此有模型列表时运行中也不禁用触发器。
+  const triggerDisabled = agent === 'antigravity'
+    ? (disabled && (!modelConfigOption || modelConfigOption.options.length === 0))
+    : disabled;
 
   return (
     <div className="agent-model-switcher">
@@ -84,8 +127,8 @@ export function ModelSwitcher({ providerId, providerName, model, agent, disabled
         type="button"
         ref={triggerRef}
         className="agent-model-trigger"
-        disabled={disabled}
-        title={disabled ? disabledReason : '切换供应商与模型'}
+        disabled={triggerDisabled}
+        title={triggerDisabled ? disabledReason : (agent === 'antigravity' ? '切换 Antigravity 模型或账号' : '切换供应商与模型')}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => (open ? setOpen(false) : openMenu())}
@@ -95,33 +138,109 @@ export function ModelSwitcher({ providerId, providerName, model, agent, disabled
       </button>
       {open && menuPos && createPortal(
         <div className="agent-model-menu" ref={menuRef} role="listbox" style={{ left: menuPos.left, top: menuPos.top, width: MENU_WIDTH }}>
-          {error && <div className="agent-model-empty">{error}</div>}
-          {!error && !catalog && <div className="agent-model-empty">正在读取供应商…</div>}
-          {catalog && providers.length === 0 && <div className="agent-model-empty">暂无可用供应商，请先在服务端配置。</div>}
-          {providers.map(provider => (
-            <div key={provider.id} className="agent-model-group">
-              <div className="agent-model-group-title">{provider.name}{provider.isDefault ? '（默认）' : ''}</div>
-              {provider.models.filter(item => item.id).map(item => {
-                const active = provider.id === providerId && item.id === model;
+          {agent === 'antigravity' && (
+            <div className="agent-model-group">
+              <div className="agent-model-group-title agent-model-group-row">
+                <span>模型（ACP 热切换）</span>
+                {onProbe && (
+                  <button
+                    type="button"
+                    className="agent-model-probe-btn"
+                    disabled={probing}
+                    onClick={() => onProbe()}
+                    title="重新探测 Antigravity 可用模型"
+                  >
+                    <RefreshCw className={probing ? 'spin' : undefined} aria-hidden="true" />
+                    {probing ? '探测中…' : '刷新'}
+                  </button>
+                )}
+              </div>
+              {probing && (!modelConfigOption || modelConfigOption.options.length === 0) && (
+                <div className="agent-model-empty">正在探测 Antigravity 可用模型…</div>
+              )}
+              {!probing && (!modelConfigOption || modelConfigOption.options.length === 0) && (
+                <div className="agent-model-empty">暂未获取到模型列表，点击上方「刷新」或发送首条消息后自动同步。</div>
+              )}
+              {modelConfigOption?.options.map(choice => {
+                const currentVal = modelConfigOption.currentValue || model || '';
+                const active = choice.value === currentVal;
                 return (
                   <button
-                    key={`${provider.id}:${item.id}`}
+                    key={choice.value}
                     type="button"
                     role="option"
                     aria-selected={active}
                     className={`agent-model-option${active ? ' active' : ''}`}
                     onClick={() => {
                       setOpen(false);
-                      if (!active) onPick(provider.id, item.id);
+                      if (!active && onPickConfigOption) {
+                        onPickConfigOption(modelConfigOption.id, choice.value);
+                      }
                     }}
                   >
-                    <span className="mono">{item.label || item.id}</span>
-                    {item.effort && <span className="agent-model-effort">{item.effort}</span>}
+                    <span className="mono">{choice.name || choice.value}</span>
                   </button>
                 );
               })}
             </div>
-          ))}
+          )}
+
+          {error && <div className="agent-model-empty">{error}</div>}
+          {!error && !catalog && <div className="agent-model-empty">正在读取供应商…</div>}
+          {catalog && providers.length === 0 && <div className="agent-model-empty">暂无可用供应商，请先在服务端配置。</div>}
+
+          {agent === 'antigravity' ? (
+            providers.length > 0 && (
+              <div className="agent-model-group">
+                <div className="agent-model-group-title">Google 账号{disabled ? '（空闲时可切换）' : ''}</div>
+                {providers.map(provider => {
+                  const currentProvider = providerId || 'default:antigravity';
+                  const active = provider.id === currentProvider;
+                  return (
+                    <button
+                      key={provider.id}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      disabled={disabled && !active}
+                      className={`agent-model-option${active ? ' active' : ''}`}
+                      onClick={() => {
+                        setOpen(false);
+                        if (!active) onPick(provider.id, '');
+                      }}
+                    >
+                      <span>{provider.name}{provider.isDefault ? '（默认）' : ''}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )
+          ) : (
+            providers.map(provider => (
+              <div key={provider.id} className="agent-model-group">
+                <div className="agent-model-group-title">{provider.name}{provider.isDefault ? '（默认）' : ''}</div>
+                {provider.models.map(item => {
+                  const active = provider.id === providerId && (item.id || '') === (model || '');
+                  return (
+                    <button
+                      key={`${provider.id}:${item.id || 'default'}`}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      className={`agent-model-option${active ? ' active' : ''}`}
+                      onClick={() => {
+                        setOpen(false);
+                        if (!active) onPick(provider.id, item.id);
+                      }}
+                    >
+                      <span className="mono">{item.label || item.id || '服务端默认模型'}</span>
+                      {item.effort && <span className="agent-model-effort">{item.effort}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            ))
+          )}
         </div>,
         document.body,
       )}
