@@ -11,7 +11,7 @@
 # 依赖：
 #   - ~/.ssh/config 中的 debian99 别名（IdentityFile 指向部署密钥）
 #   - 构建主机安装本机工具链；xcj/build-*.sh 会按需补齐（详见
-#     xcj/README-remote-build.md）
+#     DEPLOY_README.md）
 #
 # 用法：
 #   ./xcj/remote-build.sh win              远程构建 Windows 单文件 exe
