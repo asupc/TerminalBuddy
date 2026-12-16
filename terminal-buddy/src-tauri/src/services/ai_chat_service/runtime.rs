@@ -120,7 +120,9 @@ fn finish(cell: &Arc<Cell>, worker_id: u64, result: Result<()>) {
     if let Err(error) = started {
         // 保存或启动失败时还原队列，消息不会被提前移出或写入聊天记录。
         *data = settled;
-        data.status = "error".into(); data.error = Some(error); touch(&mut data);
+        data.status = "error".into(); data.error = Some(error);
+        if !data.pending_inputs.is_empty() { data.queue_paused = true; }
+        touch(&mut data);
         data.result_revision = data.revision;
         let _ = persist_data(cell, &data);
     }
@@ -386,13 +388,20 @@ fn message_with_subagent(cell: &Cell, key: &str, group: &str, role: &str, text: 
 fn message_sub_quiet(cell: &Cell, key: &str, group: &str, text: &str, agent: &str) {
     if text.is_empty() { return; }
     if let Ok(mut data) = cell.data.lock() {
+        let now = chrono::Utc::now().timestamp_millis();
         if let Some(item) = data.messages.iter_mut().rev().find(|m| m.id == key) {
             item.text.push_str(text);
             if item.subagent_key.is_none() { item.subagent_key = Some(group.into()); }
         } else {
             data.messages.push(AiMessage { id: key.into(), role: "assistant".into(), text: text.into(),
-                created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None,
+                created_at: now, skill_name: None, model_switch: None,
                 subagent: Some(agent.into()), subagent_key: Some(group.into()), images: Vec::new(), todo: false, system_notice: None });
+        }
+        // 流式文本增量同样刷新子代理活动时间，避免长输出期间误报停滞。
+        if let Some((_, parent_id)) = group.split_once(':') {
+            if let Some(entry) = data.agents.iter_mut().find(|a| a.tool_use_id.as_deref() == Some(parent_id)) {
+                entry.last_activity_at = Some(now);
+            }
         }
         touch(&mut data);
     }

@@ -870,6 +870,11 @@
   max-width: min(820px, 92%);
 }
 
+.agent-bubble-user-wrap > .agent-bubble.user {
+  min-width: 0;
+  max-width: min(760px, 100%);
+}
+
 .agent-bubble-actions {
   display: inline-flex;
   align-items: center;
@@ -883,6 +888,12 @@
 .agent-bubble-row.user:hover .agent-bubble-actions,
 .agent-bubble-row.user:focus-within .agent-bubble-actions {
   opacity: 1;
+}
+
+@media (hover: none) {
+  .agent-bubble-actions {
+    opacity: 0.78;
+  }
 }
 
 .agent-bubble-action {
@@ -1109,6 +1120,15 @@
 .agent-diff-line.del {
   background: color-mix(in srgb, #ef4444 14%, transparent);
   color: #ef4444;
+}
+
+.agent-diff-line.ctx {
+  color: var(--text-secondary);
+}
+
+.agent-diff-line.hunk {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
 .agent-diff-line.meta {

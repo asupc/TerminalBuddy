@@ -210,6 +210,8 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     // 同会话重连时保留当前已渲染消息，避免闪烁或白屏；切换会话时才清空。
     if (loadedSessionIdRef.current !== tab.sessionId) {
       loadedSessionIdRef.current = tab.sessionId;
+      answeredApprovalsRef.current.clear();
+      previousStatus.current = null;
       setSession(null);
       setReplyTo(null);
       historyIndexRef.current = -1;
@@ -217,7 +219,14 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     setError(null);
     lastEventAtRef.current = 0;
     aiSessionGet(tab.sessionId)
-      .then(value => { if (!disposed) setSession(stripAnswered(value)); })
+      .then(value => {
+        if (disposed) return;
+        setSession(previous => (
+          previous && previous.id === value.id && previous.revision > value.revision
+            ? previous
+            : stripAnswered(value)
+        ));
+      })
       .catch(reason => { if (!disposed) setError(String(reason)); });
     const unlisten = listenTauri<AiSessionUpdateFrame>(AI_SESSION_UPDATE_EVENT, frame => {
       if (disposed || frame.session.id !== tab.sessionId) return;
@@ -479,8 +488,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   );
 
   const handleReply = useCallback((message: AiMessage) => {
-    const firstLine = message.text.split('
-').find(line => line.trim())?.trim() ?? '';
+    const firstLine = message.text.split('\n').find(line => line.trim())?.trim() ?? '';
     const preview = firstLine.slice(0, 120) || (message.images?.length ? `[${message.images.length} 张图片]` : '');
     if (!preview) return;
     setReplyTo({ id: message.id, preview });
@@ -493,9 +501,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     if ((!rawText && images.length === 0) || sending) return;
     const activeReply = replyTo;
     const text = activeReply
-      ? (rawText ? `> ${activeReply.preview}
-
-${rawText}` : `> ${activeReply.preview}`)
+      ? (rawText ? `> ${activeReply.preview}\n\n${rawText}` : `> ${activeReply.preview}`)
       : rawText;
     setSending(true);
     setError(null);
@@ -528,15 +534,17 @@ ${rawText}` : `> ${activeReply.preview}`)
       .catch(reason => setError(String(reason)));
   }, [tab.sessionId, stripAnswered]);
 
-  const answer = useCallback(async (approval: AnswerAiApproval) => {
+  const answer = useCallback(async (approval: AnswerAiApproval): Promise<boolean> => {
     try {
       await aiSessionAnswer(tab.sessionId, approval);
       answeredApprovalsRef.current.add(approval.approvalId);
       setSession(previous => previous
         ? { ...previous, approvals: previous.approvals.filter(item => item.id !== approval.approvalId) }
         : previous);
+      return true;
     } catch (reason) {
       setError(String(reason));
+      return false;
     }
   }, [tab.sessionId]);
 
@@ -678,6 +686,14 @@ ${rawText}` : `> ${activeReply.preview}`)
     return live ?? selected.agent;
   }, [selected, session?.agents]);
 
+  // 打开尚未产生输出的运行中子代理时，首条消息到达后按 toolUseId 实时补齐分组键。
+  const drawerKey = useMemo(() => {
+    if (!selected) return null;
+    if (selected.key) return selected.key;
+    const toolUseId = drawerAgent?.toolUseId ?? selected.agent.toolUseId;
+    return toolUseId ? subagentKeyFor(messages, toolUseId) : null;
+  }, [selected, drawerAgent?.toolUseId, messages]);
+
   const drawerSiblings = useMemo(
     () => (session?.agents ?? EMPTY_AGENTS).filter(a => a.depth === 1 && a.taskType !== 'local_bash' && a.taskType !== 'background_shell'),
     [session?.agents],
@@ -685,7 +701,7 @@ ${rawText}` : `> ${activeReply.preview}`)
   const parentNeedsApproval = session?.status === 'approval' && (session?.approvals?.length ?? 0) > 0;
   const jumpToApproval = useCallback(() => {
     setSelected(null);
-    stickToBottom.current = true;
+    listRef.current?.scrollToBottom();
   }, []);
 
   return (
@@ -738,6 +754,7 @@ ${rawText}` : `> ${activeReply.preview}`)
       <div className="agent-chat-body">
         <AgentMessageList
           ref={listRef}
+          sessionId={tab.sessionId}
           provider={tab.provider}
           blocks={blocks}
           approvals={session?.approvals ?? EMPTY_APPROVALS}
@@ -764,7 +781,7 @@ ${rawText}` : `> ${activeReply.preview}`)
         {selected && drawerAgent && (
           <AgentDrawer
             agent={drawerAgent}
-            subagentKey={selected.key}
+            subagentKey={drawerKey}
             messages={messages}
             onClose={closeDrawer}
             siblings={drawerSiblings}
@@ -828,8 +845,15 @@ ${rawText}` : `> ${activeReply.preview}`)
         <div className="agent-input-wrap">
           {replyTo && (
             <div className="agent-reply-strip">
-              <Reply aria-hidden="true" />
-              <span className="agent-reply-preview" title={replyTo.preview}>回复：{replyTo.preview}</span>
+              <button
+                type="button"
+                className="agent-reply-jump"
+                onClick={() => jumpToNode(replyTo.id)}
+                title={`点击跳转到原消息：${replyTo.preview}`}
+              >
+                <Reply aria-hidden="true" />
+                <span className="agent-reply-preview">回复：{replyTo.preview}</span>
+              </button>
               <button
                 type="button"
                 className="agent-reply-close"

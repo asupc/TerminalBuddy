@@ -5,6 +5,8 @@ import type { AiMessage } from '../../services/tauri';
 export interface DiffHunk {
   oldText: string;
   newText: string;
+  /** 已是 unified diff 格式（如 Codex 文件变更）：逐行按 +/-/@@/上下文 渲染。 */
+  rawDiff?: string;
 }
 
 export interface TurnFileChange {
@@ -15,12 +17,25 @@ export interface TurnFileChange {
   hunks: DiffHunk[];
 }
 
+interface RenderedDiffLine {
+  kind: 'add' | 'del' | 'ctx' | 'hunk';
+  text: string;
+}
+
+const DIFF_TOOL_NAMES = new Set(['Edit', 'FileEdit', 'MultiEdit', 'Write', 'FileWrite', '文件变更']);
+
+function normalizePathKey(path: string): string {
+  const slashes = path.trim().replace(/\\/g, '/');
+  // Windows 盘符大小写归一化，避免 D:/a.ts 与 d:\a.ts 拆成两行。
+  return /^[A-Za-z]:\//.test(slashes) ? `${slashes[0].toLowerCase()}${slashes.slice(1)}` : slashes;
+}
+
 function shortenPath(path: string, projectPath?: string): string {
   if (!projectPath) return path;
-  const normalizedProj = projectPath.replace(/\\/g, '/').replace(/\/+$/, '');
-  const normalizedPath = path.replace(/\\/g, '/');
+  const normalizedProj = normalizePathKey(projectPath).replace(/\/+$/, '');
+  const normalizedPath = normalizePathKey(path);
   if (normalizedPath.startsWith(`${normalizedProj}/`)) {
-    return normalizedPath.slice(normalizedProj.length + 1);
+    return path.replace(/\\/g, '/').slice(normalizedProj.length + 1);
   }
   return path;
 }
@@ -30,49 +45,102 @@ function countLines(text: string): number {
   return text.split('\n').length;
 }
 
-function computeLineDelta(oldText: string, newText: string): { added: number; removed: number } {
-  if (!oldText && !newText) return { added: 0, removed: 0 };
-  if (!oldText) return { added: countLines(newText), removed: 0 };
-  if (!newText) return { added: 0, removed: countLines(oldText) };
+function splitEditHunk(oldText: string, newText: string): {
+  prefix: string[];
+  removed: string[];
+  added: string[];
+  suffix: string[];
+} {
+  if (!oldText && !newText) return { prefix: [], removed: [], added: [], suffix: [] };
+  if (!oldText) return { prefix: [], removed: [], added: newText.split('\n'), suffix: [] };
+  if (!newText) return { prefix: [], removed: oldText.split('\n'), added: [], suffix: [] };
   const oldLines = oldText.split('\n');
   const newLines = newText.split('\n');
-  let prefix = 0;
-  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
-    prefix++;
+  let prefixLen = 0;
+  while (prefixLen < oldLines.length && prefixLen < newLines.length && oldLines[prefixLen] === newLines[prefixLen]) {
+    prefixLen++;
   }
   let oldEnd = oldLines.length - 1;
   let newEnd = newLines.length - 1;
-  while (oldEnd >= prefix && newEnd >= prefix && oldLines[oldEnd] === newLines[newEnd]) {
+  while (oldEnd >= prefixLen && newEnd >= prefixLen && oldLines[oldEnd] === newLines[newEnd]) {
     oldEnd--;
     newEnd--;
   }
   return {
-    removed: Math.max(0, oldEnd - prefix + 1),
-    added: Math.max(0, newEnd - prefix + 1),
+    prefix: oldLines.slice(0, prefixLen),
+    removed: oldLines.slice(prefixLen, oldEnd + 1),
+    added: newLines.slice(prefixLen, newEnd + 1),
+    suffix: oldLines.slice(oldEnd + 1),
   };
+}
+
+function computeLineDelta(oldText: string, newText: string): { added: number; removed: number } {
+  if (!oldText && !newText) return { added: 0, removed: 0 };
+  if (!oldText) return { added: countLines(newText), removed: 0 };
+  if (!newText) return { added: 0, removed: countLines(oldText) };
+  const { added, removed } = splitEditHunk(oldText, newText);
+  return { added: added.length, removed: removed.length };
+}
+
+function computeUnifiedDiffDelta(rawDiff: string): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const line of rawDiff.split('\n')) {
+    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) continue;
+    if (line.startsWith('+')) added++;
+    else if (line.startsWith('-')) removed++;
+  }
+  return { added, removed };
+}
+
+function buildHunkLines(hunk: DiffHunk): RenderedDiffLine[] {
+  if (hunk.rawDiff != null) {
+    return hunk.rawDiff.split('\n').map(line => {
+      if (line.startsWith('@@') || line.startsWith('+++') || line.startsWith('---')) {
+        return { kind: 'hunk', text: line };
+      }
+      if (line.startsWith('+')) return { kind: 'add', text: `+ ${line.slice(1)}` };
+      if (line.startsWith('-')) return { kind: 'del', text: `- ${line.slice(1)}` };
+      return { kind: 'ctx', text: line.startsWith(' ') ? `  ${line.slice(1)}` : `  ${line}` };
+    });
+  }
+  const { prefix, removed, added, suffix } = splitEditHunk(hunk.oldText, hunk.newText);
+  const CONTEXT_LINES = 2;
+  const shownPrefix = prefix.slice(-CONTEXT_LINES);
+  const shownSuffix = suffix.slice(0, CONTEXT_LINES);
+  const lines: RenderedDiffLine[] = [];
+  for (const line of shownPrefix) lines.push({ kind: 'ctx', text: `  ${line}` });
+  for (const line of removed) lines.push({ kind: 'del', text: `- ${line}` });
+  for (const line of added) lines.push({ kind: 'add', text: `+ ${line}` });
+  for (const line of shownSuffix) lines.push({ kind: 'ctx', text: `  ${line}` });
+  return lines;
 }
 
 /** 从本轮工具消息里提取文件改动（Claude Edit/MultiEdit/Write 与 Codex 文件变更）。 */
 export function extractTurnChanges(messages: AiMessage[], projectPath?: string): TurnFileChange[] {
   const byPath = new Map<string, TurnFileChange>();
-  const addHunk = (rawPath: string, oldText: string, newText: string) => {
+  const addEntry = (rawPath: string, hunk: DiffHunk, added: number, removed: number) => {
     const filePath = rawPath.trim();
     if (!filePath) return;
-    const { added, removed } = computeLineDelta(oldText, newText);
-    const existing = byPath.get(filePath);
+    const key = normalizePathKey(filePath);
+    const existing = byPath.get(key);
     if (existing) {
       existing.added += added;
       existing.removed += removed;
-      existing.hunks.push({ oldText, newText });
+      existing.hunks.push(hunk);
     } else {
-      byPath.set(filePath, {
+      byPath.set(key, {
         filePath,
         displayPath: shortenPath(filePath, projectPath),
         added,
         removed,
-        hunks: [{ oldText, newText }],
+        hunks: [hunk],
       });
     }
+  };
+  const addHunk = (rawPath: string, oldText: string, newText: string) => {
+    const { added, removed } = computeLineDelta(oldText, newText);
+    addEntry(rawPath, { oldText, newText }, added, removed);
   };
 
   for (const message of messages) {
@@ -80,6 +148,7 @@ export function extractTurnChanges(messages: AiMessage[], projectPath?: string):
     const newline = message.text.indexOf('\n');
     if (newline < 0) continue;
     const toolName = message.text.slice(0, newline).trim();
+    if (!DIFF_TOOL_NAMES.has(toolName)) continue;
     const rawBody = message.text.slice(newline + 1).trim();
     if (!rawBody.startsWith('{') && !rawBody.startsWith('[')) continue;
     let payload: unknown;
@@ -117,7 +186,14 @@ export function extractTurnChanges(messages: AiMessage[], projectPath?: string):
         const rec = item as Record<string, unknown>;
         const path = typeof rec.path === 'string' ? rec.path : (typeof rec.filePath === 'string' ? rec.filePath : '');
         const diff = typeof rec.diff === 'string' ? rec.diff : '';
-        if (path) addHunk(path, '', diff);
+        if (!path) continue;
+        const looksUnified = diff.includes('\n+') || diff.includes('\n-') || diff.startsWith('@@') || diff.startsWith('---') || diff.startsWith('+') || diff.startsWith('-');
+        if (looksUnified) {
+          const { added, removed } = computeUnifiedDiffDelta(diff);
+          addEntry(path, { oldText: '', newText: '', rawDiff: diff }, added, removed);
+        } else {
+          addHunk(path, '', diff);
+        }
       }
     }
   }
@@ -125,21 +201,24 @@ export function extractTurnChanges(messages: AiMessage[], projectPath?: string):
   return Array.from(byPath.values());
 }
 
-function formatUnifiedPatch(change: TurnFileChange): string {
+export function formatUnifiedPatch(change: TurnFileChange): string {
   const lines: string[] = [`--- a/${change.displayPath}`, `+++ b/${change.displayPath}`];
   for (const hunk of change.hunks) {
+    if (hunk.rawDiff != null) {
+      lines.push(hunk.rawDiff);
+      continue;
+    }
     lines.push('@@');
-    if (hunk.oldText) {
-      for (const line of hunk.oldText.split('\n')) lines.push(`-${line}`);
-    }
-    if (hunk.newText) {
-      for (const line of hunk.newText.split('\n')) lines.push(`+${line}`);
-    }
+    const { prefix, removed, added, suffix } = splitEditHunk(hunk.oldText, hunk.newText);
+    for (const line of prefix.slice(-2)) lines.push(` ${line}`);
+    for (const line of removed) lines.push(`-${line}`);
+    for (const line of added) lines.push(`+${line}`);
+    for (const line of suffix.slice(0, 2)) lines.push(` ${line}`);
   }
   return lines.join('\n');
 }
 
-const MAX_DIFF_LINES_PER_SIDE = 120;
+const MAX_DIFF_LINES_PER_HUNK = 240;
 
 const DiffFileRow = memo(function DiffFileRow({ change }: { change: TurnFileChange }) {
   const [open, setOpen] = useState(false);
@@ -182,20 +261,16 @@ const DiffFileRow = memo(function DiffFileRow({ change }: { change: TurnFileChan
       {open && (
         <div className="agent-diff-hunks">
           {change.hunks.map((hunk, idx) => {
-            const oldLines = hunk.oldText ? hunk.oldText.split('\n') : [];
-            const newLines = hunk.newText ? hunk.newText.split('\n') : [];
-            const oldTrunc = oldLines.length > MAX_DIFF_LINES_PER_SIDE;
-            const newTrunc = newLines.length > MAX_DIFF_LINES_PER_SIDE;
+            const rendered = buildHunkLines(hunk);
+            const truncated = rendered.length > MAX_DIFF_LINES_PER_HUNK;
             return (
               <pre key={idx} className="agent-diff-code">
-                {oldLines.slice(0, MAX_DIFF_LINES_PER_SIDE).map((line, i) => (
-                  <div key={`o-${i}`} className="agent-diff-line del">- {line}</div>
+                {rendered.slice(0, MAX_DIFF_LINES_PER_HUNK).map((line, i) => (
+                  <div key={i} className={`agent-diff-line ${line.kind}`}>{line.text}</div>
                 ))}
-                {oldTrunc && <div className="agent-diff-line meta">… 省略其余 {oldLines.length - MAX_DIFF_LINES_PER_SIDE} 行删除</div>}
-                {newLines.slice(0, MAX_DIFF_LINES_PER_SIDE).map((line, i) => (
-                  <div key={`n-${i}`} className="agent-diff-line add">+ {line}</div>
-                ))}
-                {newTrunc && <div className="agent-diff-line meta">… 省略其余 {newLines.length - MAX_DIFF_LINES_PER_SIDE} 行新增</div>}
+                {truncated && (
+                  <div className="agent-diff-line meta">… 省略其余 {rendered.length - MAX_DIFF_LINES_PER_HUNK} 行</div>
+                )}
               </pre>
             );
           })}

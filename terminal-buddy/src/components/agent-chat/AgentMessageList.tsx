@@ -35,9 +35,12 @@ type RenderBlock =
 export interface AgentMessageListHandle {
   /** 滚动定位到指定消息并高亮（右侧输入节点导航使用）。 */
   jumpTo: (messageId: string) => void;
+  /** 滚回列表底部（例如从子代理抽屉跳回主会话审批区）。 */
+  scrollToBottom: () => void;
 }
 
 interface Props {
+  sessionId?: string;
   provider: string;
   blocks: ChatBlock[];
   approvals: AiApproval[];
@@ -54,7 +57,7 @@ interface Props {
   projectPath?: string;
   /** 是否粘住底部：由父组件持有，用户上滚后置 false。 */
   stickRef: { current: boolean };
-  onAnswer: (approval: AnswerAiApproval) => void;
+  onAnswer: (approval: AnswerAiApproval) => Promise<boolean> | void;
   /** 视口内第一个用户消息变化时上报，驱动右侧导航的当前节点高亮。 */
   onActiveUserChange: (id: string | null) => void;
   /** 正文 Task 组头点击：按 tool_use_id 打开子代理抽屉（与 chip 指向同一分组）。 */
@@ -257,11 +260,12 @@ const ModelSwitchDivider = memo(function ModelSwitchDivider({ at, info }: { at: 
 /** 系统事件通知：上下文压缩分隔条 / 已回答审批与提问回执卡。 */
 const SystemNoticeBlock = memo(function SystemNoticeBlock({ at, notice }: { at: number; notice: AiSystemNotice }) {
   if (notice.kind === 'compaction') {
+    const label = notice.detail ? `${notice.title} · ${notice.detail}` : notice.title;
     return (
       <div className="agent-model-divider compaction" role="separator">
         {at > 0 && <span className="agent-model-divider-time">{formatClock(at)}</span>}
         <span className="agent-model-divider-rule" />
-        <span className="agent-model-divider-text">{notice.title}</span>
+        <span className="agent-model-divider-text" title={label}>{label}</span>
         <span className="agent-model-divider-rule" />
       </div>
     );
@@ -468,6 +472,7 @@ function blockKey(block: RenderBlock): string {
 
 export const AgentMessageList = memo(function AgentMessageList({
   ref,
+  sessionId,
   provider,
   blocks,
   approvals,
@@ -492,6 +497,9 @@ export const AgentMessageList = memo(function AgentMessageList({
   const [range, setRange] = useState<[number, number]>([0, 0]);
   const [highlight, setHighlight] = useState<string | null>(null);
   const [collapsedTurns, setCollapsedTurns] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    setCollapsedTurns(new Set());
+  }, [sessionId]);
   const toggleTurnCollapse = useCallback((turnId: string) => {
     setCollapsedTurns(prev => {
       const next = new Set(prev);
@@ -692,6 +700,12 @@ export const AgentMessageList = memo(function AgentMessageList({
     return () => observer.disconnect();
   }, []);
 
+  // 折叠/展开轮次后重新计算可视窗口，避免非贴底态出现未渲染空白占位。
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => recomputeRef.current());
+    return () => cancelAnimationFrame(raf);
+  }, [collapsedTurns]);
+
   // 高亮定位用最新 renderBlocks 的只读视图（不进 effect 依赖，审查 V-2）。
   const blocksRef = useRef(renderBlocks);
   blocksRef.current = renderBlocks;
@@ -708,7 +722,18 @@ export const AgentMessageList = memo(function AgentMessageList({
     setHighlight(messageId);
   }, [stickRef]);
 
-  useImperativeHandle(ref, () => ({ jumpTo }), [jumpTo]);
+  const scrollToBottom = useCallback(() => {
+    stickRef.current = true;
+    const total = blocksRef.current.length;
+    setRange([Math.max(0, total - INITIAL_TAIL), total]);
+    requestAnimationFrame(() => {
+      const element = scrollRef.current;
+      if (element) element.scrollTop = element.scrollHeight;
+      recomputeRef.current();
+    });
+  }, [stickRef]);
+
+  useImperativeHandle(ref, () => ({ jumpTo, scrollToBottom }), [jumpTo, scrollToBottom]);
 
   // 目标块渲染出来后再滚动 + 高亮，几秒后自动熄灭。不依赖 blocks（审查 V-2）：
   // 依赖含 blocks 时流式期间每帧重发 scrollIntoView 并重置熄灭定时器，用户被
@@ -822,8 +847,8 @@ export const AgentMessageList = memo(function AgentMessageList({
           </div>
         );
       })}
-      {approvals.map(approval => (
-        <ApprovalCard key={approval.id} approval={approval} onAnswer={onAnswer} />
+      {approvals.map((approval, index) => (
+        <ApprovalCard key={approval.id} approval={approval} onAnswer={onAnswer} keyboardActive={index === 0} />
       ))}
       {busy && (
         <div className="agent-bubble-row assistant agent-thinking-row" role="status" aria-live="polite">

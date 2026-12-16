@@ -90,7 +90,7 @@ fn todos_backfill_from_tool_message() {
     let message = |id: &str, text: &str, todo: bool| AiMessage {
         id: id.into(), role: "tool".into(), text: text.into(), created_at: 0,
         skill_name: None, model_switch: None, subagent_key: None, subagent: None,
-        images: Vec::new(), todo,
+        images: Vec::new(), todo, system_notice: None,
     };
     // 旧会话没有 todo 标记：正文里能找到 TodoWrite 也能回填。
     let history = vec![
@@ -374,7 +374,7 @@ fn task_calls_backfill_from_history() {
     let message = |id: &str, text: &str, todo: bool| AiMessage {
         id: id.into(), role: "tool".into(), text: text.into(), created_at: 0,
         skill_name: None, model_switch: None, subagent_key: None, subagent: None,
-        images: Vec::new(), todo,
+        images: Vec::new(), todo, system_notice: None,
     };
     let history = vec![
         message("a", "TaskCreate\n{\"subject\":\"读取 AGENTS.md\",\"description\":\"看约定\"}", true),
@@ -408,7 +408,7 @@ fn task_calls_backfill_from_real_history_shape() {
     let entry = |id: &str, role: &str, text: &str, todo: bool| AiMessage {
         id: id.into(), role: role.into(), text: text.into(), created_at: 0,
         skill_name: None, model_switch: None, subagent_key: None, subagent: None,
-        images: Vec::new(), todo,
+        images: Vec::new(), todo, system_notice: None,
     };
     let history = vec![
         entry("history-8", "tool", "TaskCreate\n{\"activeForm\":\"正在读取 AGENTS.md\",\"subject\":\"读取 AGENTS.md\"}", true),
@@ -435,13 +435,16 @@ fn settle_agents_only_closes_running_entries() {
     data.agents = vec![
         AiAgent { task_id: "a".into(), tool_use_id: None, name: "A".into(), description: None, model: None,
             status: "running".into(), task_type: None, background: false, parent_task_id: None, depth: 1,
-            started_at: 0, ended_at: None, summary: None, duration_ms: None, tool_uses: None },
+            started_at: 0, ended_at: None, summary: None, duration_ms: None, tool_uses: None,
+            prompt: None, current_action: Some("Read a.rs".into()), last_activity_at: Some(1) },
         AiAgent { task_id: "b".into(), tool_use_id: None, name: "B".into(), description: None, model: None,
             status: "completed".into(), task_type: None, background: false, parent_task_id: None, depth: 1,
-            started_at: 0, ended_at: Some(5), summary: None, duration_ms: Some(5), tool_uses: None },
+            started_at: 0, ended_at: Some(5), summary: None, duration_ms: Some(5), tool_uses: None,
+            prompt: None, current_action: None, last_activity_at: Some(5) },
     ];
     settle_agents(&mut data, "stopped");
     assert_eq!(data.agents[0].status, "stopped");
+    assert!(data.agents[0].current_action.is_none());
     assert_eq!(data.agents[1].status, "completed");
     assert_eq!(data.agents[1].duration_ms, Some(5));
 }
@@ -507,6 +510,7 @@ fn persisted_ai_session_round_trip_preserves_disk_fields_and_drops_ephemeral() {
             subagent: None,
             images: Vec::new(),
             todo: true,
+            system_notice: None,
         }],
         approvals: Vec::new(),
         error: None,
@@ -678,4 +682,196 @@ fn approval_receipt_formats_question_and_command() {
     assert_eq!(notice.kind, "approvalReceipt");
     assert_eq!(notice.decision.as_deref(), Some("accept"));
     assert_eq!(notice.detail.as_deref(), Some("cargo test --lib"));
+
+    // AskUserQuestion 回答回执：应使用问题标题（header / question）而非内部 question-0 键。
+    let pending_q = AiApproval {
+        id: "appr-q1".into(),
+        method: approval::CLAUDE_HOOK_METHOD.into(),
+        details: json!({
+            "questions": [
+                { "id": "question-0", "header": "部署环境", "question": "选择目标环境？" },
+                { "id": "question-1", "question": "是否运行迁移？" }
+            ]
+        }),
+    };
+    let ans_q = AnswerAiApproval {
+        approval_id: "appr-q1".into(),
+        decision: "accept".into(),
+        answers: json!({
+            "question-0": { "answers": ["生产环境"] },
+            "question-1": { "answers": ["是"] }
+        }),
+    };
+    let msg_q = build_approval_receipt(&pending_q, &ans_q);
+    let notice_q = msg_q.system_notice.expect("question receipt");
+    assert_eq!(notice_q.title, "已回答问题");
+    assert_eq!(notice_q.decision.as_deref(), Some("accept"));
+    assert_eq!(notice_q.detail.as_deref(), Some("部署环境: 生产环境；是否运行迁移？: 是"));
+
+    // 跳过问题回执：同样保留问题标题摘要。
+    let decline_q = AnswerAiApproval {
+        approval_id: "appr-q1".into(),
+        decision: "decline".into(),
+        answers: Value::Null,
+    };
+    let msg_declined = build_approval_receipt(&pending_q, &decline_q);
+    let notice_declined = msg_declined.system_notice.expect("declined question receipt");
+    assert_eq!(notice_declined.title, "已跳过问题");
+    assert_eq!(notice_declined.decision.as_deref(), Some("decline"));
+    assert_eq!(notice_declined.detail.as_deref(), Some("部署环境；是否运行迁移？"));
+
+    // ACP 工具授权无 command 时回落使用 title。
+    let pending_acp = AiApproval {
+        id: "appr-acp".into(),
+        method: acp::ACP_PERMISSION_METHOD.into(),
+        details: json!({ "toolName": "execute", "title": "运行单元测试" }),
+    };
+    let msg_acp = build_approval_receipt(&pending_acp, &AnswerAiApproval {
+        approval_id: "appr-acp".into(),
+        decision: "decline".into(),
+        answers: Value::Null,
+    });
+    let notice_acp = msg_acp.system_notice.expect("acp receipt");
+    assert_eq!(notice_acp.title, "已拒绝操作");
+    assert_eq!(notice_acp.detail.as_deref(), Some("运行单元测试"));
+}
+
+#[test]
+fn subagent_prompt_not_overwritten_on_resume_and_trimmed_in_realtime() {
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+    let mut agents = ClaudeAgents::default();
+    let long_prompt = "字".repeat(2500);
+    let dispatch = json!({
+        "type": "assistant",
+        "message": {
+            "id": "msg-1",
+            "content": [{
+                "type": "tool_use",
+                "id": "toolu_long",
+                "name": "Agent",
+                "input": { "subagent_type": "Explore", "prompt": long_prompt }
+            }]
+        }
+    });
+    apply_claude_event(&cell, "t1", &mut state, &dispatch).unwrap();
+    let started = task_event("task_started", json!({
+        "task_id": "t-long", "tool_use_id": "toolu_long", "subagent_type": "Explore", "task_type": "local_agent"
+    }));
+    agents.observe(&cell, &started);
+    apply_claude_event(&cell, "t1", &mut state, &started).unwrap();
+
+    // resume 重发 task_started 带新 prompt 不覆盖初始 prompt。
+    let resumed = task_event("task_started", json!({
+        "task_id": "t-long", "tool_use_id": "toolu_long", "prompt": "resume follow-up"
+    }));
+    agents.observe(&cell, &resumed);
+    apply_claude_event(&cell, "t1", &mut state, &resumed).unwrap();
+
+    // 流式 text_delta 与 task_progress 都更新活动时间与当前动作。
+    {
+        let mut data = cell.data.lock().unwrap();
+        data.agents[0].last_activity_at = Some(100);
+    }
+    let delta = json!({
+        "type": "stream_event",
+        "parent_tool_use_id": "toolu_long",
+        "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "正在分析" } }
+    });
+    apply_claude_event(&cell, "t1", &mut state, &delta).unwrap();
+    assert!(cell.data.lock().unwrap().agents[0].last_activity_at.unwrap() > 100);
+
+    agents.observe(&cell, &task_event("task_progress", json!({
+        "task_id": "t-long", "last_tool_name": "Grep"
+    })));
+    assert_eq!(cell.data.lock().unwrap().agents[0].current_action.as_deref(), Some("Grep"));
+
+    // 实时帧把 prompt 截断到 2000 字符（加省略号），完整快照保持原长。
+    let full = cell.data.lock().unwrap().clone();
+    assert_eq!(full.agents[0].prompt.as_ref().unwrap().chars().count(), 2500);
+    let mut trimmed = full.metadata();
+    trimmed.trim_realtime_payload();
+    let preview = trimmed.agents[0].prompt.as_ref().unwrap();
+    assert_eq!(preview.chars().count(), 2001);
+    assert!(preview.ends_with('…'));
+}
+
+#[test]
+fn queue_pauses_on_failure_and_flush_all_merges_pending_inputs() {
+    let dir = std::env::temp_dir().join(format!("tb-queue-pause-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sess.json");
+    let mut data: AiSession = serde_json::from_value(json!({
+        "id": "qp-1", "title": "队列测试", "provider": "claude", "projectPath": ".",
+        "model": null, "status": "running", "messages": [], "approvals": [], "error": null,
+        "updatedAt": 0, "revision": 1, "resultRevision": 0, "owner": "tester",
+    })).unwrap();
+    data.pending_inputs = vec![
+        PendingInput {
+            text: "第一条指令".into(),
+            request_id: "r1".into(),
+            images: vec![AiImage { path: "/tmp/a.png".into(), media_type: "image/png".into(), name: "a.png".into() }],
+        },
+        PendingInput {
+            text: "第二条补充".into(),
+            request_id: "r2".into(),
+            images: vec![AiImage { path: "/tmp/b.png".into(), media_type: "image/png".into(), name: "b.png".into() }],
+        },
+    ];
+    let cell = Cell::new(data, path);
+    persist(&cell).unwrap();
+
+    // 模拟 worker 以失败结束：应置 queue_paused = true 且保留队列。
+    let (tx, rx) = mpsc::channel();
+    {
+        let mut ctrl = cell.control.lock().unwrap();
+        *ctrl = Some(WorkerHandle { id: 99, tx: Arc::new(tx), signal: Arc::new(WorkerSignal::default()) });
+    }
+    finish(&cell, 99, Err("网络超时".into()));
+    drop(rx);
+    {
+        let data = cell.data.lock().unwrap();
+        assert_eq!(data.status, "error");
+        assert!(data.queue_paused, "失败且有排队时应暂停自动出队");
+        assert_eq!(data.pending_inputs.len(), 2);
+    }
+
+    // 即使状态切回 idle，只要 queue_paused 为 true，take_pending_if_idle 也不自动出队。
+    {
+        let mut data = cell.data.lock().unwrap();
+        data.status = "idle".into();
+    }
+    assert!(take_pending_if_idle(&cell).unwrap().is_none(), "队列暂停时不应自动出队");
+
+    // 挂上一个常驻 worker 后执行 flush_all：合并全部文本与图片，清除 queue_paused。
+    let (tx2, rx2) = mpsc::channel();
+    {
+        let mut ctrl = cell.control.lock().unwrap();
+        *ctrl = Some(WorkerHandle { id: 100, tx: Arc::new(tx2), signal: Arc::new(WorkerSignal::default()) });
+    }
+    let snapshot = flush_all_locked(&cell, false).unwrap();
+    assert!(!snapshot.queue_paused);
+    assert!(snapshot.pending_inputs.is_empty());
+    assert_eq!(snapshot.status, "running");
+    match rx2.try_recv().expect("应发送合并后的消息给 worker") {
+        Control::Message { text, images, .. } => {
+            assert_eq!(text, "第一条指令\n\n第二条补充");
+            assert_eq!(images.len(), 2);
+            assert_eq!(images[0].name, "a.png");
+            assert_eq!(images[1].name, "b.png");
+        }
+        _ => panic!("期望收到 Control::Message"),
+    }
+
+    // 删除最后一条排队消息时自动解除 queue_paused。
+    {
+        let mut data = cell.data.lock().unwrap();
+        data.pending_inputs.push(PendingInput { text: "仅剩一条".into(), request_id: "r3".into(), images: Vec::new() });
+        data.queue_paused = true;
+    }
+    let after_del = change_pending_input_locked(&cell, "r3", None).unwrap();
+    assert!(after_del.pending_inputs.is_empty());
+    assert!(!after_del.queue_paused);
+
+    let _ = fs::remove_dir_all(&dir);
 }

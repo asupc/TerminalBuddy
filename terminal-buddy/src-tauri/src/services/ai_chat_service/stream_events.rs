@@ -53,6 +53,11 @@ impl ClaudeOutputState {
                             }
                             None => message_append_quiet(cell, &key, event["content_block"]["text"].as_str().unwrap_or("")),
                         }
+                    } else if let Some(parent_id) = parent {
+                        let action = (block.kind == "tool_use")
+                            .then(|| event["content_block"]["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                            .flatten();
+                        touch_subagent_activity(cell, parent_id, action);
                     }
                     // 新块（正文/工具）开始：上一段思考到此收尾，折叠态停止滚动。
                     if block.kind != "thinking" { thinking_finish(cell); }
@@ -68,6 +73,12 @@ impl ClaudeOutputState {
                     block.kind = "thinking".into();
                     if agent.is_none() {
                         thinking_append_quiet(cell, event["delta"]["thinking"].as_str().unwrap_or(""));
+                    } else if let Some(parent_id) = parent {
+                        touch_subagent_activity(cell, parent_id, None);
+                    }
+                } else if event["delta"]["type"] == "input_json_delta" {
+                    if let Some(parent_id) = parent {
+                        touch_subagent_activity(cell, parent_id, None);
                     }
                 }
             }
@@ -334,8 +345,8 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
                 return Ok(false);
             }
         }
-        // 子代理启动或快照到达时，若对应 Task/Agent tool_use 已先到，回填初始 prompt（resume 不覆盖）。
-        "system" if matches!(value["subtype"].as_str(), Some("task_started" | "background_tasks_changed")) => {
+        // 子代理启动、通知或快照到达时，若对应 Task/Agent tool_use 已先到，回填初始 prompt（resume 不覆盖）。
+        "system" if matches!(value["subtype"].as_str(), Some("task_started" | "background_tasks_changed" | "task_notification")) => {
             if !state.subagent_prompts.is_empty() {
                 update(cell, |data| {
                     for agent in data.agents.iter_mut() {
@@ -365,6 +376,7 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
                     let name = state.subagent_name(parent, value);
                     message_with_subagent(cell, &format!("{turn}-sub-final-{parent}"), &format!("{turn}:{parent}"), "assistant", text, &name);
                 }
+                touch_subagent_activity(cell, parent, None);
                 return Ok(false);
             }
             // `is_error` 的 result 不一定代表进程失败：用户中断、CLI 把运行中的新消息
@@ -465,6 +477,7 @@ impl ClaudeAgents {
         match value["subtype"].as_str().unwrap_or("") {
             "task_started" => self.start(cell, value),
             "task_updated" => self.patch(cell, value),
+            "task_progress" => self.progress(cell, value),
             "task_notification" => self.notify(cell, value),
             "background_tasks_changed" => self.snapshot(cell, value),
             _ => {}
@@ -539,6 +552,26 @@ impl ClaudeAgents {
                 agent.ended_at.get_or_insert(now);
                 if agent.duration_ms.is_none() {
                     agent.duration_ms = Some(now.saturating_sub(agent.started_at).max(0));
+                }
+            }
+        });
+    }
+    fn progress(&mut self, cell: &Cell, value: &Value) {
+        let Some(task_id) = visible_task_id(value) else { return; };
+        if !self.accept_run(&task_id, value) { return; }
+        let action = text_field(value, "last_tool_name")
+            .or_else(|| text_field(value, "current_action"))
+            .or_else(|| text_field(value, "description"));
+        let now = chrono::Utc::now().timestamp_millis();
+        update(cell, |data| {
+            let Some(agent) = data.agents.iter_mut().find(|agent| agent.task_id == task_id) else { return; };
+            agent.last_activity_at = Some(now);
+            if !is_terminal(&agent.status) {
+                if let Some(act) = action {
+                    let one_line = act.lines().next().unwrap_or(&act).trim();
+                    let mut short: String = one_line.chars().take(60).collect();
+                    if one_line.chars().count() > 60 { short.push('…'); }
+                    agent.current_action = Some(short);
                 }
             }
         });

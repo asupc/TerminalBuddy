@@ -308,6 +308,7 @@ pub fn force_stop_response(id: &str, owner: &str, compact: bool) -> Result<AiSes
     thinking_clear(&mut data);
     data.approvals.clear();
     data.pending_inputs.clear();
+    data.queue_paused = false;
     data.status = "forceStopped".into();
     // 强制结束是用户主动确认的终态，不借用 error 字段，避免手机页显示成执行故障。
     data.error = None;
@@ -488,7 +489,8 @@ pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) ->
 fn build_approval_receipt(pending: &AiApproval, input: &AnswerAiApproval) -> AiMessage {
     let accepted = matches!(input.decision.as_str(), "accept" | "acceptForSession" | "allow" | "approve");
     let decision = if accepted { "accept" } else { "decline" }.to_string();
-    let is_question = pending.details.get("questions").and_then(Value::as_array).is_some_and(|q| !q.is_empty())
+    let questions = pending.details.get("questions").and_then(Value::as_array);
+    let is_question = questions.is_some_and(|q| !q.is_empty())
         || pending.method == approval::CLAUDE_HOOK_METHOD
         || pending.method.contains("requestUserInput");
     let title = if is_question {
@@ -498,20 +500,55 @@ fn build_approval_receipt(pending: &AiApproval, input: &AnswerAiApproval) -> AiM
     } else {
         "已拒绝操作"
     }.to_string();
-    let detail = if is_question && accepted {
+    let trim_short = |raw: &str, max_chars: usize| -> String {
+        let first_line = raw.lines().next().unwrap_or(raw).trim();
+        let mut short: String = first_line.chars().take(max_chars).collect();
+        if first_line.chars().count() > max_chars { short.push('…'); }
+        short
+    };
+    let detail = if is_question {
         let mut parts: Vec<String> = Vec::new();
-        if let Some(map) = input.answers.as_object() {
-            for (k, v) in map {
-                let ans = v.as_str().map(str::to_string).or_else(|| {
+        if accepted {
+            let mut seen_keys = HashSet::new();
+            let extract_ans = |v: &Value| -> String {
+                v.as_str().map(str::to_string).or_else(|| {
                     v.get("answers").and_then(Value::as_array).map(|arr| {
                         arr.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("、")
                     })
-                }).unwrap_or_default();
-                let ans = ans.trim();
-                if !ans.is_empty() {
-                    let key_short: String = k.trim().chars().take(24).collect();
-                    let ans_short: String = ans.chars().take(60).collect();
+                }).unwrap_or_default().trim().to_string()
+            };
+            if let Some(items) = questions {
+                for q in items {
+                    let Some(qid) = q["id"].as_str() else { continue; };
+                    let Some(val) = input.answers.get(qid) else { continue; };
+                    seen_keys.insert(qid.to_string());
+                    let ans = extract_ans(val);
+                    if ans.is_empty() { continue; }
+                    let label = q["header"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                        .or_else(|| q["question"].as_str().map(str::trim).filter(|s| !s.is_empty()))
+                        .unwrap_or("");
+                    let label_short = trim_short(label, 24);
+                    let ans_short = trim_short(&ans, 60);
+                    parts.push(if label_short.is_empty() { ans_short } else { format!("{label_short}: {ans_short}") });
+                }
+            }
+            if let Some(map) = input.answers.as_object() {
+                for (k, v) in map {
+                    if seen_keys.contains(k) { continue; }
+                    let ans = extract_ans(v);
+                    if ans.is_empty() { continue; }
+                    let key_short = trim_short(k, 24);
+                    let ans_short = trim_short(&ans, 60);
                     parts.push(if key_short.is_empty() { ans_short } else { format!("{key_short}: {ans_short}") });
+                }
+            }
+        } else if let Some(items) = questions {
+            for q in items {
+                let label = q["header"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                    .or_else(|| q["question"].as_str().map(str::trim).filter(|s| !s.is_empty()))
+                    .unwrap_or("");
+                if !label.is_empty() {
+                    parts.push(trim_short(label, 40));
                 }
             }
         }
@@ -519,16 +556,14 @@ fn build_approval_receipt(pending: &AiApproval, input: &AnswerAiApproval) -> AiM
     } else {
         let raw = pending.details["command"].as_str()
             .or_else(|| pending.details["parsedCmd"].as_str())
+            .or_else(|| pending.details["title"].as_str())
             .or_else(|| pending.details["toolName"].as_str())
             .or_else(|| pending.details["tool_name"].as_str())
             .or_else(|| pending.details["filePath"].as_str())
             .or_else(|| pending.details["reason"].as_str())
             .map(str::trim)
             .unwrap_or("");
-        let first_line = raw.lines().next().unwrap_or(raw).trim();
-        let mut short: String = first_line.chars().take(90).collect();
-        if first_line.chars().count() > 90 { short.push('…'); }
-        short
+        trim_short(raw, 90)
     };
     let text = if detail.is_empty() { title.clone() } else { format!("{title}：{detail}") };
     AiMessage {
@@ -764,7 +799,9 @@ fn flush_locked(cell: &Arc<Cell>, request_id: Option<&str>) -> Result<()> {
     if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
     if let Err(error) = start_turn(cell, next, &mut control) {
         *data = before;
-        data.status = "error".into(); data.error = Some(error.clone()); touch(&mut data);
+        data.status = "error".into(); data.error = Some(error.clone());
+        if !data.pending_inputs.is_empty() { data.queue_paused = true; }
+        touch(&mut data);
         data.result_revision = data.revision;
         persist_data(&cell, &data)?;
         return Err(error);
@@ -815,7 +852,9 @@ fn flush_all_locked(cell: &Arc<Cell>, compact: bool) -> Result<AiSession> {
     if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
     if let Err(error) = start_turn(cell, next, &mut control) {
         *data = before;
-        data.status = "error".into(); data.error = Some(error.clone()); touch(&mut data);
+        data.status = "error".into(); data.error = Some(error.clone());
+        if !data.pending_inputs.is_empty() { data.queue_paused = true; }
+        touch(&mut data);
         data.result_revision = data.revision;
         persist_data(&cell, &data)?;
         return Err(error);
@@ -895,7 +934,12 @@ fn change_pending_input_with_response(cell: &Cell, request_id: &str, text: Optio
     let before = data.clone();
     match text {
         Some(text) => data.pending_inputs[index].text = text,
-        None => { data.pending_inputs.remove(index); },
+        None => {
+            data.pending_inputs.remove(index);
+            if data.pending_inputs.is_empty() {
+                data.queue_paused = false;
+            }
+        }
     }
     // 删除后仍保留 request_ids 去重记录，避免旧的发送重试令消息重新入队。
     touch(&mut data);

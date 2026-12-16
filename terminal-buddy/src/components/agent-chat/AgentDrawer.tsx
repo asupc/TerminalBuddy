@@ -180,7 +180,10 @@ export const AgentDrawer = memo(function AgentDrawer({
         </div>
       )}
       {agent.status === 'running' && (
-        <SubagentLiveBar currentAction={agent.currentAction} lastActivityAt={agent.lastActivityAt} />
+        <SubagentLiveBar
+          currentAction={agent.currentAction}
+          lastActivityAt={agent.lastActivityAt ?? agent.startedAt}
+        />
       )}
       <div className="agent-drawer-body" ref={bodyRef}>
         {agent.prompt && (

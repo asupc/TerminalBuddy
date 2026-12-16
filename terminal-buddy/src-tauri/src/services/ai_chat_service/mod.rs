@@ -369,6 +369,9 @@ fn emit_update_now(cell: &Cell) {
 fn is_zero_u32_ref(value: &u32) -> bool {
     *value == 0
 }
+fn is_false_ref(value: &bool) -> bool {
+    !*value
+}
 fn is_empty_slice<T>(slice: &&[T]) -> bool {
     slice.is_empty()
 }
@@ -478,6 +481,7 @@ fn normalize_loaded_session(data: &mut AiSession) -> (bool, bool) {
         data.status = "interrupted".into();
         data.approvals.clear();
         data.pending_inputs.clear();
+        data.queue_paused = false;
         usage::finish_turn(data);
         settle_agents(data, "stopped");
         data.error = Some("服务已重启，上次执行已中断，可以继续发送消息".into());
@@ -583,6 +587,7 @@ fn heal_orphaned_running(cell: &Cell) {
     data.error = Some("执行进程已退出但未收到结束事件，已自动结束；聊天记录已保留，可重新发送消息继续".into());
     data.approvals.clear();
     data.pending_inputs.clear();
+    data.queue_paused = false;
     usage::finish_turn(&mut data);
     settle_agents(&mut data, "stopped");
     thinking_clear(&mut data);

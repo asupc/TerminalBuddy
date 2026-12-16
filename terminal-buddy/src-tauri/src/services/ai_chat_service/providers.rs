@@ -363,12 +363,13 @@ fn apply_codex_event(cell: &Cell, turn: &str, state: &mut CodexOutputState, valu
         "turn/plan/updated" => {
             if let Some(items) = params["plan"].as_array() {
                 let todos: Vec<AiTodo> = items.iter().filter_map(|item| {
-                    let content = item["step"].as_str().map(str::trim).filter(|s| !s.is_empty())?.to_string();
-                    let status = match item["status"].as_str().unwrap_or("") {
-                        "inProgress" | "in_progress" => "in_progress",
-                        "completed" => "completed",
-                        _ => "pending",
-                    }.to_string();
+                    let content = item["step"].as_str()
+                        .or_else(|| item["content"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())?
+                        .to_string();
+                    let status = normalize_todo_status(item["status"].as_str())
+                        .unwrap_or_else(|| "pending".into());
                     Some(AiTodo { content, status, active_form: None })
                 }).collect();
                 update(cell, |data| data.todos = todos);
@@ -705,7 +706,7 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: &PendingInput, permission
         if params["threadId"] == main && state.accepts(params) {
             if method == "turn/started" { turn_progress = Instant::now(); }
             else if matches!(method, "item/started" | "item/completed" | "item/agentMessage/delta"
-                | "item/commandExecution/outputDelta" | "item/reasoning/delta" | "turn/completed") {
+                | "item/commandExecution/outputDelta" | "item/reasoning/delta" | "turn/plan/updated" | "turn/completed") {
                 turn_progress = Instant::now();
             }
         }

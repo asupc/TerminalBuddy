@@ -214,6 +214,7 @@ fn run_acp(
                         update(cell, |data| {
                             usage::finish_turn(data);
                             data.status = "interrupted".into();
+                            if !data.pending_inputs.is_empty() { data.queue_paused = true; }
                             data.result_revision = data.revision.saturating_add(1);
                         });
                     } else {
@@ -226,6 +227,9 @@ fn run_acp(
                         usage::finish_turn(data);
                         data.approvals.clear();
                         data.status = next_status.into();
+                        if next_status == "interrupted" && !data.pending_inputs.is_empty() {
+                            data.queue_paused = true;
+                        }
                         data.result_revision = data.revision.saturating_add(1);
                     });
                 }

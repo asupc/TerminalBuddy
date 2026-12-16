@@ -451,6 +451,29 @@ mod tests {
             "type": "system", "subtype": "compact_boundary"
         }));
         assert_eq!(data.compactions, 1, "压缩边界事件计一次");
+        assert_eq!(data.messages.len(), 1, "压缩边界应追加一条系统分隔条消息");
+        let notice = data.messages[0].system_notice.as_ref().expect("应带 compaction system_notice");
+        assert_eq!(notice.kind, "compaction");
+        assert_eq!(notice.title, "上下文已压缩");
+        // 同序号不重复插入。
+        push_compaction_notice(&mut data);
+        assert_eq!(data.messages.len(), 1);
+    }
+
+    /// Codex 的 thread/compacted 同样计数并写入压缩分隔条消息。
+    #[test]
+    fn codex_thread_compacted_pushes_compaction_notice() {
+        let mut data = session();
+        data.provider = "codex".into();
+        let mut tracker = CodexUsageTracker::default();
+        assert!(tracker.observe(&mut data, &serde_json::json!({
+            "method": "thread/compacted",
+            "params": {}
+        })));
+        assert_eq!(data.compactions, 1);
+        assert_eq!(data.messages.len(), 1);
+        assert_eq!(data.messages[0].role, "system");
+        assert_eq!(data.messages[0].system_notice.as_ref().map(|n| n.kind.as_str()), Some("compaction"));
     }
 
     /// 压缩后旧数字不准确，但保留并标记待更新，好过闪成 0。

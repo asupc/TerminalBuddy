@@ -27,9 +27,11 @@ function answerValues(question: Question, selected: string[], custom: string): s
 }
 
 /** 原生会话的审批卡：决策问题按题目收集答案（选项或自定义输入），工具授权直接允许 / 拒绝。 */
-export function ApprovalCard({ approval, onAnswer }: {
+export function ApprovalCard({ approval, onAnswer, keyboardActive = true }: {
   approval: AiApproval;
-  onAnswer: (answer: AnswerAiApproval) => void;
+  onAnswer: (answer: AnswerAiApproval) => Promise<boolean> | void;
+  /** 存在多张待审批卡时只由首张响应数字键快捷操作，避免一次按键同时批准多张。 */
+  keyboardActive?: boolean;
 }) {
   const details = (approval.details ?? {}) as Record<string, unknown>;
   const questions = Array.isArray(details.questions) ? details.questions as Question[] : [];
@@ -40,7 +42,11 @@ export function ApprovalCard({ approval, onAnswer }: {
   const submit = (answer: AnswerAiApproval) => {
     if (busy) return;
     setBusy(true);
-    onAnswer(answer);
+    void Promise.resolve(onAnswer(answer)).then(ok => {
+      if (ok === false) setBusy(false);
+    }).catch(() => {
+      setBusy(false);
+    });
   };
 
   const selectionOf = (question: Question) => selected[question.id] ?? [];
@@ -76,6 +82,7 @@ export function ApprovalCard({ approval, onAnswer }: {
 
   // 键盘数字快捷键：焦点不在文本输入框时，1..9 快速选择选项或允许/拒绝，Enter 提交已答完的问题。
   useEffect(() => {
+    if (!keyboardActive) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (busy || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
       const target = event.target as HTMLElement | null;
@@ -111,24 +118,26 @@ export function ApprovalCard({ approval, onAnswer }: {
   });
 
   if (questions.length === 0) {
-    const toolName = typeof details.toolName === 'string' ? details.toolName : '';
+    const toolName = typeof details.toolName === 'string' && details.toolName.trim()
+      ? details.toolName
+      : (typeof details.title === 'string' ? details.title : '');
     const command = typeof details.command === 'string' ? details.command : '';
     return (
       <div className="agent-approval-card">
         <div className="agent-approval-title">
           <Wrench aria-hidden="true" />
           <span>需要授权：{toolName || '工具调用'}</span>
-          <span className="agent-approval-hint">按 1 允许 / 2 拒绝</span>
+          {keyboardActive && <span className="agent-approval-hint">按 1 允许 / 2 拒绝</span>}
         </div>
         {command && <pre className="agent-approval-command">{command}</pre>}
         <div className="agent-approval-actions">
           <button className="agent-btn primary" disabled={busy}
             onClick={() => submit({ approvalId: approval.id, decision: 'accept' })}>
-            <kbd className="agent-approval-keycap">1</kbd>允许
+            {keyboardActive && <kbd className="agent-approval-keycap">1</kbd>}允许
           </button>
           <button className="agent-btn" disabled={busy}
             onClick={() => submit({ approvalId: approval.id, decision: 'decline' })}>
-            <kbd className="agent-approval-keycap">2</kbd>拒绝
+            {keyboardActive && <kbd className="agent-approval-keycap">2</kbd>}拒绝
           </button>
         </div>
       </div>
@@ -156,8 +165,12 @@ export function ApprovalCard({ approval, onAnswer }: {
       <div className="agent-approval-title">
         <ShieldQuestion aria-hidden="true" />
         <span>需要你的决定</span>
-        {questions.some(question => question.multiSelect) && (
-          <span className="agent-approval-hint">多选题可勾选多项</span>
+        {questions.some(question => question.multiSelect) ? (
+          <span className="agent-approval-hint">多选题可勾选多项{keyboardActive ? ' · 按 1-9 快选' : ''}</span>
+        ) : (
+          keyboardActive && questions.some(question => questionOptions(question).length > 0) && (
+            <span className="agent-approval-hint">按 1-9 快选 · Enter 提交</span>
+          )
         )}
       </div>
       {questions.map((question, questionIndex) => {
@@ -179,7 +192,7 @@ export function ApprovalCard({ approval, onAnswer }: {
                       <span className="agent-approval-radio" data-multi={question.multiSelect === true}>
                         {checked ? <Check aria-hidden="true" /> : null}
                       </span>
-                      {optIndex < 9 && <kbd className="agent-approval-keycap">{optIndex + 1}</kbd>}
+                      {keyboardActive && optIndex < 9 && <kbd className="agent-approval-keycap">{optIndex + 1}</kbd>}
                       <span>
                         <span className="agent-approval-option-label">{option.label}</span>
                         {option.description && <span className="agent-approval-option-desc">{option.description}</span>}
