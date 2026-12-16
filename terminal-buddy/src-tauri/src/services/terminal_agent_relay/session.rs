@@ -314,7 +314,7 @@ fn is_relay_provider(provider: &str) -> bool {
     matches!(provider, "claude" | "codex" | "antigravity")
 }
 
-/// 完整进程扫描：summaries 先补写 transcript，再读绑定表——顺序不能反（§4.2）。
+/// 完整进程扫描：summaries 先补写 transcript，再读绑定表——顺序不能反。
 /// 结果为不带权限语义的快照，各调用方自行按可见终端过滤与鉴权。
 fn relay_scan(app: &AppHandle) -> Arc<ScanData> {
     let service = app.state::<TerminalService>();
@@ -499,7 +499,7 @@ pub(crate) enum PollContent {
 /// 刷新某终端的镜像缓存；返回需要下发的内容变化（帧由调用方组合会话元数据）。
 /// 文件未变化不重复解析；旧任务完成后身份已变则丢弃结果。
 fn poll_mirror(terminal_id: &str, scan: &ScanData) -> PollContent {
-    // 串行化同终端的解析任务（§4.3）：锁是叶子锁，内部只再取 relay 状态锁，
+    // 串行化同终端的解析任务：锁是叶子锁，内部只再取 relay 状态锁，
     // 与 tracked / instances 锁无嵌套；持锁期间允许文件 I/O（这正是它的职责）。
     let serial_lock = Arc::clone(lock_state().poll_locks.entry(terminal_id.to_string()).or_default());
     let _serial = serial_lock.lock().unwrap_or_else(|error| error.into_inner());

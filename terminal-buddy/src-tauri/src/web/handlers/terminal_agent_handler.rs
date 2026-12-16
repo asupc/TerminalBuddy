@@ -16,7 +16,7 @@ use crate::web::error::ApiError;
 use crate::web::server::AppState;
 use futures_util::{SinkExt, StreamExt};
 
-/// 列表：可接力的终端会话（§4.2）。
+/// 列表：可接力的终端会话。
 pub async fn list(
     State(state): State<AppState>,
     _claims: ClaimsFromRequest,
@@ -32,7 +32,7 @@ pub struct MessagesQuery {
     revision: Option<u64>,
 }
 
-/// 消息页：首屏快照或限界增量（§4.4）。非法参数一律 400。
+/// 消息页：首屏快照或限界增量。非法参数一律 400。
 pub async fn messages(
     State(state): State<AppState>,
     _claims: ClaimsFromRequest,
@@ -58,7 +58,7 @@ pub struct ReplyRequest {
     request_id: String,
 }
 
-/// 受限回复（§4.6）。
+/// 受限回复。
 pub async fn reply(
     State(state): State<AppState>,
     _claims: ClaimsFromRequest,
@@ -76,7 +76,7 @@ pub async fn reply(
     Ok(Json(outcome))
 }
 
-/// 镜像 WS（§4.5，Android 专用）。握手前完成 JWT 与 authorize(View)：
+/// 镜像 WS（Android 专用）。握手前完成 JWT 与 authorize(View)：
 /// 未知 404、无权 403；全局 WS 配额不足 409。镜像连接只占全局配额，
 /// 不占终端输出的每终端配额。
 pub async fn socket(
@@ -88,7 +88,7 @@ pub async fn socket(
     use crate::models::{TerminalAction, TerminalAccessError};
     use crate::commands::TerminalService;
 
-    // 路径参数字符集非法一律 400（§4.9），不进入 authorize。
+    // 路径参数字符集非法一律 400，不进入 authorize。
     if !relay::valid_terminal_id(&terminal_id) {
         return Err(axum::http::StatusCode::BAD_REQUEST);
     }

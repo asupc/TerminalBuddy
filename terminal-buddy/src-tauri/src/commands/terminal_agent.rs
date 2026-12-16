@@ -10,7 +10,7 @@ use crate::runtime::AppHandle;
 use crate::services::terminal_agent_relay as relay;
 use serde::{Deserialize, Serialize};
 
-/// Tauri 命令没有 HTTP 状态码，统一用结构化错误（§4.8）；
+/// Tauri 命令没有 HTTP 状态码，统一用结构化错误；
 /// 浏览器 `/api/desktop/invoke` 适配器按相同错误码映射 HTTP 状态与 Retry-After。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,7 +75,7 @@ pub struct AgentHeartbeatArgs {
     pub subscriptions: Vec<relay::HeartbeatLease>,
 }
 
-/// 可接力的终端会话列表（§4.2），按调用端（Pc）过滤。
+/// 可接力的终端会话列表，按调用端（Pc）过滤。
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn terminal_agent_list(
     app: AppHandle,
@@ -83,7 +83,7 @@ pub async fn terminal_agent_list(
     Ok(relay::sessions_for(&app, TerminalActor::Pc).await)
 }
 
-/// 消息页（§4.4）。
+/// 消息页。
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn terminal_agent_messages(
     app: AppHandle,
@@ -97,7 +97,7 @@ pub async fn terminal_agent_messages(
         .map_err(TerminalAgentCommandError::from_relay)
 }
 
-/// 受限回复（§4.6）：桌面以 Pc 身份写入自己可见的终端。
+/// 受限回复：桌面以 Pc 身份写入自己可见的终端。
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn terminal_agent_reply(
     app: AppHandle,

@@ -360,7 +360,7 @@ pub enum RelayError {
 }
 
 impl RelayError {
-    /// Tauri 命令侧的机器码（§4.8）。
+    /// Tauri 命令侧的机器码。
     pub fn code(&self) -> &'static str {
         match self {
             Self::BadRequest(_) => "bad_request",
@@ -422,7 +422,7 @@ fn access_error(error: crate::models::TerminalAccessError) -> RelayError {
 
 // ───────────────────────── 纯函数：回复闸门（可单测，不依赖 PTY / AppHandle） ─────────────────────────
 
-/// 文本规则（§4.6 第 5 条）：trim 后非空、≤2000 个 Unicode 字符、不以 / ! @ # 开头、
+/// 文本规则（第 5 条闸门）：trim 后非空、≤2000 个 Unicode 字符、不以 / ! @ # 开头、
 /// 除换行（\n，多行草稿）外不含任何控制字符（C0/DEL/Unicode 控制区，覆盖 \r \t \x03 ESC DEL）。
 /// 换行由注入层用括号粘贴包住，避免每一行都被当成一次提交。
 /// trim 只用于校验，实际注入保留用户原始非控制字符文本。
@@ -469,7 +469,7 @@ pub(crate) fn valid_request_id(request_id: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
-/// 「agent 仍在」判定（§4.6 第 7 条存活表）。
+/// 「agent 仍在」判定（第 7 条闸门）。
 /// unknown 及未来新增值一律放行：会话出现在列表里即表示发现链（进程扫描）确认了
 /// agent 进程仍在该终端里运行——无 Hook 上报（Codex / 手动启动 / 服务重启后）
 /// 不再作为禁回理由。idle 的 24 小时闲置判定只在 Hook 上报过真实时间戳时生效；
@@ -521,7 +521,7 @@ fn inferred_phase(entry: Option<&MirrorEntry>) -> (String, Option<i64>) {
     ("idle".to_string(), at)
 }
 
-/// 列表页的 canReply（§4.2 第 6 条）：复用第 1/2/3/7 条闸门，不检查文本、requestId 与频率。
+/// 列表页的 canReply：复用第 1/2/3/7 条闸门，不检查文本、requestId 与频率。
 pub(crate) fn evaluate_can_reply(
     input_allowed: bool,
     denied_message: Option<String>,
@@ -565,7 +565,7 @@ pub(crate) enum ContentDiff {
     Rotated,
 }
 
-/// 完整消息比较 + 追加判定（§4.3）。
+/// 完整消息比较 + 追加判定。
 /// 任何旧 seq 的完整内容变化、同 seq 重复、旧消息消失、total 变小、Codex 去重重排
 /// 都判 Rotated；已截断的基线不再做 append（窗口会滑动）。
 #[cfg(test)]
@@ -685,7 +685,7 @@ impl TailCore {
     }
 }
 
-/// 判定增量请求是否必须 reset（§4.4）：revision 不同、或截断窗口已越过请求游标。
+/// 判定增量请求是否必须 reset：revision 不同、或截断窗口已越过请求游标。
 #[cfg(test)]
 pub(crate) fn incremental_requires_reset(
     baseline: &MirrorBaseline,

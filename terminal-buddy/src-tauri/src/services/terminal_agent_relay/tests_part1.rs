@@ -91,7 +91,7 @@ fn claude_append_with_seq_holes_is_append_and_cursor_is_last_seq() {
 
 #[test]
 fn codex_dedup_reorder_rotates_even_when_total_is_unchanged() {
-    // 场景（§4.3）：旧文件只有 event_msg(user x) + assistant 回复；
+    // 场景：旧文件只有 event_msg(user x) + assistant 回复；
     // 追加对应 canonical response_item(user x) 后，event 被去重、canonical
     // 按行号排到末尾 → 可见顺序重排，total 不变也必须 rotated。
     let event_line = json!({"type":"event_msg","payload":{"type":"user_message","message":"修复登录"}});

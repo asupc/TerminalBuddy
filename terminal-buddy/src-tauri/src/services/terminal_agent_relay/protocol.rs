@@ -276,7 +276,7 @@ fn find_terminal_info(app: &AppHandle, terminal_id: &str) -> Option<crate::model
 
 // ───────────────────────── 用例：列表与消息页 ─────────────────────────
 
-/// 可接力的终端会话列表（§4.2）。发现链：可见终端 → PID → summaries → 绑定。
+/// 可接力的终端会话列表。发现链：可见终端 → PID → summaries → 绑定。
 pub async fn sessions_for(app: &AppHandle, actor: TerminalActor) -> Vec<TerminalAgentSession> {
     let app = app.clone();
     let result = crate::runtime::async_runtime::spawn_blocking(move || {
@@ -296,7 +296,7 @@ pub async fn sessions_for(app: &AppHandle, actor: TerminalActor) -> Vec<Terminal
     result.unwrap_or_default()
 }
 
-/// 消息页（§4.4）：不带 afterSeq 为首屏尾页；带 afterSeq 为限界增量或 reset 尾页。
+/// 消息页：不带 afterSeq 为首屏尾页；带 afterSeq 为限界增量或 reset 尾页。
 pub async fn page_for(
     app: &AppHandle,
     actor: TerminalActor,
@@ -520,7 +520,7 @@ enum ReplyDecision {
     TextWritten { phase: String },
 }
 
-/// 受限回复（§4.6）。校验链顺序固定，任何一步失败都不写 PTY；
+/// 受限回复。校验链顺序固定，任何一步失败都不写 PTY；
 /// writer 失败标记 write_outcome_unknown，不自动重试。
 pub async fn reply(
     app: &AppHandle,
@@ -542,7 +542,7 @@ pub async fn reply(
         .authorize(terminal_id, actor, TerminalAction::Input)
         .map_err(access_error)?;
     // 预取扫描数据（spawn_blocking）：必须在每终端临界区之外执行，
-    // 临界区不包裹文件扫描（§4.9）。
+    // 临界区不包裹文件扫描。
     let terminal_id_owned = terminal_id.to_string();
     let app_clone = app.clone();
     let binding = crate::runtime::async_runtime::spawn_blocking(move || {
@@ -578,7 +578,7 @@ pub async fn reply(
             // 第 2–7 条为纯函数判定（可单测）：幂等表与限流快照在锁内读取。
             // 待决策与阶段同样在锁内重读（审查 M-17）：预取发生在拿锁之前，
             // attention/待决策窗口期内状态可能已被其他事件改变；绑定来自文件
-            // 扫描，按 §4.9 不在临界区重跑，维持预取值。
+            // 扫描，不在临界区重跑，维持预取值。
             let (pending, phase, phase_at) = {
                 let current = lock_state();
                 let pending = pending_decision_ids(terminal_id);

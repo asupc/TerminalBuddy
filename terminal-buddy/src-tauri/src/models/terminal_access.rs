@@ -111,10 +111,7 @@ impl std::fmt::Display for TerminalAccessError {
     }
 }
 
-/// 拒绝时给用户的中文提示，包含可执行的处理建议。
-///
-/// 共享开关目前没有设置页 UI，只能改 `settings.json`，因此提示直接给出设置项名，
-/// 与 `docs/完整使用与配置指南.md` §17.4 保持一致。
+/// 拒绝时给用户的中文提示；共享行为见 `docs/architecture.md` 的「Web 与权限」。
 pub fn terminal_action_denied_message(actor: TerminalActor, action: TerminalAction) -> String {
     match (actor, action) {
         (TerminalActor::Web, TerminalAction::Close) => {

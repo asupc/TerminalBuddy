@@ -112,7 +112,7 @@ pub(crate) async fn submit_task_prompt(
 
 // ───────────────────────── 阶段上报与终端关闭 ─────────────────────────
 
-/// Hook 阶段上报（§4.7）：键 = (terminalId, provider, sessionId)。
+/// Hook 阶段上报：键 = (terminalId, provider, sessionId)。
 /// 只有与当前绑定完全匹配才写入，旧 sessionId 的延迟事件不得污染新会话。
 pub fn note_phase(terminal_id: &str, provider: &str, session_id: &str, phase: &str, occurred_at: i64) {
     match terminal_task_service::current_binding(terminal_id) {
@@ -313,7 +313,7 @@ fn poll_and_deliver(app: &AppHandle, terminal_id: &str) {
 
 /// 组帧并下发一次 poll 的结果。帧按身份分别组（canReply / replyBlockedReason
 /// 随身份不同）经 WS 直发；慢消费者（有界队列满或已关闭）直接移除租约断开，
-/// 由客户端以首帧重建（§4.5）。
+/// 由客户端以首帧重建。
 fn deliver_poll_result(
     app: &AppHandle,
     terminal_id: &str,
