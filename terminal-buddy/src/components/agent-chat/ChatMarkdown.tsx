@@ -64,12 +64,12 @@ function truncateForRender(text: string): string {
 /** 流式文本渲染节流间隔（ms）：避免每个 token chunk 都触发 O(L²) 全量 Markdown 解析与消毒。 */
 const STREAM_THROTTLE_MS = 80;
 
-const FILE_REF_RE = /(?:^|[\s(`'"])([A-Za-z0-9_.\-/\]+?\.(?:ts|tsx|js|jsx|mjs|cjs|rs|kt|kts|java|py|go|css|scss|html|json|toml|yaml|yml|md|sh|sql|vue|svelte|c|cpp|h|hpp))(?::(\d+)(?::(\d+))?|#L(\d+))(?=[\s)`'",.;:!?]|$)/g;
+const FILE_REF_RE = /(?:^|[\s(`'"])([A-Za-z0-9_.\-/]+?\.(?:ts|tsx|js|jsx|mjs|cjs|rs|kt|kts|java|py|go|css|scss|html|json|toml|yaml|yml|md|sh|sql|vue|svelte|c|cpp|h|hpp))(?::(\d+)(?::(\d+))?|#L(\d+))(?=[\s)`'",.;:!?]|$)/g;
 
 /** 把正文中安全的 `path/to/file.ext:line` 转为可点击的文件跳转锚点（排除 URL 与 `..` 越界）。 */
 function linkifyFileRefs(html: string): string {
   // 跳过 <pre>...</pre> 与已有 <a>...</a> 内部
-  const parts = html.split(/(<pre[\s\S]*?<\/pre>|<a[\s\S]*?<\/a>)/gi);
+  const parts = html.split(/(<pre[\s\S]*?<\/pre>|<a\b[\s\S]*?<\/a>)/gi);
   return parts.map((part, idx) => {
     if (idx % 2 === 1) return part;
     return part.replace(FILE_REF_RE, (full, filePath: string, line1?: string, _col?: string, line2?: string) => {
