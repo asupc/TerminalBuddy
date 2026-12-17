@@ -16,42 +16,38 @@ const LayoutSchemeThumbnail: FC<{ mode: WorkspaceLayoutMode }> = ({ mode }) => {
       <svg className="layout-scheme-svg" viewBox="0 0 220 118" fill="none" aria-hidden="true">
         {/* Window frame */}
         <rect x="1" y="1" width="218" height="116" rx="7" className="lst-bg" />
-        {/* Top titlebar */}
+        {/* Top titlebar with settings button on right */}
         <rect x="1" y="1" width="218" height="14" rx="7" className="lst-chrome" />
         <rect x="1" y="9" width="218" height="6" className="lst-chrome" />
         <circle cx="10" cy="8" r="2.2" className="lst-dot-muted" />
-        <circle cx="17" cy="8" r="2.2" className="lst-dot-muted" />
-        <circle cx="24" cy="8" r="2.2" className="lst-dot-muted" />
-        {/* Slim 3-icon Activity Bar */}
-        <rect x="1" y="15" width="16" height="102" className="lst-rail" />
-        <rect x="5" y="22" width="8" height="8" rx="2" className="lst-accent" />
-        <rect x="5" y="35" width="8" height="8" rx="2" className="lst-muted" />
-        <rect x="5" y="48" width="8" height="8" rx="2" className="lst-muted" />
-        <rect x="5" y="103" width="8" height="8" rx="2" className="lst-muted" />
-        {/* Unified Project Tree Sidebar */}
-        <rect x="17" y="15" width="70" height="102" className="lst-sidebar" />
+        <rect x="17" y="5.5" width="7" height="5" rx="1.5" className="lst-accent" />
+        <circle cx="195" cy="8" r="2.4" className="lst-accent" />
+        <circle cx="204" cy="8" r="2" className="lst-dot-muted" />
+        <circle cx="211" cy="8" r="2" className="lst-dot-muted" />
+        {/* Unified Project Tree Sidebar (no extra ActivityBar) */}
+        <rect x="1" y="15" width="86" height="102" className="lst-sidebar" />
         {/* Search & filter pills */}
-        <rect x="22" y="20" width="60" height="7" rx="2" className="lst-input" />
-        <rect x="22" y="30" width="17" height="5" rx="2.5" className="lst-accent-soft" />
-        <rect x="42" y="30" width="19" height="5" rx="2.5" className="lst-muted" />
-        <rect x="64" y="30" width="18" height="5" rx="2.5" className="lst-muted" />
+        <rect x="7" y="20" width="74" height="7" rx="2" className="lst-input" />
+        <rect x="7" y="30" width="22" height="5" rx="2.5" className="lst-accent-soft" />
+        <rect x="32" y="30" width="23" height="5" rx="2.5" className="lst-muted" />
+        <rect x="58" y="30" width="23" height="5" rx="2.5" className="lst-muted" />
         {/* Project 1 header */}
-        <rect x="22" y="41" width="42" height="5.5" rx="1.5" className="lst-text-strong" />
-        <rect x="69" y="41" width="13" height="5.5" rx="2" className="lst-accent-soft" />
+        <rect x="7" y="41" width="48" height="5.5" rx="1.5" className="lst-text-strong" />
+        <rect x="64" y="41" width="17" height="5.5" rx="2" className="lst-accent-soft" />
         {/* Active sessions under Project 1 */}
-        <rect x="24" y="50" width="58" height="11" rx="3" className="lst-selected" />
-        <circle cx="29" cy="55.5" r="2.2" className="lst-dot-green" />
-        <rect x="34" y="53.5" width="36" height="4" rx="1.5" className="lst-text-bright" />
-        <circle cx="29" cy="67" r="2.2" className="lst-dot-amber" />
-        <rect x="34" y="65" width="32" height="4" rx="1.5" className="lst-text-dim" />
+        <rect x="9" y="50" width="72" height="11" rx="3" className="lst-selected" />
+        <circle cx="15" cy="55.5" r="2.2" className="lst-dot-green" />
+        <rect x="21" y="53.5" width="44" height="4" rx="1.5" className="lst-text-bright" />
+        <circle cx="15" cy="67" r="2.2" className="lst-dot-amber" />
+        <rect x="21" y="65" width="40" height="4" rx="1.5" className="lst-text-dim" />
         {/* Collapsible Quick Commands row */}
-        <rect x="25" y="75" width="55" height="9" rx="2.5" className="lst-cmd-row" />
-        <polygon points="30,77.5 34,79.5 30,81.5" className="lst-accent" />
-        <rect x="37" y="77.8" width="28" height="3.5" rx="1.5" className="lst-text-dim" />
+        <rect x="10" y="75" width="70" height="9" rx="2.5" className="lst-cmd-row" />
+        <polygon points="15,77.5 19,79.5 15,81.5" className="lst-accent" />
+        <rect x="23" y="77.8" width="36" height="3.5" rx="1.5" className="lst-text-dim" />
         {/* Project 2 header */}
-        <rect x="22" y="90" width="36" height="5.5" rx="1.5" className="lst-text-strong" />
-        <circle cx="29" cy="101.5" r="2.2" className="lst-dot-green" />
-        <rect x="34" y="99.5" width="34" height="4" rx="1.5" className="lst-text-dim" />
+        <rect x="7" y="90" width="42" height="5.5" rx="1.5" className="lst-text-strong" />
+        <circle cx="15" cy="101.5" r="2.2" className="lst-dot-green" />
+        <rect x="21" y="99.5" width="42" height="4" rx="1.5" className="lst-text-dim" />
         {/* Main content area */}
         <line x1="87" y1="15" x2="87" y2="117" className="lst-divider" />
         {/* Top-right Run Bar */}
@@ -156,7 +152,7 @@ export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, upda
                 id: 'unified' as const,
                 title: '项目一体树（新版）',
                 badge: '方案 A · 推荐',
-                desc: '以项目为中心整合激活会话与折叠快捷命令，右上角常驻一键运行栏。',
+                desc: '以项目为中心整合激活会话与折叠快捷命令，移除多余导航栏，设置保留在标题栏，右上角常驻一键运行栏。',
               },
               {
                 id: 'classic' as const,

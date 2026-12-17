@@ -55,7 +55,7 @@ import { ConfirmDialog, Dialog } from '../shared/Dialog';
 import type { ExtraParamMode, Profile, Project, TerminalSession } from '../../types';
 import './UnifiedWorkspaceNav.css';
 
-type StatusFilter = 'all' | 'running' | 'approval';
+type StatusFilter = 'all' | 'active' | 'approval';
 
 const TYPE_BADGE: Record<string, string> = {
   powershell: 'PS',
@@ -96,10 +96,16 @@ function statusPriority(light: IndicatorLight): number {
   return 3;
 }
 
-function matchesStatusFilter(light: IndicatorLight, filter: StatusFilter): boolean {
+function isActiveTerminalOrAgent(leaf: SessionLeaf): boolean {
+  if (leaf.kind === 'agent') return true;
+  if (leaf.kind === 'terminal') return leaf.session.sessionType !== 'editor';
+  return false;
+}
+
+function matchesStatusFilter(leaf: SessionLeaf, light: IndicatorLight, filter: StatusFilter): boolean {
   if (filter === 'all') return true;
   if (filter === 'approval') return light === 'attention' || light === 'failed';
-  return light === 'running';
+  return isActiveTerminalOrAgent(leaf);
 }
 
 function leafKey(leaf: SessionLeaf): string {
@@ -325,16 +331,16 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
 
   // Status counts across all active sessions
   const statusCounts = useMemo(() => {
-    let running = 0;
+    let active = 0;
     let approval = 0;
     for (const group of model.groups) {
       for (const leaf of group.sessions) {
+        if (isActiveTerminalOrAgent(leaf)) active += 1;
         const light = getLeafLight(leaf, terminalActivities);
-        if (light === 'running') running += 1;
-        else if (light === 'attention' || light === 'failed') approval += 1;
+        if (light === 'attention' || light === 'failed') approval += 1;
       }
     }
-    return { running, approval };
+    return { active, approval };
   }, [model.groups, terminalActivities]);
 
   const projectsByName = useMemo(() => new Map(projects.map(p => [p.name, p])), [projects]);
@@ -343,7 +349,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     const pinnedNames = new Set(projects.filter(p => p.pinned).map(p => p.name));
     const list = model.groups.map(group => {
       const sortedSessions = [...group.sessions]
-        .filter(leaf => matchesStatusFilter(getLeafLight(leaf, terminalActivities), statusFilter))
+        .filter(leaf => matchesStatusFilter(leaf, getLeafLight(leaf, terminalActivities), statusFilter))
         .sort((a, b) => statusPriority(getLeafLight(a, terminalActivities)) - statusPriority(getLeafLight(b, terminalActivities)));
       return {
         ...group,
@@ -530,12 +536,12 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
           <button
             type="button"
             role="tab"
-            aria-selected={statusFilter === 'running'}
-            className={`uwn-pill${statusFilter === 'running' ? ' active' : ''}`}
-            onClick={() => setStatusFilter('running')}
+            aria-selected={statusFilter === 'active'}
+            className={`uwn-pill${statusFilter === 'active' ? ' active' : ''}`}
+            onClick={() => setStatusFilter('active')}
           >
             <span className="uwn-pill-dot running" />
-            运行中{statusCounts.running > 0 ? ` ${statusCounts.running}` : ''}
+            进行中{statusCounts.active > 0 ? ` ${statusCounts.active}` : ''}
           </button>
           <button
             type="button"
