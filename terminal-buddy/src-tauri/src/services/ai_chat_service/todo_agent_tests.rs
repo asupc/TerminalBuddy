@@ -708,6 +708,8 @@ fn approval_receipt_formats_question_and_command() {
             "question-0": { "answers": ["生产环境"] },
             "question-1": { "answers": ["是"] }
         }),
+        feedback: None,
+        mode_override: None,
     };
     let msg_q = build_approval_receipt(&pending_q, &ans_q);
     let notice_q = msg_q.system_notice.expect("question receipt");
@@ -720,6 +722,8 @@ fn approval_receipt_formats_question_and_command() {
         approval_id: "appr-q1".into(),
         decision: "decline".into(),
         answers: Value::Null,
+        feedback: None,
+        mode_override: None,
     };
     let msg_declined = build_approval_receipt(&pending_q, &decline_q);
     let notice_declined = msg_declined.system_notice.expect("declined question receipt");
@@ -737,6 +741,8 @@ fn approval_receipt_formats_question_and_command() {
         approval_id: "appr-acp".into(),
         decision: "decline".into(),
         answers: Value::Null,
+        feedback: None,
+        mode_override: None,
     });
     let notice_acp = msg_acp.system_notice.expect("acp receipt");
     assert_eq!(notice_acp.title, "已拒绝操作");
