@@ -53,10 +53,13 @@ interface TerminalInstanceProps {
   splitMode?: 'off' | '2x1' | '2x2';
 }
 
-/** xterm 回滚行数上限。237 列时每行约占 8B/格，5 万行单个终端约需 95MB。 */
-const TERMINAL_SCROLLBACK = 10000;
+/** xterm 活跃终端回滚行数上限。 */
+const TERMINAL_SCROLLBACK = 6000;
+/** 切到后台的终端延迟压缩回滚，减少多标签常驻内存。 */
+const TERMINAL_SCROLLBACK_BACKGROUND = 1500;
+const BACKGROUND_SCROLLBACK_DELAY_MS = 10_000;
 /** 内存压力下临时压缩回滚：先回收历史，再考虑整页刷新。 */
-const TERMINAL_SCROLLBACK_UNDER_PRESSURE = 2000;
+const TERMINAL_SCROLLBACK_UNDER_PRESSURE = 1000;
 export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
   terminalId,
   onOutput,
@@ -88,6 +91,8 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
   const webglRetriesRef = useRef(0);
   const webglDisposeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const webglRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bgScrollbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const memoryPressureRef = useRef(false);
   const pendingWebTakeoverRecoveryRef = useRef(false);
   // 让 initTerminal 在首次创建 xterm 时读到最新分屏模式,避免初次即处于分屏时字号漏改。
   const splitModeRef = useRef(splitMode);
@@ -661,7 +666,17 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         clearTimeout(webglDisposeTimerRef.current);
         webglDisposeTimerRef.current = null;
       }
+      if (bgScrollbackTimerRef.current) {
+        clearTimeout(bgScrollbackTimerRef.current);
+        bgScrollbackTimerRef.current = null;
+      }
       const term = xtermRef.current;
+      if (term) {
+        const targetScrollback = memoryPressureRef.current ? TERMINAL_SCROLLBACK_UNDER_PRESSURE : TERMINAL_SCROLLBACK;
+        if (term.options.scrollback !== targetScrollback) {
+          try { term.options.scrollback = targetScrollback; } catch {}
+        }
+      }
       if (term && !webglAddonRef.current) {
         webglRetriesRef.current = 0;
         attachWebglRef.current?.();
@@ -685,7 +700,26 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         webglAddonRef.current = null;
         try { addon.dispose(); } catch {}
       }
-    }, 1500);
+    }, 1000);
+    if (bgScrollbackTimerRef.current) {
+      clearTimeout(bgScrollbackTimerRef.current);
+    }
+    bgScrollbackTimerRef.current = setTimeout(() => {
+      bgScrollbackTimerRef.current = null;
+      const term = xtermRef.current;
+      if (!onScreenRef.current && term) {
+        const target = memoryPressureRef.current ? TERMINAL_SCROLLBACK_UNDER_PRESSURE : TERMINAL_SCROLLBACK_BACKGROUND;
+        if (term.options.scrollback !== target) {
+          try { term.options.scrollback = target; } catch {}
+        }
+      }
+    }, BACKGROUND_SCROLLBACK_DELAY_MS);
+    return () => {
+      if (bgScrollbackTimerRef.current) {
+        clearTimeout(bgScrollbackTimerRef.current);
+        bgScrollbackTimerRef.current = null;
+      }
+    };
   }, [effectiveOnScreen]);
 
   // 渲染进程内存压力由 utils/rendererMemoryGuard 广播：优先压缩回滚历史，
@@ -700,8 +734,14 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         // 渲染器已销毁时忽略。
       }
     };
-    const onPressure = () => applyScrollback(TERMINAL_SCROLLBACK_UNDER_PRESSURE);
-    const onRelief = () => applyScrollback(TERMINAL_SCROLLBACK);
+    const onPressure = () => {
+      memoryPressureRef.current = true;
+      applyScrollback(TERMINAL_SCROLLBACK_UNDER_PRESSURE);
+    };
+    const onRelief = () => {
+      memoryPressureRef.current = false;
+      applyScrollback(onScreenRef.current ? TERMINAL_SCROLLBACK : TERMINAL_SCROLLBACK_BACKGROUND);
+    };
     window.addEventListener('terminal-memory-pressure', onPressure);
     window.addEventListener('terminal-memory-relief', onRelief);
     return () => {

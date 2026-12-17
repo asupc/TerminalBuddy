@@ -71,6 +71,20 @@ export function ArtifactPreviewPanel({
   // 抽屉拖拽调宽
   const [drawerWidth, setDrawerWidth] = useState<number>(560);
   const draggingRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  // 关闭预览或切换目标时主动清空 iframe，帮助 WebView2 尽快回收沙箱渲染进程。
+  useEffect(() => {
+    return () => {
+      const frame = iframeRef.current;
+      if (frame) {
+        try {
+          frame.src = 'about:blank';
+          frame.srcdoc = '';
+        } catch {}
+      }
+    };
+  }, [target]);
 
   useEffect(() => {
     if (target.kind === 'port') {
@@ -443,6 +457,7 @@ export function ArtifactPreviewPanel({
               />
             ) : (
               <iframe
+                ref={iframeRef}
                 key={`svg-${reloadSeq}`}
                 title={displayTitle}
                 className="artifact-preview-svg-frame"
@@ -456,6 +471,7 @@ export function ArtifactPreviewPanel({
 
         {!loading && !error && viewMode === 'render' && fileKind === 'pdf' && previewUrl && (
           <iframe
+            ref={iframeRef}
             key={`pdf-${reloadSeq}`}
             title={displayTitle}
             className="artifact-preview-iframe"
@@ -471,6 +487,7 @@ export function ArtifactPreviewPanel({
             >
               {target.kind === 'inline' || (!previewUrl && textContent) ? (
                 <iframe
+                  ref={iframeRef}
                   key={`srcdoc-${reloadSeq}`}
                   title={displayTitle}
                   className="artifact-preview-iframe"
@@ -479,6 +496,7 @@ export function ArtifactPreviewPanel({
                 />
               ) : (
                 <iframe
+                  ref={iframeRef}
                   key={`url-${reloadSeq}-${previewUrl}`}
                   title={displayTitle}
                   className="artifact-preview-iframe"

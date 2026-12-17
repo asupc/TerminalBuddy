@@ -136,9 +136,93 @@ fn disable_webview_browser_keys(app: &tauri::App) {
     }
 }
 
+/// WebView2 后台休眠代次与状态：隐藏到托盘或最小化超过 15 秒后自动挂起渲染进程并切至低内存目标，
+/// 恢复窗口时立即唤醒，不影响 Rust 后端的终端 PTY、AI 会话与 HTTP 服务。
+static WEBVIEW_SUSPEND_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static WEBVIEW_SUSPENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+fn suspend_main_webview(window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, ICoreWebView2_3,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    };
+    use windows::core::Interface;
+
+    let result = window.with_webview(|platform| unsafe {
+        let controller = platform.controller();
+        if let Ok(core) = controller.CoreWebView2() {
+            if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                let _ = core19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+            }
+            // WebView2 要求先设为不可见再 TrySuspend，否则返回 E_INVALIDARG。
+            let _ = controller.SetIsVisible(false);
+            if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+                let _ = core3.TrySuspend(None);
+            }
+        }
+    });
+    if result.is_ok() {
+        WEBVIEW_SUSPENDED.store(true, Ordering::Release);
+        boot_log("main webview suspended for background memory saving");
+    }
+}
+
+#[cfg(not(windows))]
+fn suspend_main_webview(_window: &tauri::WebviewWindow) {}
+
+#[cfg(windows)]
+fn resume_main_webview(window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, ICoreWebView2_3,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows::core::Interface;
+
+    let _ = window.with_webview(|platform| unsafe {
+        let controller = platform.controller();
+        if let Ok(core) = controller.CoreWebView2() {
+            if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+                let _ = core3.Resume();
+            }
+            let _ = controller.SetIsVisible(true);
+            if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                let _ = core19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            }
+        }
+    });
+    boot_log("main webview resumed");
+}
+
+#[cfg(not(windows))]
+fn resume_main_webview(_window: &tauri::WebviewWindow) {}
+
+fn cancel_and_resume_webview(window: &tauri::WebviewWindow) {
+    WEBVIEW_SUSPEND_EPOCH.fetch_add(1, Ordering::AcqRel);
+    if WEBVIEW_SUSPENDED.swap(false, Ordering::AcqRel) {
+        resume_main_webview(window);
+    }
+}
+
+fn schedule_webview_suspend(window: tauri::WebviewWindow) {
+    let epoch = WEBVIEW_SUSPEND_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        if WEBVIEW_SUSPEND_EPOCH.load(Ordering::Acquire) != epoch {
+            return;
+        }
+        let hidden = !window.is_visible().unwrap_or(true);
+        let minimized = window.is_minimized().unwrap_or(false);
+        if hidden || minimized {
+            suspend_main_webview(&window);
+        }
+    });
+}
+
 /// 展示主窗口：取消最小化 + 显示 + 聚焦（托盘/单实例/默认终端 handoff 共用）。
 pub(crate) fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        cancel_and_resume_webview(&window);
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -417,6 +501,9 @@ pub fn run(context: tauri::Context) {
                     if settings.close_behavior == CloseBehavior::Tray && tray_available() {
                         api.prevent_close();
                         window.hide().ok();
+                        if let Some(main_webview) = window.app_handle().get_webview_window("main") {
+                            schedule_webview_suspend(main_webview);
+                        }
                     }
                     // closeBehavior=tray 但托盘不可用：直接放行关闭（真退出），
                     // 避免应用被隐藏后用户无法找回。
@@ -430,6 +517,24 @@ pub fn run(context: tauri::Context) {
                             let _ = window.emit("tray-unavailable-exit", ());
                         }
                     }
+                }
+            } else if window.label() == "main" {
+                match event {
+                    tauri::WindowEvent::Focused(true) => {
+                        if let Some(main_webview) = window.app_handle().get_webview_window("main") {
+                            cancel_and_resume_webview(&main_webview);
+                        }
+                    }
+                    tauri::WindowEvent::Resized(_) => {
+                        if let Some(main_webview) = window.app_handle().get_webview_window("main") {
+                            if window.is_minimized().unwrap_or(false) {
+                                schedule_webview_suspend(main_webview);
+                            } else {
+                                cancel_and_resume_webview(&main_webview);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         })

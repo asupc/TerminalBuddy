@@ -23,7 +23,7 @@
         "visible": false,
         "backgroundColor": "#1e1e1e",
         "decorations": false,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion"
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --renderer-process-limit=2 --js-flags=--max-old-space-size=1024 --disable-background-networking --disable-component-update --disable-sync --disable-domain-reliability --disable-breakpad --disable-gpu-shader-disk-cache"
       }
     ],
     "security": {
