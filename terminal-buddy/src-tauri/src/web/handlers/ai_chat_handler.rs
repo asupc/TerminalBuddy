@@ -171,6 +171,21 @@ pub async fn switch_model(claims: ClaimsFromRequest, Path(id): Path<String>, Jso
 pub async fn set_config_option(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<SetAiConfigOption>) -> Result<Json<AiSession>, ApiError> {
     blocking(move || service::set_config_option(&id, &claims.0.sub, &input.config_id, &input.value)).await
 }
+pub async fn set_plan_mode(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<SetAiPlanMode>) -> Result<Json<AiSession>, ApiError> {
+    blocking(move || service::set_plan_mode(&id, &claims.0.sub, input.enabled)).await
+}
+pub async fn run_command(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<AiSessionCommand>) -> Result<Json<AiSession>, ApiError> {
+    blocking(move || service::run_command(&id, &claims.0.sub, &input.command)).await
+}
+pub async fn rewind(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<RewindAiSession>) -> Result<Json<AiSession>, ApiError> {
+    blocking(move || service::rewind(&id, &claims.0.sub, &input.message_id, input.revert_files)).await
+}
+pub async fn fork(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<ForkAiSession>) -> Result<Json<AiSession>, ApiError> {
+    blocking(move || service::fork(&id, &claims.0.sub, &input.up_to_message_id)).await
+}
+pub async fn transcribe_audio(_claims: ClaimsFromRequest, Json(input): Json<TranscribeAudioInput>) -> Result<Json<TranscribeAudioResult>, ApiError> {
+    service::transcribe_audio(input).await.map(Json).map_err(service_error)
+}
 pub async fn answer(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<AnswerAiApproval>) -> Result<Json<()>, ApiError> {
     blocking(move || service::answer(&id, &claims.0.sub, input)).await
 }

@@ -37,6 +37,8 @@ export function ApprovalCard({ approval, onAnswer, keyboardActive = true }: {
   const questions = Array.isArray(details.questions) ? details.questions as Question[] : [];
   const [selected, setSelected] = useState<Record<string, string[]>>({});
   const [customAnswers, setCustomAnswers] = useState<Record<string, string>>({});
+  const [feedback, setFeedback] = useState('');
+  const [showFeedback, setShowFeedback] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const submit = (answer: AnswerAiApproval) => {
@@ -128,26 +130,80 @@ export function ApprovalCard({ approval, onAnswer, keyboardActive = true }: {
       ? details.filePath
       : (typeof details.path === 'string' ? details.path : '');
     const reason = typeof details.reason === 'string' ? details.reason : '';
+    const isPlanApproval = toolName === 'ExitPlanMode' || approval.method.toLowerCase().includes('plan');
+    const declineWithFeedback = () => {
+      submit({
+        approvalId: approval.id,
+        decision: 'decline',
+        feedback: feedback.trim() || undefined,
+      });
+    };
     return (
       <div className="agent-approval-card">
         <div className="agent-approval-title">
           <Wrench aria-hidden="true" />
-          <span>需要授权：{toolName || '工具调用'}</span>
-          {keyboardActive && <span className="agent-approval-hint">按 1 允许 / 2 拒绝</span>}
+          <span>{isPlanApproval ? '规划审批：是否开始执行方案？' : `需要授权：${toolName || '工具调用'}`}</span>
+          {keyboardActive && (
+            <span className="agent-approval-hint">{isPlanApproval ? '选择执行模式或提出修改意见' : '按 1 允许 / 2 拒绝'}</span>
+          )}
         </div>
         {filePath && <div className="agent-approval-path">{filePath}</div>}
         {command && <pre className="agent-approval-command">$ {command}</pre>}
         {reason && !command && <div className="agent-approval-reason">{reason}</div>}
-        <div className="agent-approval-actions">
-          <button className="agent-btn primary" disabled={busy}
-            onClick={() => submit({ approvalId: approval.id, decision: 'accept' })}>
-            {keyboardActive && <kbd className="agent-approval-keycap">1</kbd>}允许
-          </button>
-          <button className="agent-btn" disabled={busy}
-            onClick={() => submit({ approvalId: approval.id, decision: 'decline' })}>
-            {keyboardActive && <kbd className="agent-approval-keycap">2</kbd>}拒绝
-          </button>
-        </div>
+        {isPlanApproval ? (
+          <div className="agent-approval-actions agent-approval-plan-actions">
+            <button className="agent-btn primary" disabled={busy}
+              onClick={() => submit({ approvalId: approval.id, decision: 'accept', modeOverride: 'acceptEdits' })}>
+              {keyboardActive && <kbd className="agent-approval-keycap">1</kbd>}批准并自动应用修改
+            </button>
+            <button className="agent-btn" disabled={busy}
+              onClick={() => submit({ approvalId: approval.id, decision: 'accept', modeOverride: 'default' })}>
+              {keyboardActive && <kbd className="agent-approval-keycap">2</kbd>}批准并逐步审批
+            </button>
+            <button className="agent-btn" disabled={busy}
+              onClick={() => setShowFeedback(true)}>
+              提出修改意见
+            </button>
+          </div>
+        ) : (
+          <div className="agent-approval-actions">
+            <button className="agent-btn primary" disabled={busy}
+              onClick={() => submit({ approvalId: approval.id, decision: 'accept' })}>
+              {keyboardActive && <kbd className="agent-approval-keycap">1</kbd>}允许
+            </button>
+            <button className="agent-btn" disabled={busy}
+              onClick={declineWithFeedback}>
+              {keyboardActive && <kbd className="agent-approval-keycap">2</kbd>}拒绝
+            </button>
+            <button className="agent-btn small" type="button" disabled={busy}
+              onClick={() => setShowFeedback(v => !v)}>
+              {showFeedback ? '收起意见' : '附带意见'}
+            </button>
+          </div>
+        )}
+        {(showFeedback || isPlanApproval) && (
+          <div className="agent-approval-feedback">
+            <textarea
+              className="agent-approval-feedback-input"
+              rows={2}
+              value={feedback}
+              disabled={busy}
+              placeholder="输入修改意见或拒绝原因（Ctrl+Enter 提交并让模型按意见调整）…"
+              onChange={e => setFeedback(e.target.value)}
+              onKeyDown={e => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && feedback.trim()) {
+                  e.preventDefault();
+                  declineWithFeedback();
+                }
+              }}
+            />
+            {feedback.trim() && (
+              <button type="button" className="agent-btn small" disabled={busy} onClick={declineWithFeedback}>
+                发送修改意见
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
   }

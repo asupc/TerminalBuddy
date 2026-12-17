@@ -41,12 +41,14 @@ private data class ApprovalQuestion(
 @Composable
 internal fun AiApprovalCard(
     approval: AiApproval, working: Boolean, maxHeight: Dp, pendingCount: Int,
-    answer: (AiApproval, String, JsonObject) -> Unit, modifier: Modifier = Modifier,
+    answer: (AiApproval, String, JsonObject, String?, String?) -> Unit, modifier: Modifier = Modifier,
 ) {
     var selections by remember(approval.id) { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
     var custom by remember(approval.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var completed by remember(approval.id) { mutableStateOf<Set<String>>(emptySet()) }
     var customQuestions by remember(approval.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var feedback by remember(approval.id) { mutableStateOf("") }
+    var showFeedback by remember(approval.id) { mutableStateOf(false) }
     val questions = remember(approval.id, approval.details) {
         approval.details.rows("questions").mapIndexed { index, element ->
             val question = element.asObject()
@@ -86,7 +88,7 @@ internal fun AiApprovalCard(
                 })
             }
         }
-        answer(approval, "accept", values)
+        answer(approval, "accept", values, null, null)
     }
     Surface(
         modifier.fillMaxWidth().heightIn(max = maxHeight),
@@ -188,23 +190,55 @@ internal fun AiApprovalCard(
                     ) { Icon(Icons.Outlined.ChevronRight, "下一项，可稍后回答本项") }
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton({ answer(approval, "decline", JsonObject(emptyMap())) }, enabled = enabled) {
-                    Text(if (questions.isEmpty()) "拒绝" else "暂不回答")
+                val toolName = approval.details.text("toolName")
+                val isPlanApproval = questions.isEmpty() && (toolName == "ExitPlanMode" || approval.method.contains("plan", ignoreCase = true))
+                if (questions.isEmpty()) {
+                    TextButton({ showFeedback = !showFeedback }, enabled = enabled) {
+                        Text(if (showFeedback) "收起意见" else "附带意见")
+                    }
                 }
                 TextButton(
-                    onClick = {
-                        if (question == null) answer(approval, "accept", JsonObject(emptyMap()))
-                        else completeQuestion(question)
-                    },
-                    enabled = enabled && (question == null || responses(question).isNotEmpty()),
+                    { answer(approval, "decline", JsonObject(emptyMap()), feedback.trim().takeIf(String::isNotBlank), null) },
+                    enabled = enabled,
                 ) {
-                    Text(when {
-                        question == null -> "允许本次"
-                        questions.size == 1 -> "确认选择"
-                        questions.any { it.id != question.id && it.id !in completed } -> "完成本项"
-                        else -> "提交全部"
-                    })
+                    Text(if (questions.isEmpty()) "拒绝" else "暂不回答")
                 }
+                if (isPlanApproval) {
+                    TextButton(
+                        { answer(approval, "accept", JsonObject(emptyMap()), null, "default") },
+                        enabled = enabled,
+                    ) { Text("逐步审批") }
+                    TextButton(
+                        { answer(approval, "accept", JsonObject(emptyMap()), null, "acceptEdits") },
+                        enabled = enabled,
+                    ) { Text("自动应用") }
+                } else {
+                    TextButton(
+                        onClick = {
+                            if (question == null) answer(approval, "accept", JsonObject(emptyMap()), null, null)
+                            else completeQuestion(question)
+                        },
+                        enabled = enabled && (question == null || responses(question).isNotEmpty()),
+                    ) {
+                        Text(when {
+                            question == null -> "允许本次"
+                            questions.size == 1 -> "确认选择"
+                            questions.any { it.id != question.id && it.id !in completed } -> "完成本项"
+                            else -> "提交全部"
+                        })
+                    }
+                }
+            }
+            if (questions.isEmpty() && showFeedback) {
+                OutlinedTextField(
+                    value = feedback,
+                    onValueChange = { feedback = it },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    placeholder = { Text("输入修改意见或拒绝原因，点「拒绝」发送给模型…") },
+                    singleLine = false,
+                    maxLines = 3,
+                    enabled = enabled,
+                )
             }
         }
     }

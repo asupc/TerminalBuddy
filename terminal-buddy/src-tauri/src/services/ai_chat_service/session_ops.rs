@@ -88,7 +88,8 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         usage: Some(usage::initial()), usage_checkpoint: None,
         created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
         owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), pending_inputs: Vec::new(),
-        slash_catalog: None, todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: Vec::new(), queue_paused: false };
+        slash_catalog: None, todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: Vec::new(), queue_paused: false,
+        plan_mode: input.plan_mode, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
     seed_context_window(&mut data);
     let cell = Cell::new(data.clone(), path);
     persist(&cell)?;
@@ -214,7 +215,8 @@ pub fn resume_codex_history(owner: &str, session_id: &str, project_path: String,
     static RESUME_LOCK: Mutex<()> = Mutex::new(());
     let _guard = RESUME_LOCK.lock().map_err(|_| "历史会话恢复锁不可用")?;
     let mut data = new_session(owner, CreateAiSession { provider: "codex".into(), provider_id: input.provider_id,
-        project_path, model: input.model, reasoning_effort: input.reasoning_effort, resume_session_id: None })?;
+        project_path, model: input.model, reasoning_effort: input.reasoning_effort, resume_session_id: None,
+        plan_mode: false, use_worktree: false, worktree_branch: None })?;
     // 网络重试或重复点击复用同账号、同线程和同启动配置的会话，不产生重复副本；
     // 先按列表元数据剪枝，避免把无关冷会话全部加载进 REGISTRY。
     for item in list(owner)? {
@@ -251,6 +253,9 @@ pub fn delete(id: &str, owner: &str) -> Result<()> {
     let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
     if control.is_some() && !matches!(data.status.as_str(), "idle" | "forceStopped") {
         return Err("会话正在执行，请先中断再删除".into());
+    }
+    if let Some(ref wt) = data.worktree {
+        ensure_worktree_clean_and_remove(wt)?;
     }
     fs::remove_file(&cell.path).map_err(|e| format!("删除 AI 会话失败：{e}"))?;
     cell.deleted.store(true, Ordering::Release);
@@ -656,6 +661,11 @@ fn build_approval_receipt(pending: &AiApproval, input: &AnswerAiApproval) -> AiM
             .unwrap_or("");
         trim_short(raw, 90)
     };
+    let detail = match input.feedback.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(fb) if detail.is_empty() => format!("意见：{fb}"),
+        Some(fb) => format!("{detail}｜意见：{fb}"),
+        None => detail,
+    };
     let text = if detail.is_empty() { title.clone() } else { format!("{title}：{detail}") };
     AiMessage {
         id: format!("sys-approval-{}", pending.id),
@@ -690,6 +700,11 @@ pub fn answer(id: &str, owner: &str, input: AnswerAiApproval) -> Result<()> {
         pending.clone()
     };
     let receipt = build_approval_receipt(&pending, &input);
+    let mode_override = input.mode_override.clone();
+    if let Some(ref mode) = mode_override {
+        let next_plan = mode == "plan";
+        update(&cell, |data| { data.plan_mode = next_plan; });
+    }
     if pending.method == approval::CLAUDE_HOOK_METHOD {
         if input.decision == "accept" {
             super::ClaudeHookService::answer_all(&input.approval_id, approval::claude_hook_answers(&pending, &input)?)?;
@@ -1038,3 +1053,383 @@ fn change_pending_input_with_response(cell: &Cell, request_id: &str, text: Optio
     Ok(response_snapshot(&data, compact))
 }
 
+
+/// 捕获当前项目目录的轻量 Git tree 哈希（非 Git 仓库或失败时静默返回 None）。
+fn capture_git_tree_checkpoint(project_path: &str) -> Option<String> {
+    if project_path.trim().is_empty() { return None; }
+    let output = Command::new("git")
+        .args(["-C", project_path, "write-tree"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() { return None; }
+    let hash = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if hash.len() >= 7 { Some(hash) } else { None }
+}
+
+/// 为单会话创建独立 Git Worktree（隔离在 `<repo>/.terminal-buddy/worktrees/<short-id>`）。
+fn create_session_worktree(project_path: &str, session_id: &str, requested_branch: Option<&str>) -> Result<AiWorktreeInfo> {
+    let top = Command::new("git")
+        .args(["-C", project_path, "rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| format!("无法执行 git：{e}"))?;
+    if !top.status.success() {
+        return Err("当前目录不是 Git 仓库，无法启用独立 Worktree".into());
+    }
+    let origin_repo = String::from_utf8_lossy(&top.stdout).trim().to_string();
+    let short_id: String = session_id.chars().take(8).collect();
+    let branch = requested_branch
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let clean: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || "-_./".contains(c) { c } else { '-' }).collect();
+            clean.trim_matches('/').to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("tb/{short_id}"));
+    let wt_root = PathBuf::from(&origin_repo).join(".terminal-buddy").join("worktrees");
+    fs::create_dir_all(&wt_root).map_err(|e| format!("创建 worktree 目录失败：{e}"))?;
+    let wt_path = wt_root.join(&short_id);
+    let wt_path_str = PathService::normalize_child_process_path_str(&wt_path.to_string_lossy());
+    let output = Command::new("git")
+        .args(["-C", &origin_repo, "worktree", "add", "-b", &branch, &wt_path_str])
+        .output()
+        .map_err(|e| format!("创建 Git Worktree 失败：{e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!("创建 Git Worktree 失败：{stderr}"));
+    }
+    Ok(AiWorktreeInfo {
+        branch,
+        path: wt_path_str,
+        origin_repo: PathService::normalize_child_process_path_str(&origin_repo),
+    })
+}
+
+/// 删除带 Worktree 的会话前检查是否有未提交修改（Orca #63773 安全护栏），干净则移除工作副本并保留本地分支。
+fn ensure_worktree_clean_and_remove(wt: &AiWorktreeInfo) -> Result<()> {
+    if !Path::new(&wt.path).exists() {
+        return Ok(());
+    }
+    let status = Command::new("git")
+        .args(["-C", &wt.path, "status", "--porcelain"])
+        .output()
+        .map_err(|e| format!("检查 Worktree 状态失败：{e}"))?;
+    if status.status.success() {
+        let dirty = String::from_utf8_lossy(&status.stdout);
+        if !dirty.trim().is_empty() {
+            return Err("该会话的 Git Worktree 仍有未提交修改，请先提交或清理后再删除会话".into());
+        }
+    }
+    let _ = Command::new("git")
+        .args(["-C", &wt.origin_repo, "worktree", "remove", &wt.path])
+        .output();
+    Ok(())
+}
+
+/// 切换会话 Plan 只读规划模式：ACP 会话尝试热切 mode 配置项；Claude/Codex 空闲时退休常驻进程并在下轮生效。
+pub fn set_plan_mode(id: &str, owner: &str, enabled: bool) -> Result<AiSession> {
+    let cell = load(id, owner)?;
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if data.plan_mode == enabled {
+        return Ok(data.clone());
+    }
+    let before = data.clone();
+    data.plan_mode = enabled;
+    if data.provider == "antigravity" {
+        if let Some(opt) = data.config_options.iter_mut().find(|item| item.category.as_deref() == Some("mode") || item.id == "mode") {
+            let target = opt.options.iter().find(|c| {
+                let lower = format!("{} {}", c.value, c.name).to_ascii_lowercase();
+                if enabled { lower.contains("plan") } else { !lower.contains("plan") }
+            }).map(|c| c.value.clone());
+            if let Some(val) = target {
+                opt.current_value = val.clone();
+                let cfg_id = opt.id.clone();
+                if let Some(worker) = control.as_ref() {
+                    let _ = worker.tx.send(Control::SetConfigOption { config_id: cfg_id, value: val });
+                }
+            }
+        }
+    } else if matches!(data.status.as_str(), "idle" | "forceStopped") {
+        if let Some(worker) = control.take() {
+            let _ = worker.tx.send(Control::Retire);
+        }
+    }
+    data.messages.push(AiMessage {
+        id: format!("sys-plan-{}", Uuid::new_v4()),
+        role: "system".into(),
+        text: if enabled { "已开启 Plan 规划模式（只读分析，不直接改文件）".into() } else { "已关闭 Plan 规划模式（恢复常规执行）".into() },
+        created_at: chrono::Utc::now().timestamp_millis(),
+        skill_name: None, subagent: None, subagent_key: None, model_switch: None,
+        images: Vec::new(), todo: false,
+        system_notice: Some(AiSystemNotice {
+            kind: "planMode".into(),
+            title: if enabled { "已开启 Plan 模式".into() } else { "已退出 Plan 模式".into() },
+            detail: None,
+            decision: None,
+        }),
+    });
+    touch(&mut data);
+    if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    let snapshot = data.clone();
+    drop(data);
+    drop(control);
+    emit_update(&cell);
+    Ok(snapshot)
+}
+
+/// 会话级快捷指令：`"compact"` 触发上下文压缩，`"clear"` 清空上下文并重置底层 CLI 线程。
+pub fn run_command(id: &str, owner: &str, command: &str) -> Result<AiSession> {
+    match command.trim().to_ascii_lowercase().as_str() {
+        "compact" => {
+            send(id, owner, SendAiMessage {
+                text: "/compact".into(),
+                request_id: Uuid::new_v4().to_string(),
+                steer: false,
+                images: Vec::new(),
+            })
+        }
+        "clear" => {
+            let cell = load(id, owner)?;
+            let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+            let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+            if matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping") {
+                return Err("会话正在执行，请先停止后再清空上下文".into());
+            }
+            let before = data.clone();
+            if let Some(worker) = control.take() {
+                let _ = worker.tx.send(Control::Retire);
+            }
+            data.thread_id = None;
+            data.fork_from_thread_id = None;
+            data.todos.clear();
+            data.agents.clear();
+            data.thinking = None;
+            data.approvals.clear();
+            data.pending_inputs.clear();
+            data.queue_paused = false;
+            if let Some(usage) = data.usage.as_mut() {
+                usage.context = AiContextUsage::default();
+            }
+            seed_context_window(&mut data);
+            data.messages.push(AiMessage {
+                id: format!("sys-clear-{}", Uuid::new_v4()),
+                role: "system".into(),
+                text: "已清空上下文（下一条消息将开启全新的模型上下文）".into(),
+                created_at: chrono::Utc::now().timestamp_millis(),
+                skill_name: None, subagent: None, subagent_key: None, model_switch: None,
+                images: Vec::new(), todo: false,
+                system_notice: Some(AiSystemNotice {
+                    kind: "clear".into(),
+                    title: "已清空上下文".into(),
+                    detail: Some("历史记录仍保留在屏幕，底层模型上下文已重置".into()),
+                    decision: None,
+                }),
+            });
+            touch(&mut data);
+            if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+            let snapshot = data.clone();
+            drop(data);
+            drop(control);
+            emit_update(&cell);
+            Ok(snapshot)
+        }
+        other => Err(format!("不支持的会话指令：{other}")),
+    }
+}
+
+/// 会话回溯（Rewind）：裁剪指定消息及其之后的全部回合，退休常驻进程；可选恢复该轮发送前的 Git 文件快照。
+pub fn rewind(id: &str, owner: &str, message_id: &str, revert_files: bool) -> Result<AiSession> {
+    let cell = load(id, owner)?;
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping") {
+        return Err("会话正在执行，请先停止后再回溯".into());
+    }
+    let idx = data.messages.iter().position(|m| m.id == message_id)
+        .ok_or("未找到目标消息，无法回溯")?;
+    let before = data.clone();
+    let mut files_reverted = false;
+    if revert_files {
+        if let Some(tree_hash) = data.turn_checkpoints.get(message_id).cloned() {
+            let read_ok = Command::new("git")
+                .args(["-C", &data.project_path, "read-tree", &tree_hash])
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if read_ok {
+                let checkout_ok = Command::new("git")
+                    .args(["-C", &data.project_path, "checkout-index", "-a", "-f"])
+                    .output()
+                    .is_ok_and(|o| o.status.success());
+                files_reverted = checkout_ok;
+            }
+        }
+    }
+    if let Some(worker) = control.take() {
+        let _ = worker.tx.send(Control::Retire);
+    }
+    data.messages.truncate(idx);
+    data.todos = todos_from_messages(&data.messages);
+    data.agents.clear();
+    data.thinking = None;
+    data.approvals.clear();
+    data.pending_inputs.clear();
+    data.queue_paused = false;
+    data.status = "idle".into();
+    data.error = None;
+    // 回溯后 CLI 底层会话已落后于裁剪点，清空 thread_id 以防继续携带被裁剪的上下文。
+    data.thread_id = None;
+    data.fork_from_thread_id = None;
+    data.messages.push(AiMessage {
+        id: format!("sys-rewind-{}", Uuid::new_v4()),
+        role: "system".into(),
+        text: if files_reverted { "已回溯会话并恢复该轮前的文件快照".into() } else { "已回溯到此轮之前，原提示词已回填输入框".into() },
+        created_at: chrono::Utc::now().timestamp_millis(),
+        skill_name: None, subagent: None, subagent_key: None, model_switch: None,
+        images: Vec::new(), todo: false,
+        system_notice: Some(AiSystemNotice {
+            kind: "rewind".into(),
+            title: if files_reverted { "已回溯并恢复文件".into() } else { "已回溯会话".into() },
+            detail: None,
+            decision: None,
+        }),
+    });
+    touch(&mut data);
+    if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    let snapshot = data.clone();
+    drop(data);
+    drop(control);
+    emit_update(&cell);
+    Ok(snapshot)
+}
+
+/// 从指定消息处分叉出一条全新的独立会话，原会话保持不变。
+pub fn fork(id: &str, owner: &str, up_to_message_id: &str) -> Result<AiSession> {
+    let parent_cell = load(id, owner)?;
+    let parent = parent_cell.data.lock().map_err(|_| "AI 会话状态不可用")?.clone();
+    let idx = parent.messages.iter().position(|m| m.id == up_to_message_id)
+        .ok_or("未找到目标消息，无法分叉")?;
+    let cloned_messages: Vec<AiMessage> = parent.messages[..=idx].to_vec();
+    let todos = todos_from_messages(&cloned_messages);
+    let now = chrono::Utc::now().timestamp_millis();
+    let new_id = Uuid::new_v4().to_string();
+    let fork_title = if parent.title.ends_with(" (分叉)") {
+        parent.title.clone()
+    } else {
+        format!("{} (分叉)", parent.title)
+    };
+    let fork_from_thread_id = if parent.provider == "claude" { parent.thread_id.clone() } else { None };
+    let forked = AiSession {
+        id: new_id,
+        title: fork_title,
+        provider: parent.provider.clone(),
+        provider_id: parent.provider_id.clone(),
+        provider_name: parent.provider_name.clone(),
+        project_path: parent.project_path.clone(),
+        model: parent.model.clone(),
+        reasoning_effort: parent.reasoning_effort.clone(),
+        status: "idle".into(),
+        messages: cloned_messages,
+        approvals: Vec::new(),
+        error: None,
+        created_at: now,
+        updated_at: now,
+        revision: 1,
+        result_revision: 0,
+        usage: Some(usage::initial()),
+        usage_checkpoint: None,
+        owner: owner.into(),
+        thread_id: None,
+        request_ids: Vec::new(),
+        pending_inputs: Vec::new(),
+        queue_paused: false,
+        slash_catalog: parent.slash_catalog.clone(),
+        todos,
+        agents: Vec::new(),
+        thinking: None,
+        compactions: 0,
+        desktop_open: false,
+        config_options: parent.config_options.clone(),
+        plan_mode: parent.plan_mode,
+        forked_from: Some(AiForkOrigin {
+            session_id: parent.id.clone(),
+            session_title: Some(parent.title.clone()),
+            message_id: up_to_message_id.to_string(),
+        }),
+        worktree: None,
+        fork_from_thread_id,
+        turn_checkpoints: HashMap::new(),
+    };
+    save_new_session(forked)
+}
+
+/// 语音听写（主机侧代理 OpenAI/Groq 兼容 `/audio/transcriptions` 接口，密钥不离开主机）。
+pub async fn transcribe_audio(input: TranscribeAudioInput) -> Result<TranscribeAudioResult> {
+    let api_key = std::env::var("TERMINAL_BUDDY_STT_API_KEY")
+        .or_else(|_| std::env::var("OPENAI_API_KEY"))
+        .or_else(|_| std::env::var("GROQ_API_KEY"))
+        .map_err(|_| "服务端未配置语音转写 API 密钥（请设置 TERMINAL_BUDDY_STT_API_KEY、OPENAI_API_KEY 或 GROQ_API_KEY）".to_string())?;
+    let api_key = api_key.trim().to_string();
+    if api_key.is_empty() {
+        return Err("服务端语音转写 API 密钥为空".into());
+    }
+    let url = std::env::var("TERMINAL_BUDDY_STT_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "https://api.openai.com/v1/audio/transcriptions".into());
+    let model = std::env::var("TERMINAL_BUDDY_STT_MODEL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "whisper-1".into());
+
+    let payload = input.audio_base64.split_once(',')
+        .filter(|(head, _)| head.starts_with("data:"))
+        .map(|(_, body)| body)
+        .unwrap_or(&input.audio_base64);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload.trim())
+        .map_err(|_| "音频数据格式无效".to_string())?;
+    if bytes.is_empty() {
+        return Err("音频内容为空".into());
+    }
+    if bytes.len() > 25 * 1024 * 1024 {
+        return Err("音频体积超过 25MB 上限".into());
+    }
+    let mime = input.mime_type.as_deref().unwrap_or("audio/webm");
+    let ext = if mime.contains("wav") { "wav" }
+        else if mime.contains("mp4") || mime.contains("m4a") { "m4a" }
+        else if mime.contains("ogg") { "ogg" }
+        else if mime.contains("mpeg") || mime.contains("mp3") { "mp3" }
+        else { "webm" };
+    let file_part = reqwest::multipart::Part::bytes(bytes)
+        .file_name(format!("voice.{ext}"))
+        .mime_str(mime)
+        .map_err(|e| format!("音频 MIME 类型无效：{e}"))?;
+    let mut form = reqwest::multipart::Form::new()
+        .part("file", file_part)
+        .text("model", model);
+    if let Some(lang) = input.language.filter(|s| !s.trim().is_empty()) {
+        form = form.text("language", lang);
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .map_err(|e| format!("初始化 HTTP 客户端失败：{e}"))?;
+    let resp = client
+        .post(&url)
+        .bearer_auth(&api_key)
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| format!("语音转写请求失败：{e}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("语音转写服务返回错误（{status}）：{}", body.chars().take(200).collect::<String>()));
+    }
+    let json: Value = resp.json().await.map_err(|e| format!("解析语音转写结果失败：{e}"))?;
+    let text = json["text"].as_str().unwrap_or("").trim().to_string();
+    Ok(TranscribeAudioResult { text })
+}

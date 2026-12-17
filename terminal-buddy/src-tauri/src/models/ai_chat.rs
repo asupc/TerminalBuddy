@@ -303,6 +303,40 @@ pub struct AiSession {
     /// ACP 动态配置项（模型、模式、推理强度等），非 ACP 会话为空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_options: Vec<AiConfigOption>,
+    /// Plan 只读规划模式开关（Claude `--permission-mode plan` / ACP mode 热切）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub plan_mode: bool,
+    /// 从其它会话某轮分叉而来时的来源元信息。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<AiForkOrigin>,
+    /// 单会话独立 Git Worktree 隔离信息（非多 Agent 编排）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<AiWorktreeInfo>,
+    /// 分叉自父会话时的父 CLI 线程 ID：首轮使用 `--resume <id> --fork-session`，之后清空。
+    #[serde(default, skip_serializing)]
+    pub fork_from_thread_id: Option<String>,
+    /// 每轮用户消息发送前记录的 Git tree 哈希（message_id -> tree_hash），供 Rewind 可选恢复文件。
+    #[serde(default, skip_serializing)]
+    pub turn_checkpoints: std::collections::HashMap<String, String>,
+}
+
+/// 分叉来源元数据：前端据此在顶部展示可点击的「分叉自：…」跳转链接。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiForkOrigin {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_title: Option<String>,
+    pub message_id: String,
+}
+
+/// 单会话 Git Worktree 隔离信息。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiWorktreeInfo {
+    pub branch: String,
+    pub path: String,
+    pub origin_repo: String,
 }
 
 fn is_zero_u32(value: &u32) -> bool { *value == 0 }
@@ -356,6 +390,11 @@ impl AiSession {
             compactions: self.compactions,
             desktop_open: self.desktop_open,
             config_options: self.config_options.clone(),
+            plan_mode: self.plan_mode,
+            forked_from: self.forked_from.clone(),
+            worktree: self.worktree.clone(),
+            fork_from_thread_id: None,
+            turn_checkpoints: std::collections::HashMap::new(),
         }
     }
 }
@@ -374,6 +413,15 @@ pub struct CreateAiSession {
     /// 从 CLI 历史会话恢复：绑定历史线程并预填最近消息，项目以历史会话所在目录为准。
     #[serde(default)]
     pub resume_session_id: Option<String>,
+    /// 是否以 Plan 只读规划模式启动会话。
+    #[serde(default)]
+    pub plan_mode: bool,
+    /// 是否为本会话创建独立的 Git Worktree 工作副本。
+    #[serde(default)]
+    pub use_worktree: bool,
+    /// 自定义 Worktree 分支名（省略时自动生成 `tb/<short-id>`）。
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -432,6 +480,60 @@ pub struct AnswerAiApproval {
     pub decision: String,
     #[serde(default)]
     pub answers: serde_json::Value,
+    /// 拒绝或要求修改规划时的内联文字反馈。
+    #[serde(default)]
+    pub feedback: Option<String>,
+    /// 审批时顺带切换的模式覆盖（如 "acceptEdits" / "default" / "plan"）。
+    #[serde(default)]
+    pub mode_override: Option<String>,
+}
+
+/// 切换 Plan 模式请求体。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAiPlanMode {
+    pub enabled: bool,
+}
+
+/// 会话级快捷指令（compact / clear）。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSessionCommand {
+    pub command: String,
+}
+
+/// 会话回溯到某条消息之前。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindAiSession {
+    pub message_id: String,
+    #[serde(default)]
+    pub revert_files: bool,
+}
+
+/// 从指定消息处分叉新会话。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkAiSession {
+    pub up_to_message_id: String,
+}
+
+/// 语音听写请求体（音频 base64 由服务端转发至 OpenAI/Groq 兼容 STT 端点）。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscribeAudioInput {
+    pub audio_base64: String,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+}
+
+/// 语音听写结果。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscribeAudioResult {
+    pub text: String,
 }
 
 /// 手机首页可用的供应商/模型目录，绝不包含密钥与 API 凭据。

@@ -384,7 +384,13 @@ internal fun AiViewModel.stopImpl() {
 }
 
 /** 点击后立即收起卡片；旧快照不能让已提交的请求重新出现，提交失败时恢复。 */
-internal fun AiViewModel.answerImpl(approval: AiApproval, decision: String, answers: JsonObject = JsonObject(emptyMap())) {
+internal fun AiViewModel.answerImpl(
+    approval: AiApproval,
+    decision: String,
+    answers: JsonObject = JsonObject(emptyMap()),
+    feedback: String? = null,
+    modeOverride: String? = null,
+) {
     val session = mutable.value.selected ?: return
     if (actionJob?.isActive == true || approval.id in mutable.value.answeringApprovalIds) return
     if (session.approvals.none { it.id == approval.id }) return
@@ -393,7 +399,7 @@ internal fun AiViewModel.answerImpl(approval: AiApproval, decision: String, answ
     actionJob = viewModelScope.launch {
         var submitted = false
         try {
-            repository.answer(session.id, approval, decision, answers)
+            repository.answer(session.id, approval, decision, answers, feedback, modeOverride)
             submitted = true
             if (epoch == generation) withTimeoutOrNull(3_000) { repository.session(session.id) }?.let(::receive)
         } catch (e: CancellationException) {
@@ -517,3 +523,28 @@ internal fun AiViewModel.action(block: suspend (AiSession) -> Unit) {
 }
 
 /** 控制回执只更新状态与队列，保留正文和正文版本，后续实时帧仍能补齐内容。 */
+
+internal fun AiViewModel.togglePlanModeImpl() = action { session ->
+    val updated = repository.setPlanMode(session.id, !session.planMode)
+    receive(updated)
+}
+
+internal fun AiViewModel.runSessionCommandImpl(command: String) = action { session ->
+    val updated = repository.runCommand(session.id, command)
+    receive(updated)
+}
+
+internal fun AiViewModel.rewindToImpl(messageId: String, restorePrompt: String, revertFiles: Boolean) = action { session ->
+    val updated = repository.rewind(session.id, messageId, revertFiles)
+    receive(updated)
+    if (restorePrompt.isNotBlank()) {
+        drafts[session.id] = restorePrompt
+        mutable.update { it.copy(draft = restorePrompt) }
+    }
+}
+
+internal fun AiViewModel.forkFromImpl(messageId: String) = action { session ->
+    val forked = repository.fork(session.id, messageId)
+    rememberOpened(forked.id)
+    open(forked.id)
+}

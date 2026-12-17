@@ -815,6 +815,7 @@ fn switch_model_updates_config_and_writes_divider() {
         let data = create("switch-owner", CreateAiSession {
             provider: "claude".into(), provider_id: Some(provider_id.clone()), project_path: "/tmp".into(),
             model: Some("m1".into()), reasoning_effort: None, resume_session_id: None,
+            plan_mode: false, use_worktree: false, worktree_branch: None,
         }).unwrap();
 
         let switched = switch_model(&data.id, "switch-owner", &provider_id, "m2").unwrap();

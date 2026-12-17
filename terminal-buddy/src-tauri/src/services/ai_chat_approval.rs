@@ -49,7 +49,11 @@ impl ClaudeApproval {
     pub fn response(&self, answer: &AnswerAiApproval) -> Result<Value> {
         validate(&self.approval, answer)?;
         let response = if answer.decision == "decline" {
-            json!({"behavior":"deny","message":"用户拒绝了本次请求，请根据用户的决定继续。"})
+            let msg = match answer.feedback.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(fb) => format!("用户拒绝了本次请求并给出了修改意见：{fb}"),
+                None => "用户拒绝了本次请求，请根据用户的决定继续。".to_string(),
+            };
+            json!({"behavior":"deny","message":msg})
         } else {
             json!({"behavior":"allow","updatedInput":self.input})
         };
@@ -162,12 +166,22 @@ pub(super) fn codex_tool_result(content: Value, success: bool) -> Value {
 pub(super) fn codex_response(method: &str, answer: &AnswerAiApproval) -> Value {
     let accepted = answer.decision == "accept";
     let answers = if accepted { answer.answers.clone() } else { json!({}) };
+    let feedback = answer.feedback.as_deref().map(str::trim).filter(|s| !s.is_empty());
     match method {
-        "item/tool/call" => codex_tool_result(json!({
-            "status":if accepted { "answered" } else { "declined" }, "answers":answers,
-        }), true),
+        "item/tool/call" => {
+            let mut payload = json!({
+                "status": if accepted { "answered" } else { "declined" },
+                "answers": answers,
+            });
+            if let Some(fb) = feedback { payload["feedback"] = json!(fb); }
+            codex_tool_result(payload, true)
+        }
         "item/tool/requestUserInput" | "tool/requestUserInput" => json!({"answers":answers}),
-        _ => json!({"decision":answer.decision}),
+        _ => {
+            let mut payload = json!({"decision": answer.decision});
+            if let Some(fb) = feedback { payload["feedback"] = json!(fb); }
+            payload
+        }
     }
 }
 

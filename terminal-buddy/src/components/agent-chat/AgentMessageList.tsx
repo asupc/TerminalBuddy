@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Bot, Check, ChevronDown, ChevronUp, Copy, Reply, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, ChevronUp, Copy, GitBranch, Reply, RotateCcw, X } from 'lucide-react';
 import { convertFileSrc } from './../../services/remoteWorkspace/core';
 import { AgentIcon } from './AgentIcon';
 import { ChatMarkdown } from './ChatMarkdown';
@@ -11,7 +11,7 @@ import { extractTurnChanges, TurnDiffCard, type TurnFileChange } from './TurnDif
 import { PairedToolList } from './ToolCallCards';
 import { SubagentCard, type SubagentPreviewStats } from './SubagentCard';
 import { parseToolMessageId, type PairedToolCall } from './toolGrouping';
-import type { AiAgent, AiApproval, AiChatImage, AiMessage, AiModelSwitch, AiSystemNotice, AiThinking, AnswerAiApproval } from '../../services/tauri';
+import type { AiAgent, AiApproval, AiChatImage, AiForkOrigin, AiMessage, AiModelSwitch, AiSystemNotice, AiThinking, AnswerAiApproval } from '../../services/tauri';
 
 /**
  * 虚拟化消息列表：长会话（数千条消息、超大工具输出）全量常驻 DOM 是内存暴涨的主因，
@@ -81,6 +81,15 @@ interface Props {
   onReply?: (message: AiMessage) => void;
   /** 点击空态快捷建议芯片时填入输入框。 */
   onPickSuggestion?: (text: string) => void;
+  /** 点击用户消息的「回溯到此轮」按钮。 */
+  onRewind?: (message: AiMessage) => void;
+  /** 点击助手消息的「从此轮分叉新会话」按钮。 */
+  onFork?: (message: AiMessage) => void;
+  /** 点击聊天中的 file:line 链接。 */
+  onOpenFileLink?: (filePath: string, line?: number) => void;
+  /** 分叉来源横幅与跳转回调。 */
+  forkedFrom?: AiForkOrigin | null;
+  onOpenParentSession?: (sessionId: string) => void;
 }
 
 export function formatClock(at: number): string {
@@ -175,6 +184,7 @@ const UserBubble = memo(function UserBubble({
   collapsed,
   onToggleCollapse,
   onReply,
+  onRewind,
   onPreview,
 }: {
   message: AiMessage;
@@ -182,6 +192,7 @@ const UserBubble = memo(function UserBubble({
   collapsed: boolean;
   onToggleCollapse: (turnId: string) => void;
   onReply?: (message: AiMessage) => void;
+  onRewind?: (message: AiMessage) => void;
   /** 点击缩略图：交给上层打开预览弹窗（不再新开浏览器标签页）。 */
   onPreview?: (images: AiChatImage[], index: number) => void;
 }) {
@@ -207,6 +218,11 @@ const UserBubble = memo(function UserBubble({
           {onReply && (text || (images && images.length > 0)) && (
             <button type="button" className="agent-bubble-action" onClick={() => onReply(message)} title="引用回复" aria-label="引用回复">
               <Reply aria-hidden="true" />
+            </button>
+          )}
+          {onRewind && (
+            <button type="button" className="agent-bubble-action" onClick={() => onRewind(message)} title="回溯到此轮（裁剪后续并回填输入框）" aria-label="回溯到此轮">
+              <RotateCcw aria-hidden="true" />
             </button>
           )}
           {hasResponse && (
@@ -293,10 +309,14 @@ const AssistantBubble = memo(function AssistantBubble({
   message,
   streaming,
   onReply,
+  onFork,
+  onOpenFileLink,
 }: {
   message: AiMessage;
   streaming?: boolean;
   onReply?: (message: AiMessage) => void;
+  onFork?: (message: AiMessage) => void;
+  onOpenFileLink?: (filePath: string, line?: number) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const copyText = () => {
@@ -309,7 +329,7 @@ const AssistantBubble = memo(function AssistantBubble({
   return (
     <div className="agent-bubble-row assistant">
       <div className="agent-bubble assistant">
-        <ChatMarkdown text={message.text} streaming={streaming} />
+        <ChatMarkdown text={message.text} streaming={streaming} onOpenFileLink={onOpenFileLink} />
         {!streaming && message.text.trim() && (
           <div className="agent-assistant-actions" role="toolbar" aria-label="回复操作">
             <button type="button" className="agent-bubble-action" onClick={copyText} title="复制回复" aria-label="复制回复">
@@ -318,6 +338,17 @@ const AssistantBubble = memo(function AssistantBubble({
             {onReply && (
               <button type="button" className="agent-bubble-action" onClick={() => onReply(message)} title="引用回复" aria-label="引用回复">
                 <Reply aria-hidden="true" />
+              </button>
+            )}
+            {onFork && (
+              <button
+                type="button"
+                className="agent-bubble-action"
+                onClick={() => onFork(message)}
+                title="从此轮分叉出一条新会话"
+                aria-label="从此轮分叉新会话"
+              >
+                <GitBranch aria-hidden="true" />
               </button>
             )}
           </div>
@@ -381,6 +412,11 @@ export const AgentMessageList = memo(function AgentMessageList({
   onOpenTask,
   onReply,
   onPickSuggestion,
+  onRewind,
+  onFork,
+  onOpenFileLink,
+  forkedFrom,
+  onOpenParentSession,
 }: Props & { ref?: React.Ref<AgentMessageListHandle> }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastReportedAtBottomRef = useRef(true);
@@ -720,6 +756,17 @@ export const AgentMessageList = memo(function AgentMessageList({
       onScroll={onScroll}
       data-has-suggestions={onPickSuggestion ? 'true' : undefined}
     >
+      {forkedFrom && (
+        <div className="agent-fork-banner">
+          <GitBranch aria-hidden="true" />
+          <span>分叉自：{forkedFrom.sessionTitle || forkedFrom.sessionId}</span>
+          {onOpenParentSession && (
+            <button type="button" className="agent-btn small" onClick={() => onOpenParentSession(forkedFrom.sessionId)}>
+              打开原会话
+            </button>
+          )}
+        </div>
+      )}
       {blocks.length === 0 && !localError && (
         <div className="agent-chat-empty">
           <div className="agent-empty-badge">
@@ -800,6 +847,7 @@ export const AgentMessageList = memo(function AgentMessageList({
                             collapsed={collapsedTurns.has(message.id)}
                             onToggleCollapse={toggleTurnCollapse}
                             onReply={onReply}
+                            onRewind={!busy ? onRewind : undefined}
                             onPreview={openPreview}
                           />
                         );
@@ -810,6 +858,8 @@ export const AgentMessageList = memo(function AgentMessageList({
                             message={message}
                             streaming={message.id === streamingTailId}
                             onReply={onReply}
+                            onFork={!busy ? onFork : undefined}
+                            onOpenFileLink={onOpenFileLink}
                           />
                         );
                       }

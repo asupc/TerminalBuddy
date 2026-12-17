@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlignLeft, AlignRight, Bot, MoveHorizontal } from 'lucide-react';
+import { AlignLeft, AlignRight, Bell, BellOff, Bot, Command, Compass, Download, Eraser, GitBranch, Minimize2, MoveHorizontal } from 'lucide-react';
 import { AgentIcon } from './AgentIcon';
 import { ChatNodeRail, type ChatNode } from './ChatNodeRail';
 import {
@@ -17,6 +17,12 @@ import {
   aiSessionSwitchModel,
   aiSessionSetConfigOption,
   aiSessionProbeConfigOptions,
+  aiSessionSetPlanMode,
+  aiSessionCommand,
+  aiSessionRewind,
+  aiSessionFork,
+  aiTranscribeAudio,
+  openPath,
   searchWorkspaceFiles,
   listenTauri,
   type WorkspaceFileMatch,
@@ -43,6 +49,10 @@ import {
 } from './subagentDrawer';
 import { filterSlashCommands } from './SlashCompletions';
 import { detectActiveMention, type ActiveMention } from './MentionCompletions';
+import { downloadSessionMarkdown } from './ChatExport';
+import { isSessionMuted, playApprovalSound, playTurnCompleteSound, toggleSessionMute } from './ChatSound';
+import { QuotaBadge } from './QuotaBadge';
+import { CommandPalette, type PaletteAction } from './CommandPalette';
 import {
   AGENT_CHAT_WIDTH_OPTIONS,
   getAppSettings,
@@ -50,6 +60,7 @@ import {
   type AgentChatWidth,
   type AgentMessageAlignment,
 } from '../../utils/settings';
+import { openExistingAgentSession } from '../../utils/openAgentChat';
 import './AgentChat.css';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -1082,6 +1093,238 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     return session?.reasoningEffort || '跟随默认';
   }, [tab.provider, session?.configOptions, session?.reasoningEffort]);
 
+  // Wave 1-3: 静音开关、命令面板、语音听写、Plan 模式、压缩/清空、回溯、分叉、导出、file:line 跳转
+  const [muted, setMuted] = useState(() => isSessionMuted(tab.sessionId));
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const prevStatusRef = useRef<string | undefined>(undefined);
+  const prevApprovalCountRef = useRef<number>(0);
+
+  useEffect(() => {
+    setMuted(isSessionMuted(tab.sessionId));
+  }, [tab.sessionId]);
+
+  // 回合完成与待审批提示音（后台/非聚焦时触发）
+  useEffect(() => {
+    const status = session?.status;
+    const approvalCount = session?.approvals?.length ?? 0;
+    if (prevStatusRef.current === 'running' && status === 'idle') {
+      playTurnCompleteSound(tab.sessionId);
+    }
+    if (prevApprovalCountRef.current === 0 && approvalCount > 0) {
+      playApprovalSound(tab.sessionId);
+    }
+    prevStatusRef.current = status;
+    prevApprovalCountRef.current = approvalCount;
+  }, [session?.status, session?.approvals?.length, tab.sessionId]);
+
+  const toggleMute = useCallback(() => {
+    setMuted(toggleSessionMute(tab.sessionId));
+  }, [tab.sessionId]);
+
+  const togglePlanMode = useCallback(async () => {
+    if (!session) return;
+    try {
+      const updated = await aiSessionSetPlanMode(tab.sessionId, !session.planMode);
+      setSession(stripAnswered(updated));
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }, [session, stripAnswered, tab.sessionId]);
+
+  const runSessionCommand = useCallback(async (cmd: 'compact' | 'clear') => {
+    if (cmd === 'clear' && !window.confirm('清空底层模型上下文？（屏幕历史仍会保留，下一条消息将开启全新上下文）')) {
+      return;
+    }
+    try {
+      const updated = await aiSessionCommand(tab.sessionId, cmd);
+      setSession(stripAnswered(updated));
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }, [stripAnswered, tab.sessionId]);
+
+  const handleExportMarkdown = useCallback(() => {
+    if (!session) return;
+    downloadSessionMarkdown(session);
+  }, [session]);
+
+  const handleRewind = useCallback(async (message: AiMessage) => {
+    if (busy) return;
+    const confirmed = window.confirm('回溯到此轮之前？将裁剪本轮及后续消息，并将原提示词回填到输入框。');
+    if (!confirmed) return;
+    const revertFiles = window.confirm('是否同时尝试恢复该轮发送前的 Git 文件快照？（点“取消”仅回溯对话记录）');
+    try {
+      const updated = await aiSessionRewind(tab.sessionId, message.id, revertFiles);
+      setSession(stripAnswered(updated));
+      if (message.text) {
+        setDraft(message.text);
+        window.setTimeout(() => inputRef.current?.focus(), 0);
+      }
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }, [busy, setDraft, stripAnswered, tab.sessionId]);
+
+  const handleFork = useCallback(async (message: AiMessage) => {
+    try {
+      const forked = await aiSessionFork(tab.sessionId, message.id);
+      openExistingAgentSession(forked);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }, [tab.sessionId]);
+
+  const handleOpenParentSession = useCallback(async (parentId: string) => {
+    const store = useAppStore.getState();
+    const existing = store.agentTabs.find(t => t.shape === 'native' && t.sessionId === parentId);
+    if (existing) {
+      store.setActiveAgentTab(existing.key);
+      return;
+    }
+    try {
+      const parent = await aiSessionGet(parentId);
+      openExistingAgentSession(parent);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }, []);
+
+  const handleOpenFileLink = useCallback((relPath: string, _line?: number) => {
+    const clean = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!clean || clean.includes('..')) return;
+    const isAbsolute = clean.startsWith('/') || /^[A-Za-z]:\//.test(clean);
+    const base = tab.projectPath.replace(/\\/g, '/').replace(/\/+$/, '');
+    const fullPath = isAbsolute ? clean : `${base}/${clean}`;
+    void openPath(fullPath).catch(reason => setError(`打开文件失败：${String(reason)}`));
+  }, [tab.projectPath]);
+
+  const toggleVoiceRecording = useCallback(async () => {
+    if (transcribing) return;
+    if (recording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setRecording(false);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError('当前浏览器/环境不支持麦克风录音');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recorder.ondataavailable = e => {
+        if (e.data.size > 0) audioChunksRef.current.push(e.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach(t => t.stop());
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size === 0) return;
+        setTranscribing(true);
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+          void aiTranscribeAudio({ audioBase64: dataUrl, mimeType: blob.type || 'audio/webm' })
+            .then(res => {
+              if (res.text) {
+                setDraft(draft ? `${draft.trimEnd()} ${res.text}` : res.text);
+                window.setTimeout(() => inputRef.current?.focus(), 0);
+              }
+            })
+            .catch(reason => setError(String(reason)))
+            .finally(() => setTranscribing(false));
+        };
+        reader.readAsDataURL(blob);
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+    } catch (reason) {
+      setError(`启动录音失败：${String(reason)}`);
+    }
+  }, [draft, recording, setDraft, transcribing]);
+
+  // 全局 Ctrl+K / F1 打开命令面板
+  useEffect(() => {
+    const onGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen(v => !v);
+      } else if (event.key === 'F1') {
+        event.preventDefault();
+        setPaletteOpen(v => !v);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, []);
+
+  const paletteActions = useMemo<PaletteAction[]>(() => {
+    const store = useAppStore.getState();
+    const sessionSwitches: PaletteAction[] = store.agentTabs
+      .filter((t): t is NativeAgentTab => t.shape === 'native' && t.sessionId !== tab.sessionId)
+      .map(t => ({
+        id: `switch-${t.sessionId}`,
+        category: '切换会话',
+        label: t.title,
+        description: `${t.provider} · ${t.projectPath}`,
+        onSelect: () => store.setActiveAgentTab(t.key),
+      }));
+    return [
+      {
+        id: 'toggle-plan',
+        category: '模式',
+        label: session?.planMode ? '关闭 Plan 规划模式' : '开启 Plan 规划模式（只读）',
+        description: '规划先行，不直接修改文件',
+        onSelect: () => { void togglePlanMode(); },
+      },
+      {
+        id: 'cmd-compact',
+        category: '上下文',
+        label: '压缩上下文 (/compact)',
+        description: '总结历史以释放上下文窗口',
+        disabled: busy,
+        onSelect: () => { void runSessionCommand('compact'); },
+      },
+      {
+        id: 'cmd-clear',
+        category: '上下文',
+        label: '清空底层上下文',
+        description: '重置模型线程，保留屏幕记录',
+        disabled: busy,
+        onSelect: () => { void runSessionCommand('clear'); },
+      },
+      {
+        id: 'export-md',
+        category: '导出',
+        label: '导出会话为 Markdown (.md)',
+        description: '导出干净对话记录（自动过滤嘈杂工具载荷）',
+        disabled: !session,
+        onSelect: handleExportMarkdown,
+      },
+      {
+        id: 'toggle-mute',
+        category: '通知',
+        label: muted ? '开启本会话提示音' : '静音本会话提示音',
+        description: '控制完成与待审批声音提醒',
+        onSelect: toggleMute,
+      },
+      {
+        id: 'mention-file',
+        category: '文件',
+        label: '引用项目文件 (@)',
+        description: '搜索工作区文件并插入 @ 路径',
+        onSelect: triggerAtMention,
+      },
+      ...sessionSwitches,
+    ];
+  }, [busy, handleExportMarkdown, muted, runSessionCommand, session, tab.sessionId, toggleMute, togglePlanMode, triggerAtMention]);
+
   return (
     <div
       className="agent-chat-page native"
@@ -1097,6 +1340,13 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           <span className={`agent-status-badge ${session?.status ?? 'idle'}`}>
             {STATUS_LABEL[session?.status ?? 'idle'] ?? session?.status}
           </span>
+          {session?.worktree && (
+            <span className="agent-worktree-badge" title={`Worktree 路径：${session.worktree.path}`}>
+              <GitBranch aria-hidden="true" />
+              <span>{session.worktree.branch}</span>
+            </span>
+          )}
+          <QuotaBadge usage={session?.usage} compactions={session?.compactions} />
           {tab.projectPath && (
             <span className="agent-chat-meta agent-chat-path" title={tab.projectPath}>
               {shortProjectPath}
@@ -1140,6 +1390,62 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
             {messageAlignment === 'left' ? <AlignLeft aria-hidden="true" /> : <AlignRight aria-hidden="true" />}
           </button>
         </div>
+        <div className="agent-header-actions" role="toolbar" aria-label="会话快捷操作">
+          <button
+            type="button"
+            className={`agent-btn small${session?.planMode ? ' active-plan' : ''}`}
+            disabled={!session}
+            title={session?.planMode ? '已开启 Plan 只读规划模式（点击关闭）' : '开启 Plan 只读规划模式'}
+            onClick={() => { void togglePlanMode(); }}
+          >
+            <Compass aria-hidden="true" />Plan
+          </button>
+          <button
+            type="button"
+            className="agent-btn small"
+            disabled={busy || !session}
+            title="一键压缩上下文 (/compact)"
+            onClick={() => { void runSessionCommand('compact'); }}
+          >
+            <Minimize2 aria-hidden="true" />压缩
+          </button>
+          <button
+            type="button"
+            className="agent-btn small"
+            disabled={busy || !session}
+            title="清空底层模型上下文"
+            onClick={() => { void runSessionCommand('clear'); }}
+          >
+            <Eraser aria-hidden="true" />清空
+          </button>
+          <button
+            type="button"
+            className="agent-btn small"
+            disabled={!session}
+            title="导出为 Markdown (.md)"
+            onClick={handleExportMarkdown}
+          >
+            <Download aria-hidden="true" />导出
+          </button>
+          <button
+            type="button"
+            className="agent-btn small"
+            title={muted ? '本会话已静音（点击恢复提示音）' : '静音本会话提示音'}
+            aria-label={muted ? '恢复提示音' : '静音提示音'}
+            onClick={toggleMute}
+          >
+            {muted ? <BellOff aria-hidden="true" /> : <Bell aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            className="agent-btn small"
+            title="打开命令面板 (Ctrl+K / F1)"
+            aria-label="打开命令面板"
+            onClick={() => setPaletteOpen(true)}
+          >
+            <Command aria-hidden="true" />
+          </button>
+        </div>
       </header>
 
       <div className="agent-chat-body">
@@ -1168,6 +1474,11 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           onOpenTask={openAgentByToolUseId}
           onReply={handleReply}
           onPickSuggestion={applyPromptSuggestion}
+          onRewind={handleRewind}
+          onFork={handleFork}
+          onOpenFileLink={handleOpenFileLink}
+          forkedFrom={session?.forkedFrom}
+          onOpenParentSession={handleOpenParentSession}
         />
         {messageQuickJump && (
           <ChatNodeRail
@@ -1262,6 +1573,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
             ))}
           </div>
         ) : null}
+        recording={recording}
+        transcribing={transcribing}
+        onToggleVoice={() => { void toggleVoiceRecording(); }}
         inputRef={inputRef}
         fileInputRef={fileInputRef}
       />
@@ -1275,6 +1589,12 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           onClose={() => setUsageOpen(false)}
         />
       )}
+
+      <CommandPalette
+        open={paletteOpen}
+        actions={paletteActions}
+        onClose={() => setPaletteOpen(false)}
+      />
     </div>
   );
 }

@@ -31,6 +31,14 @@ fn start_turn(cell: &Arc<Cell>, next: PendingInput, control: &mut Option<WorkerH
 fn begin_pending_turn(data: &mut AiSession) -> Option<PendingInput> {
     if data.pending_inputs.is_empty() { return None; }
     let next = data.pending_inputs.remove(0);
+    if let Some(tree_hash) = capture_git_tree_checkpoint(&data.project_path) {
+        if data.turn_checkpoints.len() >= 50 {
+            if let Some(oldest_key) = data.turn_checkpoints.keys().next().cloned() {
+                data.turn_checkpoints.remove(&oldest_key);
+            }
+        }
+        data.turn_checkpoints.insert(next.request_id.clone(), tree_hash);
+    }
     data.messages.push(AiMessage { id: next.request_id.clone(), role: "user".into(), text: next.text.clone(),
         created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None,
         images: next.images.clone(), todo: false, system_notice: None });
@@ -662,7 +670,9 @@ fn run_turn(cell: &Cell, prompt: &PendingInput, controls: mpsc::Receiver<Control
         // 授权请求，而原生会话（手机 / 网页聊天）没有终端提示，表现就是聊天区
         // 反复弹出「需要授权：WebFetch」。重复的 --disallowedTools 会累加，不影响
         // 用户在基础命令里配置的其他禁用工具。
-        if permissions.claude_bypasses_permissions() {
+        if session.plan_mode {
+            command.args(["--permission-mode", "plan"]);
+        } else if permissions.claude_bypasses_permissions() {
             command.args(["--disallowedTools", "EnterPlanMode"]);
         }
         command.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -670,7 +680,11 @@ fn run_turn(cell: &Cell, prompt: &PendingInput, controls: mpsc::Receiver<Control
             // 子代理的文本与思考默认不转发：不加这个开关时，子代理抽屉里只能看到
             // 工具调用与结果，「该子代理干了什么、说了什么」完全缺失。
             "--forward-subagent-text"]);
-        if let Some(id) = &session.thread_id { command.arg("--resume").arg(id); }
+        if let Some(id) = &session.thread_id {
+            command.arg("--resume").arg(id);
+        } else if let Some(fork_id) = &session.fork_from_thread_id {
+            command.arg("--resume").arg(fork_id).arg("--fork-session");
+        }
         if let Some(model) = &session.model { command.arg("--model").arg(model); }
     } else if session.provider == "antigravity" {
         command.arg("acp").args(&launch.args);

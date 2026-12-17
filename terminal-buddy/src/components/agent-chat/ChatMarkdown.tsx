@@ -64,8 +64,39 @@ function truncateForRender(text: string): string {
 /** 流式文本渲染节流间隔（ms）：避免每个 token chunk 都触发 O(L²) 全量 Markdown 解析与消毒。 */
 const STREAM_THROTTLE_MS = 80;
 
+const FILE_REF_RE = /(?:^|[\s(`'"])([A-Za-z0-9_.\-/\]+?\.(?:ts|tsx|js|jsx|mjs|cjs|rs|kt|kts|java|py|go|css|scss|html|json|toml|yaml|yml|md|sh|sql|vue|svelte|c|cpp|h|hpp))(?::(\d+)(?::(\d+))?|#L(\d+))(?=[\s)`'",.;:!?]|$)/g;
+
+/** 把正文中安全的 `path/to/file.ext:line` 转为可点击的文件跳转锚点（排除 URL 与 `..` 越界）。 */
+function linkifyFileRefs(html: string): string {
+  // 跳过 <pre>...</pre> 与已有 <a>...</a> 内部
+  const parts = html.split(/(<pre[\s\S]*?<\/pre>|<a[\s\S]*?<\/a>)/gi);
+  return parts.map((part, idx) => {
+    if (idx % 2 === 1) return part;
+    return part.replace(FILE_REF_RE, (full, filePath: string, line1?: string, _col?: string, line2?: string) => {
+      if (filePath.includes('..') || filePath.startsWith('http://') || filePath.startsWith('https://')) {
+        return full;
+      }
+      const line = line1 || line2 || '';
+      const prefixLen = full.indexOf(filePath);
+      const prefix = prefixLen > 0 ? full.slice(0, prefixLen) : '';
+      const label = full.slice(prefixLen);
+      const safePath = escapeHtml(filePath);
+      const safeLine = escapeHtml(line);
+      return `${prefix}<a href="#" class="agent-file-link" data-file-path="${safePath}" data-file-line="${safeLine}" title="打开 ${safePath}${safeLine ? `:${safeLine}` : ''}">${escapeHtml(label)}</a>`;
+    });
+  }).join('');
+}
+
 /** memo：流式期间只有正在增长的消息文本变化，历史消息按 text 引用直接跳过重渲染。 */
-export const ChatMarkdown = memo(function ChatMarkdown({ text, streaming }: { text: string; streaming?: boolean }) {
+export const ChatMarkdown = memo(function ChatMarkdown({
+  text,
+  streaming,
+  onOpenFileLink,
+}: {
+  text: string;
+  streaming?: boolean;
+  onOpenFileLink?: (filePath: string, line?: number) => void;
+}) {
   const [expanded, setExpanded] = useState(false);
   const [throttledText, setThrottledText] = useState(text);
   const lastRenderAtRef = useRef(0);
@@ -92,25 +123,36 @@ export const ChatMarkdown = memo(function ChatMarkdown({ text, streaming }: { te
   // 会冻结、只剩字符计数在跳，等流结束再截断。
   const truncated = !expanded && !streaming && activeText.length > MARKDOWN_RENDER_LIMIT;
   const source = truncated ? truncateForRender(activeText) : activeText;
-  const html = useMemo(
-    () => DOMPurify.sanitize(markdown.render(source))
+  const html = useMemo(() => {
+    const clean = DOMPurify.sanitize(markdown.render(source))
       // 聊天里的外链不在当前页面跳走（Tauri WebView 里尤其危险）：统一新窗口打开。
-      .replace(/<a href=/g, '<a target="_blank" rel="noopener noreferrer" href='),
-    [source],
-  );
+      .replace(/<a href=/g, '<a target="_blank" rel="noopener noreferrer" href=');
+    return onOpenFileLink ? linkifyFileRefs(clean) : clean;
+  }, [source, onOpenFileLink]);
   const handleMarkdownClick = (event: React.MouseEvent<HTMLDivElement>) => {
     const target = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('.agent-code-copy');
-    if (!target) return;
-    const code = target.closest('.agent-code-block')?.querySelector('pre code')?.textContent ?? '';
-    if (!code) return;
-    void navigator.clipboard?.writeText(code).then(() => {
-      target.textContent = '已复制';
-      target.classList.add('copied');
-      window.setTimeout(() => {
-        target.textContent = '复制';
-        target.classList.remove('copied');
-      }, 1500);
-    }).catch(() => {});
+    if (target) {
+      const code = target.closest('.agent-code-block')?.querySelector('pre code')?.textContent ?? '';
+      if (!code) return;
+      void navigator.clipboard?.writeText(code).then(() => {
+        target.textContent = '已复制';
+        target.classList.add('copied');
+        window.setTimeout(() => {
+          target.textContent = '复制';
+          target.classList.remove('copied');
+        }, 1500);
+      }).catch(() => {});
+      return;
+    }
+    if (!onOpenFileLink) return;
+    const anchor = (event.target as HTMLElement | null)?.closest<HTMLAnchorElement>('a.agent-file-link');
+    if (!anchor) return;
+    event.preventDefault();
+    const filePath = anchor.dataset.filePath;
+    const lineRaw = anchor.dataset.fileLine;
+    if (filePath) {
+      onOpenFileLink(filePath, lineRaw ? Number(lineRaw) : undefined);
+    }
   };
   return (
     <>

@@ -400,6 +400,8 @@ mod tests {
             pending_inputs: Vec::new(), queue_paused: false, slash_catalog: None, todos: Vec::new(), agents: Vec::new(), thinking: None,
             compactions: 0, desktop_open: false,
             config_options: Vec::new(),
+            plan_mode: false, forked_from: None, worktree: None,
+            fork_from_thread_id: None, turn_checkpoints: std::collections::HashMap::new(),
         }
     }
 

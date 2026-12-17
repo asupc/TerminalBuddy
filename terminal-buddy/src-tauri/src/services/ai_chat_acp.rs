@@ -693,6 +693,8 @@ mod tests {
             approval_id: req.approval.id.clone(),
             decision: "decline".into(),
             answers: json!({}),
+            feedback: None,
+            mode_override: None,
         });
         assert_eq!(declined["result"]["outcome"]["optionId"], "deny-1");
     }

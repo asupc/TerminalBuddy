@@ -413,6 +413,16 @@ struct PersistedAiSession<'a> {
     compactions: u32,
     #[serde(skip_serializing_if = "is_empty_slice")]
     config_options: &'a [AiConfigOption],
+    #[serde(skip_serializing_if = "is_false_ref")]
+    plan_mode: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    forked_from: &'a Option<AiForkOrigin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worktree: &'a Option<AiWorktreeInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fork_from_thread_id: &'a Option<String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    turn_checkpoints: &'a HashMap<String, String>,
 }
 impl<'a> From<&'a AiSession> for PersistedAiSession<'a> {
     fn from(data: &'a AiSession) -> Self {
@@ -445,6 +455,11 @@ impl<'a> From<&'a AiSession> for PersistedAiSession<'a> {
             agents: &data.agents,
             compactions: data.compactions,
             config_options: &data.config_options,
+            plan_mode: data.plan_mode,
+            forked_from: &data.forked_from,
+            worktree: &data.worktree,
+            fork_from_thread_id: &data.fork_from_thread_id,
+            turn_checkpoints: &data.turn_checkpoints,
         }
     }
 }
@@ -741,13 +756,20 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
             opt.current_value = m.clone();
         }
     }
+    let (effective_project_path, worktree_info) = if input.use_worktree {
+        let wt = create_session_worktree(&input.project_path, &id, input.worktree_branch.as_deref())?;
+        (wt.path.clone(), Some(wt))
+    } else {
+        (input.project_path, None)
+    };
     let data = AiSession { id: id.clone(), title: "新对话".into(), provider: input.provider,
         provider_id: selection.as_ref().map(|(id, _)| id.clone()), provider_name: selection.map(|(_, name)| name),
-        project_path: input.project_path, model: initial_model, reasoning_effort: input.reasoning_effort,
+        project_path: effective_project_path, model: initial_model, reasoning_effort: input.reasoning_effort,
         status: "idle".into(), messages: Vec::new(), approvals: Vec::new(), error: None,
         usage: Some(usage::initial()), usage_checkpoint: None,
         created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), pending_inputs: Vec::new(), queue_paused: false,
-        slash_catalog: None, todos: Vec::new(), agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: initial_config_options };
+        slash_catalog: None, todos: Vec::new(), agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: initial_config_options,
+        plan_mode: input.plan_mode, forked_from: None, worktree: worktree_info, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
     Ok(data)
 }
 /// 创建/恢复会话时就把配置里已知的上下文窗口写进用量：首条消息发出前，

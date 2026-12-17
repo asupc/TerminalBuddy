@@ -73,6 +73,27 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
             run(move || crate::services::ai_chat_service::probe_config_options(&id, &owner)).await
         }
+        "ai_session_set_plan_mode" => {
+            let (owner, id, enabled) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<bool>(&args, "enabled")?);
+            run(move || crate::services::ai_chat_service::set_plan_mode(&id, &owner, enabled)).await
+        }
+        "ai_session_command" => {
+            let (owner, id, command) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<String>(&args, "command")?);
+            run(move || crate::services::ai_chat_service::run_command(&id, &owner, &command)).await
+        }
+        "ai_session_rewind" => {
+            let (owner, id, message_id) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<String>(&args, "messageId")?);
+            let revert_files = args.get("revertFiles").and_then(Value::as_bool).unwrap_or(false);
+            run(move || crate::services::ai_chat_service::rewind(&id, &owner, &message_id, revert_files)).await
+        }
+        "ai_session_fork" => {
+            let (owner, id, up_to_message_id) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<String>(&args, "upToMessageId")?);
+            run(move || crate::services::ai_chat_service::fork(&id, &owner, &up_to_message_id)).await
+        }
+        "ai_transcribe_audio" => {
+            let input: crate::models::ai_chat::TranscribeAudioInput = argument(&args, "input")?;
+            result(crate::services::ai_chat_service::transcribe_audio(input).await)
+        }
         "ai_session_answer" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
             let input: crate::models::ai_chat::AnswerAiApproval = argument(&args, "input")?;
@@ -170,6 +191,7 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
                         provider: "claude".into(), provider_id, project_path, model,
                         reasoning_effort,
                         resume_session_id: Some(session_id),
+                        plan_mode: false, use_worktree: false, worktree_branch: None,
                     }).map_err(ApiError::BadRequest)
                 }
                 "codex" => {

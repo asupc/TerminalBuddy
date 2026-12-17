@@ -481,12 +481,64 @@ class AiRepository(context: Context) {
         request("DELETE", listOf("ai", "sessions", id))
     }
 
-    suspend fun answer(id: String, approval: AiApproval, decision: String, answers: JsonObject = JsonObject(emptyMap())) {
+    suspend fun answer(
+        id: String,
+        approval: AiApproval,
+        decision: String,
+        answers: JsonObject = JsonObject(emptyMap()),
+        feedback: String? = null,
+        modeOverride: String? = null,
+    ) {
         request("POST", listOf("ai", "sessions", id, "approvals"), jsonBody {
             put("approvalId", approval.id)
             put("decision", decision)
             put("answers", answers)
+            if (!feedback.isNullOrBlank()) put("feedback", feedback.trim())
+            if (!modeOverride.isNullOrBlank()) put("modeOverride", modeOverride.trim())
         })
+    }
+
+    /** 切换 Plan 只读规划模式。 */
+    suspend fun setPlanMode(id: String, enabled: Boolean): AiSession =
+        ApiJson.decodeFromJsonElement(
+            request("POST", listOf("ai", "sessions", id, "plan-mode"), jsonBody {
+                put("enabled", enabled)
+            })
+        )
+
+    /** 执行会话快捷指令（"compact" / "clear"）。 */
+    suspend fun runCommand(id: String, command: String): AiSession =
+        ApiJson.decodeFromJsonElement(
+            request("POST", listOf("ai", "sessions", id, "command"), jsonBody {
+                put("command", command)
+            })
+        )
+
+    /** 回溯到某条消息之前（可选恢复 Git 文件快照）。 */
+    suspend fun rewind(id: String, messageId: String, revertFiles: Boolean = false): AiSession =
+        ApiJson.decodeFromJsonElement(
+            request("POST", listOf("ai", "sessions", id, "rewind"), jsonBody {
+                put("messageId", messageId)
+                put("revertFiles", revertFiles)
+            })
+        )
+
+    /** 从指定消息分叉出一条新会话。 */
+    suspend fun fork(id: String, upToMessageId: String): AiSession =
+        ApiJson.decodeFromJsonElement(
+            request("POST", listOf("ai", "sessions", id, "fork"), jsonBody {
+                put("upToMessageId", upToMessageId)
+            })
+        )
+
+    /** 语音听写（主机侧代理 STT）。 */
+    suspend fun transcribeAudio(audioBase64: String, mimeType: String = "audio/mp4", language: String? = null): String {
+        val resp = request("POST", listOf("ai", "transcribe"), jsonBody {
+            put("audioBase64", audioBase64)
+            put("mimeType", mimeType)
+            if (!language.isNullOrBlank()) put("language", language)
+        })
+        return resp.asObject().text("text")
     }
 
     /**

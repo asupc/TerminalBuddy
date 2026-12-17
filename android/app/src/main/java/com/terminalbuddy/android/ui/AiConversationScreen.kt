@@ -126,6 +126,29 @@ fun AiConversationScreen(ui: AiUiState, vm: AiViewModel) {
                     else AiTaskNotifications.openBackgroundSettings(context)
                 })
                 AiConversationAction(Icons.Outlined.Info, "对话信息", { menu = false; information = true })
+                AiConversationAction(
+                    Icons.Outlined.Explore,
+                    if (session.planMode) "关闭 Plan 规划模式" else "开启 Plan 规划模式（只读）",
+                    { menu = false; vm.togglePlanMode() },
+                    enabled = !ui.working,
+                )
+                AiConversationAction(
+                    Icons.Outlined.Compress,
+                    "压缩上下文 (/compact)",
+                    { menu = false; vm.runSessionCommand("compact") },
+                    enabled = !session.running && !ui.working,
+                )
+                AiConversationAction(
+                    Icons.Outlined.CleaningServices,
+                    "清空底层上下文",
+                    { menu = false; vm.runSessionCommand("clear") },
+                    enabled = !session.running && !ui.working,
+                )
+                AiConversationAction(
+                    Icons.Outlined.Share,
+                    "导出会话为 Markdown",
+                    { menu = false; shareSessionMarkdown(context, session) },
+                )
                 AiConversationAction(Icons.Outlined.DataUsage, "上下文与 Token", { menu = false; usageInformation = true })
                 AiConversationAction(Icons.Outlined.FolderOpen, "返回首页选择模型", { menu = false; vm.closeSession() })
                 AiConversationAction(
@@ -157,7 +180,12 @@ fun AiConversationScreen(ui: AiUiState, vm: AiViewModel) {
     }
     if (vivoBackgroundGuide) AiVivoBackgroundGuide { vivoBackgroundGuide = false }
     if (usageInformation) AiUsageSheet(session, ui.selectedModelLabel, ui.selectedEffortLabel) { usageInformation = false }
-    if (deleting) AiDeleteDialog(session, { deleting = false }) { deleting = false; vm.delete(session) }
+    if (deleting) AiDeleteDialog(
+        session,
+        dismiss = { deleting = false },
+        onExportAndDelete = { deleting = false; shareSessionMarkdown(context, session); vm.delete(session) },
+        confirm = { deleting = false; vm.delete(session) },
+    )
     if (forceStopping) AiForceStopDialog(session, { forceStopping = false }) { forceStopping = false; vm.forceStop() }
 }
 
@@ -208,6 +236,8 @@ private fun AiConversation(
     var usageExpanded by rememberSaveable(session.id) { mutableStateOf(true) }
     var selectedAgentTaskId by rememberSaveable(session.id) { mutableStateOf<String?>(null) }
     var collapsedTurns by remember(session.id) { mutableStateOf(setOf<String>()) }
+    var rewindTarget by remember(session.id) { mutableStateOf<AiAnimatedMessage?>(null) }
+    val speaker = rememberAiSpeaker()
     val clipboard = LocalClipboardManager.current
     val approvals = session.approvals.filterNot { it.id in ui.answeringApprovalIds }
     val activeApproval = approvals.firstOrNull()
@@ -249,6 +279,34 @@ private fun AiConversation(
                         val isUser = entry is AiConversationEntry.Message && entry.message.role == "user"
                         isUser || entry.turnId !in collapsedTurns
                     }
+                    if (session.worktree != null || session.planMode || session.forkedFrom != null) {
+                        item(key = "ai-session-banners") {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (session.worktree != null || session.planMode) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (session.planMode) {
+                                            Surface(
+                                                color = TbColors.Accent.copy(alpha = 0.14f),
+                                                shape = RoundedCornerShape(999.dp),
+                                                border = BorderStroke(1.dp, TbColors.Accent.copy(alpha = 0.35f)),
+                                            ) {
+                                                Text(
+                                                    "Plan 模式",
+                                                    Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TbColors.Accent,
+                                                )
+                                            }
+                                        }
+                                        session.worktree?.let { AiWorktreeChip(it) }
+                                    }
+                                }
+                                session.forkedFrom?.let { origin ->
+                                    AiForkOriginBanner(origin) { vm.open(origin.sessionId) }
+                                }
+                            }
+                        }
+                    }
                     // 流式内容使用实际布局位置，逐字显示与底部跟随负责平滑过渡。
                     items(visibleEntries, key = { it.id }) { entry ->
                         when (entry) {
@@ -277,6 +335,16 @@ private fun AiConversation(
                                                     }
                                                 } else null,
                                                 turnCollapsed = turnCollapsed,
+                                                onRewind = if (isUser && !session.running && !ui.working) {
+                                                    { rewindTarget = msg }
+                                                } else null,
+                                                onFork = if (!isUser && msg.role == "assistant" && !session.running && !ui.working) {
+                                                    { vm.forkFrom(msg.id) }
+                                                } else null,
+                                                onSpeak = if (!isUser && msg.role == "assistant" && msg.text.isNotBlank()) {
+                                                    { speaker.toggle(msg.id, msg.text) }
+                                                } else null,
+                                                speaking = speaker.speakingMessageId == msg.id,
                                             )
                                             if (isUser && turnCollapsed && hiddenCount > 0) {
                                                 Surface(
@@ -443,6 +511,26 @@ private fun AiConversation(
                 scroll.following = true
             },
             onDismiss = { selectedAgentTaskId = null },
+        )
+    }
+    rewindTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { rewindTarget = null },
+            title = { Text("回溯到此轮") },
+            text = { Text("将裁剪本轮及后续消息，并将该提示词回填到输入框。可选择是否同时恢复文件快照。") },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton({
+                        rewindTarget = null
+                        vm.rewindTo(target.id, target.text, revertFiles = false)
+                    }) { Text("仅回溯对话") }
+                    TextButton({
+                        rewindTarget = null
+                        vm.rewindTo(target.id, target.text, revertFiles = true)
+                    }) { Text("同时恢复文件", color = TbColors.Danger) }
+                }
+            },
+            dismissButton = { TextButton({ rewindTarget = null }) { Text("取消") } },
         )
     }
 }
@@ -788,6 +876,10 @@ internal fun AiMessageBubble(
     onReply: (() -> Unit)? = null,
     onToggleTurn: (() -> Unit)? = null,
     turnCollapsed: Boolean = false,
+    onRewind: (() -> Unit)? = null,
+    onFork: (() -> Unit)? = null,
+    onSpeak: (() -> Unit)? = null,
+    speaking: Boolean = false,
 ) {
     val mine = message.role == "user"
     val entrance by animateFloatAsState(
@@ -833,13 +925,13 @@ internal fun AiMessageBubble(
                 }
             }
         }
-        if (!sending && (onCopy != null || onReply != null || onToggleTurn != null)) {
+        if (!sending && (onCopy != null || onReply != null || onToggleTurn != null || onRewind != null)) {
             Row(
                 Modifier.fillMaxWidth().padding(top = 2.dp),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AiMessageActionBar(onCopy = onCopy, onReply = onReply, onToggleTurn = onToggleTurn, turnCollapsed = turnCollapsed)
+                AiMessageActionBar(onCopy = onCopy, onReply = onReply, onToggleTurn = onToggleTurn, turnCollapsed = turnCollapsed, onRewind = onRewind)
             }
         }
     } else {
@@ -861,8 +953,8 @@ internal fun AiMessageBubble(
                         Text(message.text, style = textStyle)
                     }
                 }
-                if (message.role == "assistant" && !message.isRevealing && (onCopy != null || onReply != null)) {
-                    AiMessageActionBar(onCopy = onCopy, onReply = onReply)
+                if (message.role == "assistant" && !message.isRevealing && (onCopy != null || onReply != null || onFork != null || onSpeak != null)) {
+                    AiMessageActionBar(onCopy = onCopy, onReply = onReply, onFork = onFork, onSpeak = onSpeak, speaking = speaking)
                 }
             }
         }
@@ -875,6 +967,10 @@ private fun AiMessageActionBar(
     onReply: (() -> Unit)? = null,
     onToggleTurn: (() -> Unit)? = null,
     turnCollapsed: Boolean = false,
+    onRewind: (() -> Unit)? = null,
+    onFork: (() -> Unit)? = null,
+    onSpeak: (() -> Unit)? = null,
+    speaking: Boolean = false,
 ) {
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -909,6 +1005,26 @@ private fun AiMessageActionBar(
                     if (turnCollapsed) "展开本轮" else "折叠本轮",
                     Modifier.size(14.dp),
                     tint = TbColors.TextMuted.copy(alpha = 0.75f),
+                )
+            }
+        }
+        onRewind?.let { rewind ->
+            IconButton(onClick = rewind, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Outlined.History, "回溯到此轮", Modifier.size(14.dp), tint = TbColors.TextMuted.copy(alpha = 0.75f))
+            }
+        }
+        onFork?.let { fork ->
+            IconButton(onClick = fork, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Outlined.AccountTree, "从此轮分叉新会话", Modifier.size(14.dp), tint = TbColors.TextMuted.copy(alpha = 0.75f))
+            }
+        }
+        onSpeak?.let { speak ->
+            IconButton(onClick = speak, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    if (speaking) Icons.Outlined.StopCircle else Icons.Outlined.VolumeUp,
+                    if (speaking) "停止朗读" else "朗读回复",
+                    Modifier.size(14.dp),
+                    tint = if (speaking) TbColors.Accent else TbColors.TextMuted.copy(alpha = 0.75f),
                 )
             }
         }

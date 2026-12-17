@@ -7,6 +7,8 @@ import {
   CornerDownLeft,
   FileText,
   Layers,
+  Mic,
+  MicOff,
   Paperclip,
   Play,
   Reply,
@@ -98,6 +100,9 @@ interface ChatComposerProps {
   atBottom: boolean;
   onScrollToBottom: () => void;
   approvalsSlot?: ReactNode;
+  recording?: boolean;
+  transcribing?: boolean;
+  onToggleVoice?: () => void;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   fileInputRef: RefObject<HTMLInputElement | null>;
 }
@@ -195,6 +200,9 @@ export function ChatComposer({
   atBottom,
   onScrollToBottom,
   approvalsSlot,
+  recording,
+  transcribing,
+  onToggleVoice,
   inputRef,
   fileInputRef,
 }: ChatComposerProps) {
@@ -471,6 +479,18 @@ export function ChatComposer({
               >
                 <Paperclip aria-hidden="true" />
               </button>
+              {onToggleVoice && (
+                <button
+                  type="button"
+                  className={`agent-composer-icon-btn${recording ? ' danger' : ''}`}
+                  title={recording ? '停止录音并转写' : transcribing ? '正在语音转写…' : '语音听写输入'}
+                  aria-label="语音听写"
+                  disabled={sending || transcribing}
+                  onClick={onToggleVoice}
+                >
+                  {recording ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
+                </button>
+              )}
             </div>
 
             <div className="agent-composer-toolbar-right">

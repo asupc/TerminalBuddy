@@ -687,7 +687,17 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     fun setSendSteer(value: Boolean) = setSendSteerImpl(value)
     fun forceStop() = forceStopImpl()
     fun stop() = stopImpl()
-    fun answer(approval: AiApproval, decision: String, answers: JsonObject = JsonObject(emptyMap())) = answerImpl(approval, decision, answers)
+    fun answer(
+        approval: AiApproval,
+        decision: String,
+        answers: JsonObject = JsonObject(emptyMap()),
+        feedback: String? = null,
+        modeOverride: String? = null,
+    ) = answerImpl(approval, decision, answers, feedback, modeOverride)
+    fun togglePlanMode() = togglePlanModeImpl()
+    fun runSessionCommand(command: String) = runSessionCommandImpl(command)
+    fun rewindTo(messageId: String, restorePrompt: String, revertFiles: Boolean = false) = rewindToImpl(messageId, restorePrompt, revertFiles)
+    fun forkFrom(messageId: String) = forkFromImpl(messageId)
     fun delete(session: AiSession) = deleteImpl(session)
     fun deleteAll() = deleteAllImpl()
 

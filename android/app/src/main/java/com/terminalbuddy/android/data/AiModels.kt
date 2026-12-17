@@ -213,6 +213,22 @@ data class AiConfigOptionChoice(
 }
 
 /** ACP 会话下发的动态配置项，客户端据此渲染热切换选项。 */
+/** 分叉来源元数据。 */
+@Serializable
+data class AiForkOrigin(
+    val sessionId: String = "",
+    val sessionTitle: String? = null,
+    val messageId: String = "",
+)
+
+/** 单会话 Git Worktree 隔离信息。 */
+@Serializable
+data class AiWorktreeInfo(
+    val branch: String = "",
+    val path: String = "",
+    val originRepo: String = "",
+)
+
 @Serializable
 data class AiConfigOption(
     val id: String,
@@ -247,6 +263,12 @@ data class AiSession(
     val compactions: Int = 0,
     /** 上一轮异常结束时置 true，暂停排队消息自动出队。 */
     val queuePaused: Boolean = false,
+    /** Plan 只读规划模式开关。 */
+    val planMode: Boolean = false,
+    /** 从其他会话分叉而来时的来源元信息。 */
+    val forkedFrom: AiForkOrigin? = null,
+    /** 单会话独立 Git Worktree 隔离信息。 */
+    val worktree: AiWorktreeInfo? = null,
 ) {
     /** 服务端仍在该会话执行任务（含等待用户确认）。 */
     val running get() = status == "running" || status == "approval" || status == "background" || status == "stopping"

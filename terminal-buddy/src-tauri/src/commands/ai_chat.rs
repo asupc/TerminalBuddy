@@ -72,6 +72,36 @@ pub async fn ai_session_probe_config_options(id: String) -> Result<AiSession, St
     claude_task(move || service::probe_config_options(&id, &desktop_owner())).await
 }
 
+/// 切换 Plan 只读规划模式。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_session_set_plan_mode(id: String, enabled: bool) -> Result<AiSession, String> {
+    claude_task(move || service::set_plan_mode(&id, &desktop_owner(), enabled)).await
+}
+
+/// 执行会话级快捷指令（compact / clear）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_session_command(id: String, command: String) -> Result<AiSession, String> {
+    claude_task(move || service::run_command(&id, &desktop_owner(), &command)).await
+}
+
+/// 会话回溯到指定消息之前（可选恢复该轮前的 Git 文件快照）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_session_rewind(id: String, message_id: String, revert_files: Option<bool>) -> Result<AiSession, String> {
+    claude_task(move || service::rewind(&id, &desktop_owner(), &message_id, revert_files.unwrap_or(false))).await
+}
+
+/// 从指定消息处分叉出一条新会话。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_session_fork(id: String, up_to_message_id: String) -> Result<AiSession, String> {
+    claude_task(move || service::fork(&id, &desktop_owner(), &up_to_message_id)).await
+}
+
+/// 语音听写（主机侧代理 STT 接口）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_transcribe_audio(input: TranscribeAudioInput) -> Result<TranscribeAudioResult, String> {
+    service::transcribe_audio(input).await
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ai_session_answer(id: String, input: AnswerAiApproval) -> Result<(), String> {
     claude_task(move || service::answer(&id, &desktop_owner(), input)).await
@@ -126,6 +156,7 @@ pub async fn ai_session_resume_history(agent: String, session_id: String, provid
             provider: "claude".into(), provider_id, project_path: String::new(), model,
             reasoning_effort,
             resume_session_id: Some(session_id),
+            plan_mode: false, use_worktree: false, worktree_branch: None,
         }),
         "codex" => {
             let history = codex_history_service::get_replay(&session_id, 0, usize::MAX)?;
@@ -137,6 +168,7 @@ pub async fn ai_session_resume_history(agent: String, session_id: String, provid
             provider: "antigravity".into(), provider_id, project_path: String::new(), model,
             reasoning_effort,
             resume_session_id: Some(session_id),
+            plan_mode: false, use_worktree: false, worktree_branch: None,
         }),
         _ => Err("未知 Agent，请选择 Claude、Codex 或 Antigravity".into()),
     }).await

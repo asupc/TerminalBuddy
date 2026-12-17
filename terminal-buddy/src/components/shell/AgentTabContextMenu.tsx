@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { aiSessionDelete, aiSessionGet, type AiSession } from '../../services/tauri';
 import { useAppStore, type NativeAgentTab } from '../../stores/appStore';
 import { describeAgentLaunchConfig, launchTerminalFromAgentTab } from '../../utils/agentTabTerminalLaunch';
+import { downloadSessionMarkdown } from '../agent-chat/ChatExport';
 import './AgentTabContextMenu.css';
 
 interface AgentTabContextMenuProps {
@@ -34,6 +35,29 @@ export const AgentTabContextMenu: FC<AgentTabContextMenuProps> = ({ x, y, tab, o
   const providerLabel = tab.provider === 'codex' ? 'Codex' : tab.provider === 'antigravity' ? 'Antigravity' : 'Claude Code';
   const configLabel = session?.providerName || session?.model || tab.model || '服务端默认配置';
   const launchHint = describeAgentLaunchConfig(session);
+
+  const exportMarkdown = async () => {
+    onClose();
+    try {
+      const full = session ?? await aiSessionGet(tab.sessionId);
+      const file = downloadSessionMarkdown(full);
+      showToast(`已导出 ${file}`, 'success');
+    } catch (reason) {
+      showToast('导出失败：' + String(reason), 'error');
+    }
+  };
+
+  const exportAndRemoveSession = async () => {
+    onClose();
+    try {
+      const full = session ?? await aiSessionGet(tab.sessionId);
+      downloadSessionMarkdown(full);
+      await aiSessionDelete(tab.sessionId);
+      closeAgentTab(tab.key);
+    } catch (reason) {
+      showToast('导出或删除会话失败：' + String(reason), 'error');
+    }
+  };
 
   const removeSession = () => {
     onClose();
@@ -71,9 +95,15 @@ export const AgentTabContextMenu: FC<AgentTabContextMenuProps> = ({ x, y, tab, o
           navigator.clipboard.writeText(tab.projectPath).catch(() => {});
           onClose();
         }}>复制项目路径</div>
+        <div className="context-menu-item" onClick={() => { void exportMarkdown(); }}>
+          导出为 Markdown (.md)
+        </div>
         <div className="context-menu-separator" />
         <div className="context-menu-item" onClick={() => { closeAgentTab(tab.key); onClose(); }}>
           关闭标签
+        </div>
+        <div className="context-menu-item" onClick={() => { void exportAndRemoveSession(); }}>
+          先导出再删除
         </div>
         <div className="context-menu-item danger" onClick={removeSession}>
           删除会话

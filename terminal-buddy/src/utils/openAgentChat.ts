@@ -57,6 +57,7 @@ export async function openNewAgentSession(
   providerId: string,
   modelId: string,
   reasoningEffort?: string,
+  options?: { planMode?: boolean; useWorktree?: boolean; worktreeBranch?: string },
 ): Promise<string | undefined> {
   if (!getAppSettings().nativeChatSessions) {
     let terminalId: string | undefined;
@@ -76,6 +77,9 @@ export async function openNewAgentSession(
     model: modelId || null,
     reasoningEffort,
     projectPath: project.path,
+    planMode: options?.planMode,
+    useWorktree: options?.useWorktree,
+    worktreeBranch: options?.worktreeBranch,
   });
   // 新建会话的唯一目的就是发消息，打开后直接把焦点交给输入框。
   return agentChatTabKey(openAgentTabForSession(session, true));

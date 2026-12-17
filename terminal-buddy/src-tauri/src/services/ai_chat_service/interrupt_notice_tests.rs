@@ -83,6 +83,11 @@ fn run_acp_streams_updates_permissions_and_config_options() {
         desktop_open: false,
         config_options: Vec::new(),
         queue_paused: false,
+        plan_mode: false,
+        forked_from: None,
+        worktree: None,
+        fork_from_thread_id: None,
+        turn_checkpoints: HashMap::new(),
     };
     let cell = Cell::new(session.clone(), path);
     persist(&cell).unwrap();

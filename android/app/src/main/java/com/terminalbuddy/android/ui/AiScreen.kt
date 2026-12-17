@@ -446,11 +446,23 @@ internal fun AiSheet(
 }
 
 @Composable
-internal fun AiDeleteDialog(session: AiSession, dismiss: () -> Unit, confirm: () -> Unit) {
+internal fun AiDeleteDialog(
+    session: AiSession,
+    dismiss: () -> Unit,
+    onExportAndDelete: (() -> Unit)? = null,
+    confirm: () -> Unit,
+) {
     AlertDialog(
         onDismissRequest = dismiss, title = { Text("删除对话") },
         text = { Text("删除「${session.title}」在 AI 中保存的消息？项目文件不会被删除。") },
-        confirmButton = { TextButton(confirm) { Text("删除", color = TbColors.Danger) } },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (onExportAndDelete != null) {
+                    TextButton(onExportAndDelete) { Text("导出并删除") }
+                }
+                TextButton(confirm) { Text("删除", color = TbColors.Danger) }
+            }
+        },
         dismissButton = { TextButton(dismiss) { Text("取消") } },
     )
 }

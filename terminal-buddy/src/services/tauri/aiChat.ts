@@ -194,6 +194,24 @@ export interface AiSession {
   configOptions?: AiConfigOption[];
   /** 上一轮异常结束且仍有排队消息时暂停自动续发。 */
   queuePaused?: boolean;
+  /** Plan 只读规划模式开关。 */
+  planMode?: boolean;
+  /** 分叉自其他会话时的来源信息。 */
+  forkedFrom?: AiForkOrigin | null;
+  /** 单会话独立 Git Worktree 信息。 */
+  worktree?: AiWorktreeInfo | null;
+}
+
+export interface AiForkOrigin {
+  sessionId: string;
+  sessionTitle?: string | null;
+  messageId: string;
+}
+
+export interface AiWorktreeInfo {
+  branch: string;
+  path: string;
+  originRepo: string;
 }
 
 export interface AiProviderOption {
@@ -216,6 +234,9 @@ export interface CreateAiSession {
   reasoningEffort?: string;
   /** 从 CLI 历史会话恢复：绑定历史线程并预填最近消息。 */
   resumeSessionId?: string | null;
+  planMode?: boolean;
+  useWorktree?: boolean;
+  worktreeBranch?: string | null;
 }
 
 export interface SendAiMessage {
@@ -238,6 +259,18 @@ export interface AnswerAiApproval {
   approvalId: string;
   decision: string;
   answers?: unknown;
+  feedback?: string | null;
+  modeOverride?: string | null;
+}
+
+export interface TranscribeAudioInput {
+  audioBase64: string;
+  mimeType?: string;
+  language?: string;
+}
+
+export interface TranscribeAudioResult {
+  text: string;
 }
 
 /** CLI 历史会话条目（与手机、PC 历史面板共用）。 */
@@ -294,6 +327,16 @@ export const aiSessionSetConfigOption = (id: string, configId: string, value: st
 
 export const aiSessionProbeConfigOptions = (id: string) =>
   invoke<AiSession>('ai_session_probe_config_options', { id });
+export const aiSessionSetPlanMode = (id: string, enabled: boolean) =>
+  invoke<AiSession>('ai_session_set_plan_mode', { id, enabled });
+export const aiSessionCommand = (id: string, command: 'compact' | 'clear') =>
+  invoke<AiSession>('ai_session_command', { id, command });
+export const aiSessionRewind = (id: string, messageId: string, revertFiles = false) =>
+  invoke<AiSession>('ai_session_rewind', { id, messageId, revertFiles });
+export const aiSessionFork = (id: string, upToMessageId: string) =>
+  invoke<AiSession>('ai_session_fork', { id, upToMessageId });
+export const aiTranscribeAudio = (input: TranscribeAudioInput) =>
+  invoke<TranscribeAudioResult>('ai_transcribe_audio', { input });
 export const aiSessionAnswer = (id: string, input: AnswerAiApproval) => invoke<void>('ai_session_answer', { id, input });
 export const aiSessionDelete = (id: string) => invoke<void>('ai_session_delete', { id });
 export const aiSessionPendingUpdate = (id: string, requestId: string, text: string) =>
