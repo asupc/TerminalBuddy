@@ -1,8 +1,6 @@
 import type { Terminal } from '@xterm/xterm';
 import { FLOATING_MENU_MARGIN } from './instance-utils';
 import { useAppStore } from '../../stores/appStore';
-import type { SuggestionItem } from '../../data/commandTemplates';
-import { getTerminalSuggestions } from '../../data/commandTemplates';
 import { readClipboardImageAsFile } from '../../services/tauri';
 
 export type WebTerminalResizePayload = {
@@ -39,24 +37,6 @@ export type TerminalContextMenuState = {
   anchorY: number;
   visible: boolean;
   selection?: string;
-};
-
-export type AutocompleteState = {
-  items: SuggestionItem[];
-  index: number;
-  selectionExplicit: boolean;
-  input: string;
-  inlineCompletion: string;
-  inlineX: number;
-  inlineY: number;
-  inlineHeight: number;
-  x: number;
-  y: number;
-  anchorX: number;
-  anchorBelowY: number;
-  anchorAboveY: number;
-  /** 快捷键唤起的面板内置搜索框（自动弹出面板无搜索框） */
-  searchable?: boolean;
 };
 
 export type RightClickPasteState = {
@@ -126,6 +106,16 @@ export function isHorizontalRuleLine(text: string): boolean {
     /^[╭╰┌└├┬┴┼╮╯┐┘┤│┃║\s─━═-]+$/u.test(trimmed);
 }
 
+
+function getLastNonBlankCell(line: { length: number; getCell: (x: number) => { getChars: () => string; getWidth: () => number } | undefined } | undefined, cols: number): number {
+  if (!line) return 0;
+  for (let x = Math.min(cols, line.length) - 1; x >= 0; x--) {
+    const cell = line.getCell(x);
+    if (cell && cell.getChars().trim() !== '') return x + Math.max(1, cell.getWidth());
+  }
+  return 0;
+}
+
 export function hasTuiInputChrome(terminal: Terminal): boolean {
   const buffer = terminal.buffer.active;
   let horizontalRuleCount = 0;
@@ -142,112 +132,6 @@ export function hasTuiInputChrome(terminal: Terminal): boolean {
   return horizontalRuleCount >= 2;
 }
 
-export function allowsTerminalAutocomplete(terminal: Terminal): boolean {
-  return terminal.buffer.active !== terminal.buffer.alternate && !hasTuiInputChrome(terminal);
-}
-
-export function getLastNonBlankCell(line: ReturnType<Terminal['buffer']['active']['getLine']>, cols: number): number {
-  if (!line) return 0;
-
-  for (let x = cols - 1; x >= 0; x--) {
-    const cell = line.getCell(x);
-    const chars = cell?.getChars();
-    if (cell && chars && chars.trim().length > 0) {
-      return x + Math.max(cell.getWidth(), 1);
-    }
-  }
-
-  return 0;
-}
-
-export function getInputAtCursor(terminal: Terminal): string | null {
-  const buffer = terminal.buffer.active;
-  let absY = buffer.baseY + buffer.cursorY;
-  let line = buffer.getLine(absY);
-  if (!line) return null;
-
-  // 保留末尾空格（如 git 后的参数边界），并拼回自动换行的提示符和命令。
-  let text = line.translateToString(false, 0, buffer.cursorX);
-  while (line.isWrapped && absY > 0) {
-    line = buffer.getLine(--absY);
-    if (!line) break;
-    text = line.translateToString(false) + text;
-  }
-
-  // Windows 使用 >，Bash / sh / zsh 常用 $、#、%。只取首个提示符，
-  // 避免把命令里的重定向符号或变量当成新的提示符。
-  const prompt = text.match(/^.*?(?:>|[$#%](?=\s|$))\s*/);
-  // 没有提示符的行可能是日志或加载动画，不能将其作为命令输入。
-  return prompt ? text.substring(prompt[0].length).trimStart() : null;
-}
-
-/** 输入先于 PTY / WebSocket 回显到达；回显解析后再次刷新补全。 */
-export function installAutocompleteRefresh(terminal: Terminal, refresh: () => void, dismiss: () => void) {
-  let pending = false;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const cancel = () => {
-    pending = false;
-    if (timer !== null) clearTimeout(timer);
-    timer = null;
-  };
-  const schedule = () => {
-    if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      refresh();
-    }, 0);
-  };
-  const input = terminal.onData(data => {
-    if (!data) return;
-    if (data === '\x1b' || /[\r\n\x03\x04]/.test(data)) {
-      cancel();
-      dismiss();
-      return;
-    }
-    // onData 也会发送终端状态/光标位置等自动回复；只接收文本、编辑键和括号粘贴。
-    if (data.startsWith('\x1b')) {
-      const isBracketedPaste = data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~');
-      const isEditingKey = /^\x1b(?:\[[\d;]*[ABCDHF~]|O[ABCDHF])$/.test(data);
-      if (!isBracketedPaste && !isEditingKey) return;
-    }
-    if (getInputAtCursor(terminal) === null) {
-      cancel();
-      dismiss();
-      return;
-    }
-    pending = true;
-    schedule();
-  });
-  const output = terminal.onWriteParsed(() => {
-    if (pending) schedule();
-  });
-  return {
-    cancel,
-    dispose: () => {
-      cancel();
-      input.dispose();
-      output.dispose();
-    },
-  };
-}
-
-export function getAutocompleteCompletion(command: string, input: string): string {
-  if (!input || command.length <= input.length) return '';
-  if (!command.toLowerCase().startsWith(input.toLowerCase())) return '';
-  return command.substring(input.length);
-}
-
-export function getCommandSuggestions(input: string): SuggestionItem[] {
-  return getTerminalSuggestions(input).slice(0, 8);
-}
-
-export const SUGGESTION_KIND_LABEL: Record<NonNullable<SuggestionItem['kind']>, string> = {
-  command: '命令',
-  subcommand: '子命令',
-  option: '参数',
-  argument: '值',
-  template: '模板',
-};
 
 // 在输入区行内自下而上扫描反显（inverse）单元格：Ink 类 TUI（如 Claude Code）
 // 常把真实 VT 光标停在帧末尾，但会用反显块画出视觉光标，找到即可用作 IME 锚点。

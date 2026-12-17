@@ -251,7 +251,6 @@ export const TerminalPanel: FC = () => {
     const resolvedTheme = profileThemes.get(session.profileId) ?? defaultTerminalTheme;
     const isActivePane = active && !hidden;
     const onScreen = splitMode === 'off' ? active : (!hidden && activeSpecialTab === null);
-    const isSsh = session.terminalType === 'ssh';
     const containerClass = [
       'terminal-tab-content',
       isSlot ? 'split-cell' : '',
@@ -315,7 +314,6 @@ export const TerminalPanel: FC = () => {
                 isActive={isActivePane}
                 visible={!hidden}
                 onScreen={onScreen}
-                isSsh={isSsh}
                 readOnly={!settings.webApiShareSessions && session.owner !== clientTerminalOwner()}
                 splitMode={splitMode}
               />

@@ -19,7 +19,6 @@ export * from './git';
 export * from './profiles';
 export * from './scheduledTasks';
 export * from './settings';
-export * from './ssh';
 export * from './system';
 export * from './templates';
 export * from './terminal';

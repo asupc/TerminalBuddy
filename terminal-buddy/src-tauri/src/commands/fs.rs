@@ -628,3 +628,8 @@ pub fn search_workspace_files(
     scored.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.path.cmp(&b.2.path)));
     Ok(scored.into_iter().take(max_results).map(|(_, _, item)| item).collect())
 }
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn ensure_dir(path: String) -> Result<(), String> {
+    std::fs::create_dir_all(&path).map_err(|e| format!("Failed to create dir: {}", e))
+}

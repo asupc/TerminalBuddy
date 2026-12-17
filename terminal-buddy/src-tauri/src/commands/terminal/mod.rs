@@ -4,13 +4,11 @@ use crate::models::TerminalCreator;
 use crate::models::TerminalLoadingMode;
 use crate::models::TerminalOwner;
 use crate::models::{
-    filled_field, quote_cmd_argument, reject_control_chars, validate_docker_container,
-    validate_k8s_name, validate_ssh_host, validate_ssh_key_path, validate_ssh_user,
+    reject_control_chars,
 };
 use crate::models::{
     is_terminal_action_allowed, TerminalAccessError, TerminalAction, TerminalActor,
 };
-use crate::services::ssh_session_service::SshSessionService;
 use crate::services::ClaudeHookService;
 #[cfg(feature = "desktop")]
 use crate::services::HandoffPty;

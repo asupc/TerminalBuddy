@@ -106,8 +106,6 @@ export interface AppSettings {
   webApiUsername: string;
   breathingLightColorMode: BreathingLightColorMode;
   breathingLightCustomColor: string;
-  sshDownloadDir: string;
-  serverMonitorInterval: number;
   webApiShareSessions: boolean;
   /** 新会话形态：true = 原生会话，false = 终端接力（默认）。只影响之后新建的会话。 */
   nativeChatSessions: boolean;
@@ -171,8 +169,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   webApiUsername: 'admin',
   breathingLightColorMode: 'tab',
   breathingLightCustomColor: '#FFC107',
-  sshDownloadDir: '',
-  serverMonitorInterval: 3,
   webApiShareSessions: false,
   nativeChatSessions: false,
   messageQuickJump: true,
@@ -277,12 +273,6 @@ export const initAppSettings = async (): Promise<void> => {
         parsed.appOpacityBySkin = parsed.terminalBackgroundOpacityBySkin;
       }
       delete parsed.terminalBackgroundOpacityBySkin;
-      // 迁移上一轮未发布的 autocompleteHotkey 到统一 hotkeys 映射
-      const legacyHotkey = (parsed as Partial<AppSettings> & { autocompleteHotkey?: string }).autocompleteHotkey;
-      if (legacyHotkey !== undefined && parsed.hotkeys === undefined) {
-        parsed.hotkeys = { autocomplete: legacyHotkey };
-      }
-      delete (parsed as Partial<AppSettings> & { autocompleteHotkey?: string }).autocompleteHotkey;
       parsed.appOpacityBySkin = getAppOpacities({ ...DEFAULT_SETTINGS, ...parsed } as AppSettings);
       // 兼容旧版总开关：升级后保留用户此前关闭通知的选择。
       if (parsed.claudeCodeNotifications === false && parsed.claudeDecisionNotifications === undefined) {

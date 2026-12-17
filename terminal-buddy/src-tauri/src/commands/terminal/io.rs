@@ -686,11 +686,9 @@ impl TerminalService {
             TerminalCloseReason::AppShutdown.as_str()
         ));
         let web_state = app.state::<WebServiceState>();
-        let ssh_service = app.state::<SshSessionService>();
         for mut instance in instances {
             ClaudeHookService::unregister_terminal(&instance.id);
             crate::services::llm_provider_service::cleanup_temp_settings_for_terminal(&instance.id);
-            ssh_service.close_session(&instance.id);
             web_state.close_all(&instance.id);
             instance.output_flow.close();
             instance.backend.kill_without_wait();

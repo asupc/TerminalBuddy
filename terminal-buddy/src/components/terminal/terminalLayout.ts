@@ -25,7 +25,6 @@ export interface TerminalLayoutDeps {
   isDisposed: () => boolean;
   getWebTakeoverDimensions: () => { rows: number; cols: number } | null;
   queuePtyResize: (rows: number, cols: number, redeclare?: boolean) => void;
-  clearAutocomplete: () => void;
 }
 
 export function installTerminalLayoutAndScrollbar(deps: TerminalLayoutDeps): () => void {
@@ -41,7 +40,6 @@ export function installTerminalLayoutAndScrollbar(deps: TerminalLayoutDeps): () 
     isDisposed,
     getWebTakeoverDimensions,
     queuePtyResize,
-    clearAutocomplete,
   } = deps;
   const cleanups: Array<() => void> = [];
 
@@ -136,7 +134,6 @@ export function installTerminalLayoutAndScrollbar(deps: TerminalLayoutDeps): () 
 
   const checkAltBuffer = () => {
     const inAlt = terminal.buffer.active === terminal.buffer.alternate;
-    if (inAlt) clearAutocomplete();
     if (inAltBufferRef.current && !inAlt) {
       try {
         xtermCoreOf(terminal)?.viewport?._innerRefresh?.();

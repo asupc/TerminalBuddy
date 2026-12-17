@@ -76,7 +76,7 @@ export async function onClaudeNotificationActivated(callback: (terminalId: strin
   return listenTauri<string>('claude-notification-activated', callback);
 }
 
-export async function startBlankTerminal(terminalType: 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'sh' | 'zsh' | 'ssh' | 'docker' | 'k8s' | 'editor' | 'mstsc', initialRows?: number, initialCols?: number, startupPath?: string, displayName?: string, initialCommand?: string, groupName?: string, injectClaudeHooks?: boolean): Promise<string> {
+export async function startBlankTerminal(terminalType: 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'sh' | 'zsh' | 'editor' | 'mstsc', initialRows?: number, initialCols?: number, startupPath?: string, displayName?: string, initialCommand?: string, groupName?: string, injectClaudeHooks?: boolean): Promise<string> {
   // groupName 写入后端分组（项目启动传项目名），容器重启恢复后手机端才能按项目分组。
   return invoke('start_blank_terminal', { terminalType, displayName: displayName || null, initialRows: initialRows || 0, initialCols: initialCols || 0, startupPath: startupPath || null, initialCommand: initialCommand || null, groupOverride: groupName || null, injectClaudeHooks: injectClaudeHooks ?? null });
 }

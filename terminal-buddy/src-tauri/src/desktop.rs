@@ -3,7 +3,7 @@
 use crate::web::handlers::claude_hook_handler::*;
 use crate::commands::{self, *};
 use crate::models::{CloseBehavior, LaunchWindowMode};
-use crate::services::{SettingsService, SshSessionService, WebServiceState};
+use crate::services::{SettingsService, WebServiceState};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -342,10 +342,8 @@ pub fn run(context: tauri::Context) {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(crate::runtime::EventBus::default())
         .manage(TerminalService::new())
-        .manage(SshSessionService::new())
         .manage(WebServiceState::new())
-        .manage(crate::services::remote_workspace_service::RemoteWorkspaceService::new())
-        .manage(MonitorCache::new());
+        .manage(crate::services::remote_workspace_service::RemoteWorkspaceService::new());
 
     // COM 激活冷启动（LocalServer32 传 -Embedding）不能走单实例转发：转发后本进程
     // 立即退出会令 COM 激活失败。已运行实例靠 REGCLS_MULTIPLEUSE 直连，不拉新进程。
@@ -446,13 +444,10 @@ pub fn run(context: tauri::Context) {
             ai_catalog, ai_session_history, ai_session_resume_history, set_desktop_open_sessions,
             get_all_profiles, get_projects, save_projects,
             get_profile,
-            get_ssh_temp_directory,
-            get_ssh_home_dir,
             create_profile,
             update_profile,
             delete_profile,
             update_profile_last_used,
-            connect_ssh_session,
             start_terminal,
             start_mstsc,
             get_claude_sessions_for_terminals,
@@ -537,17 +532,6 @@ pub fn run(context: tauri::Context) {
             git_list_stashes,
             git_stash_save,
             git_stash_action,
-            remote_chmod,
-            remote_copy,
-            remote_create_dir,
-            remote_create_file,
-            remote_download,
-            remote_download_dir,
-            remote_list_dir,
-            remote_move,
-            remote_remove,
-            remote_rename,
-            remote_upload,
             write_clipboard_text,
             read_clipboard_file_paths,
             read_clipboard_image_as_file,
@@ -600,11 +584,7 @@ pub fn run(context: tauri::Context) {
             get_file_meta,
             read_client_data,
             write_client_data,
-            get_server_stats,
             get_system_resources,
-            get_downloads_directory,
-            save_ssh_download_dir,
-            save_server_monitor_interval,
             save_launch_at_login,
             sync_launch_at_login,
             // 定时任务（桌面端与浏览器模式共用服务层）

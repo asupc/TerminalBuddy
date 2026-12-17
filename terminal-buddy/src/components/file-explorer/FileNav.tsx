@@ -14,7 +14,6 @@ import { supportsSystemExplorerOpen, serverPathsCaseInsensitive } from '../../se
 import { GitOperationsHost, type GitContextAction, type GitOperationsHostHandle } from '../git/GitOperationsHost';
 import { getGitOperation, subscribeGitOperations } from '../../services/gitOperationState';
 import { getCachedGitRepositoryStatus, loadGitRepositoryStatus, subscribeGitRepositoryStatus } from '../../services/gitStatusCache';
-import { RemoteFileTree } from './RemoteFileTree';
 import { ConfirmDialog, Dialog } from '../shared/Dialog';
 import { ArtifactPreviewPanel } from '../preview/ArtifactPreviewPanel';
 import { isPreviewableFilePath, type PreviewTarget } from '../../services/preview';
@@ -51,10 +50,6 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
   const claudeReplayTab = useAppStore(s => s.claudeReplayTab);
   const tabProjectDirectory = useActiveTabProjectDirectory();
   const trackedActiveDirectory = useAppStore(s => s.activeSessionId ? (s.sessionDirectories[s.activeSessionId]?.trim() ?? '') : '');
-  const activeSessionTerminalType = useAppStore(s => {
-    const found = s.activeSessionId ? s.sessions.find(item => item.id === s.activeSessionId) : undefined;
-    return found?.terminalType ?? null;
-  });
   const activeSessionProfileId = useAppStore(s => {
     const found = s.activeSessionId ? s.sessions.find(item => item.id === s.activeSessionId) : undefined;
     return found?.profileId ?? null;
@@ -90,7 +85,6 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
   const ctxMenuRef = useRef<HTMLDivElement>(null);
   const customPathInputRef = useRef<HTMLInputElement>(null);
 
-  const isSsh = activeSessionTerminalType === 'ssh';
   const configuredDirectories = useMemo(() => {
     const uniquePaths = new Map<string, string>();
     for (const project of projects) {
@@ -192,7 +186,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
     return focusedRoot ? [focusedRoot] : visibleConfiguredDirectories;
   }, [focusedRootPath, rootDirectories, visibleConfiguredDirectories]);
   useEffect(() => {
-    if (!isActive || isSsh) return;
+    if (!isActive) return;
     let cancelled = false;
     // 可见根目录提前检测，串行预热避免大量项目同时创建 git.exe 进程。
     void (async () => {
@@ -206,7 +200,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
       }
     })();
     return () => { cancelled = true; };
-  }, [displayedRootDirectories, isActive, isSsh]);
+  }, [displayedRootDirectories, isActive]);
 
   const selectedVisibleRoot = useMemo(() => {
     if (!selectedPath) return null;
@@ -225,11 +219,11 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
   }, [rootDirectories]);
 
   useEffect(() => {
-    if (!isActive || isSsh) {
+    if (!isActive) {
       setShowRootPicker(false);
       setCtxMenu(null);
     }
-  }, [isActive, isSsh]);
+  }, [isActive]);
 
   // 启动时从后端恢复宽度
   useEffect(() => {
@@ -577,7 +571,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
 
   return (
     <>
-    <div ref={containerRef} className={`file-nav${isSidebarMode ? ' sidebar-mode' : ''} ${!fileTreeVisible ? 'collapsed' : ''}`} style={{ width, display: isSsh ? 'none' : undefined }}>
+    <div ref={containerRef} className={`file-nav${isSidebarMode ? ' sidebar-mode' : ''} ${!fileTreeVisible ? 'collapsed' : ''}`} style={{ width, display: undefined }}>
       <div className="panel-titlebar">
         <span className="panel-title">文件与 Git</span>
         <div className="file-nav-actions">
@@ -694,7 +688,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
       {/* Git 操作已平铺到底部状态栏；这里只保留按仓库常驻的控制器，供文件右键菜单继续复用。 */}
       <GitOperationsHost
         ref={gitNavRef}
-        currentDirectory={!isActive || isSsh ? '' : gitTargetDirectory}
+        currentDirectory={!isActive || false ? '' : gitTargetDirectory}
         visible={false}
         onRepositoryChanged={handleRefresh}
       />
@@ -739,7 +733,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
           <ConfiguredFileRoot
             key={rootKey(path)}
             path={path}
-            isActive={isActive && !isSsh}
+            isActive={isActive}
             initiallyExpanded={isAutoExpanded}
             autoExpandToken={isAutoExpanded
               ? `${activeSpecialTab ?? activeSessionId}:${claudeReplayTab?.sessionId ?? ''}` : undefined}
@@ -860,7 +854,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
         </div>
       )}
 
-      {confirmDelete && !isSsh && (
+      {confirmDelete && (
         <ConfirmDialog
           title="确认删除"
           message={`确定删除 "${confirmDelete}" 吗？`}
@@ -878,7 +872,6 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
         />
       )}
     </div>
-    {isActive && isSsh && activeSessionId && <RemoteFileTree terminalId={activeSessionId} />}
     </>
   );
 };

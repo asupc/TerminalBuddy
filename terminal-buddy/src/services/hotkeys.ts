@@ -8,7 +8,7 @@ import { isDraftEditorPath } from '../hooks/useSessionCloseActions';
 
 export type HotkeyActionId =
   | 'showWindow' | 'toggleConfigNav' | 'toggleFileNav'
-  | 'openSettings' | 'newTerminal' | 'closeTab' | 'autocomplete';
+  | 'openSettings' | 'newTerminal' | 'closeTab';
 
 export interface HotkeyActionMeta {
   id: HotkeyActionId;
@@ -24,7 +24,6 @@ export const HOTKEY_ACTIONS: HotkeyActionMeta[] = [
   { id: 'openSettings', name: '打开设置', desc: '打开设置弹窗', defaultHotkey: 'Ctrl+,' },
   { id: 'newTerminal', name: '新建终端', desc: '新建一个 PowerShell 终端', defaultHotkey: 'Ctrl+Shift+N' },
   { id: 'closeTab', name: '关闭当前标签', desc: '关闭当前激活的终端标签', defaultHotkey: 'Ctrl+W' },
-  { id: 'autocomplete', name: '命令补全面板', desc: '在终端中唤起或关闭命令补全面板', defaultHotkey: 'Alt+/' },
 ];
 
 export const DEFAULT_HOTKEYS: Record<HotkeyActionId, string> = Object.fromEntries(
@@ -113,7 +112,7 @@ registerHotkeyAction('closeTab', () => {
 export const isAppHotkeyEvent = (e: KeyboardEvent): boolean => {
   if (e.type !== 'keydown') return false;
   for (const action of HOTKEY_ACTIONS) {
-    if (action.id === 'autocomplete' || action.id === 'showWindow') continue;
+    if (action.id === 'showWindow') continue;
     const hotkey = getHotkey(action.id);
     if (hotkey && matchesHotkey(e, hotkey)) return true;
   }
@@ -135,7 +134,7 @@ export const initAppHotkeys = (): (() => void) => {
     const target = document.activeElement as HTMLElement | null;
     if (target?.closest?.('.hotkey-recorder.recording')) return;
     for (const action of HOTKEY_ACTIONS) {
-      if (action.id === 'autocomplete' || action.id === 'showWindow') continue;
+      if (action.id === 'showWindow') continue;
       const hotkey = getHotkey(action.id);
       if (hotkey && matchesHotkey(e, hotkey)) {
         (e as any)._tbHotkeyHandled = true;

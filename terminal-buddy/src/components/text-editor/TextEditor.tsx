@@ -4,7 +4,7 @@ import Editor, { DiffEditor, type DiffOnMount, type OnMount } from '@monaco-edit
 import { editor as MonacoEditor, KeyMod, KeyCode, type IDisposable } from 'monaco-editor';
 import { attachSafeDiffModelDisposal } from '../../utils/monacoLoader';
 import { onPageVisible } from '../../utils/visibility';
-import { readFileContent, writeFileContent, remoteUpload, getFileMeta, onTransferProgress, onTransferError } from '../../services/tauri';
+import { readFileContent, writeFileContent, getFileMeta } from '../../services/tauri';
 import { save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { useAppStore } from '../../stores/appStore';
 import { getMonacoLanguage, isMarkdownFile } from '../../utils/fileExtensions';
@@ -541,76 +541,7 @@ export const TextEditor: FC<TextEditorProps> = memo(({
             }
           }
 
-          const session = useAppStore.getState().sessions.find(
-            s => s.sessionType === 'editor' && s.profileId === savePath
-          );
-          if (session?.sshRemotePath && session?.sshTerminalId) {
-            showSaveNotify('saving', '正在上传到服务器...');
-            const transferId = crypto.randomUUID();
-            // 先挂接传输监听再发起上传，避免秒传 100% 事件早于监听注册而超时
-            let done = false;
-            let settled = false;
-            let unlistenProgress: (() => void) | undefined;
-            let unlistenError: (() => void) | undefined;
-            let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
-            let resolveUpload!: () => void;
-            const uploadDone = new Promise<void>((resolve) => {
-              resolveUpload = resolve;
-            });
-            const finish = () => {
-              if (settled) return;
-              settled = true;
-              if (timeoutTimer) {
-                clearTimeout(timeoutTimer);
-                timeoutTimer = null;
-              }
-              unlistenProgress?.();
-              unlistenError?.();
-              resolveUpload();
-            };
-
-            const listenReady = Promise.all([
-              onTransferProgress((progress) => {
-                if (progress.transferId === transferId && progress.percent >= 100 && !done) {
-                  done = true;
-                  showSaveNotify('success', '已保存并上传到服务器');
-                  finish();
-                }
-              }).then(fn => { unlistenProgress = fn; if (done) fn(); }),
-              onTransferError((evt) => {
-                if (evt.transferId === transferId && !done) {
-                  done = true;
-                  showSaveNotify('error', '上传失败: ' + evt.error);
-                  finish();
-                }
-              }).then(fn => { unlistenError = fn; if (done) fn(); }),
-            ]);
-
-            try {
-              await listenReady;
-              const terminalSession = useAppStore.getState().sessions.find(s => s.id === session.sshTerminalId);
-              await remoteUpload(session.sshTerminalId, savePath, session.sshRemotePath, transferId, terminalSession?.profileId || '');
-            } catch (uploadErr) {
-              done = true;
-              finish();
-              showSaveNotify('error', '上传失败: ' + String(uploadErr));
-              return;
-            }
-
-            if (!done) {
-              // Timeout fallback（本地已保存，超时只影响上传确认，给出明确提示）
-              timeoutTimer = setTimeout(() => {
-                if (!done) {
-                  done = true;
-                  showSaveNotify('error', '上传超时：本地已保存，请在传输面板确认上传结果');
-                  finish();
-                }
-              }, 30000);
-            }
-            await uploadDone;
-          } else {
-            showSaveNotify('success', '已保存');
-          }
+          showSaveNotify('success', '已保存');
         } catch (err) {
           console.error('Failed to save file:', err);
           showSaveNotify('error', '保存失败');
@@ -678,18 +609,6 @@ export const TextEditor: FC<TextEditorProps> = memo(({
         lastLoadedContentRef.current = value;
         const meta = await getFileMeta(filePath).catch(() => null);
         if (meta) diskMetaRef.current = meta;
-        const session = useAppStore.getState().sessions.find(
-          s => s.sessionType === 'editor' && s.profileId === filePath
-        );
-        if (session?.sshRemotePath && session?.sshTerminalId) {
-          try {
-            const terminalSession = useAppStore.getState().sessions.find(s => s.id === session.sshTerminalId);
-            await remoteUpload(session.sshTerminalId, filePath, session.sshRemotePath, crypto.randomUUID(), terminalSession?.profileId || '');
-          } catch (uploadErr) {
-            console.error('Auto-upload to server failed:', uploadErr);
-            void showAlert('已保存到本地，但上传到服务器失败: ' + String(uploadErr), '上传失败');
-          }
-        }
         // 与保存动作一致：以上传发起前的实时内容复核，避免等待窗口内的输入被误标已保存
         reportDirty((editorRef.current?.getValue() ?? value) !== value);
       } catch (err) {

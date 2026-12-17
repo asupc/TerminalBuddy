@@ -55,3 +55,7 @@ export async function searchWorkspaceFiles(
 ): Promise<WorkspaceFileMatch[]> {
   return invoke('search_workspace_files', { projectPath, query, limit });
 }
+
+export async function ensureDir(path: string): Promise<void> {
+  return invoke('ensure_dir', { path });
+}

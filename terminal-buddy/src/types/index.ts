@@ -13,7 +13,7 @@ export interface AgentSessionRecord extends AgentSessionBinding {
   updatedAt: number;
 }
 
-export type TerminalType = 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'sh' | 'zsh' | 'ssh' | 'docker' | 'k8s' | 'editor' | 'mstsc';
+export type TerminalType = 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'sh' | 'zsh' | 'editor' | 'mstsc';
 export type ExtraParamMode = 'append' | 'independent';
 
 /** 项目右键菜单可启动的 Agent；旧项目未配置时视为全部启用。 */

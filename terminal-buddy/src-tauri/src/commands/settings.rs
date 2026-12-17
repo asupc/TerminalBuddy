@@ -325,22 +325,6 @@ pub fn save_single_instance(enabled: bool) -> Result<(), String> {
     SettingsService::mutate_settings(|s| s.single_instance = enabled)
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn get_downloads_directory() -> Result<String, String> {
-    dirs::download_dir()
-        .map(|p| p.to_string_lossy().to_string())
-        .ok_or_else(|| "Failed to get downloads directory".to_string())
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn save_ssh_download_dir(dir: String) -> Result<(), String> {
-    SettingsService::mutate_settings(|s| s.ssh_download_dir = Some(dir))
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn save_server_monitor_interval(interval: u32) -> Result<(), String> {
-    SettingsService::mutate_settings(|s| s.server_monitor_interval = interval)
-}
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn save_web_api_share_sessions(enabled: bool) -> Result<(), String> {
