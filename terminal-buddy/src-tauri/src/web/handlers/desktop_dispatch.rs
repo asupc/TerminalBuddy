@@ -90,10 +90,6 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
             let (owner, id, up_to_message_id) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<String>(&args, "upToMessageId")?);
             run(move || crate::services::ai_chat_service::fork(&id, &owner, &up_to_message_id)).await
         }
-        "ai_transcribe_audio" => {
-            let input: crate::models::ai_chat::TranscribeAudioInput = argument(&args, "input")?;
-            result(crate::services::ai_chat_service::transcribe_audio(input).await)
-        }
         "ai_session_answer" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
             let input: crate::models::ai_chat::AnswerAiApproval = argument(&args, "input")?;

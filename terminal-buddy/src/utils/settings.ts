@@ -50,13 +50,21 @@ export type UiStyle = 'default' | 'sidebar';
 export type MarkdownDefaultViewMode = 'source' | 'split' | 'preview';
 /** 原生会话用户消息对齐方式：右对齐卡片（默认）或左对齐文档风。 */
 export type AgentMessageAlignment = 'right' | 'left';
-/** 原生会话内容宽度档位：50% / 80%（默认）/ 100%（左右两边对齐）。 */
-export type AgentChatWidth = 50 | 80 | 100;
+/** 原生会话内容宽度百分比：50%–100% 任意整数（默认 80%，100% 时左右两边对齐）。 */
+export type AgentChatWidth = number;
 
-export const AGENT_CHAT_WIDTH_OPTIONS: ReadonlyArray<AgentChatWidth> = [50, 80, 100];
+export const AGENT_CHAT_WIDTH_MIN = 50;
+export const AGENT_CHAT_WIDTH_MAX = 100;
+export const AGENT_CHAT_WIDTH_PRESETS: ReadonlyArray<number> = [50, 65, 80, 100];
+export const AGENT_CHAT_WIDTH_OPTIONS: ReadonlyArray<number> = AGENT_CHAT_WIDTH_PRESETS;
+
+export const clampAgentChatWidth = (value: unknown): AgentChatWidth => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 80;
+  return Math.min(AGENT_CHAT_WIDTH_MAX, Math.max(AGENT_CHAT_WIDTH_MIN, Math.round(value)));
+};
 
 export const isAgentChatWidth = (value: unknown): value is AgentChatWidth => (
-  value === 50 || value === 80 || value === 100
+  typeof value === 'number' && Number.isFinite(value) && value >= AGENT_CHAT_WIDTH_MIN && value <= AGENT_CHAT_WIDTH_MAX
 );
 
 export const isMarkdownDefaultViewMode = (value: unknown): value is MarkdownDefaultViewMode => (
@@ -291,9 +299,9 @@ export const initAppSettings = async (): Promise<void> => {
       if (parsed.agentMessageAlignment !== 'left' && parsed.agentMessageAlignment !== 'right') {
         parsed.agentMessageAlignment = DEFAULT_SETTINGS.agentMessageAlignment;
       }
-      if (!isAgentChatWidth(parsed.agentChatWidth)) {
-        parsed.agentChatWidth = DEFAULT_SETTINGS.agentChatWidth;
-      }
+      parsed.agentChatWidth = isAgentChatWidth(parsed.agentChatWidth)
+        ? clampAgentChatWidth(parsed.agentChatWidth)
+        : DEFAULT_SETTINGS.agentChatWidth;
       _cachedSettings = parsed as AppSettings;
       applyAppOpacity(getAppSettings());
       window.dispatchEvent(new CustomEvent('app-settings-changed'));

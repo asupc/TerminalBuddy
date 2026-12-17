@@ -247,7 +247,7 @@ export const DiffHunkList = memo(function DiffHunkList({ hunks }: { hunks: DiffH
   );
 });
 
-const DiffFileRow = memo(function DiffFileRow({ change }: { change: TurnFileChange }) {
+const DiffFileRow = memo(function DiffFileRow({ change, onOpenGitDiff }: { change: TurnFileChange; onOpenGitDiff?: (filePath: string) => void }) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -265,8 +265,8 @@ const DiffFileRow = memo(function DiffFileRow({ change }: { change: TurnFileChan
           type="button"
           className="agent-diff-file-toggle"
           aria-expanded={open}
-          onClick={() => setOpen(v => !v)}
-          title={change.filePath}
+          onClick={() => (onOpenGitDiff ? onOpenGitDiff(change.filePath) : setOpen(v => !v))}
+          title={onOpenGitDiff ? `点击使用 Git 对比 ${change.filePath}` : change.filePath}
         >
           {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
           <span className="agent-diff-file-path">{change.displayPath}</span>
@@ -290,7 +290,7 @@ const DiffFileRow = memo(function DiffFileRow({ change }: { change: TurnFileChan
   );
 });
 
-export const TurnDiffCard = memo(function TurnDiffCard({ changes }: { changes: TurnFileChange[] }) {
+export const TurnDiffCard = memo(function TurnDiffCard({ changes, onOpenGitDiff }: { changes: TurnFileChange[]; onOpenGitDiff?: (filePath: string) => void }) {
   const [expanded, setExpanded] = useState(false);
   if (changes.length === 0) return null;
   const totalAdded = changes.reduce((sum, item) => sum + item.added, 0);
@@ -314,7 +314,7 @@ export const TurnDiffCard = memo(function TurnDiffCard({ changes }: { changes: T
       </button>
       {expanded && (
         <div className="agent-turn-diff-list">
-          {changes.map(change => <DiffFileRow key={change.filePath} change={change} />)}
+          {changes.map(change => <DiffFileRow key={change.filePath} change={change} onOpenGitDiff={onOpenGitDiff} />)}
         </div>
       )}
     </div>

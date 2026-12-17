@@ -405,6 +405,8 @@ export const TerminalPanel: FC = () => {
                 key={gitChangesTab.repoRoot}
                 repoRoot={gitChangesTab.repoRoot}
                 branch={gitChangesTab.branch}
+                initialFilePath={gitChangesTab.initialFilePath}
+                selectSeq={gitChangesTab.selectSeq}
               />
             </Suspense>
           </div>

@@ -96,11 +96,6 @@ pub async fn ai_session_fork(id: String, up_to_message_id: String) -> Result<AiS
     claude_task(move || service::fork(&id, &desktop_owner(), &up_to_message_id)).await
 }
 
-/// 语音听写（主机侧代理 STT 接口）。
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn ai_transcribe_audio(input: TranscribeAudioInput) -> Result<TranscribeAudioResult, String> {
-    service::transcribe_audio(input).await
-}
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ai_session_answer(id: String, input: AnswerAiApproval) -> Result<(), String> {

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Bot, Check, ChevronDown, ChevronUp, Copy, GitBranch, Reply, RotateCcw, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, ChevronRight, ChevronUp, Copy, GitBranch, Reply, RotateCcw, X } from 'lucide-react';
 import { convertFileSrc } from './../../services/remoteWorkspace/core';
 import { AgentIcon } from './AgentIcon';
 import { ChatMarkdown } from './ChatMarkdown';
@@ -8,10 +8,11 @@ import { ApprovalCard } from './ApprovalCard';
 import { ThinkingPanel } from './ThinkingPanel';
 import { ImageLightbox } from './ImageLightbox';
 import { extractTurnChanges, TurnDiffCard, type TurnFileChange } from './TurnDiffCard';
+import { SessionChangedFilesCard } from './SessionChangedFilesCard';
 import { PairedToolList } from './ToolCallCards';
 import { SubagentCard, type SubagentPreviewStats } from './SubagentCard';
 import { parseToolMessageId, type PairedToolCall } from './toolGrouping';
-import type { AiAgent, AiApproval, AiChatImage, AiForkOrigin, AiMessage, AiModelSwitch, AiSystemNotice, AiThinking, AnswerAiApproval } from '../../services/tauri';
+import type { AiAgent, AiApproval, AiChatImage, AiForkOrigin, AiMessage, AiModelSwitch, AiSystemNotice, AiThinking, AiUsage, AnswerAiApproval, GitChangedFile } from '../../services/tauri';
 
 /**
  * 虚拟化消息列表：长会话（数千条消息、超大工具输出）全量常驻 DOM 是内存暴涨的主因，
@@ -33,7 +34,8 @@ export type ChatBlock =
 
 type RenderBlock =
   | (ChatBlock & { turnChanges?: TurnFileChange[] })
-  | { kind: 'collapsedTurn'; turnId: string; count: number };
+  | { kind: 'collapsedTurn'; turnId: string; count: number }
+  | { kind: 'workSummary'; turnId: string; durationMs: number; stepCount: number; expanded: boolean };
 
 export interface AgentMessageListHandle {
   /** 滚动定位到指定消息并高亮（右侧输入节点导航使用）。 */
@@ -90,6 +92,12 @@ interface Props {
   /** 分叉来源横幅与跳转回调。 */
   forkedFrom?: AiForkOrigin | null;
   onOpenParentSession?: (sessionId: string) => void;
+  /** 会话结束后的 Git 工作区变更文件汇总（Orca 风格卡片）。 */
+  sessionChangedFiles?: { repoRoot: string; files: GitChangedFile[] } | null;
+  /** 点击修改文件时直接打开 Git Diff 对比。 */
+  onOpenGitDiff?: (filePath: string) => void;
+  /** 最近一轮耗时信息（与 Orca 工作时长对齐）。 */
+  lastTurnUsage?: AiUsage['lastTurn'] | null;
 }
 
 export function formatClock(at: number): string {
@@ -108,6 +116,37 @@ const ElapsedBadge = memo(function ElapsedBadge({ since }: { since: number }) {
   if (seconds < 8) return null;
   return <span className="agent-thinking-elapsed"> 已等待 {seconds} 秒</span>;
 });
+
+function formatWorkDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  if (totalSec < 1) return '<1s';
+  if (totalSec < 60) return `${totalSec}s`;
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  if (m < 60) return s > 0 ? `${m}m ${s}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  return remM > 0 ? `${h}h ${remM}m` : `${h}h`;
+}
+
+function formatClockTime(ts?: number): string {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function maxBlockTimestamp(block: ChatBlock): number {
+  if (block.kind === 'message') return block.message.createdAt || 0;
+  if (block.kind === 'tools' || block.kind === 'subagent') {
+    let best = 0;
+    for (const m of block.messages) {
+      if ((m.createdAt || 0) > best) best = m.createdAt || 0;
+    }
+    return best;
+  }
+  return 0;
+}
 
 /** 展开状态跨虚拟化卸载保留（审查 V-9）：块滚出渲染窗口后组件卸载，
  * 本地 state 会丢；模块级记录在重新挂载时恢复。 */
@@ -351,6 +390,9 @@ const AssistantBubble = memo(function AssistantBubble({
                 <GitBranch aria-hidden="true" />
               </button>
             )}
+            {formatClockTime(message.createdAt) && (
+              <span className="agent-assistant-time">{formatClockTime(message.createdAt)}</span>
+            )}
           </div>
         )}
       </div>
@@ -371,6 +413,7 @@ const TOOL_ROW_ESTIMATE = 36;
 
 function estimateBlockHeight(block: RenderBlock): number {
   if (block.kind === 'collapsedTurn') return 32;
+  if (block.kind === 'workSummary') return 28;
   if (block.kind === 'tools') return Math.max(TOOL_ROW_ESTIMATE, TOOL_ROW_ESTIMATE * block.messages.length);
   if (block.kind === 'subagent') return TOOL_ROW_ESTIMATE;
   const message = block.message;
@@ -382,6 +425,7 @@ function estimateBlockHeight(block: RenderBlock): number {
 
 function blockKey(block: RenderBlock): string {
   if (block.kind === 'collapsedTurn') return `collapsed-${block.turnId}`;
+  if (block.kind === 'workSummary') return `work-${block.turnId}`;
   if (block.kind === 'tools') return `tools-${block.messages[0].id}`;
   if (block.kind === 'subagent') return `sub-${block.messages[0].id}`;
   return block.message.id;
@@ -417,6 +461,9 @@ export const AgentMessageList = memo(function AgentMessageList({
   onOpenFileLink,
   forkedFrom,
   onOpenParentSession,
+  sessionChangedFiles,
+  onOpenGitDiff,
+  lastTurnUsage,
 }: Props & { ref?: React.Ref<AgentMessageListHandle> }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastReportedAtBottomRef = useRef(true);
@@ -432,6 +479,15 @@ export const AgentMessageList = memo(function AgentMessageList({
   const [range, setRange] = useState<[number, number]>([0, 0]);
   const [highlight, setHighlight] = useState<string | null>(null);
   const [collapsedTurns, setCollapsedTurns] = useState<Set<string>>(() => new Set());
+  const [expandedWorkTurns, setExpandedWorkTurns] = useState<Set<string>>(() => new Set());
+  const toggleWorkSteps = useCallback((turnId: string) => {
+    setExpandedWorkTurns(prev => {
+      const next = new Set(prev);
+      if (next.has(turnId)) next.delete(turnId);
+      else next.add(turnId);
+      return next;
+    });
+  }, []);
   useEffect(() => {
     setCollapsedTurns(new Set());
   }, [sessionId]);
@@ -510,11 +566,63 @@ export const AgentMessageList = memo(function AgentMessageList({
           result.push({ kind: 'collapsedTurn', turnId, count: respCount });
         } else if (respCount > 0) {
           const changes = extractTurnChanges(turnToolMessages, projectPath, true);
-          for (let k = i + 1; k < j; k++) {
-            if (k === j - 1 && changes.length > 0) {
-              result.push({ ...blocks[k], turnChanges: changes });
+          const isLastTurn = j >= blocks.length;
+          const isTurnComplete = !isLastTurn || !busy;
+          let finalAssistantIdx = -1;
+          for (let k = j - 1; k > i; k--) {
+            const bk = blocks[k];
+            if (bk.kind === 'message' && bk.message.role === 'assistant') {
+              finalAssistantIdx = k;
+              break;
+            }
+          }
+          let durationMs = 0;
+          if (isTurnComplete) {
+            if (isLastTurn && lastTurnUsage?.startedAt && lastTurnUsage?.endedAt && lastTurnUsage.endedAt >= lastTurnUsage.startedAt) {
+              durationMs = lastTurnUsage.endedAt - lastTurnUsage.startedAt;
             } else {
-              result.push(blocks[k]);
+              const startTs = current.message.createdAt || 0;
+              let endTs = 0;
+              for (let k = i + 1; k < j; k++) {
+                const ts = maxBlockTimestamp(blocks[k]);
+                if (ts > endTs) endTs = ts;
+              }
+              if (startTs > 0 && endTs >= startTs) {
+                durationMs = endTs - startTs;
+              }
+            }
+          }
+          const intermediateCount = finalAssistantIdx > i + 1 ? finalAssistantIdx - (i + 1) : 0;
+          const workExpanded = expandedWorkTurns.has(turnId);
+          const showWorkSummary = isTurnComplete && finalAssistantIdx >= 0 && (intermediateCount > 0 || durationMs >= 1000);
+
+          if (showWorkSummary) {
+            result.push({
+              kind: 'workSummary',
+              turnId,
+              durationMs,
+              stepCount: intermediateCount,
+              expanded: workExpanded,
+            });
+            if (workExpanded) {
+              for (let k = i + 1; k < finalAssistantIdx; k++) {
+                result.push(blocks[k]);
+              }
+            }
+            for (let k = finalAssistantIdx; k < j; k++) {
+              if (k === j - 1 && changes.length > 0) {
+                result.push({ ...blocks[k], turnChanges: changes });
+              } else {
+                result.push(blocks[k]);
+              }
+            }
+          } else {
+            for (let k = i + 1; k < j; k++) {
+              if (k === j - 1 && changes.length > 0) {
+                result.push({ ...blocks[k], turnChanges: changes });
+              } else {
+                result.push(blocks[k]);
+              }
             }
           }
         }
@@ -525,7 +633,7 @@ export const AgentMessageList = memo(function AgentMessageList({
       i++;
     }
     return { renderBlocks: result, turnHasResponse: hasResp };
-  }, [blocks, collapsedTurns, projectPath, subagentToolsById]);
+  }, [blocks, busy, collapsedTurns, expandedWorkTurns, lastTurnUsage, projectPath, subagentToolsById]);
   // 图片预览：记录被点击的那组图片与下标，点击缩略图时打开弹窗而不是新开标签页。
   const [preview, setPreview] = useState<{ images: AiChatImage[]; index: number } | null>(null);
   const openPreview = useCallback((images: AiChatImage[], index: number) => setPreview({ images, index }), []);
@@ -809,7 +917,24 @@ export const AgentMessageList = memo(function AgentMessageList({
             style={height == null ? undefined : { height }}
           >
             {visible ? (
-              block.kind === 'collapsedTurn' ? (
+              block.kind === 'workSummary' ? (
+                block.stepCount > 0 ? (
+                  <button
+                    type="button"
+                    className={`agent-work-duration-bar clickable${block.expanded ? ' open' : ''}`}
+                    aria-expanded={block.expanded}
+                    onClick={() => toggleWorkSteps(block.turnId)}
+                    title={block.expanded ? '收起本轮工具执行过程' : `展开查看本轮 ${block.stepCount} 步执行过程`}
+                  >
+                    <span>工作了 {formatWorkDuration(block.durationMs)}</span>
+                    {block.expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                  </button>
+                ) : (
+                  <div className="agent-work-duration-bar">
+                    <span>工作了 {formatWorkDuration(block.durationMs)}</span>
+                  </div>
+                )
+              ) : block.kind === 'collapsedTurn' ? (
                 <button
                   type="button"
                   className="agent-collapsed-turn"
@@ -872,7 +997,7 @@ export const AgentMessageList = memo(function AgentMessageList({
                       );
                     })()}
                   {block.turnChanges && block.turnChanges.length > 0 && (
-                    <TurnDiffCard changes={block.turnChanges} />
+                    <TurnDiffCard changes={block.turnChanges} onOpenGitDiff={onOpenGitDiff} />
                   )}
                 </>
               )
@@ -900,6 +1025,13 @@ export const AgentMessageList = memo(function AgentMessageList({
             {thinking && <ThinkingPanel thinking={thinking} running />}
           </div>
         </div>
+      )}
+      {!busy && sessionChangedFiles && sessionChangedFiles.files.length > 0 && onOpenGitDiff && (
+        <SessionChangedFilesCard
+          repoRoot={sessionChangedFiles.repoRoot}
+          files={sessionChangedFiles.files}
+          onOpenGitDiff={onOpenGitDiff}
+        />
       )}
       {sessionError && <div className="agent-chat-error">{sessionError}</div>}
       {localError && <div className="agent-chat-error">{localError}</div>}

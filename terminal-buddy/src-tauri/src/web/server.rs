@@ -81,7 +81,6 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/ai/sessions/{id}/command", post(handlers::ai_chat_handler::run_command))
         .route("/api/ai/sessions/{id}/rewind", post(handlers::ai_chat_handler::rewind))
         .route("/api/ai/sessions/{id}/fork", post(handlers::ai_chat_handler::fork))
-        .route("/api/ai/transcribe", post(handlers::ai_chat_handler::transcribe_audio))
         .route("/api/ai/sessions/{id}/approvals", post(handlers::ai_chat_handler::answer))
         .route("/ws/ai", get(handlers::ai_chat_handler::notifications_socket))
         .route("/ws/ai/{id}", get(handlers::ai_chat_handler::socket))
