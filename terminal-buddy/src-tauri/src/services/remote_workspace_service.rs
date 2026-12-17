@@ -624,6 +624,8 @@ impl RemoteWorkspaceService {
         let connection = self.require_connection()?;
         let raw_path = request.uri().path();
         let path = raw_path.strip_prefix("/__tb_remote").unwrap_or_else(|| if raw_path.starts_with("/api/preview/") { raw_path } else { "" });
+        let is_capability_preview = path.starts_with("/api/preview/fs/")
+            || path.starts_with("/api/preview/port/");
         let base = endpoint(&connection.info.server, path, None)?;
         let url = match request.uri().query() {
             Some(query) => format!("{}?{}", base, query),
@@ -646,8 +648,6 @@ impl RemoteWorkspaceService {
                 outgoing = outgoing.header(name, value);
             }
         }
-        let is_capability_preview = path.starts_with("/api/preview/fs/")
-            || path.starts_with("/api/preview/port/");
         if !is_capability_preview && !connection.token.is_empty() {
             outgoing = outgoing.bearer_auth(&connection.token);
         }
