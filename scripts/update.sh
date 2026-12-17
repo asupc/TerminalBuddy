@@ -2,8 +2,8 @@
 # TerminalBuddy 在飞牛 fnOS 上原地更新（也可在自己的网页终端中执行）。
 # 脚本位于 scripts/ 下，源码根目录默认为脚本所在仓库的根目录，因此在任意目录执行都可以。
 # 先对源码目录执行 git pull 并显示最新一条提交记录，再用当前源码构建镜像，不修改原部署的端口、环境变量与挂载。
-# 构建结果与运行镜像相同时直接结束；有变化时先在线预备份 home，再停机备份 data 和 home 增量后切换。
-# 失败时由独立更新容器恢复 data/home 快照并重新启动原容器。
+# 构建结果与运行镜像相同时直接结束；有变化时仅备份基础配置和密钥，再切换容器。
+# 失败时由独立更新容器恢复基础配置并重新启动原容器，不回滚数据库和会话文件。
 # 默认更新成功后自动清理旧容器、更新容器和临时镜像标签；--keep-rollback 可保留回退材料。
 # 允许用户顺手输入 sh scripts/update.sh：尽早切回 Bash，避免 Bash 专用语法在 dash 中报错。
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
@@ -39,18 +39,19 @@ usage() {
   --health-timeout SEC   新旧服务健康检查的最长等待秒数，默认 180
   --detach              启动独立更新容器后立即返回，不跟随日志
   --exit-on-success     兼容旧参数，更新成功后默认直接结束脚本
-  --keep-rollback       成功后保留旧容器、更新容器、快照与临时镜像标签
+  --keep-rollback       成功后保留旧容器、更新容器、配置备份与临时镜像标签
   --no-pull             跳过开头的 git pull，直接用当前源码构建
   -h, --help            显示帮助
 
 更新前会先在源码目录执行 git pull，并显示最新一条提交记录；--no-pull 可跳过。
 使用 BuildKit 复用依赖与编译缓存；构建结果与当前运行镜像相同时直接结束，不备份或重启。
-可从宿主机或自己的网页终端执行；镜像有变化时先在线预备份用户目录，期间原服务仍可访问。
-预备份完成后倒计时 10 秒，停机期间仅备份业务数据和用户目录增量，再切换到新版。
+可从宿主机或自己的网页终端执行；镜像有变化且准备就绪后倒计时 10 秒开始部署。
+停机后只备份基础配置和密钥，以及 Claude/Codex 的配置与认证文件，再切换到新版。
+数据库、会话历史、CLI 安装及缓存不备份；失败时只恢复基础配置和旧容器，不回滚数据库。
 更新或失败回退仍由独立容器继续执行，浏览器刷新或断开不影响结果。
 需能访问 /var/run/docker.sock；宿主机账号无权限时使用 sudo bash scripts/update.sh。
 默认更新成功后自动清理旧容器、更新容器和临时镜像标签；失败时更新日志、
-data/home 快照会保存在独立更新容器中供回退和排查，不会自动删除。
+基础配置备份会保存在独立更新容器中供回退和排查，不会自动删除。
 可设置 TB_UPDATE_KEEP_ROLLBACK=1 或使用 --keep-rollback 保留成功更新的回退材料；
 TB_UPDATE_CLEANUP_DELAY 可调整清理前保留秒数（默认 10 秒）。
 更新自身容器时网页终端会断开，不再自动监视更新或重建终端连接。
@@ -156,7 +157,7 @@ while IFS='|' read -r type source destination writable; do
         || fail "Docker socket 必须绑定宿主机 /var/run/docker.sock 并允许写入"
       HAS_SOCKET=1 ;;
     /tmp|/tmp/*) fail "更新任务需要独立的 /tmp，原容器不能绑定挂载此目录" ;;
-    /data/*|/home/terminalbuddy/*) fail "快照目录中存在嵌套挂载，无法安全恢复：${destination}" ;;
+    /data/*|/home/terminalbuddy/*) fail "持久目录中存在嵌套挂载，无法安全恢复配置：${destination}" ;;
   esac
 done <<< "${MOUNT_ROWS}"
 [ "${HAS_DATA}${HAS_HOME}${HAS_SOCKET}" = 111 ] || fail "原容器必须挂载 /data、/home/terminalbuddy 和 Docker socket"
@@ -260,7 +261,7 @@ fi
   || fail "构建期间原容器已被其他操作改变，停止本次更新"
 
 # 比较实际构建结果与运行镜像，不依赖可能过期的源码指纹或可被移动的正式标签。
-# 无变化时不启动 worker，避免倒计时、全量快照和容器重建；EXIT trap 回收未启动的更新容器。
+# 无变化时不启动 worker，避免倒计时、配置备份和容器重建；EXIT trap 回收未启动的更新容器。
 NEW_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "${CANDIDATE_IMAGE}")"
 if [ "${NEW_IMAGE_ID}" = "${OLD_IMAGE_ID}" ]; then
   docker exec "${OLD_ID}" curl --fail --silent --show-error --max-time 5 \
@@ -287,7 +288,7 @@ fi
   log "断开后部署和失败回退仍会继续；服务恢复后请手动刷新网页"
   log "查看更新日志：docker logs -f ${UPDATER}；持久日志：/data/.terminal-buddy-update/update.log"
   if [ "${KEEP_ROLLBACK}" = 1 ]; then
-    log "原容器将保留为 ${BACKUP_NAME}；快照保存在更新容器 /tmp/terminal-buddy-update/"
+    log "原容器将保留为 ${BACKUP_NAME}；配置备份保存在更新容器 /tmp/terminal-buddy-update/"
   else
     log "更新成功后 ${CLEANUP_DELAY} 秒将自动清理旧容器、更新容器和临时镜像标签"
   fi

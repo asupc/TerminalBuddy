@@ -19,7 +19,7 @@ fnOS 首次部署：在目标机创建应用及 data/home 等挂载目录，用 
 
 - `bash xcj/update.sh` 默认 `all`：先本机，健康后再部署 fnOS；`fnos` 单独更新容器。汇总入口默认会 `git pull --ff-only`，明确使用当前工作区时加 `--no-pull`。参数和默认值以对应脚本的 `--help` 为准。
 - `local` 更新用健康检查判断是否回滚，`--keep-rollback` 保留回滚材料。在 TerminalBuddy 自己的网页终端执行时，重启会断开当前连接；脚本可把后续操作交给独立 systemd 后台任务。默认日志在 `/opt/terminal-buddy/data/.terminal-buddy-update/`。构建按源码属主执行，重启需 systemd 管理权限。
-- 在飞牛本机或容器自己的网页终端内更新现有实例，可用 `bash scripts/update.sh`。镜像有变化时先在线预备份完整用户目录，旧服务继续提供访问；准备完成后倒计时 10 秒，停机备份业务数据和用户目录增量，再启动新版。失败时按完整备份及增量恢复 data/home；持久日志在 `/data/.terminal-buddy-update/update.log`，包含各备份阶段与服务切换的耗时。
+- 在飞牛本机或容器自己的网页终端内更新现有实例，可用 `bash scripts/update.sh`。镜像有变化且准备完成后倒计时 10 秒，停机后仅备份基础配置和密钥，再启动新版。备份采用明确的文件清单，包含设置、项目、命令模板、连接配置、供应商 JSON、定时任务定义、基础界面设置，以及 Claude/Codex 的配置与认证文件。数据库、会话历史、CLI 安装和缓存不备份，继续保留在原挂载目录；失败时仅恢复配置与旧容器，不回滚数据库及会话文件。持久日志在 `/data/.terminal-buddy-update/update.log`，包含配置备份与服务切换的耗时。
 - fnOS 镜像更新可用 `bash xcj/deploy-fnos.sh --load <旧镜像归档>` 回滚。先检查 `docker compose ps`、容器日志和目标机本地端口，再排查反向代理或网络；不要用重建卷当修复手段。
 - 数据与镜像分开备份。保存 `/data`（含 `jwt.key`、`server.key`）和实际使用的 home / workspace 卷。丢失 JWT 密钥会使旧登录失效，丢失加密密钥会影响已保存凭据。不要随手执行 `docker compose down -v`。
 - **Docker socket 可提供近似宿主 root 权限。** 示例 Compose 挂载了 socket；不需要 Docker 管理就移除该挂载及相关配置。不要将带此能力的网页终端直接暴露公网；按需用受控网络、HTTPS 反代和强口令。

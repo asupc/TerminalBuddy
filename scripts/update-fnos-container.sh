@@ -58,26 +58,70 @@ wait_healthy() {
   return 1
 }
 
-restore_directory() {
-  local path="$1" archive
-  shift
-  # 恢复前确认完整备份链存在，避免清空目录后才发现缺少增量归档。
-  for archive in "$@"; do
-    [ -f "${archive}" ] || return 1
-  done
-  # 仅清空预先确认的两个绑定目录；保留挂载点本身、目录属主及权限。
-  case "${path}" in /data|/home/terminalbuddy) ;; *) return 1 ;; esac
-  if [ "${path}" = /data ]; then
-    # 更新日志不属于业务快照；保留目录及打开的日志文件，便于排查回退结果。
-    find "${path}" -mindepth 1 -maxdepth 1 ! -name .terminal-buddy-update -exec rm -rf -- {} + || return 1
-  else
-    find "${path}" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || return 1
+# 明确列出基础配置，避免将历史数据库、会话文件或 CLI 缓存混入更新备份。
+basic_config_paths() {
+  printf '%s\0' \
+    data/settings.json \
+    data/projects.json \
+    data/command_templates.json \
+    data/remote_workspace.json \
+    data/codex_providers.json \
+    data/llm_providers.json \
+    data/pi_providers.json \
+    data/antigravity_accounts.json \
+    data/jwt.key \
+    data/server.key \
+    data/ScheduledTasks/tasks.json \
+    data/ClientData/settings.json \
+    data/ClientData/theme.json \
+    data/ClientData/cmd_overrides.json \
+    data/ClientData/cmd_custom.json \
+    data/ClientData/exclusion_patterns.json \
+    data/ClientData/project_tasks_view.json \
+    home/terminalbuddy/.claude.json \
+    home/terminalbuddy/.claude/settings.json \
+    home/terminalbuddy/.claude/settings.local.json \
+    home/terminalbuddy/.claude/.credentials.json \
+    home/terminalbuddy/.codex/config.toml \
+    home/terminalbuddy/.codex/auth.json \
+    home/terminalbuddy/.codex/terminal-buddy-codex-models.json || return 1
+  if [ -d /data/Profiles ]; then
+    find /data/Profiles -mindepth 1 -maxdepth 1 \( -type f -o -type l \) \
+      -name '*.json' -printf 'data/Profiles/%f\0' || return 1
   fi
-  # 按完整归档、停机增量的顺序恢复；增量模式同时还原期间的删除和重命名。
-  for archive in "$@"; do
-    tar --acls --xattrs --numeric-owner --same-owner --listed-incremental=/dev/null \
-      -xpf "${archive}" -C "${path}" || return 1
+}
+
+backup_basic_configs() {
+  local path
+  basic_config_paths > "${STATE}/config-paths" || return 1
+  : > "${STATE}/config-files" || return 1
+  # 只记录父目录自身的权限和属主，不递归打包目录内容。
+  for path in data/Profiles data/ScheduledTasks data/ClientData \
+    home/terminalbuddy/.claude home/terminalbuddy/.codex; do
+    if [ -d "/${path}" ]; then
+      printf '%s\0' "${path}" >> "${STATE}/config-files" || return 1
+    fi
   done
+  while IFS= read -r -d '' path; do
+    if [ -e "/${path}" ] || [ -L "/${path}" ]; then
+      [ -f "/${path}" ] || [ -L "/${path}" ] || return 1
+      printf '%s\0' "${path}" >> "${STATE}/config-files" || return 1
+    fi
+  done < "${STATE}/config-paths"
+  tar --acls --xattrs --numeric-owner --no-recursion --null --verbatim-files-from \
+    -cpf "${STATE}/config.tar" -C / -T "${STATE}/config-files"
+}
+
+restore_basic_configs() {
+  local path
+  [ -f "${STATE}/config.tar" ] || return 1
+  basic_config_paths > "${STATE}/restore-config-paths" || return 1
+  # 只替换约定的配置文件，同时移除新版新建的配置；保留数据库、历史与其他用户文件。
+  while IFS= read -r -d '' path; do
+    rm -f -- "/${path}" || return 1
+  done < "${STATE}/restore-config-paths"
+  tar --acls --xattrs --numeric-owner --same-owner \
+    -xpf "${STATE}/config.tar" -C / || return 1
 }
 
 rollback() {
@@ -104,15 +148,14 @@ rollback() {
   fi
 
   log "开始回退到原容器 ${OLD_ID:0:12}"
-  if [ -f "${STATE}/data-may-have-changed" ] && [ ! -f "${STATE}/data-restored" ]; then
-    # 新版可能执行过数据库迁移，不能只换回旧镜像；一并恢复完整 data/home。
-    log "恢复更新前的数据与用户目录快照"
-    [ -f "${STATE}/snapshot-complete" ] || return 1
-    restore_directory /data "${STATE}/data.tar" || return 1
-    restore_directory /home/terminalbuddy "${STATE}/home.tar" "${STATE}/home-delta.tar" || return 1
+  if [ -f "${STATE}/config-may-have-changed" ] && [ ! -f "${STATE}/config-restored" ]; then
+    # 按约定仅恢复基础配置；数据库和会话文件保持当前状态，不做数据迁移回退。
+    log "恢复更新前的基础配置和密钥，数据库与会话文件保持当前状态"
+    [ -f "${STATE}/config-backup-complete" ] || return 1
+    restore_basic_configs || return 1
     sync -f /data || return 1
     sync -f /home/terminalbuddy || return 1
-    touch "${STATE}/data-restored" || return 1
+    touch "${STATE}/config-restored" || return 1
     sync -f "${STATE}" || return 1
   fi
   name="$(docker inspect --format '{{.Name}}' "${OLD_ID}")" || return 1
@@ -176,7 +219,7 @@ finish() {
     chmod 0644 "${UPDATE_LOG}" 2>/dev/null || true
     docker update --restart=no "${UPDATER}" >/dev/null 2>&1
     if [ "${KEEP_ROLLBACK}" = 1 ]; then
-      log "更新已提交；旧容器、快照与日志保留供回退排查"
+      log "更新已提交；旧容器、配置备份与日志保留供回退排查"
     else
       schedule_cleanup || log "警告：自动清理任务启动失败，请稍后手动清理 ${BACKUP_NAME} 与 ${UPDATER}"
     fi
@@ -188,7 +231,7 @@ finish() {
     printf 'rolled-back\n' > "${STATE}/result"
     chmod 0644 "${UPDATE_LOG}" 2>/dev/null || true
     docker update --restart=no "${UPDATER}" >/dev/null 2>&1
-    log "更新失败，原服务已保留或恢复；更新任务与快照保留供排查"
+    log "更新失败，原服务已保留或恢复；更新任务与配置备份保留供排查"
     flush_update_log
     exit "${code}"
   fi
@@ -273,23 +316,7 @@ docker inspect --format '{{.Id}}' "${CANDIDATE_NAME}" > "${STATE}/candidate-id.t
 mv "${STATE}/candidate-id.tmp" "${STATE}/candidate-id"
 CANDIDATE_ID="$(cat "${STATE}/candidate-id")"
 
-# 家目录可能包含数十 GB 的 CLI 与构建缓存，先在旧服务运行时完成全量读取。
-# GNU tar 记录备份起点，停机后再次扫描并补录变化，保证回退时仍能恢复一致目录。
-HOME_BACKUP_STARTED="${SECONDS}"
-HOME_BACKUP_STATUS=0
-log "在线预备份用户目录（含 CLI、会话和缓存），原服务保持可访问"
-tar --acls --xattrs --numeric-owner --listed-incremental="${STATE}/home.snar" --level=0 \
-  -cpf "${STATE}/home.tar" -C /home/terminalbuddy . || HOME_BACKUP_STATUS=$?
-case "${HOME_BACKUP_STATUS}" in
-  0) ;;
-  1) log "预备份期间用户目录有变化，将在停机后的增量备份中补录" ;;
-  *) fail "用户目录预备份失败（退出码 ${HOME_BACKUP_STATUS}），原服务未停止" ;;
-esac
-# 提前刷盘，避免在停机窗口等待大归档落盘。
-sync -f "${STATE}"
-log "用户目录预备份完成（耗时 $((SECONDS - HOME_BACKUP_STARTED)) 秒），原服务仍在运行"
-
-# 镜像、候选容器和在线预备份准备就绪后再倒计时。
+# 镜像和候选容器准备就绪后再倒计时。
 log "部署准备就绪；连接断开后独立更新任务仍会继续执行"
 for ((remaining = 10; remaining > 0; remaining--)); do
   log "${remaining} 秒后开始部署，网页终端将会断开连接"
@@ -301,25 +328,20 @@ touch "${STATE}/switch-started"
 sync -f "${STATE}"
 docker update --restart=no "${OLD_ID}" >/dev/null
 SWITCH_STARTED="${SECONDS}"
-log "停止旧服务，仅在停机期间备份业务数据和用户目录增量"
+log "停止旧服务，仅备份基础配置与密钥"
 docker stop --time 20 "${OLD_ID}" >/dev/null
 [ "$(docker inspect --format '{{.State.Running}}' "${OLD_ID}")" = false ] || fail "旧容器未停止"
-log "旧服务已停止（耗时 $((SECONDS - SWITCH_STARTED)) 秒），备份业务数据（含 SQLite 和密钥）"
-DATA_BACKUP_STARTED="${SECONDS}"
-tar --acls --xattrs --numeric-owner --exclude=./.terminal-buddy-update \
-  -cpf "${STATE}/data.tar" -C /data .
-log "业务数据备份完成（耗时 $((SECONDS - DATA_BACKUP_STARTED)) 秒），补录用户目录变化"
-HOME_DELTA_STARTED="${SECONDS}"
-tar --acls --xattrs --numeric-owner --listed-incremental="${STATE}/home.snar" \
-  -cpf "${STATE}/home-delta.tar" -C /home/terminalbuddy .
-log "用户目录增量备份完成（耗时 $((SECONDS - HOME_DELTA_STARTED)) 秒）"
-touch "${STATE}/snapshot-complete"
+log "旧服务已停止（耗时 $((SECONDS - SWITCH_STARTED)) 秒），备份基础配置"
+CONFIG_BACKUP_STARTED="${SECONDS}"
+backup_basic_configs || fail "基础配置备份失败，未启动新版"
+log "基础配置备份完成（耗时 $((SECONDS - CONFIG_BACKUP_STARTED)) 秒），数据库、会话历史和缓存未备份"
+touch "${STATE}/config-backup-complete"
 
 docker rename "${OLD_ID}" "${BACKUP_NAME}"
 docker rename "${CANDIDATE_ID}" "${CONTAINER}"
-# 在 start 前落盘：即使启动部分成功后命令报错，也必须恢复可能迁移过的数据。
-touch "${STATE}/data-may-have-changed"
-# 同步快照及恢复标记后才允许新版写数据，保证 Docker 重启后能读取恢复材料。
+# 在 start 前落盘：即使启动部分成功后命令报错，也必须恢复基础配置。
+touch "${STATE}/config-may-have-changed"
+# 同步配置备份及恢复标记后才允许新版启动，保证 Docker 重启后能读取恢复材料。
 sync -f "${STATE}"
 docker start "${CANDIDATE_ID}" >/dev/null
 log "新版已启动（服务切换耗时 $((SECONDS - SWITCH_STARTED)) 秒），等待健康检查与连续三次 HTTP 检查通过"
@@ -342,8 +364,8 @@ touch "${STATE}/committed"
 sync -f "${STATE}"
 log "更新成功：${CONTAINER}，镜像 ${NEW_IMAGE_ID:0:19}"
 if [ "${KEEP_ROLLBACK}" = 1 ]; then
-  log "旧容器 ${BACKUP_NAME} 保持停止且禁止自动重启；旧镜像、data/home 快照均已保留"
-  log "快照导出：docker cp ${UPDATER}:${STATE}/ ./terminal-buddy-update-backup"
+  log "旧容器 ${BACKUP_NAME} 保持停止且禁止自动重启；旧镜像与基础配置备份均已保留"
+  log "配置备份导出：docker cp ${UPDATER}:${STATE}/ ./terminal-buddy-update-backup"
 else
   log "${CLEANUP_DELAY} 秒后自动清理旧容器、更新容器和临时镜像标签"
 fi
