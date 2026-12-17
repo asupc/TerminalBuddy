@@ -24,7 +24,7 @@ import { defaultShellType, isDockerClient, serverUsesWindowsPaths, supportsSyste
 import './ConfigNav.css';
 
 const TYPE_ICONS: Record<string, string> = {
-  powershell: 'PS', pwsh: 'PS7', cmd: 'CMD', ssh: 'SSH', docker: 'DK', k8s: 'K8S', mstsc: 'RDP',
+  powershell: 'PS', pwsh: 'PS7', cmd: 'CMD', mstsc: 'RDP',
 };
 
 /** 虚拟置顶分组 id：置顶的配置聚合到此分组，永远显示在列表最顶部 */

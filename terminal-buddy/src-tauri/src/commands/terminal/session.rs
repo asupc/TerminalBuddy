@@ -45,7 +45,6 @@ fn release_terminal_resources(
     // 模型终端的临时 --settings 文件与映射条目，幂等（无映射时为 no-op）。
     crate::services::llm_provider_service::cleanup_temp_settings_for_terminal(terminal_id);
     // SSH 终端才有 session，其余为 no-op。
-    app.state::<SshSessionService>().close_session(terminal_id);
     // 丢弃 Web 订阅者 → 各 WS 的 recv() 返回 None → 向手机端发送 Exited。
     app.state::<WebServiceState>().close_all(terminal_id);
     let Some(mut backend) = backend else {
@@ -91,9 +90,6 @@ pub fn teardown_terminal(app: &AppHandle, terminal_id: &str, reason: TerminalClo
     instance.output_flow.close();
     release_terminal_resources(app, terminal_id, Some(instance.backend), reason);
     // 采样缓存按 terminal_id 持有上一帧计数，关闭时一并清理，防止长期运行累积。
-    if let Some(cache) = app.try_state::<crate::commands::MonitorCache>() {
-        cache.remove_terminal(terminal_id);
-    }
     // 桌面端 removeSession 幂等，但这里也只会收到一次。
     let _ = app.emit("terminal-closed", terminal_id);
     service.notify_sessions_changed();
@@ -358,7 +354,7 @@ fn finalize_terminal_creation(
 fn build_init_commands(
     terminal_type: &str,
     startup_commands: Vec<String>,
-    profile: Option<&Profile>,
+    _profile: Option<&Profile>,
 ) -> Result<Vec<String>, String> {
     let commands: Vec<String> = match terminal_type {
         "cmd" if cfg!(windows) => startup_commands,
@@ -374,79 +370,7 @@ fn build_init_commands(
             cmds.extend(startup_commands);
             cmds
         }
-        "ssh" => {
-            let profile =
-                profile.ok_or("SSH 连接缺少配置信息，无法启动。请重新选择连接后重试。")?;
-            let host = filled_field(&profile.ssh_host)
-                .ok_or("SSH 连接未填写主机地址，请在连接配置中补全「主机」后重试。")?;
-            validate_ssh_host(host)?;
-            let port = profile.ssh_port.unwrap_or(22);
-            let auth_type = profile.ssh_auth_type.as_deref().unwrap_or("key");
-            let mut cmd = "ssh".to_string();
-            if auth_type == "key" {
-                if let Some(key_path) = filled_field(&profile.ssh_key_path) {
-                    validate_ssh_key_path(key_path)?;
-                    cmd.push_str(&format!(
-                        " -i {}",
-                        quote_cmd_argument("SSH 私钥路径", key_path)?
-                    ));
-                }
-            }
-            cmd.push_str(&format!(" -p {}", port));
-            // 用户名留空时只写主机：写成 `@host` 会被 ssh 当成「空用户名」而不是「用默认用户」。
-            match filled_field(&profile.ssh_user) {
-                Some(user) => {
-                    validate_ssh_user(user)?;
-                    cmd.push_str(&format!(
-                        " {}@{}",
-                        quote_cmd_argument("SSH 用户名", user)?,
-                        quote_cmd_argument("SSH 主机", host)?
-                    ));
-                }
-                None => cmd.push_str(&format!(" {}", quote_cmd_argument("SSH 主机", host)?)),
-            }
-            vec![cmd]
-        }
-        "docker" => {
-            let container = profile
-                .and_then(|p| {
-                    filled_field(&p.docker_container_name)
-                        .or_else(|| filled_field(&p.docker_container_id))
-                })
-                .ok_or("Docker 连接未填写容器名或容器 ID，请在连接配置中补全后重试。")?;
-            validate_docker_container(container)?;
-            vec![format!(
-                "docker exec -it {} {}",
-                quote_cmd_argument("Docker 容器", container)?, target_shell()
-            )]
-        }
-        "k8s" => {
-            let profile = profile
-                .ok_or("Kubernetes 连接缺少配置信息，无法启动。请重新选择连接后重试。")?;
-            let pod = filled_field(&profile.k8s_pod_name)
-                .ok_or("Kubernetes 连接未填写 Pod 名称，请在连接配置中补全后重试。")?;
-            validate_k8s_name("Kubernetes Pod", pod)?;
-            let mut cmd = "kubectl exec -it".to_string();
-            // 命名空间留空时必须整段省略 `-n`，否则 `-n` 会把后面的 pod 名当成自己的值，
-            // kubectl 就拿不到 pod 参数了。省略后 kubectl 使用当前 context 的命名空间。
-            if let Some(ns) = filled_field(&profile.k8s_namespace) {
-                validate_k8s_name("Kubernetes 命名空间", ns)?;
-                cmd.push_str(&format!(
-                    " -n {}",
-                    quote_cmd_argument("Kubernetes 命名空间", ns)?
-                ));
-            }
-            cmd.push_str(&format!(" {}", quote_cmd_argument("Kubernetes Pod", pod)?));
-            if let Some(container) = filled_field(&profile.k8s_container_name) {
-                validate_k8s_name("Kubernetes 容器", container)?;
-                cmd.push_str(&format!(
-                    " -c {}",
-                    quote_cmd_argument("Kubernetes 容器", container)?
-                ));
-            }
-            cmd.push_str(&format!(" -- {}", target_shell()));
-            vec![cmd]
-        }
+        "ssh" | "docker" | "k8s" => return Err("已移除 SSH / Docker / Kubernetes 连接支持".to_string()),
         _ => {
             let mut cmds = vec![local_shell_command(default_shell_command())];
             cmds.extend(startup_commands);

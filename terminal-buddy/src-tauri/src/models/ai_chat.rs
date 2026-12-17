@@ -518,23 +518,6 @@ pub struct ForkAiSession {
     pub up_to_message_id: String,
 }
 
-/// 语音听写请求体（音频 base64 由服务端转发至 OpenAI/Groq 兼容 STT 端点）。
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TranscribeAudioInput {
-    pub audio_base64: String,
-    #[serde(default)]
-    pub mime_type: Option<String>,
-    #[serde(default)]
-    pub language: Option<String>,
-}
-
-/// 语音听写结果。
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TranscribeAudioResult {
-    pub text: String,
-}
 
 /// 手机首页可用的供应商/模型目录，绝不包含密钥与 API 凭据。
 #[derive(Serialize)]

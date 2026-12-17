@@ -3,7 +3,7 @@ import { isBrowserClient } from '../../services/platform';
 import { saveCloseBehavior, saveEnableTabNavigation, saveSingleInstance, saveLaunchAtLogin, saveLaunchWindowMode, saveTerminalLoadingMode, saveNativeChatSessions, saveAgentAutoArchive, saveAgentIdleRecycle, getDefaultTerminalStatus, setDefaultTerminalEnabled, getWebApiStatus, type VsCodeTerminalSupport, type DefaultTerminalStatus } from '../../services/tauri';
 import { useAppStore } from '../../stores/appStore';
 import { showAlert } from '../../services/dialog';
-import { type AgentChatWidth, type AppSettings } from '../../utils/settings';
+import { AGENT_CHAT_WIDTH_MAX, AGENT_CHAT_WIDTH_MIN, AGENT_CHAT_WIDTH_PRESETS, clampAgentChatWidth, type AppSettings } from '../../utils/settings';
 import './SettingsAccessibility.css';
 
 interface BehaviorSettingsProps {
@@ -18,11 +18,7 @@ const MARKDOWN_VIEW_MODE_OPTIONS: { value: AppSettings['markdownDefaultViewMode'
   { value: 'preview', label: '预览', title: '打开时只显示渲染后的预览' },
 ];
 
-const AGENT_CHAT_WIDTH_CHOICES: { value: AgentChatWidth; label: string; title: string }[] = [
-  { value: 50, label: '50%', title: '居中紧凑阅读宽度（50%）' },
-  { value: 80, label: '80%', title: '宽敞阅读宽度（默认 80%）' },
-  { value: 100, label: '100%', title: '铺满窗口，左右两边对齐（100%）' },
-];
+
 
 export const BehaviorSettings: FC<BehaviorSettingsProps> = ({ settings, updateSetting, vsCodeSupport }) => {
   const vsCodeAvailable = vsCodeSupport?.available === true;
@@ -241,22 +237,32 @@ export const BehaviorSettings: FC<BehaviorSettingsProps> = ({ settings, updateSe
             </p>
           </div>
           <div className="settings-row-ctrl">
-            <div className="breathing-light-mode-options" role="radiogroup" aria-label="对话内容宽度">
-              {AGENT_CHAT_WIDTH_CHOICES.map(({ value, label, title }) => (
-                <label
-                  key={value}
-                  className={`breathing-light-mode ${settings.agentChatWidth === value ? 'active' : ''}`}
-                  title={title}
-                >
-                  <input
-                    type="radio"
-                    name="agentChatWidth"
-                    checked={settings.agentChatWidth === value}
-                    onChange={() => updateSetting('agentChatWidth', value)}
-                  />
-                  <span>{label}</span>
-                </label>
-              ))}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <input
+                type="range"
+                min={AGENT_CHAT_WIDTH_MIN}
+                max={AGENT_CHAT_WIDTH_MAX}
+                step={1}
+                value={clampAgentChatWidth(settings.agentChatWidth)}
+                aria-label="对话内容宽度百分比"
+                onChange={e => updateSetting('agentChatWidth', clampAgentChatWidth(Number(e.target.value)))}
+                style={{ width: 150, accentColor: 'var(--accent)', cursor: 'pointer' }}
+              />
+              <span style={{ minWidth: 40, fontFamily: 'var(--font-mono, monospace)', fontSize: 12, color: 'var(--text-primary)' }}>
+                {clampAgentChatWidth(settings.agentChatWidth)}%
+              </span>
+              <div className="breathing-light-mode-options">
+                {AGENT_CHAT_WIDTH_PRESETS.map(val => (
+                  <button
+                    key={val}
+                    type="button"
+                    className={`breathing-light-mode ${settings.agentChatWidth === val ? 'active' : ''}`}
+                    onClick={() => updateSetting('agentChatWidth', val)}
+                  >
+                    <span>{val}%</span>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </div>

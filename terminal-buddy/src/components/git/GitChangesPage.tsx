@@ -80,6 +80,22 @@ function saveRecentCommitMessage(message: string): string[] {
 interface GitChangesPageProps {
   repoRoot: string;
   branch: string;
+  initialFilePath?: string;
+  selectSeq?: number;
+}
+
+function matchInitialGitFile(files: GitChangedFile[], target?: string): GitChangedFile | undefined {
+  if (!target) return undefined;
+  const norm = target.replace(/\\/g, '/').replace(/^\.?\/+/, '');
+  const lower = norm.toLowerCase();
+  return (
+    files.find((f) => f.path.replace(/\\/g, '/') === norm)
+    ?? files.find((f) => f.path.replace(/\\/g, '/').toLowerCase() === lower)
+    ?? files.find((f) => {
+      const fp = f.path.replace(/\\/g, '/').toLowerCase();
+      return fp.endsWith(`/${lower}`) || lower.endsWith(`/${fp}`);
+    })
+  );
 }
 
 type StatusFilter = 'all' | 'M' | 'A' | 'D';
@@ -152,7 +168,7 @@ function statusTitle(file: GitChangedFile): string {
  * 左侧支持勾选文件、树形/平铺切换、按状态过滤、右键还原，底部直接集成提交区（模板、历史消息、Amend、提交并推送）；
  * 右侧使用 Monaco DiffEditor 实时对比 HEAD 与工作区，支持并排/行内切换。
  */
-export const GitChangesPage: FC<GitChangesPageProps> = ({ repoRoot, branch }) => {
+export const GitChangesPage: FC<GitChangesPageProps> = ({ repoRoot, branch, initialFilePath, selectSeq }) => {
   const showToast = useAppStore((s) => s.showToast);
   const [files, setFiles] = useState<GitChangedFile[]>([]);
   const [loading, setLoading] = useState(true);
@@ -201,6 +217,7 @@ export const GitChangesPage: FC<GitChangesPageProps> = ({ repoRoot, branch }) =>
   const loadSeqRef = useRef(0);
   const lastCachedStatusRef = useRef(getCachedGitRepositoryStatus(repoRoot, { exact: true }));
   const initializedSelectionRef = useRef(false);
+  const pendingInitialFileRef = useRef<string | undefined>(initialFilePath);
 
   useEffect(() => () => {
     loadSeqRef.current += 1;
@@ -238,9 +255,15 @@ export const GitChangesPage: FC<GitChangesPageProps> = ({ repoRoot, branch }) =>
         }
         return retained;
       });
-      setSelectedPath((current) => (
-        current && next.some((file) => file.path === current) ? current : next[0]?.path ?? null
-      ));
+      const requested = matchInitialGitFile(next, pendingInitialFileRef.current);
+      if (requested) {
+        pendingInitialFileRef.current = undefined;
+        setSelectedPath(requested.path);
+      } else {
+        setSelectedPath((current) => (
+          current && next.some((file) => file.path === current) ? current : next[0]?.path ?? null
+        ));
+      }
       setRefreshVersion((version) => version + 1);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
@@ -256,9 +279,16 @@ export const GitChangesPage: FC<GitChangesPageProps> = ({ repoRoot, branch }) =>
 
   useEffect(() => {
     initializedSelectionRef.current = false;
+    pendingInitialFileRef.current = initialFilePath;
     lastCachedStatusRef.current = getCachedGitRepositoryStatus(repoRoot, { exact: true });
     void loadFiles();
   }, [loadFiles, repoRoot]);
+
+  useEffect(() => {
+    if (!initialFilePath && selectSeq == null) return;
+    pendingInitialFileRef.current = initialFilePath;
+    void loadFiles();
+  }, [initialFilePath, selectSeq, loadFiles]);
 
   useEffect(() => {
     const unsubscribe = subscribeGitRepositoryStatus(() => {

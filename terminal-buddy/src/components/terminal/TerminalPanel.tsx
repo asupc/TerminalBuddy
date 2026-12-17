@@ -1,6 +1,6 @@
 import { terminalDisplayTitle, useTaskSummaryStore } from '../../stores/taskSummaryStore';
 import { FC, Fragment, memo, useCallback, useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { LoaderCircle, SquareTerminal, X } from 'lucide-react';
 import type { TerminalSession } from '../../types';
 import { TerminalTabBar } from './TerminalTabBar';
@@ -85,7 +85,7 @@ const SplitPaneHeader = memo<SplitPaneHeaderProps>(({
   );
 });
 
-export const TerminalPanel: FC = () => {
+export const TerminalPanel: FC<{ topBar?: ReactNode }> = ({ topBar }) => {
   const sessions = useAppStore(s => s.sessions);
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const gitHistoryTab = useAppStore(s => s.gitHistoryTab);
@@ -251,7 +251,6 @@ export const TerminalPanel: FC = () => {
     const resolvedTheme = profileThemes.get(session.profileId) ?? defaultTerminalTheme;
     const isActivePane = active && !hidden;
     const onScreen = splitMode === 'off' ? active : (!hidden && activeSpecialTab === null);
-    const isSsh = session.terminalType === 'ssh';
     const containerClass = [
       'terminal-tab-content',
       isSlot ? 'split-cell' : '',
@@ -315,7 +314,6 @@ export const TerminalPanel: FC = () => {
                 isActive={isActivePane}
                 visible={!hidden}
                 onScreen={onScreen}
-                isSsh={isSsh}
                 readOnly={!settings.webApiShareSessions && session.owner !== clientTerminalOwner()}
                 splitMode={splitMode}
               />
@@ -375,7 +373,8 @@ export const TerminalPanel: FC = () => {
 
   return (
     <div className="terminal-panel">
-      {!settings.experimentalProjectTasks && !settings.enableTabNavigation && (sessions.length > 0 || gitHistoryTab || gitChangesTab || claudeReplayTab || agentTabs.length > 0 || scheduledTasksTabOpen) && (
+      {topBar}
+      {settings.workspaceLayoutMode !== 'unified' && !settings.experimentalProjectTasks && !settings.enableTabNavigation && (sessions.length > 0 || gitHistoryTab || gitChangesTab || claudeReplayTab || agentTabs.length > 0 || scheduledTasksTabOpen) && (
         <TerminalTabBar />
       )}
       <div
@@ -405,6 +404,8 @@ export const TerminalPanel: FC = () => {
                 key={gitChangesTab.repoRoot}
                 repoRoot={gitChangesTab.repoRoot}
                 branch={gitChangesTab.branch}
+                initialFilePath={gitChangesTab.initialFilePath}
+                selectSeq={gitChangesTab.selectSeq}
               />
             </Suspense>
           </div>

@@ -155,7 +155,7 @@ async function restoreTerminalTab(tab: SavedTab): Promise<string | undefined> {
   // 本地默认 Shell，否则重建的会话仍无法命中右键菜单的本地 Shell 判定。
   // 本地 Shell 判定同样要用归一化后的类型：空串会让记录目录被误判为非本地
   // 终端而丢弃（startupPath 变 undefined，恢复后只能靠 writeToTerminal 补 cd）。
-  const blankTerminalType = (tab.terminalType || defaultShellType()) as 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'sh' | 'zsh' | 'ssh' | 'docker' | 'k8s';
+  const blankTerminalType = (tab.terminalType || defaultShellType()) as 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'sh' | 'zsh';
   const startupPath = tab.directory && isLocalShellTerminal(blankTerminalType)
     ? tab.directory
     : undefined;

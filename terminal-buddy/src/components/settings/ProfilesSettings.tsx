@@ -28,34 +28,16 @@ const TYPE_BADGES: Record<Profile['terminalType'], string> = {
   bash: 'BASH',
   sh: 'SH',
   zsh: 'ZSH',
-  ssh: 'SSH',
-  docker: 'DK',
-  k8s: 'K8S',
   editor: 'ED',
   mstsc: 'RDP',
 };
 
 function formatProfileTarget(profile: Profile, projects: Project[]): string {
-  if (profile.terminalType === 'ssh') {
-    if (!profile.sshHost) return '未配置主机';
-    const userPrefix = profile.sshUser ? `${profile.sshUser}@` : '';
-    const portSuffix = profile.sshPort && profile.sshPort !== 22 ? `:${profile.sshPort}` : '';
-    return `${userPrefix}${profile.sshHost}${portSuffix}`;
-  }
   if (profile.terminalType === 'mstsc') {
     if (!profile.mstscHost) return '未配置主机';
     const userPrefix = profile.mstscUser ? `${profile.mstscUser}@` : '';
     const portSuffix = profile.mstscPort && profile.mstscPort !== 3389 ? `:${profile.mstscPort}` : '';
     return `${userPrefix}${profile.mstscHost}${portSuffix}`;
-  }
-  if (profile.terminalType === 'docker') {
-    return profile.dockerContainerName || '未配置容器';
-  }
-  if (profile.terminalType === 'k8s') {
-    if (profile.k8sNamespace) {
-      return profile.k8sPodName ? `${profile.k8sNamespace} / ${profile.k8sPodName}` : profile.k8sNamespace;
-    }
-    return profile.k8sPodName || '未配置命名空间';
   }
   return effectiveProfilePath(profile, projects) || '未设置项目路径';
 }
@@ -330,10 +312,7 @@ export const ProfilesSettings: FC<ProfilesSettingsProps> = ({ askConfirm, dismis
               {filteredProfiles.map(profile => {
                 const badge = TYPE_BADGES[profile.terminalType] || profile.terminalType.toUpperCase();
                 const isRemote = (
-                  profile.terminalType === 'ssh'
-                  || profile.terminalType === 'docker'
-                  || profile.terminalType === 'k8s'
-                  || profile.terminalType === 'mstsc'
+                  profile.terminalType === 'mstsc'
                 );
                 const targetText = formatProfileTarget(profile, projects);
                 const groupName = profile.group || '默认';

@@ -1,6 +1,5 @@
 import * as tauriService from '../services/tauri';
 import { readClientData, writeClientData } from '../services/tauri';
-import { getVSCodeStyleTerminalSuggestions } from './terminalSuggestions';
 
 export interface CommandItem {
   name: string;
@@ -34,7 +33,6 @@ export const initCmdOverrides = async (): Promise<void> => {
 export function saveCmdOverrides(overrides: Record<string, CmdOverride>) {
   _cachedOverrides = overrides;
   writeClientData('cmd_overrides', JSON.stringify(overrides)).catch(() => {});
-  invalidateSuggestionsCache();
 }
 
 let _cachedCustomCommands: CommandItem[] | null = null;
@@ -53,7 +51,6 @@ export const initCustomCommands = async (): Promise<void> => {
 export function saveCustomCommands(cmds: CommandItem[]) {
   _cachedCustomCommands = cmds;
   writeClientData('cmd_custom', JSON.stringify(cmds)).catch(() => {});
-  invalidateSuggestionsCache();
 }
 
 export function getEffectiveTemplates(): CommandTemplate[] {
@@ -85,106 +82,6 @@ export function getEffectiveTemplates(): CommandTemplate[] {
   return result;
 }
 
-export interface SuggestionItem {
-  command: string;
-  desc: string;
-  kind?: 'command' | 'subcommand' | 'option' | 'argument' | 'template';
-  source?: string;
-}
-
-const BUILTIN_COMMAND_SUGGESTIONS: SuggestionItem[] = [
-  { command: 'claude --dangerously-skip-permissions', desc: 'Claude Code 跳过权限确认启动' },
-  { command: 'git clean -fd', desc: '删除未跟踪的文件和目录(不可恢复)' },
-  { command: 'git reset --hard HEAD', desc: '丢弃已跟踪文件的未提交变更(不可恢复)' },
-];
-
-let suggestionsCache: SuggestionItem[] | null = null;
-let suggestionsDirty = true;
-
-export function invalidateSuggestionsCache() {
-  suggestionsDirty = true;
-  suggestionsCache = null;
-}
-
-export function getAllSuggestions(): SuggestionItem[] {
-  if (!suggestionsDirty && suggestionsCache) return suggestionsCache;
-
-  const tplMap = new Map<string, SuggestionItem>();
-
-  for (const suggestion of BUILTIN_COMMAND_SUGGESTIONS) {
-    tplMap.set(suggestion.command, suggestion);
-  }
-
-  for (const cat of getEffectiveTemplates()) {
-    for (const c of cat.commands) {
-      const key = c.command.trim();
-      if (!tplMap.has(key)) {
-        tplMap.set(key, { command: key, desc: c.desc });
-      }
-    }
-  }
-
-  const result: SuggestionItem[] = [...tplMap.values()];
-
-  suggestionsCache = result;
-  suggestionsDirty = false;
-  return result;
-}
-
-// 子序列模糊匹配：query 的每个字符按顺序出现在 text 中即可命中（如 ns 匹配 netstat）
-const isSubsequence = (query: string, text: string): boolean => {
-  let index = 0;
-  for (const ch of text) {
-    if (ch === query[index]) {
-      index += 1;
-      if (index === query.length) return true;
-    }
-  }
-  return false;
-};
-
-export function getTerminalSuggestions(input: string): SuggestionItem[] {
-  const query = input.trimStart().toLowerCase();
-  if (!query) return [];
-
-  const ranked = new Map<string, { item: SuggestionItem; score: number; order: number }>();
-  let order = 0;
-
-  const add = (item: SuggestionItem, score: number) => {
-    const key = item.command.trim();
-    const existing = ranked.get(key);
-    if (!existing || score < existing.score) {
-      ranked.set(key, { item, score, order: existing?.order ?? order++ });
-    }
-  };
-
-  for (const suggestion of getVSCodeStyleTerminalSuggestions(input)) {
-    add(suggestion, 0);
-  }
-
-  for (const suggestion of getAllSuggestions()) {
-    const command = suggestion.command.toLowerCase();
-    const desc = suggestion.desc.toLowerCase();
-    if (command === query) continue;
-    // 命令与说明均支持子序列模糊匹配；命令命中（10）优先于说明命中（30）
-    if (isSubsequence(query, command)) {
-      add({ ...suggestion, kind: suggestion.kind ?? 'template' }, 10);
-    } else if (isSubsequence(query, desc)) {
-      add({ ...suggestion, kind: suggestion.kind ?? 'template' }, 30);
-    }
-  }
-
-  return [...ranked.values()]
-    .sort((a, b) => {
-      if (a.score !== b.score) return a.score - b.score;
-      if (a.item.command.length !== b.item.command.length) {
-        return a.item.command.length - b.item.command.length;
-      }
-      return a.order - b.order;
-    })
-    .map(({ item }) => item);
-}
-
 export async function initPersistedTemplates(): Promise<void> {
   const defaultContent = JSON.stringify(COMMAND_TEMPLATES, null, 2);
   const isNew = await tauriService.initCommandTemplates(defaultContent);
@@ -198,7 +95,6 @@ export async function initPersistedTemplates(): Promise<void> {
       }
     } catch {}
   }
-  invalidateSuggestionsCache();
 }
 
 export const COMMAND_TEMPLATES: CommandTemplate[] = [

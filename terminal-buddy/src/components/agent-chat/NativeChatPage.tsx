@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlignLeft, AlignRight, Bell, BellOff, Bot, Command, Compass, Download, Eraser, GitBranch, Minimize2, MoveHorizontal } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { AlignLeft, AlignRight, Bell, BellOff, Bot, Command, Compass, Download, Eraser, GitBranch, Minimize2, MoveHorizontal , Globe } from 'lucide-react';
 import { AgentIcon } from './AgentIcon';
 import { ChatNodeRail, type ChatNode } from './ChatNodeRail';
 import {
@@ -21,9 +21,10 @@ import {
   aiSessionCommand,
   aiSessionRewind,
   aiSessionFork,
-  aiTranscribeAudio,
+  gitGetChangedFiles,
   openPath,
   searchWorkspaceFiles,
+  type GitChangedFile,
   listenTauri,
   type WorkspaceFileMatch,
   type AiAgent,
@@ -36,6 +37,8 @@ import {
 import { useAppStore, type AgentDraftImage, type NativeAgentTab } from '../../stores/appStore';
 import { AgentMessageList, type AgentMessageListHandle, type ChatBlock } from './AgentMessageList';
 import { AgentDrawer } from './AgentDrawer';
+import { ArtifactPreviewPanel } from '../preview/ArtifactPreviewPanel';
+import { isPreviewableFilePath, resolveSessionFilePath, type PreviewTarget } from '../../services/preview';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatComposer, type DraftFileAttachment } from './ChatComposer';
 import { UsagePanel } from './UsagePanel';
@@ -54,13 +57,17 @@ import { isSessionMuted, playApprovalSound, playTurnCompleteSound, toggleSession
 import { QuotaBadge } from './QuotaBadge';
 import { CommandPalette, type PaletteAction } from './CommandPalette';
 import {
-  AGENT_CHAT_WIDTH_OPTIONS,
+  AGENT_CHAT_WIDTH_MAX,
+  AGENT_CHAT_WIDTH_MIN,
+  AGENT_CHAT_WIDTH_PRESETS,
+  clampAgentChatWidth,
   getAppSettings,
   saveAppSettings,
   type AgentChatWidth,
   type AgentMessageAlignment,
 } from '../../utils/settings';
 import { openExistingAgentSession } from '../../utils/openAgentChat';
+import { loadGitRepositoryStatus } from '../../services/gitStatusCache';
 import './AgentChat.css';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -254,8 +261,12 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     () => getAppSettings().agentMessageAlignment,
   );
   const [chatWidth, setChatWidth] = useState<AgentChatWidth>(
-    () => getAppSettings().agentChatWidth,
+    () => clampAgentChatWidth(getAppSettings().agentChatWidth),
   );
+  const [widthPopoverOpen, setWidthPopoverOpen] = useState(false);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
+  const widthPopoverRef = useRef<HTMLDivElement>(null);
+  const widthBtnRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const sync = () => {
       const next = getAppSettings();
@@ -272,13 +283,32 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     setMessageAlignment(nextAlignment);
     saveAppSettings({ ...current, agentMessageAlignment: nextAlignment });
   }, []);
-  const cycleChatWidth = useCallback(() => {
-    const current = getAppSettings();
-    const index = AGENT_CHAT_WIDTH_OPTIONS.indexOf(current.agentChatWidth);
-    const nextWidth = AGENT_CHAT_WIDTH_OPTIONS[(index + 1) % AGENT_CHAT_WIDTH_OPTIONS.length];
+  const updateChatWidth = useCallback((raw: number) => {
+    const nextWidth = clampAgentChatWidth(raw);
     setChatWidth(nextWidth);
-    saveAppSettings({ ...current, agentChatWidth: nextWidth });
+    const current = getAppSettings();
+    if (current.agentChatWidth !== nextWidth) {
+      saveAppSettings({ ...current, agentChatWidth: nextWidth });
+    }
   }, []);
+
+  useEffect(() => {
+    if (!widthPopoverOpen) return;
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (widthPopoverRef.current?.contains(target) || widthBtnRef.current?.contains(target)) return;
+      setWidthPopoverOpen(false);
+    };
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setWidthPopoverOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [widthPopoverOpen]);
   // 子代理抽屉：记录选中的 (agent, subagentKey)。抽屉只读 messages，不影响主列表虚拟化。
   const [selected, setSelected] = useState<SelectedSubagent | null>(null);
   // 关闭抽屉后把焦点还给触发它的 chip（按 taskId 找回；chip 可能已被淘汰，找不到就算了）。
@@ -1096,10 +1126,6 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   // Wave 1-3: 静音开关、命令面板、语音听写、Plan 模式、压缩/清空、回溯、分叉、导出、file:line 跳转
   const [muted, setMuted] = useState(() => isSessionMuted(tab.sessionId));
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [recording, setRecording] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
   const prevStatusRef = useRef<string | undefined>(undefined);
   const prevApprovalCountRef = useRef<number>(0);
 
@@ -1193,61 +1219,105 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     }
   }, []);
 
-  const handleOpenFileLink = useCallback((relPath: string, _line?: number) => {
-    const clean = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
-    if (!clean || clean.includes('..')) return;
-    const isAbsolute = clean.startsWith('/') || /^[A-Za-z]:\//.test(clean);
-    const base = tab.projectPath.replace(/\\/g, '/').replace(/\/+$/, '');
-    const fullPath = isAbsolute ? clean : `${base}/${clean}`;
-    void openPath(fullPath).catch(reason => setError(`打开文件失败：${String(reason)}`));
-  }, [tab.projectPath]);
+  const [sessionGitChanges, setSessionGitChanges] = useState<{ repoRoot: string; branch: string; files: GitChangedFile[] } | null>(null);
+  const effectiveWorkDir = session?.worktree?.path || tab.projectPath;
 
-  const toggleVoiceRecording = useCallback(async () => {
-    if (transcribing) return;
-    if (recording && mediaRecorderRef.current) {
-      mediaRecorderRef.current.stop();
-      setRecording(false);
+  useEffect(() => {
+    if (busy || !effectiveWorkDir || messageCount === 0) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const status = await loadGitRepositoryStatus(effectiveWorkDir, { force: true });
+        if (cancelled || !status?.repoRoot) {
+          if (!cancelled) setSessionGitChanges(null);
+          return;
+        }
+        const files = await gitGetChangedFiles(status.repoRoot);
+        if (!cancelled) {
+          setSessionGitChanges({ repoRoot: status.repoRoot, branch: status.branch || 'HEAD', files });
+        }
+      } catch {
+        if (!cancelled) setSessionGitChanges(null);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [busy, effectiveWorkDir, messageCount]);
+
+  const handleOpenGitDiff = useCallback((filePath: string) => {
+    const openForRepo = (repoRoot: string, branch: string) => {
+      const normRoot = repoRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+      const normFile = filePath.replace(/\\/g, '/');
+      let rel = normFile;
+      if (normFile.toLowerCase().startsWith(`${normRoot.toLowerCase()}/`)) {
+        rel = normFile.slice(normRoot.length + 1);
+      } else {
+        rel = normFile.replace(/^\.\//, '');
+      }
+      useAppStore.getState().openGitChangesTab({
+        repoRoot,
+        branch: branch || 'HEAD',
+        initialFilePath: rel,
+        selectSeq: Date.now(),
+      });
+    };
+    if (sessionGitChanges?.repoRoot) {
+      openForRepo(sessionGitChanges.repoRoot, sessionGitChanges.branch);
       return;
     }
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setError('当前浏览器/环境不支持麦克风录音');
+    if (!effectiveWorkDir) return;
+    void loadGitRepositoryStatus(effectiveWorkDir, { force: true })
+      .then(status => {
+        if (status?.repoRoot) {
+          openForRepo(status.repoRoot, status.branch || 'HEAD');
+        } else {
+          handleOpenFileLink(filePath);
+        }
+      })
+      .catch(() => { handleOpenFileLink(filePath); });
+  }, [effectiveWorkDir, sessionGitChanges]);
+
+  const handlePreviewFile = useCallback((rawPath: string) => {
+    const fullPath = resolveSessionFilePath(rawPath, effectiveWorkDir || tab.projectPath);
+    if (!fullPath || fullPath.includes('..')) return;
+    setPreviewTarget({
+      kind: 'file',
+      path: fullPath,
+      rootDir: effectiveWorkDir || tab.projectPath,
+    });
+  }, [effectiveWorkDir, tab.projectPath]);
+
+  const handlePreviewCode = useCallback((format: 'html' | 'svg', code: string) => {
+    setPreviewTarget({
+      kind: 'inline',
+      format,
+      code,
+      title: format === 'svg' ? 'SVG 实时预览' : 'HTML 实时预览',
+    });
+  }, []);
+
+  const handlePreviewPort = useCallback((port: number, path = '/') => {
+    setPreviewTarget({
+      kind: 'port',
+      port,
+      path,
+      title: `远程端口 :${port}`,
+    });
+  }, []);
+
+  const handleOpenFileLink = useCallback((relPath: string, line?: number) => {
+    const fullPath = resolveSessionFilePath(relPath, effectiveWorkDir || tab.projectPath);
+    if (!fullPath || fullPath.includes('..')) return;
+    if (!line && isPreviewableFilePath(fullPath)) {
+      setPreviewTarget({
+        kind: 'file',
+        path: fullPath,
+        rootDir: effectiveWorkDir || tab.projectPath,
+      });
       return;
     }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      audioChunksRef.current = [];
-      recorder.ondataavailable = e => {
-        if (e.data.size > 0) audioChunksRef.current.push(e.data);
-      };
-      recorder.onstop = () => {
-        stream.getTracks().forEach(t => t.stop());
-        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-        if (blob.size === 0) return;
-        setTranscribing(true);
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-          void aiTranscribeAudio({ audioBase64: dataUrl, mimeType: blob.type || 'audio/webm' })
-            .then(res => {
-              if (res.text) {
-                setDraft(draft ? `${draft.trimEnd()} ${res.text}` : res.text);
-                window.setTimeout(() => inputRef.current?.focus(), 0);
-              }
-            })
-            .catch(reason => setError(String(reason)))
-            .finally(() => setTranscribing(false));
-        };
-        reader.readAsDataURL(blob);
-      };
-      mediaRecorderRef.current = recorder;
-      recorder.start();
-      setRecording(true);
-    } catch (reason) {
-      setError(`启动录音失败：${String(reason)}`);
-    }
-  }, [draft, recording, setDraft, transcribing]);
+    void openPath(fullPath).catch(reason => setError(`打开文件失败：${String(reason)}`));
+  }, [effectiveWorkDir, tab.projectPath]);
+
 
   // 全局 Ctrl+K / F1 打开命令面板
   useEffect(() => {
@@ -1330,6 +1400,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       className="agent-chat-page native"
       data-content-width={chatWidth}
       data-has-rail={messageQuickJump && outlineNodes.length > 0 ? 'true' : 'false'}
+      style={{ '--agent-content-width-pct': `${chatWidth}%` } as CSSProperties}
     >
       <header className="agent-chat-header">
         <div className="agent-chat-heading">
@@ -1371,14 +1442,58 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           )}
           <button
             type="button"
-            className="agent-header-icon-btn"
-            onClick={cycleChatWidth}
-            title={`对话内容宽度：${chatWidth}%${chatWidth === 100 ? '（两边对齐）' : ''}，点击切换（50% / 80% / 100%）`}
-            aria-label={`切换对话内容宽度，当前 ${chatWidth}%`}
+            className={`agent-header-icon-btn${previewTarget?.kind === 'port' ? ' active' : ''}`}
+            onClick={() => setPreviewTarget(cur => (cur?.kind === 'port' ? null : { kind: 'port', port: 5173, path: '/', title: '远程端口 :5173' }))}
+            title="内置预览远程本地端口（如 5173 / 3000 / 8000）"
+            aria-label="远程端口预览"
+            aria-pressed={previewTarget?.kind === 'port'}
           >
-            <MoveHorizontal aria-hidden="true" />
-            <span className="agent-header-count">{chatWidth}%</span>
+            <Globe aria-hidden="true" />
           </button>
+          <div className="agent-width-control">
+            <button
+              ref={widthBtnRef}
+              type="button"
+              className={`agent-header-icon-btn${widthPopoverOpen ? ' active' : ''}`}
+              onClick={() => setWidthPopoverOpen(v => !v)}
+              title={`对话内容宽度：${chatWidth}%（点击拖动调整 50%–100%）`}
+              aria-label={`调整对话内容宽度，当前 ${chatWidth}%`}
+              aria-expanded={widthPopoverOpen}
+            >
+              <MoveHorizontal aria-hidden="true" />
+              <span className="agent-header-count">{chatWidth}%</span>
+            </button>
+            {widthPopoverOpen && (
+              <div ref={widthPopoverRef} className="agent-width-popover" role="dialog" aria-label="调整会话内容宽度">
+                <div className="agent-width-popover-head">
+                  <span>内容宽度</span>
+                  <span className="agent-width-popover-val">{chatWidth}%</span>
+                </div>
+                <input
+                  type="range"
+                  className="agent-width-slider"
+                  min={AGENT_CHAT_WIDTH_MIN}
+                  max={AGENT_CHAT_WIDTH_MAX}
+                  step={1}
+                  value={chatWidth}
+                  aria-label="会话内容宽度百分比"
+                  onChange={e => updateChatWidth(Number(e.target.value))}
+                />
+                <div className="agent-width-presets">
+                  {AGENT_CHAT_WIDTH_PRESETS.map(val => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`agent-width-preset${chatWidth === val ? ' active' : ''}`}
+                      onClick={() => updateChatWidth(val)}
+                    >
+                      {val}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             className={`agent-header-icon-btn${messageAlignment === 'left' ? ' active' : ''}`}
@@ -1477,8 +1592,14 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           onRewind={handleRewind}
           onFork={handleFork}
           onOpenFileLink={handleOpenFileLink}
+          onPreviewFile={handlePreviewFile}
+          onPreviewCode={handlePreviewCode}
+          onPreviewPort={handlePreviewPort}
           forkedFrom={session?.forkedFrom}
           onOpenParentSession={handleOpenParentSession}
+          sessionChangedFiles={sessionGitChanges}
+          onOpenGitDiff={handleOpenGitDiff}
+          lastTurnUsage={session?.usage?.lastTurn}
         />
         {messageQuickJump && (
           <ChatNodeRail
@@ -1498,6 +1619,14 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
             onSwitchAgent={switchDrawerAgent}
             parentNeedsApproval={parentNeedsApproval}
             onJumpToApproval={jumpToApproval}
+          />
+        )}
+        {previewTarget && (
+          <ArtifactPreviewPanel
+            mode="drawer"
+            target={previewTarget}
+            onClose={() => setPreviewTarget(null)}
+            onChangeTarget={setPreviewTarget}
           />
         )}
       </div>
@@ -1573,9 +1702,6 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
             ))}
           </div>
         ) : null}
-        recording={recording}
-        transcribing={transcribing}
-        onToggleVoice={() => { void toggleVoiceRecording(); }}
         inputRef={inputRef}
         fileInputRef={fileInputRef}
       />

@@ -69,7 +69,6 @@ rand = "0.9"
 rusqlite = { version = "0.42", default-features = false, features = ["bundled", "cache"] }
 base64 = "0.22"
 urlencoding = "2"
-ssh2 = "0.9"
 shell-words = "1.1"
 zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }

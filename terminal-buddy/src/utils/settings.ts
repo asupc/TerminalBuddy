@@ -46,17 +46,31 @@ export type BreathingLightColorMode = 'tab' | 'custom';
 export type LaunchWindowMode = 'windowed' | 'maximized';
 export type TerminalLoadingMode = 'default' | 'vsCode';
 export type UiStyle = 'default' | 'sidebar';
+/** 主界面布局方案：unified = 项目一体树（新版方案 A），classic = 经典分栏模式（原有 UI）。 */
+export type WorkspaceLayoutMode = 'unified' | 'classic';
+
+export const isWorkspaceLayoutMode = (value: unknown): value is WorkspaceLayoutMode => (
+  value === 'unified' || value === 'classic'
+);
 /** Markdown 文档默认打开方式：源码 / 分屏 / 预览。 */
 export type MarkdownDefaultViewMode = 'source' | 'split' | 'preview';
 /** 原生会话用户消息对齐方式：右对齐卡片（默认）或左对齐文档风。 */
 export type AgentMessageAlignment = 'right' | 'left';
-/** 原生会话内容宽度档位：50% / 80%（默认）/ 100%（左右两边对齐）。 */
-export type AgentChatWidth = 50 | 80 | 100;
+/** 原生会话内容宽度百分比：50%–100% 任意整数（默认 80%，100% 时左右两边对齐）。 */
+export type AgentChatWidth = number;
 
-export const AGENT_CHAT_WIDTH_OPTIONS: ReadonlyArray<AgentChatWidth> = [50, 80, 100];
+export const AGENT_CHAT_WIDTH_MIN = 50;
+export const AGENT_CHAT_WIDTH_MAX = 100;
+export const AGENT_CHAT_WIDTH_PRESETS: ReadonlyArray<number> = [50, 65, 80, 100];
+export const AGENT_CHAT_WIDTH_OPTIONS: ReadonlyArray<number> = AGENT_CHAT_WIDTH_PRESETS;
+
+export const clampAgentChatWidth = (value: unknown): AgentChatWidth => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 80;
+  return Math.min(AGENT_CHAT_WIDTH_MAX, Math.max(AGENT_CHAT_WIDTH_MIN, Math.round(value)));
+};
 
 export const isAgentChatWidth = (value: unknown): value is AgentChatWidth => (
-  value === 50 || value === 80 || value === 100
+  typeof value === 'number' && Number.isFinite(value) && value >= AGENT_CHAT_WIDTH_MIN && value <= AGENT_CHAT_WIDTH_MAX
 );
 
 export const isMarkdownDefaultViewMode = (value: unknown): value is MarkdownDefaultViewMode => (
@@ -70,6 +84,7 @@ export const getMarkdownDefaultViewMode = (): MarkdownDefaultViewMode => {
 };
 
 export interface AppSettings {
+  workspaceLayoutMode: WorkspaceLayoutMode;
   uiStyle: UiStyle;
   /** 侧栏风格下上次选中的面板，null 表示全部收起。 */
   sidebarPanel: 'config' | 'files' | 'tabs' | 'history' | null;
@@ -98,8 +113,6 @@ export interface AppSettings {
   webApiUsername: string;
   breathingLightColorMode: BreathingLightColorMode;
   breathingLightCustomColor: string;
-  sshDownloadDir: string;
-  serverMonitorInterval: number;
   webApiShareSessions: boolean;
   /** 新会话形态：true = 原生会话，false = 终端接力（默认）。只影响之后新建的会话。 */
   nativeChatSessions: boolean;
@@ -137,6 +150,7 @@ export interface AppSettings {
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
+  workspaceLayoutMode: 'unified',
   uiStyle: 'default',
   sidebarPanel: 'config',
   showStatusBar: true,
@@ -163,8 +177,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   webApiUsername: 'admin',
   breathingLightColorMode: 'tab',
   breathingLightCustomColor: '#FFC107',
-  sshDownloadDir: '',
-  serverMonitorInterval: 3,
   webApiShareSessions: false,
   nativeChatSessions: false,
   messageQuickJump: true,
@@ -269,12 +281,6 @@ export const initAppSettings = async (): Promise<void> => {
         parsed.appOpacityBySkin = parsed.terminalBackgroundOpacityBySkin;
       }
       delete parsed.terminalBackgroundOpacityBySkin;
-      // 迁移上一轮未发布的 autocompleteHotkey 到统一 hotkeys 映射
-      const legacyHotkey = (parsed as Partial<AppSettings> & { autocompleteHotkey?: string }).autocompleteHotkey;
-      if (legacyHotkey !== undefined && parsed.hotkeys === undefined) {
-        parsed.hotkeys = { autocomplete: legacyHotkey };
-      }
-      delete (parsed as Partial<AppSettings> & { autocompleteHotkey?: string }).autocompleteHotkey;
       parsed.appOpacityBySkin = getAppOpacities({ ...DEFAULT_SETTINGS, ...parsed } as AppSettings);
       // 兼容旧版总开关：升级后保留用户此前关闭通知的选择。
       if (parsed.claudeCodeNotifications === false && parsed.claudeDecisionNotifications === undefined) {
@@ -288,12 +294,15 @@ export const initAppSettings = async (): Promise<void> => {
         && parsed.sidebarPanel !== 'history') {
         parsed.sidebarPanel = DEFAULT_SETTINGS.sidebarPanel;
       }
+      if (!isWorkspaceLayoutMode(parsed.workspaceLayoutMode)) {
+        parsed.workspaceLayoutMode = DEFAULT_SETTINGS.workspaceLayoutMode;
+      }
       if (parsed.agentMessageAlignment !== 'left' && parsed.agentMessageAlignment !== 'right') {
         parsed.agentMessageAlignment = DEFAULT_SETTINGS.agentMessageAlignment;
       }
-      if (!isAgentChatWidth(parsed.agentChatWidth)) {
-        parsed.agentChatWidth = DEFAULT_SETTINGS.agentChatWidth;
-      }
+      parsed.agentChatWidth = isAgentChatWidth(parsed.agentChatWidth)
+        ? clampAgentChatWidth(parsed.agentChatWidth)
+        : DEFAULT_SETTINGS.agentChatWidth;
       _cachedSettings = parsed as AppSettings;
       applyAppOpacity(getAppSettings());
       window.dispatchEvent(new CustomEvent('app-settings-changed'));

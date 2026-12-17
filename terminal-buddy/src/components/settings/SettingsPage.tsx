@@ -12,7 +12,6 @@ import {
   Palette,
   Plug,
   Search,
-  Server,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
@@ -21,8 +20,6 @@ import {
 } from 'lucide-react';
 import {
   getBackendAppSettings,
-  getDataPath,
-  getDownloadsDirectory,
   getVsCodeTerminalSupport,
   syncLaunchAtLogin,
   type VsCodeTerminalSupport,
@@ -41,7 +38,6 @@ const ProfilesSettings = lazy(() => import('./ProfilesSettings').then(module => 
 const CommandsSettings = lazy(() => import('./CommandsSettings').then(module => ({ default: module.CommandsSettings })));
 const ExclusionSettings = lazy(() => import('./ExclusionSettings').then(module => ({ default: module.ExclusionSettings })));
 const AiUsageSettings = lazy(() => import('./AiUsageSettings').then(module => ({ default: module.AiUsageSettings })));
-const SshSettings = lazy(() => import('./SshSettings').then(module => ({ default: module.SshSettings })));
 const WebManageSettings = lazy(() => import('../shared/WebManageDialog').then(module => ({ default: module.WebManageSettings })));
 const AgentManagementSettings = lazy(() => import('./AgentManagementSettings').then(module => ({ default: module.AgentManagementSettings })));
 const LlmProvidersSettings = lazy(() => import('./LlmProvidersSettings').then(module => ({ default: module.LlmProvidersSettings })));
@@ -91,7 +87,6 @@ type SettingsSectionId =
   | 'commands'
   | 'exclusions'
   | 'ai-usage'
-  | 'ssh'
   | 'web-auth'
   | 'web-management'
   | 'agent-cli'
@@ -127,9 +122,8 @@ const SECTION_GROUPS: ReadonlyArray<SettingsGroup> = [
     id: 'terminal',
     label: '终端与连接',
     sections: [
-      { id: 'profiles', label: '项目与连接', icon: Plug, description: '按项目与分组集中管理终端、SSH、容器及远程桌面连接', keywords: ['profile', 'ssh', 'docker', 'powershell', 'cmd', 'mstsc', 'rdp', '项目与命令', '连接'] },
+      { id: 'profiles', label: '项目与连接', icon: Plug, description: '按项目与分组集中管理本地终端、命令脚本及远程桌面连接', keywords: ['profile', 'powershell', 'cmd', 'bash', 'mstsc', 'rdp', '项目与命令', '连接'] },
       { id: 'commands', label: '命令模板', icon: SquareTerminal, description: '常用终端命令模板库与自定义命令', keywords: ['template', 'cmd', 'snippet'] },
-      { id: 'ssh', label: 'SSH 设置', icon: Server, description: 'SSH 远程文件下载路径与服务器负载探针刷新', keywords: ['download', 'monitor', 'cpu', 'memory'] },
       // Docker 网页版专属：非 Docker 环境在 visibleGroups 中过滤掉
       { id: 'web-auth', label: '网页认证', icon: ShieldCheck, description: 'Docker 网页登录管理员密码与主页标题', keywords: ['web', 'docker', 'password', 'title', 'login', 'auth', '认证', '标题'] },
     ],
@@ -179,8 +173,6 @@ export const SettingsPage: FC<SettingsPageProps> = ({ onClose }) => {
   const [dialogSize, setDialogSize] = useState<SettingsDialogSize | null>(readSettingsDialogSize);
 
   const navButtonRefs = useRef<Partial<Record<SettingsSectionId, HTMLButtonElement | null>>>({});
-  const dataPathLoadedRef = useRef(false);
-  const sshDefaultRequestedRef = useRef(false);
 
   const askConfirm = (message: string, onConfirm: () => void) => {
     setConfirmDialog({ message, onConfirm });
@@ -266,16 +258,6 @@ export const SettingsPage: FC<SettingsPageProps> = ({ onClose }) => {
     }).catch(() => {});
   }, []);
 
-  useEffect(() => {
-    if (activeSection === 'data' && !dataPathLoadedRef.current) {
-      dataPathLoadedRef.current = true;
-      getDataPath().then(setDataPath).catch(() => {});
-    }
-    if (activeSection === 'ssh' && !settings.sshDownloadDir && !sshDefaultRequestedRef.current) {
-      sshDefaultRequestedRef.current = true;
-      getDownloadsDirectory().then(directory => updateSetting('sshDownloadDir', directory)).catch(() => {});
-    }
-  }, [activeSection, settings.sshDownloadDir]);
 
   const selectSection = (sectionId: SettingsSectionId) => {
     setVisitedSections(previous => {
@@ -340,8 +322,6 @@ export const SettingsPage: FC<SettingsPageProps> = ({ onClose }) => {
         return <ExclusionSettings askConfirm={askConfirm} setConfirmDialog={setConfirmDialog} />;
       case 'ai-usage':
         return <AiUsageSettings settings={settings} updateSetting={updateSetting} />;
-      case 'ssh':
-        return <SshSettings settings={settings} updateSetting={updateSetting} />;
       case 'web-auth':
         return <WebAuthSettings />;
       case 'web-management':

@@ -81,7 +81,6 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/ai/sessions/{id}/command", post(handlers::ai_chat_handler::run_command))
         .route("/api/ai/sessions/{id}/rewind", post(handlers::ai_chat_handler::rewind))
         .route("/api/ai/sessions/{id}/fork", post(handlers::ai_chat_handler::fork))
-        .route("/api/ai/transcribe", post(handlers::ai_chat_handler::transcribe_audio))
         .route("/api/ai/sessions/{id}/approvals", post(handlers::ai_chat_handler::answer))
         .route("/ws/ai", get(handlers::ai_chat_handler::notifications_socket))
         .route("/ws/ai/{id}", get(handlers::ai_chat_handler::socket))
@@ -90,6 +89,16 @@ pub fn build_router(state: AppState) -> Router {
     // 30 秒请求超时，且流式响应体不应受该超时约束；与 AI 路由一样在超时层之后合并。
     let download_router = Router::new()
         .route("/api/desktop/download", get(handlers::desktop_handler::download))
+        .layer(DefaultBodyLimit::disable());
+    // 远程文件 / HTML / 本地端口内置预览：支持大体积媒体流、Range 与 WebSocket 代理，
+    // 在普通 API 超时层之外合并。
+    let preview_router = Router::new()
+        .route("/api/preview/mounts", post(handlers::preview_handler::create_fs_mount))
+        .route("/api/preview/ports", post(handlers::preview_handler::create_port_mount))
+        .route("/api/preview/fs/{mount_id}", get(handlers::preview_handler::serve_fs_root))
+        .route("/api/preview/fs/{mount_id}/{*rel_path}", get(handlers::preview_handler::serve_fs))
+        .route("/api/preview/port/{mount_id}", axum::routing::any(handlers::preview_handler::proxy_port_root))
+        .route("/api/preview/port/{mount_id}/{*rel_path}", axum::routing::any(handlers::preview_handler::proxy_port))
         .layer(DefaultBodyLimit::disable());
     // 上传耗时包含接收请求体，独立合并以免慢速链路上的大文件被 30 秒超时截断。
     let upload_router = Router::new()
@@ -311,6 +320,7 @@ pub fn build_router(state: AppState) -> Router {
         ))
         .merge(ai_router)
         .merge(download_router)
+        .merge(preview_router)
         .merge(upload_router)
         .with_state(state)
         .layer(axum::middleware::from_fn(fresh_frontend_document))

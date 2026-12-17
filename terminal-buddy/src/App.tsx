@@ -8,6 +8,8 @@ import { listen } from './services/remoteWorkspace/events';
 import { TitleBar } from "./components/shell/TitleBar";
 import { AppStatusBar } from "./components/shell/AppStatusBar";
 import { ConfigNav } from "./components/profile-config/ConfigNav";
+import { UnifiedWorkspaceNav } from "./components/workspace/UnifiedWorkspaceNav";
+import { WorkspaceRunBar } from "./components/workspace/WorkspaceRunBar";
 import { TerminalPanel } from "./components/terminal/TerminalPanel";
 import { TabNav } from "./components/shell/TabNav";
 import { ActivityBar, type SidebarPanel } from "./components/shell/ActivityBar";
@@ -95,15 +97,18 @@ function App() {
   const [experimentalProjectTasks, setExperimentalProjectTasks] = useState(() => getAppSettings().experimentalProjectTasks);
   const [showProjectConfigs, setShowProjectConfigs] = useState(() => getAppSettings().showProjectConfigs);
   const [panelSettingsReady, setPanelSettingsReady] = useState(false);
+  const [workspaceLayoutMode, setWorkspaceLayoutMode] = useState(() => getAppSettings().workspaceLayoutMode);
   const [uiStyle, setUiStyle] = useState(() => getAppSettings().uiStyle);
+  const isUnifiedLayout = workspaceLayoutMode === 'unified';
+  const effectiveUiStyle = isUnifiedLayout ? 'sidebar' : uiStyle;
   const [showStatusBar, setShowStatusBar] = useState(() => getAppSettings().showStatusBar);
   const [sidebarPanel, setSidebarPanel] = useState<SidebarPanel | null>(() => getAppSettings().sidebarPanel);
   // 文件与历史面板首次可见才挂载，之后保留组件状态，隐藏时暂停目录读取与历史刷新。
   const [everOpened, setEverOpened] = useState({ files: false, history: false });
   const filePanelActive = panelSettingsReady && windowMode !== 'panels-hidden'
-    && (uiStyle === 'sidebar' ? sidebarPanel === 'files' : fileTreeVisible);
+    && (effectiveUiStyle === 'sidebar' ? sidebarPanel === 'files' : fileTreeVisible);
   const historyPanelActive = panelSettingsReady && windowMode !== 'panels-hidden'
-    && (uiStyle === 'sidebar' ? sidebarPanel === 'history' : historyPanelVisible);
+    && (effectiveUiStyle === 'sidebar' ? sidebarPanel === 'history' : historyPanelVisible);
 
   useEffect(() => {
     if (!filePanelActive && !historyPanelActive) return;
@@ -130,10 +135,10 @@ function App() {
   useEffect(() => {
     if (historyPanelFocusToken === lastHistoryFocusTokenRef.current) return;
     lastHistoryFocusTokenRef.current = historyPanelFocusToken;
-    if (historyPanelFocusToken <= 0 || uiStyle !== 'sidebar') return;
+    if (historyPanelFocusToken <= 0 || effectiveUiStyle !== 'sidebar') return;
     setEverOpened(prev => (prev.history ? prev : { ...prev, history: true }));
     setSidebarPanel('history');
-  }, [historyPanelFocusToken, uiStyle]);
+  }, [historyPanelFocusToken, effectiveUiStyle]);
 
   useEffect(() => {
     checkAppUpdate()
@@ -274,13 +279,14 @@ function App() {
       applyTheme(theme);
       // 先恢复布局再挂载面板，避免冷启动或工作区切换时短暂全部展开并触发历史扫描。
       const settings = getAppSettings();
+      setWorkspaceLayoutMode(settings.workspaceLayoutMode);
       setUiStyle(settings.uiStyle);
       setShowStatusBar(settings.showStatusBar);
       setExperimentalProjectTasks(settings.experimentalProjectTasks);
       setShowProjectConfigs(settings.showProjectConfigs);
       setEnableTabNav(settings.enableTabNavigation);
       setSidebarPanel(settings.sidebarPanel === 'tabs'
-        && (settings.experimentalProjectTasks || !settings.enableTabNavigation)
+        && (settings.workspaceLayoutMode === 'unified' || settings.experimentalProjectTasks || !settings.enableTabNavigation)
         ? 'config' : settings.sidebarPanel);
       useAppStore.setState({
         configPanelVisible: settings.configPanelAutoExpand,
@@ -436,6 +442,7 @@ function App() {
       // 设置页会在 setState 的 updater 里保存设置并同步派发 app-settings-changed；
       // 这里延迟到微任务，避免在 SettingsPage 渲染期间更新 App 状态。
       queueMicrotask(() => {
+        setWorkspaceLayoutMode(settings.workspaceLayoutMode);
         setUiStyle(settings.uiStyle);
         setShowStatusBar(settings.showStatusBar);
         setExperimentalProjectTasks(settings.experimentalProjectTasks);
@@ -456,7 +463,13 @@ function App() {
       return;
     }
     useAppStore.getState().bumpTerminalLayout();
-  }, [sidebarPanel, uiStyle]);
+  }, [sidebarPanel, effectiveUiStyle, workspaceLayoutMode]);
+
+  useEffect(() => {
+    if (isUnifiedLayout) {
+      setSidebarPanel(current => (current === 'tabs' ? 'config' : current));
+    }
+  }, [isUnifiedLayout]);
 
   // 状态栏显隐会改变终端可用高度；TUI 下 ResizeObserver 不重排，走与 F11 同款强制 fit。
   const statusBarLayoutMountedRef = useRef(false);
@@ -670,7 +683,7 @@ function App() {
       const newProfile = await createProfile(
         `${profile.name} (副本)`,
         profile.group,
-        profile.terminalType as 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'sh' | 'zsh' | 'ssh' | 'docker' | 'k8s' | 'mstsc'
+        profile.terminalType as 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'sh' | 'zsh' | 'mstsc'
       );
       await updateProfile({
         ...newProfile,
@@ -796,11 +809,11 @@ function App() {
   if (!panelSettingsReady) return <div className="app-container" aria-busy="true" />;
 
   return (
-    <div className={`app-container ui-style-${uiStyle}${windowMode === 'panels-hidden' ? ' panels-hidden' : ''}`} tabIndex={0}>
+    <div className={`app-container ui-style-${effectiveUiStyle}${isUnifiedLayout ? ' layout-unified' : ' layout-classic'}${windowMode === 'panels-hidden' ? ' panels-hidden' : ''}`} tabIndex={0}>
       <AppBackgroundSync />
       <TitleBar
-        uiStyle={uiStyle}
-        experimentalProjectTasks={experimentalProjectTasks}
+        uiStyle={effectiveUiStyle}
+        experimentalProjectTasks={experimentalProjectTasks || isUnifiedLayout}
         onSettings={handleSettings}
         configPanelVisible={configPanelVisible}
         fileTreeVisible={fileTreeVisible}
@@ -815,16 +828,26 @@ function App() {
         onUpdateLastChecked={setLastCheckedAt}
       />
       <div className="main-content">
-        {uiStyle === 'sidebar' && (
+        {effectiveUiStyle === 'sidebar' && (
           <ActivityBar
             activePanel={sidebarPanel}
             tabNavigationEnabled={enableTabNav}
             experimentalProjectTasks={experimentalProjectTasks}
+            unifiedWorkspaceMode={isUnifiedLayout}
             onSelectPanel={handleSidebarPanel}
             onSettings={handleSettings}
           />
         )}
         <div className={`nav-panel-slot nav-panel-config${sidebarPanel === 'config' ? ' active' : ''}`}>
+          {isUnifiedLayout ? (
+            <UnifiedWorkspaceNav
+              isActive={windowMode !== 'panels-hidden' && sidebarPanel === 'config'}
+              onStartTerminal={handleStartTerminal}
+              onEditProfile={handleEditProfile}
+              onCopyProfile={handleCopyProfile}
+              onAddProfile={handleAddProfile}
+            />
+          ) : (
             <ConfigNav
               isActive={windowMode !== 'panels-hidden' && (uiStyle !== 'sidebar' || sidebarPanel === 'config')}
               isSidebarMode={uiStyle === 'sidebar'}
@@ -837,11 +860,12 @@ function App() {
               onCopyProfile={handleCopyProfile}
               onAddProfile={handleAddProfile}
             />
+          )}
         </div>
         <div className={`nav-panel-slot nav-panel-files${sidebarPanel === 'files' ? ' active' : ''}`}>
           {(filePanelActive || everOpened.files) && (
             <Suspense fallback={null}>
-              <FileNav isSidebarMode={uiStyle === 'sidebar'} isActive={filePanelActive} />
+              <FileNav isSidebarMode={effectiveUiStyle === 'sidebar'} isActive={filePanelActive} />
             </Suspense>
           )}
         </div>
@@ -849,13 +873,13 @@ function App() {
           {(historyPanelActive || everOpened.history) && (
             <Suspense fallback={null}>
               <HistoryPanel
-                isSidebarMode={uiStyle === 'sidebar'}
+                isSidebarMode={effectiveUiStyle === 'sidebar'}
                 isActive={historyPanelActive}
               />
             </Suspense>
           )}
         </div>
-        {enableTabNav && !experimentalProjectTasks && (
+        {!isUnifiedLayout && enableTabNav && !experimentalProjectTasks && (
           <div className={`nav-panel-slot nav-panel-tabs${sidebarPanel === 'tabs' ? ' active' : ''}`}>
             <TabNav
               isActive={windowMode !== 'panels-hidden' && (uiStyle !== 'sidebar' || sidebarPanel === 'tabs')}
@@ -868,7 +892,14 @@ function App() {
             />
           </div>
         )}
-        <TerminalPanel />
+        <TerminalPanel
+          topBar={isUnifiedLayout && windowMode !== 'panels-hidden' ? (
+            <WorkspaceRunBar
+              onStartTerminal={handleStartTerminal}
+              onAddProfile={handleAddProfile}
+            />
+          ) : undefined}
+        />
       </div>
       {showStatusBar && windowMode !== 'panels-hidden' && <AppStatusBar />}
       <div className="cartoon-anime1-overlay" aria-hidden="true">

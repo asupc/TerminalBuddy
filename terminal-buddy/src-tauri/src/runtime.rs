@@ -84,9 +84,7 @@ mod headless {
             }
             state!(super::EventBus::default());
             state!(crate::commands::TerminalService::new());
-            state!(crate::services::SshSessionService::new());
             state!(crate::services::WebServiceState::new());
-            state!(crate::commands::MonitorCache::new());
             Self(Arc::new(states))
         }
     }

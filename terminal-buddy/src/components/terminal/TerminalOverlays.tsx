@@ -1,17 +1,8 @@
 import { FC, RefObject } from 'react';
 import { X } from 'lucide-react';
-import type { Terminal } from '@xterm/xterm';
 import type { SearchAddon } from '@xterm/addon-search';
-import { getAllSuggestions, getTerminalSuggestions } from '../../data/commandTemplates';
-import { getAppSettings } from '../../utils/settings';
 import { PasteImageDialog } from '../claude-images/PasteImageDialog';
-import { resolveSplitFontSize } from './instance-utils';
-import {
-  allowsTerminalAutocomplete,
-  SUGGESTION_KIND_LABEL,
-  type AutocompleteState,
-  type TerminalContextMenuState,
-} from './terminal-helpers';
+import { type TerminalContextMenuState } from './terminal-helpers';
 
 export interface TerminalOverlaysProps {
   searchVisible: boolean;
@@ -25,21 +16,11 @@ export interface TerminalOverlaysProps {
   contextMenu: TerminalContextMenuState;
   setContextMenu: (v: TerminalContextMenuState) => void;
   contextMenuRef: RefObject<HTMLDivElement | null>;
-  isSsh?: boolean;
   readOnly?: boolean;
   onContextMenuAction: (action: 'copy' | 'paste') => void;
   pasteImageOpen: boolean;
   setPasteImageOpen: (v: boolean) => void;
   onPasteImageInsert: (text: string, submit: boolean) => void;
-  autocomplete: AutocompleteState | null;
-  autocompletePopupRef: RefObject<HTMLDivElement | null>;
-  autocompleteSearch: string;
-  setAutocompleteSearch: (v: string) => void;
-  updateAutocomplete: (val: AutocompleteState | null) => void;
-  closeAutocomplete: () => void;
-  acceptSearchPick: (command: string) => void;
-  xtermRef: RefObject<Terminal | null>;
-  splitMode?: 'off' | '2x1' | '2x2';
 }
 
 export const TerminalOverlays: FC<TerminalOverlaysProps> = ({
@@ -54,21 +35,11 @@ export const TerminalOverlays: FC<TerminalOverlaysProps> = ({
   contextMenu,
   setContextMenu,
   contextMenuRef,
-  isSsh,
   readOnly,
   onContextMenuAction,
   pasteImageOpen,
   setPasteImageOpen,
   onPasteImageInsert,
-  autocomplete,
-  autocompletePopupRef,
-  autocompleteSearch,
-  setAutocompleteSearch,
-  updateAutocomplete,
-  closeAutocomplete,
-  acceptSearchPick,
-  xtermRef,
-  splitMode,
 }) => (
   <>
     {searchVisible && (
@@ -131,10 +102,10 @@ export const TerminalOverlays: FC<TerminalOverlaysProps> = ({
           粘贴
         </div>
         <div
-          className={`context-menu-item${isSsh || readOnly ? ' disabled' : ''}`}
-          title={isSsh ? 'SSH 远程会话读不到本地图片路径' : '剪贴板图片转为 @路径 引用（Claude Code）'}
+          className={`context-menu-item${readOnly ? ' disabled' : ''}`}
+          title="剪贴板图片转为 @路径 引用（Claude Code）"
           onClick={() => {
-            if (isSsh || readOnly) return;
+            if (readOnly) return;
             setPasteImageOpen(true);
             setContextMenu({ x: 0, y: 0, anchorX: 0, anchorY: 0, visible: false });
           }}
@@ -145,89 +116,6 @@ export const TerminalOverlays: FC<TerminalOverlaysProps> = ({
     )}
     {pasteImageOpen && (
       <PasteImageDialog onClose={() => setPasteImageOpen(false)} onInsert={onPasteImageInsert} />
-    )}
-    {autocomplete?.inlineCompletion && (
-      <div
-        className="autocomplete-inline-ghost"
-        style={{
-          left: autocomplete.inlineX,
-          top: autocomplete.inlineY,
-          height: autocomplete.inlineHeight,
-          lineHeight: `${autocomplete.inlineHeight}px`,
-          fontSize: `${resolveSplitFontSize(splitMode ?? 'off', getAppSettings())}px`,
-        }}
-      >
-        {autocomplete.inlineCompletion}
-      </div>
-    )}
-    {autocomplete && (autocomplete.items.length > 0 || autocomplete.searchable) && (
-      <div
-        ref={autocompletePopupRef}
-        className={`autocomplete-popup ${autocomplete.searchable ? 'has-search' : ''}`}
-        style={{ left: autocomplete.x, top: autocomplete.y }}
-      >
-        {autocomplete.searchable && (
-          <input
-            className="autocomplete-search"
-            type="text"
-            placeholder="搜索命令或说明..."
-            value={autocompleteSearch}
-            autoFocus
-            onChange={(e) => {
-              const query = e.target.value;
-              setAutocompleteSearch(query);
-              const items = query ? getTerminalSuggestions(query) : getAllSuggestions();
-              updateAutocomplete({ ...autocomplete, items, index: items.length > 0 ? 0 : -1 });
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-                closeAutocomplete();
-                return;
-              }
-              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                if (autocomplete.items.length === 0) return;
-                e.preventDefault();
-                e.stopPropagation();
-                const delta = e.key === 'ArrowDown' ? 1 : -1;
-                const next = Math.min(Math.max(autocomplete.index + delta, 0), autocomplete.items.length - 1);
-                updateAutocomplete({ ...autocomplete, index: next });
-                return;
-              }
-              if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
-                const item = autocomplete.items[autocomplete.index >= 0 ? autocomplete.index : 0];
-                if (!item) return;
-                e.preventDefault();
-                e.stopPropagation();
-                acceptSearchPick(item.command);
-              }
-            }}
-          />
-        )}
-        {autocomplete.items.length === 0 && (
-          <div className="autocomplete-empty">无匹配命令</div>
-        )}
-        {autocomplete.items.map((cmd, i) => (
-          <div
-            key={cmd.command}
-            className={`autocomplete-item ${i === autocomplete.index ? 'selected' : ''}`}
-            onClick={() => {
-              const buffer = xtermRef.current?.buffer.active;
-              const term = xtermRef.current;
-              if (!buffer || !term || !allowsTerminalAutocomplete(term)) {
-                closeAutocomplete();
-                return;
-              }
-              acceptSearchPick(cmd.command);
-            }}
-          >
-            <span className="autocomplete-cmd">{cmd.command}</span>
-            {cmd.kind && <span className="autocomplete-kind">{SUGGESTION_KIND_LABEL[cmd.kind]}</span>}
-            <span className="autocomplete-desc">{cmd.desc}</span>
-          </div>
-        ))}
-      </div>
     )}
   </>
 );

@@ -59,15 +59,6 @@ const LOCAL_SHELL_TYPES: ReadonlySet<TerminalType> = new Set([
 function connectionDetail(profile: Profile | undefined): string | undefined {
   if (!profile) return undefined;
   switch (profile.terminalType) {
-    case 'ssh': {
-      const target = [profile.sshUser, profile.sshHost].filter(Boolean).join('@');
-      if (!target) return undefined;
-      return profile.sshPort ? `${target}:${profile.sshPort}` : target;
-    }
-    case 'docker':
-      return profile.dockerContainerName || profile.dockerContainerId || undefined;
-    case 'k8s':
-      return [profile.k8sNamespace, profile.k8sPodName].filter(Boolean).join(' / ') || undefined;
     case 'mstsc': {
       const target = [profile.mstscUser, profile.mstscHost].filter(Boolean).join('@');
       return target || undefined;
@@ -272,7 +263,6 @@ const StatusBarResources = memo(function StatusBarResources() {
     ? sessionDirectories[session.id]
       || session.startupPath
       || (profile && LOCAL_SHELL_TYPES.has(profile.terminalType) ? profile.startupPath : '')
-      || session.sshRemotePath
       || (isTerminal ? currentDirectory : '')
       || null
     : null;

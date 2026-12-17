@@ -263,15 +263,6 @@ export interface AnswerAiApproval {
   modeOverride?: string | null;
 }
 
-export interface TranscribeAudioInput {
-  audioBase64: string;
-  mimeType?: string;
-  language?: string;
-}
-
-export interface TranscribeAudioResult {
-  text: string;
-}
 
 /** CLI 历史会话条目（与手机、PC 历史面板共用）。 */
 export interface AgentHistoryItem {
@@ -335,8 +326,6 @@ export const aiSessionRewind = (id: string, messageId: string, revertFiles = fal
   invoke<AiSession>('ai_session_rewind', { id, messageId, revertFiles });
 export const aiSessionFork = (id: string, upToMessageId: string) =>
   invoke<AiSession>('ai_session_fork', { id, upToMessageId });
-export const aiTranscribeAudio = (input: TranscribeAudioInput) =>
-  invoke<TranscribeAudioResult>('ai_transcribe_audio', { input });
 export const aiSessionAnswer = (id: string, input: AnswerAiApproval) => invoke<void>('ai_session_answer', { id, input });
 export const aiSessionDelete = (id: string) => invoke<void>('ai_session_delete', { id });
 export const aiSessionPendingUpdate = (id: string, requestId: string, text: string) =>

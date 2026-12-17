@@ -8,7 +8,6 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import type { WebglAddon } from '@xterm/addon-webgl';
 import { getTerminalLoadingMode, onTerminalOutput, drainTerminalOutput, getWindowsBuildNumber } from '../../services/tauri';
 import { defaultShellType, isBrowserClient, isWebBackend } from '../../services/platform';
-import { ServerMonitor } from '../shared/ServerMonitor';
 import { listen } from './../../services/remoteWorkspace/events';
 import { getAppSettings } from '../../utils/settings';
 import { isAppHotkeyEvent } from '../../services/hotkeys';
@@ -21,10 +20,9 @@ import '@xterm/xterm/css/xterm.css';
 import './TerminalInstance.css';
 import { resolveSplitFontSize, recolorCodexInputBuffer } from './instance-utils';
 import {
-  TerminalContextMenuState, AutocompleteState, RightClickPasteState,
+  TerminalContextMenuState, RightClickPasteState,
   fitFloatingElementToViewport,
-  hasTuiInputChrome, allowsTerminalAutocomplete,
-  getInputAtCursor, getAutocompleteCompletion,
+  hasTuiInputChrome,
   installStableImeAnchor,
   resolveCdTarget, detectAndTrackCd,
   pasteFromClipboard, forceFitOf,
@@ -51,7 +49,6 @@ interface TerminalInstanceProps {
   isActive?: boolean;
   visible?: boolean;
   onScreen?: boolean;
-  isSsh?: boolean;
   readOnly?: boolean;
   splitMode?: 'off' | '2x1' | '2x2';
 }
@@ -67,7 +64,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
   isActive,
   visible = true,
   onScreen,
-  isSsh = false,
   readOnly,
   splitMode = 'off',
 }) => {
@@ -108,14 +104,8 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
   const [searchText, setSearchText] = useState('');
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
   const searchAddonRef = useRef<SearchAddon | null>(null);
-  const [autocomplete, setAutocomplete] = useState<AutocompleteState | null>(null);
-  // 快捷键唤起面板内搜索框的关键字（自动弹出面板不使用）
-  const [autocompleteSearch, setAutocompleteSearch] = useState('');
   const windowMode = useAppStore(s => s.windowMode);
   const contextMenuRef = useRef<HTMLDivElement>(null);
-  const autocompletePopupRef = useRef<HTMLDivElement>(null);
-  const autocompleteRef = useRef<typeof autocomplete>(null);
-  const autocompleteRefreshRef = useRef<ReturnType<typeof import('./terminal-helpers').installAutocompleteRefresh> | null>(null);
   const colorThemeRef = useRef(colorTheme);
   const codexTuiRef = useRef(false);
   const rightClickPasteRef = useRef<RightClickPasteState>({
@@ -125,44 +115,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     lastTextAt: 0,
     gestureHandled: false,
   });
-  const updateAutocomplete = useCallback((val: typeof autocomplete) => {
-    autocompleteRef.current = val;
-    setAutocomplete(val);
-  }, []);
-
-  // 关闭补全面板；搜索面板关闭后把焦点还给终端（搜索框卸载后焦点会丢失）
-  const closeAutocomplete = useCallback(() => {
-    autocompleteRefreshRef.current?.cancel();
-    if (autocompleteRef.current?.searchable) {
-      xtermRef.current?.focus();
-    }
-    updateAutocomplete(null);
-  }, [updateAutocomplete]);
-
-  // 搜索式补全的选择接受（审查 M-21）：终端行已有输入时按差量补全，
-  // 已输入与所选命令不构成前缀则先退格清空再整条插入——此前整条发送
-  // 会造成 `gi` + `git status` → `gigit status` 的前缀重复。
-  const acceptSearchPick = useCallback((command: string) => {
-    const term = xtermRef.current;
-    if (!term || !allowsTerminalAutocomplete(term)) {
-      closeAutocomplete();
-      return;
-    }
-    const input = getInputAtCursor(term);
-    if (input) {
-      const completion = getAutocompleteCompletion(command, input);
-      if (completion) {
-        onOutputRef.current(terminalId, completion);
-        closeAutocomplete();
-        return;
-      }
-      onOutputRef.current(terminalId, '\b'.repeat(input.length) + command);
-      closeAutocomplete();
-      return;
-    }
-    onOutputRef.current(terminalId, command);
-    closeAutocomplete();
-  }, [terminalId, closeAutocomplete]);
   colorThemeRef.current = colorTheme;
 
   // 括号粘贴必须一次性写入：开启/关闭标记（\x1b[200~ / \x1b[201~）若被异步分块
@@ -209,44 +161,16 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     }
   }, [contextMenu]);
 
-  const adjustAutocompletePosition = useCallback(() => {
-    if (!autocomplete) return;
-    const popup = autocompletePopupRef.current;
-    if (!popup) return;
-
-    const { width: popupWidth, height: popupHeight } = popup.getBoundingClientRect();
-    const next = fitFloatingElementToViewport(
-      autocomplete.anchorX,
-      autocomplete.anchorBelowY,
-      autocomplete.anchorAboveY,
-      popupWidth,
-      popupHeight
-    );
-
-    if (next.x !== autocomplete.x || next.y !== autocomplete.y) {
-      updateAutocomplete({ ...autocomplete, ...next });
-    }
-  }, [autocomplete, updateAutocomplete]);
 
   useLayoutEffect(() => {
     adjustTerminalContextMenuPosition();
   }, [adjustTerminalContextMenuPosition]);
-
-  useLayoutEffect(() => {
-    adjustAutocompletePosition();
-  }, [adjustAutocompletePosition]);
 
   useEffect(() => {
     if (!contextMenu.visible) return;
     window.addEventListener('resize', adjustTerminalContextMenuPosition);
     return () => window.removeEventListener('resize', adjustTerminalContextMenuPosition);
   }, [contextMenu.visible, adjustTerminalContextMenuPosition]);
-
-  useEffect(() => {
-    if (!autocomplete) return;
-    window.addEventListener('resize', adjustAutocompletePosition);
-    return () => window.removeEventListener('resize', adjustAutocompletePosition);
-  }, [autocomplete, adjustAutocompletePosition]);
 
   const applyXtermTheme = useCallback((term: Terminal) => {
     const currentTheme = colorThemeRef.current;
@@ -309,10 +233,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     const cleanupFns: (() => void)[] = [];
     let webTakeoverDimensions: { rows: number; cols: number } | null = null;
 
-    const clearAutocomplete = () => {
-      autocompleteRefreshRef.current?.cancel();
-      if (autocompleteRef.current) closeAutocomplete();
-    };
 
     const ptyResize = createPtyResizeQueue({
       terminalId,
@@ -328,8 +248,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       xtermRef,
       colorThemeRef,
       codexTuiRef,
-      autocompleteRef,
-      clearAutocomplete,
     });
 
     const initTerminal = async () => {
@@ -530,19 +448,14 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         isDisposed: () => disposed,
         getWebTakeoverDimensions: () => webTakeoverDimensions,
         queuePtyResize,
-        clearAutocomplete,
-      }));
+        }));
 
       // 括号粘贴（含 xterm 自身的中键粘贴）同样必须一次性写入，理由见 sendPastedText。
 
       // 远端 Linux 会话的 cd 解析按 POSIX 语义（审查 M-22）：ssh/docker/k8s
       // 不能套用 Windows 规则，否则解析出的路径持久化后会在恢复时注入错误 cd。
       // 本地 bash（Linux 桌面 / Docker 服务端）同样是 POSIX 路径，一并纳入。
-      const isUnixSession = () => {
-        const type = useAppStore.getState().sessions.find(s => s.id === terminalId)?.terminalType;
-        if (type === 'ssh' || type === 'docker' || type === 'k8s') return true;
-        return defaultShellType() === 'bash';
-      };
+      const isUnixSession = () => defaultShellType() === 'bash';
 
       terminal.onData((data) => {
         if (readOnlyRef.current) return;
@@ -552,7 +465,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         if (isEnter) {
           handleClaudeTerminalInputActivity(terminalId);
           setTuiActivityTick((v) => v + 1);
-          clearAutocomplete();
           // Enter 后稍等缓冲区刷新，检测 cd 命令并记录目录
           setTimeout(() => {
             if (!disposed) detectAndTrackCd(terminal, terminalId, isUnixSession());
@@ -600,13 +512,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         readOnlyRef,
         inAltBufferRef,
         onOutputRef,
-        autocompleteRef,
-        autocompleteRefreshRef,
-        setAutocompleteSearch,
-        updateAutocomplete,
-        clearAutocomplete,
-        closeAutocomplete,
-        setSearchVisible,
+            setSearchVisible,
         sendPastedText,
         onDesktopCopyKeyDown: () => { desktopCopyKeyHeld = true; },
       }));
@@ -869,19 +775,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     };
   }, [contextMenu.visible]);
 
-  // Close autocomplete on click outside
-  useEffect(() => {
-    if (!autocomplete) return;
-    const handleMouseDown = (e: MouseEvent) => {
-      const target = e.target as HTMLElement;
-      if (!target.closest('.autocomplete-popup')) {
-        closeAutocomplete();
-      }
-    };
-    document.addEventListener('mousedown', handleMouseDown);
-    return () => document.removeEventListener('mousedown', handleMouseDown);
-  }, [autocomplete, closeAutocomplete]);
-
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
 
@@ -915,26 +808,15 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         contextMenu={contextMenu}
         setContextMenu={setContextMenu}
         contextMenuRef={contextMenuRef}
-        isSsh={isSsh}
         readOnly={readOnly}
         onContextMenuAction={handleContextMenuAction}
         pasteImageOpen={pasteImageOpen}
         setPasteImageOpen={setPasteImageOpen}
         onPasteImageInsert={handlePasteImageInsert}
-        autocomplete={autocomplete}
-        autocompletePopupRef={autocompletePopupRef}
-        autocompleteSearch={autocompleteSearch}
-        setAutocompleteSearch={setAutocompleteSearch}
-        updateAutocomplete={updateAutocomplete}
-        closeAutocomplete={closeAutocomplete}
-        acceptSearchPick={acceptSearchPick}
-        xtermRef={xtermRef}
-        splitMode={splitMode}
       />
       <TerminalScrollControls
         showScrollToBottom={scrollControl.showScrollToBottom}
         onScrollToBottom={scrollControl.triggerScrollToBottom}
-        offsetBottom={Boolean(isSsh)}
       />
       {!readOnly && (
         <TuiMessageNavigator
@@ -948,7 +830,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
           onJumpToTurn={scrollControl.handleJumpToTurn}
         />
       )}
-      {isSsh && <ServerMonitor terminalId={terminalId} isSsh isActive={Boolean(isActive)} />}
     </div>
   );
 });

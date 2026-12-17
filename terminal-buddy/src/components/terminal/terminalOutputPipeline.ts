@@ -4,7 +4,6 @@ import { acknowledgeTerminalOutput, resizeTerminal } from '../../services/tauri'
 import { useAppStore } from '../../stores/appStore';
 import { isLightBackground, normalizeAnsiForLightBackground, type TerminalColors } from '../../utils/terminalTheme';
 import { adaptCodexInputBackground } from './instance-utils';
-import { allowsTerminalAutocomplete, type AutocompleteState } from './terminal-helpers';
 
 const MAX_TERMINAL_WRITE_BACKLOG_CHARS = 512_000;
 const MAX_PRE_OPEN_BUFFER_CHARS = 256_000;
@@ -85,8 +84,6 @@ export function createTerminalOutputPipeline(deps: {
   xtermRef: MutableRefObject<Terminal | null>;
   colorThemeRef: MutableRefObject<TerminalColors | undefined>;
   codexTuiRef: MutableRefObject<boolean>;
-  autocompleteRef: MutableRefObject<AutocompleteState | null>;
-  clearAutocomplete: () => void;
 }) {
   let unsentAckCharCount = 0;
   let ackFlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -170,9 +167,6 @@ export function createTerminalOutputPipeline(deps: {
     term.write(renderedOutput, () => {
       if (deps.isDisposed()) return;
       pendingWriteChars = Math.max(0, pendingWriteChars - outputLen);
-      if (deps.autocompleteRef.current && !allowsTerminalAutocomplete(term)) {
-        deps.clearAutocomplete();
-      }
       acknowledgeRendered(outputLen);
     });
   };

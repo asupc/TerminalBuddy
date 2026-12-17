@@ -43,7 +43,12 @@ export interface GitHistoryTab {
 }
 
 /** 未提交变更页：与历史页同结构，但展示工作区文件列表与 diff。 */
-export type GitChangesTab = GitHistoryTab;
+export interface GitChangesTab extends GitHistoryTab {
+	/** 打开未提交变更页时自动定位并展示 Git Diff 的仓库相对路径。 */
+	initialFilePath?: string;
+	/** 同仓库重复跳转不同文件时用于触发重新定位与刷新。 */
+	selectSeq?: number;
+}
 
 export interface ClaudeReplayTab {
 	provider?: SessionHistoryProvider;

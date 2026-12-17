@@ -7,8 +7,6 @@ import {
   CornerDownLeft,
   FileText,
   Layers,
-  Mic,
-  MicOff,
   Paperclip,
   Play,
   Reply,
@@ -27,6 +25,7 @@ import { TodoCard } from './TodoCard';
 import { AgentChips } from './AgentChips';
 import { PendingItem } from './PendingItem';
 import { ModelSwitcher } from './ModelSwitcher';
+import { AcpConfigDropdown } from './AcpConfigDropdown';
 import { SlashCompletions, type SlashCommandItem } from './SlashCompletions';
 import { MentionCompletions, type ActiveMention } from './MentionCompletions';
 import { compact, contextPercent, contextSummary } from './UsagePanel';
@@ -100,9 +99,6 @@ interface ChatComposerProps {
   atBottom: boolean;
   onScrollToBottom: () => void;
   approvalsSlot?: ReactNode;
-  recording?: boolean;
-  transcribing?: boolean;
-  onToggleVoice?: () => void;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   fileInputRef: RefObject<HTMLInputElement | null>;
 }
@@ -200,9 +196,6 @@ export function ChatComposer({
   atBottom,
   onScrollToBottom,
   approvalsSlot,
-  recording,
-  transcribing,
-  onToggleVoice,
   inputRef,
   fileInputRef,
 }: ChatComposerProps) {
@@ -443,19 +436,13 @@ export function ChatComposer({
               {nonModelConfigs.length > 0 && (
                 <span className="agent-acp-configs">
                   {nonModelConfigs.map(opt => (
-                    <select
+                    <AcpConfigDropdown
                       key={opt.id}
-                      className="agent-acp-config-select"
-                      aria-label={opt.name}
-                      title={`${opt.name}（ACP 热切换）`}
-                      value={opt.currentValue}
+                      option={opt}
                       disabled={!sessionReady}
-                      onChange={event => { onSetConfigOption?.(opt.id, event.target.value); }}
-                    >
-                      {opt.options.map(choice => (
-                        <option key={choice.value} value={choice.value}>{choice.name}</option>
-                      ))}
-                    </select>
+                      placement="up"
+                      onSelect={(configId, value) => { onSetConfigOption?.(configId, value); }}
+                    />
                   ))}
                 </span>
               )}
@@ -479,18 +466,6 @@ export function ChatComposer({
               >
                 <Paperclip aria-hidden="true" />
               </button>
-              {onToggleVoice && (
-                <button
-                  type="button"
-                  className={`agent-composer-icon-btn${recording ? ' danger' : ''}`}
-                  title={recording ? '停止录音并转写' : transcribing ? '正在语音转写…' : '语音听写输入'}
-                  aria-label="语音听写"
-                  disabled={sending || transcribing}
-                  onClick={onToggleVoice}
-                >
-                  {recording ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
-                </button>
-              )}
             </div>
 
             <div className="agent-composer-toolbar-right">

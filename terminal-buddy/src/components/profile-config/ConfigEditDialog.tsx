@@ -23,7 +23,7 @@ interface ConfigEditDialogProps {
 interface FormData {
   name: string;
   group: string;
-  terminalType: 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'sh' | 'zsh' | 'ssh' | 'docker' | 'k8s' | 'editor' | 'mstsc';
+  terminalType: 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'sh' | 'zsh' | 'editor' | 'mstsc';
   startupPath: string;
   colorTheme: string;
   tabColor: string;
@@ -65,16 +65,6 @@ export const ConfigEditDialog: FC<ConfigEditDialogProps> = ({
   const [envExpanded, setEnvExpanded] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [sshHost, setSshHost] = useState(profile?.sshHost || '');
-  const [sshPort, setSshPort] = useState(profile?.sshPort || 22);
-  const [sshUser, setSshUser] = useState(profile?.sshUser || '');
-  const [sshAuthType, setSshAuthType] = useState(profile?.sshAuthType || 'key');
-  const [sshKeyPath, setSshKeyPath] = useState(profile?.sshKeyPath || '');
-  const [sshPassword, setSshPassword] = useState(profile?.sshPassword || '');
-  const [dockerContainerName, setDockerContainerName] = useState(profile?.dockerContainerName || '');
-  const [k8sNamespace, setK8sNamespace] = useState(profile?.k8sNamespace || '');
-  const [k8sPodName, setK8sPodName] = useState(profile?.k8sPodName || '');
-  const [k8sContainerName, setK8sContainerName] = useState(profile?.k8sContainerName || '');
   const [mstscHost, setMstscHost] = useState(profile?.mstscHost || '');
   const [mstscPort, setMstscPort] = useState(profile?.mstscPort || 3389);
   const [mstscUser, setMstscUser] = useState(profile?.mstscUser || '');
@@ -192,11 +182,9 @@ export const ConfigEditDialog: FC<ConfigEditDialogProps> = ({
       }
       const commands = startupCommands.filter(c => c.trim() !== '');
       // 端口校验（审查 M-28）：清空输入会得到 0，静默落盘会让连接走错误端口。
-      const portError = data.terminalType === 'ssh'
-        ? (sshPort < 1 || sshPort > 65535 ? 'SSH 端口必须在 1-65535 之间' : null)
-        : data.terminalType === 'mstsc'
-          ? (mstscPort < 1 || mstscPort > 65535 ? '远程桌面端口必须在 1-65535 之间' : null)
-          : null;
+      const portError = data.terminalType === 'mstsc'
+        ? (mstscPort < 1 || mstscPort > 65535 ? '远程桌面端口必须在 1-65535 之间' : null)
+        : null;
       if (portError) { setSaveError(portError); return; }
       if (profile) {
         await updateProfile({
@@ -212,9 +200,6 @@ export const ConfigEditDialog: FC<ConfigEditDialogProps> = ({
             if (key.trim()) acc[key.trim()] = value;
             return acc;
           }, {} as Record<string, string>),
-          sshHost, sshPort, sshUser, sshAuthType, sshKeyPath, sshPassword,
-          dockerContainerName,
-          k8sNamespace, k8sPodName, k8sContainerName,
           mstscHost, mstscPort, mstscUser, mstscPassword, mstscResolution,
         });
       } else {
@@ -229,9 +214,6 @@ export const ConfigEditDialog: FC<ConfigEditDialogProps> = ({
             if (key.trim()) acc[key.trim()] = value;
             return acc;
           }, {} as Record<string, string>),
-          sshHost, sshPort, sshUser, sshAuthType, sshKeyPath, sshPassword,
-          dockerContainerName,
-          k8sNamespace, k8sPodName, k8sContainerName,
           mstscHost, mstscPort, mstscUser, mstscPassword, mstscResolution,
         });
       }
@@ -293,9 +275,6 @@ export const ConfigEditDialog: FC<ConfigEditDialogProps> = ({
               </>}
               <option value="pwsh">PowerShell 7</option>
               {serverUsesWindowsPaths() && <option value="cmd">CMD</option>}
-              <option value="ssh">SSH</option>
-              <option value="docker">Docker</option>
-              <option value="k8s">Kubernetes</option>
               {!isWebBackend() && <option value="mstsc">远程桌面 (RDP)</option>}
             </select>
           </div>
@@ -461,68 +440,11 @@ export const ConfigEditDialog: FC<ConfigEditDialogProps> = ({
             </select>
           </div>
 
-          {watch('terminalType') === 'ssh' && (
-            <>
-              <div className="form-group">
-                <label>主机地址</label>
-                <input value={sshHost} onChange={e => setSshHost(e.target.value)} placeholder="192.168.1.100" />
-              </div>
-              <div className="form-group">
-                <label>端口</label>
-                <input type="number" min={1} max={65535} value={sshPort} onChange={e => {
-  const parsed = e.target.value === '' ? 0 : Number(e.target.value);
-  setSshPort(Number.isFinite(parsed) ? parsed : 0);
-}} />
-              </div>
-              <div className="form-group">
-                <label>用户名</label>
-                <input value={sshUser} onChange={e => setSshUser(e.target.value)} placeholder="root" />
-              </div>
-              <div className="form-group">
-                <label>认证方式</label>
-                <select value={sshAuthType} onChange={e => setSshAuthType(e.target.value as 'password' | 'key')}>
-                  <option value="key">密钥认证</option>
-                  <option value="password">密码认证</option>
-                </select>
-              </div>
-              {sshAuthType === 'key' && (
-                <div className="form-group">
-                  <label>密钥路径</label>
-                  <input value={sshKeyPath} onChange={e => setSshKeyPath(e.target.value)} placeholder="~/.ssh/id_ed25519" />
-                </div>
-              )}
-              {sshAuthType === 'password' && (
-                <div className="form-group">
-                  <label>密码</label>
-                  <input type="password" value={sshPassword} onChange={e => setSshPassword(e.target.value)} placeholder="输入 SSH 密码" />
-                </div>
-              )}
-            </>
-          )}
+          
 
-          {watch('terminalType') === 'docker' && (
-            <div className="form-group">
-              <label>容器名称 / ID</label>
-              <input value={dockerContainerName} onChange={e => setDockerContainerName(e.target.value)} placeholder="my-container" />
-            </div>
-          )}
+          
 
-          {watch('terminalType') === 'k8s' && (
-            <>
-              <div className="form-group">
-                <label>Namespace</label>
-                <input value={k8sNamespace} onChange={e => setK8sNamespace(e.target.value)} placeholder="default" />
-              </div>
-              <div className="form-group">
-                <label>Pod 名称</label>
-                <input value={k8sPodName} onChange={e => setK8sPodName(e.target.value)} />
-              </div>
-              <div className="form-group">
-                <label>Container 名称</label>
-                <input value={k8sContainerName} onChange={e => setK8sContainerName(e.target.value)} />
-              </div>
-            </>
-          )}
+          
 
           {watch('terminalType') === 'mstsc' && (
             <>

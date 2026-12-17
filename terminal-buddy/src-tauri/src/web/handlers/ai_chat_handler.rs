@@ -183,9 +183,6 @@ pub async fn rewind(claims: ClaimsFromRequest, Path(id): Path<String>, Json(inpu
 pub async fn fork(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<ForkAiSession>) -> Result<Json<AiSession>, ApiError> {
     blocking(move || service::fork(&id, &claims.0.sub, &input.up_to_message_id)).await
 }
-pub async fn transcribe_audio(_claims: ClaimsFromRequest, Json(input): Json<TranscribeAudioInput>) -> Result<Json<TranscribeAudioResult>, ApiError> {
-    service::transcribe_audio(input).await.map(Json).map_err(service_error)
-}
 pub async fn answer(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<AnswerAiApproval>) -> Result<Json<()>, ApiError> {
     blocking(move || service::answer(&id, &claims.0.sub, input)).await
 }

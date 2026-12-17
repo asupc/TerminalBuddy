@@ -432,8 +432,6 @@ export const createSessionsSlice = (
 			};
 		});
 		if (!changed || options?.skipRemoteSync) return;
-		// SSH 会话记录的是远程路径，广播给其他端只会被误当本地目录参与跟随，不上报。
-		if (get().sessions.find(session => session.id === sessionId)?.terminalType === 'ssh') return;
 		// 上报后端存为权威值并广播：PC 与浏览器各自检测到的 cd 从此互通，
 		// 文件导航/会话历史在任一端都跟随同一份目录。失败不影响本地跟随。
 		reportSessionDirectory(sessionId, path).catch(() => {});

@@ -531,16 +531,6 @@ class AiRepository(context: Context) {
             })
         )
 
-    /** 语音听写（主机侧代理 STT）。 */
-    suspend fun transcribeAudio(audioBase64: String, mimeType: String = "audio/mp4", language: String? = null): String {
-        val resp = request("POST", listOf("ai", "transcribe"), jsonBody {
-            put("audioBase64", audioBase64)
-            put("mimeType", mimeType)
-            if (!language.isNullOrBlank()) put("language", language)
-        })
-        return resp.asObject().text("text")
-    }
-
     /**
      * 实时会话流：首帧是完整会话，之后只推送变化的消息。
      * 客户端按消息 ID 合并，保证流式回复不会重复堆积；断线由上层负责重连与 REST 补偿。
