@@ -142,6 +142,8 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
   const openScheduledTasksPage = useAppStore(s => s.openScheduledTasksPage);
   const closeScheduledTasksPage = useAppStore(s => s.closeScheduledTasksPage);
   const terminalActivities = useAppStore(s => s.terminalActivities);
+  const selectedProfileId = useAppStore(s => s.selectedProfileId);
+  const selectProfile = useAppStore(s => s.selectProfile);
   const setProfiles = useAppStore(s => s.setProfiles);
   const removeProfile = useAppStore(s => s.removeProfile);
   const setActiveAgentTab = useAppStore(s => s.setActiveAgentTab);
@@ -837,12 +839,18 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                               return (
                                 <div
                                   key={profile.id}
-                                  className="uwn-cmd-row"
-                                  title={firstCmd ? `${profile.name}\n${firstCmd}` : profile.name}
-                                  onClick={() => onStartTerminal(profile)}
+                                  className={`uwn-cmd-row${selectedProfileId === profile.id ? ' selected' : ''}`}
+                                  title={firstCmd ? `${profile.name}（双击运行）\n${firstCmd}` : `${profile.name}（双击运行）`}
+                                  onClick={() => {
+                                    useAppStore.getState().setLastClickRegion('config');
+                                    selectProfile(profile.id);
+                                  }}
+                                  onDoubleClick={() => onStartTerminal(profile)}
                                   onContextMenu={(e) => {
                                     e.preventDefault();
                                     e.stopPropagation();
+                                    useAppStore.getState().setLastClickRegion('config');
+                                    selectProfile(profile.id);
                                     closeAllMenus();
                                     setProfileContextMenu({ x: e.clientX, y: e.clientY, profile });
                                   }}
@@ -859,6 +867,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                                       e.stopPropagation();
                                       onStartTerminal(profile);
                                     }}
+                                    onDoubleClick={(e) => e.stopPropagation()}
                                   >
                                     <Play size={10} fill="currentColor" />
                                   </button>
