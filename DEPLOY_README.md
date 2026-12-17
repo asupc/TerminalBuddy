@@ -1,6 +1,6 @@
 # 部署与发布
 
-脚本命令在仓库根目录执行。先确认目标主机、目录、映射端口，备份数据后再更新；不要把脚本内的站点默认值当作其他实例的配置。日常入口在 `xcj/`，`scripts/` 下的同名 shell 包装器只用于兼容。
+脚本命令在仓库根目录执行。先确认目标主机、目录、映射端口，备份数据后再更新；不要把脚本内的站点默认值当作其他实例的配置。常用部署入口在 `xcj/`；飞牛容器原地更新使用 `scripts/update.sh`。
 
 ## 选择服务端入口
 
@@ -19,6 +19,7 @@ fnOS 首次部署：在目标机创建应用及 data/home 等挂载目录，用 
 
 - `bash xcj/update.sh` 默认 `all`：先本机，健康后再部署 fnOS；`fnos` 单独更新容器。汇总入口默认会 `git pull --ff-only`，明确使用当前工作区时加 `--no-pull`。参数和默认值以对应脚本的 `--help` 为准。
 - `local` 更新用健康检查判断是否回滚，`--keep-rollback` 保留回滚材料。在 TerminalBuddy 自己的网页终端执行时，重启会断开当前连接；脚本可把后续操作交给独立 systemd 后台任务。默认日志在 `/opt/terminal-buddy/data/.terminal-buddy-update/`。构建按源码属主执行，重启需 systemd 管理权限。
+- 在飞牛本机或容器自己的网页终端内更新现有实例，可用 `bash scripts/update.sh`。镜像有变化时先在线预备份完整用户目录，旧服务继续提供访问；准备完成后倒计时 10 秒，停机备份业务数据和用户目录增量，再启动新版。失败时按完整备份及增量恢复 data/home；持久日志在 `/data/.terminal-buddy-update/update.log`，包含各备份阶段与服务切换的耗时。
 - fnOS 镜像更新可用 `bash xcj/deploy-fnos.sh --load <旧镜像归档>` 回滚。先检查 `docker compose ps`、容器日志和目标机本地端口，再排查反向代理或网络；不要用重建卷当修复手段。
 - 数据与镜像分开备份。保存 `/data`（含 `jwt.key`、`server.key`）和实际使用的 home / workspace 卷。丢失 JWT 密钥会使旧登录失效，丢失加密密钥会影响已保存凭据。不要随手执行 `docker compose down -v`。
 - **Docker socket 可提供近似宿主 root 权限。** 示例 Compose 挂载了 socket；不需要 Docker 管理就移除该挂载及相关配置。不要将带此能力的网页终端直接暴露公网；按需用受控网络、HTTPS 反代和强口令。

@@ -59,8 +59,12 @@ wait_healthy() {
 }
 
 restore_directory() {
-  local path="$1" archive="$2"
-  [ -f "${archive}" ] || return 1
+  local path="$1" archive
+  shift
+  # 恢复前确认完整备份链存在，避免清空目录后才发现缺少增量归档。
+  for archive in "$@"; do
+    [ -f "${archive}" ] || return 1
+  done
   # 仅清空预先确认的两个绑定目录；保留挂载点本身、目录属主及权限。
   case "${path}" in /data|/home/terminalbuddy) ;; *) return 1 ;; esac
   if [ "${path}" = /data ]; then
@@ -69,7 +73,11 @@ restore_directory() {
   else
     find "${path}" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || return 1
   fi
-  tar --acls --xattrs --numeric-owner --same-owner -xpf "${archive}" -C "${path}" || return 1
+  # 按完整归档、停机增量的顺序恢复；增量模式同时还原期间的删除和重命名。
+  for archive in "$@"; do
+    tar --acls --xattrs --numeric-owner --same-owner --listed-incremental=/dev/null \
+      -xpf "${archive}" -C "${path}" || return 1
+  done
 }
 
 rollback() {
@@ -101,7 +109,7 @@ rollback() {
     log "恢复更新前的数据与用户目录快照"
     [ -f "${STATE}/snapshot-complete" ] || return 1
     restore_directory /data "${STATE}/data.tar" || return 1
-    restore_directory /home/terminalbuddy "${STATE}/home.tar" || return 1
+    restore_directory /home/terminalbuddy "${STATE}/home.tar" "${STATE}/home-delta.tar" || return 1
     sync -f /data || return 1
     sync -f /home/terminalbuddy || return 1
     touch "${STATE}/data-restored" || return 1
@@ -265,7 +273,23 @@ docker inspect --format '{{.Id}}' "${CANDIDATE_NAME}" > "${STATE}/candidate-id.t
 mv "${STATE}/candidate-id.tmp" "${STATE}/candidate-id"
 CANDIDATE_ID="$(cat "${STATE}/candidate-id")"
 
-# 镜像和候选容器准备就绪后再倒计时，避免提示后仍等待部署前检查。
+# 家目录可能包含数十 GB 的 CLI 与构建缓存，先在旧服务运行时完成全量读取。
+# GNU tar 记录备份起点，停机后再次扫描并补录变化，保证回退时仍能恢复一致目录。
+HOME_BACKUP_STARTED="${SECONDS}"
+HOME_BACKUP_STATUS=0
+log "在线预备份用户目录（含 CLI、会话和缓存），原服务保持可访问"
+tar --acls --xattrs --numeric-owner --listed-incremental="${STATE}/home.snar" --level=0 \
+  -cpf "${STATE}/home.tar" -C /home/terminalbuddy . || HOME_BACKUP_STATUS=$?
+case "${HOME_BACKUP_STATUS}" in
+  0) ;;
+  1) log "预备份期间用户目录有变化，将在停机后的增量备份中补录" ;;
+  *) fail "用户目录预备份失败（退出码 ${HOME_BACKUP_STATUS}），原服务未停止" ;;
+esac
+# 提前刷盘，避免在停机窗口等待大归档落盘。
+sync -f "${STATE}"
+log "用户目录预备份完成（耗时 $((SECONDS - HOME_BACKUP_STARTED)) 秒），原服务仍在运行"
+
+# 镜像、候选容器和在线预备份准备就绪后再倒计时。
 log "部署准备就绪；连接断开后独立更新任务仍会继续执行"
 for ((remaining = 10; remaining > 0; remaining--)); do
   log "${remaining} 秒后开始部署，网页终端将会断开连接"
@@ -276,12 +300,19 @@ done
 touch "${STATE}/switch-started"
 sync -f "${STATE}"
 docker update --restart=no "${OLD_ID}" >/dev/null
-log "停止旧服务，备份 data/home（含 SQLite、密钥和 CLI 配置；备份期间暂停服务）"
+SWITCH_STARTED="${SECONDS}"
+log "停止旧服务，仅在停机期间备份业务数据和用户目录增量"
 docker stop --time 20 "${OLD_ID}" >/dev/null
 [ "$(docker inspect --format '{{.State.Running}}' "${OLD_ID}")" = false ] || fail "旧容器未停止"
+log "旧服务已停止（耗时 $((SECONDS - SWITCH_STARTED)) 秒），备份业务数据（含 SQLite 和密钥）"
+DATA_BACKUP_STARTED="${SECONDS}"
 tar --acls --xattrs --numeric-owner --exclude=./.terminal-buddy-update \
   -cpf "${STATE}/data.tar" -C /data .
-tar --acls --xattrs --numeric-owner -cpf "${STATE}/home.tar" -C /home/terminalbuddy .
+log "业务数据备份完成（耗时 $((SECONDS - DATA_BACKUP_STARTED)) 秒），补录用户目录变化"
+HOME_DELTA_STARTED="${SECONDS}"
+tar --acls --xattrs --numeric-owner --listed-incremental="${STATE}/home.snar" \
+  -cpf "${STATE}/home-delta.tar" -C /home/terminalbuddy .
+log "用户目录增量备份完成（耗时 $((SECONDS - HOME_DELTA_STARTED)) 秒）"
 touch "${STATE}/snapshot-complete"
 
 docker rename "${OLD_ID}" "${BACKUP_NAME}"
@@ -291,7 +322,7 @@ touch "${STATE}/data-may-have-changed"
 # 同步快照及恢复标记后才允许新版写数据，保证 Docker 重启后能读取恢复材料。
 sync -f "${STATE}"
 docker start "${CANDIDATE_ID}" >/dev/null
-log "等待新版健康检查与连续三次 HTTP 检查通过"
+log "新版已启动（服务切换耗时 $((SECONDS - SWITCH_STARTED)) 秒），等待健康检查与连续三次 HTTP 检查通过"
 wait_healthy "${CANDIDATE_ID}" || fail "新版未能稳定通过健康检查"
 
 # 不只检查 HTTP，也确认容器用户能写持久目录、能操作同一个宿主 Docker。
