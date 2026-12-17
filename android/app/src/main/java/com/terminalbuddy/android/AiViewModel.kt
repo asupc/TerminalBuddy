@@ -635,8 +635,10 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         controlRevision = null
         selectJob?.cancel(); cancelSend(); stopRealtime(); repository.lastSession = ""
         pending = null
+        slashCatalogJob?.cancel()
+        slashCatalogJob = null
         mutable.update {
-            it.copy(selected = null, draft = "", attachments = emptyList(), replyTo = null, loadingSession = false, sending = false, working = false, error = null)
+            it.copy(selected = null, draft = "", attachments = emptyList(), replyTo = null, slashCatalogFallback = null, loadingSession = false, sending = false, working = false, error = null)
         }
         refresh()
     }
@@ -668,9 +670,13 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         mutable.update {
             it.copy(
                 selected = session, loading = false, loadingSession = false,
-                draft = "", attachments = emptyList(), replyTo = null, sending = false, working = false, connected = false,
+                draft = "", attachments = emptyList(), replyTo = null, slashCatalogFallback = null,
+                sending = false, working = false, connected = false,
                 reconnecting = false, error = null,
             )
+        }
+        if (session.provider.isNotBlank()) {
+            refreshSlashCatalog(session.provider, session.projectPath.ifBlank { null })
         }
     }
 

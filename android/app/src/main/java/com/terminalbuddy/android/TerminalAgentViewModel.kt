@@ -320,9 +320,7 @@ internal class TerminalAgentViewModel(application: Application) : AndroidViewMod
     private fun refreshSlashCatalog(provider: String, directory: String?) {
         if (provider.isBlank()) return
         val cached = aiRepository.cachedSlashCatalog(provider)
-        if (cached != null) {
-            mutable.update { it.copy(slashCatalog = cached) }
-        }
+        mutable.update { it.copy(slashCatalog = cached) }
         slashCatalogJob?.cancel()
         slashCatalogJob = viewModelScope.launch {
             val fetched = aiRepository.fetchServerSlashCatalog(provider, directory) ?: return@launch

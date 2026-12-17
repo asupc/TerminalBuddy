@@ -99,7 +99,7 @@ data class AiPendingInput(
     val images: List<AiChatImage> = emptyList(),
 )
 
-/** `/` 补全清单，来自 CLI 的 `system/init`；Codex 没有该机制，字段为 null。 */
+/** `/` 补全清单：Claude 来自 `system/init`，Codex 来自内置命令与 `skills/list`。 */
 @Serializable
 data class AiSlashCatalog(
     val skills: List<String> = emptyList(), val slashCommands: List<String> = emptyList(),
@@ -171,7 +171,8 @@ fun defaultSlashCatalogForProvider(provider: String): AiSlashCatalog? = when (pr
         terminalSlashCommands = listOf("doctor", "color", "focus", "reload-plugins"),
     )
     "codex" -> AiSlashCatalog(
-        slashCommands = listOf("compact", "model", "review", "diff", "status", "new", "init", "approvals", "permissions", "help"),
+        slashCommands = listOf("review", "compact", "clear", "plan", "diff", "status", "init", "model", "mcp", "new", "approvals", "permissions", "help"),
+        terminalSlashCommands = listOf("new", "approvals", "permissions", "help"),
     )
     "antigravity" -> AiSlashCatalog(
         slashCommands = listOf("model", "config", "permissions", "mcp", "plan", "context", "btw", "compact", "clear", "help"),

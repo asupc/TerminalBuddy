@@ -12,12 +12,23 @@ export interface SlashCommandItem {
 export function filterSlashCommands(catalog: SlashCatalog | null | undefined, query: string): SlashCommandItem[] {
   if (!catalog) return [];
   const terminal = new Set(catalog.terminalSlashCommands);
-  const skills = new Set(catalog.skills);
+  const skills = new Set(catalog.skills.map(s => s.trim()).filter(Boolean));
   const normalized = query.trim().toLowerCase();
-  return catalog.slashCommands
-    .filter(command => !terminal.has(command))
-    .filter(command => !normalized || command.toLowerCase().startsWith(normalized))
-    .map(command => ({ name: command, group: skills.has(command) ? 'skill' as const : 'builtin' as const }));
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  for (const raw of [...catalog.slashCommands, ...catalog.skills]) {
+    const command = raw.trim();
+    if (!command || seen.has(command) || terminal.has(command)) continue;
+    seen.add(command);
+    candidates.push(command);
+  }
+  const matched = !normalized
+    ? candidates
+    : [
+        ...candidates.filter(command => command.toLowerCase().startsWith(normalized)),
+        ...candidates.filter(command => !command.toLowerCase().startsWith(normalized) && command.toLowerCase().includes(normalized)),
+      ];
+  return matched.map(command => ({ name: command, group: skills.has(command) ? 'skill' as const : 'builtin' as const }));
 }
 
 export function SlashCompletions({

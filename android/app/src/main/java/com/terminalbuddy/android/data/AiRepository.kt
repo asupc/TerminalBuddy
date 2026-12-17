@@ -119,10 +119,14 @@ class AiRepository(context: Context) {
      */
     suspend fun fetchServerSlashCatalog(agent: String, projectDir: String? = null): AiSlashCatalog? {
         if (!store.loggedIn) return null
+        val dir = projectDir?.trim()?.takeIf(String::isNotEmpty)
         val fromSessions = runCatching {
-            sessions()
+            val matching = sessions().filter { it.provider.equals(agent, ignoreCase = true) && it.slashCatalog != null }
+            val scoped = if (dir != null) {
+                matching.filter { it.projectPath == dir }.ifEmpty { matching }
+            } else matching
+            scoped
                 .asSequence()
-                .filter { it.provider.equals(agent, ignoreCase = true) }
                 .mapNotNull { it.slashCatalog }
                 .reduceOrNull { acc, next -> mergeSlashCatalogs(acc, next) ?: acc }
         }.getOrNull()
@@ -130,7 +134,6 @@ class AiRepository(context: Context) {
         val fromAssets = if (agent.equals("claude", ignoreCase = true)) {
             val skills = LinkedHashSet<String>()
             val commands = LinkedHashSet<String>()
-            val dir = projectDir?.trim()?.takeIf(String::isNotEmpty)
 
             runCatching {
                 val list = historyCommand("list_claude_assets", jsonBody {

@@ -156,6 +156,16 @@ class AiModelsTest {
     }
 
     @Test
+    fun `codex default slash catalog separates native and terminal commands`() {
+        val codex = requireNotNull(defaultSlashCatalogForProvider("codex"))
+        val nativeNames = slashCompletions(codex, "/", limit = 20, includeTerminalCommands = false).map { it.name }
+        assertEquals(listOf("review", "compact", "clear", "plan", "diff", "status", "init", "model", "mcp"), nativeNames)
+        val terminalNames = slashCompletions(codex, "/", limit = 20, includeTerminalCommands = true).map { it.name }
+        assertTrue("approvals" in terminalNames)
+        assertTrue("permissions" in terminalNames)
+    }
+
+    @Test
     fun `antigravity session decodes provider label and acp config options`() {
         val session = decode<AiSession>(
             """

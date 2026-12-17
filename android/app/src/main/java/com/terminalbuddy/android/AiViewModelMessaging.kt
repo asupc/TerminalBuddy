@@ -90,11 +90,18 @@ internal fun AiViewModel.slashItemsImpl(draft: String): List<AiSlashItem> {
     val state = mutable.value
     val session = state.selected ?: return emptyList()
     val provider = session.provider.ifBlank { return emptyList() }
-    val siblingCatalog = state.sessions
-        .firstOrNull { it.provider.equals(provider, ignoreCase = true) && it.slashCatalog != null }
-        ?.slashCatalog
+    val sameProviderSessions = state.sessions
+        .filter { it.provider.equals(provider, ignoreCase = true) && it.slashCatalog != null }
+    val siblingCatalog = (
+        sameProviderSessions.firstOrNull { session.projectPath.isNotBlank() && it.projectPath == session.projectPath }
+            ?: sameProviderSessions.firstOrNull()
+        )?.slashCatalog
+    val fallback = state.slashCatalogFallback
+        ?.takeIf { slashFallback?.first.equals(provider, ignoreCase = true) }
+        ?: siblingCatalog
+        ?: cachedSlashCatalog(provider)
     val merged = mergeSlashCatalogs(
-        mergeSlashCatalogs(session.slashCatalog, state.slashCatalogFallback ?: siblingCatalog ?: cachedSlashCatalog(provider)),
+        mergeSlashCatalogs(session.slashCatalog, fallback),
         defaultSlashCatalogForProvider(provider),
     )
     return slashCompletions(merged, draft)

@@ -123,11 +123,33 @@ const SLASH_CATALOG_CACHE_KEY = 'agent-slash-catalog-v2';
 
 const slashCatalogCacheKey = (provider: string, projectPath: string) => `${provider}\u0000${projectPath}`;
 
-const CODEX_DEFAULT_SLASH_CATALOG: SlashCatalog = {
-  skills: [],
-  slashCommands: ['review', 'compact', 'clear', 'plan', 'diff', 'status', 'init', 'model', 'mcp'],
-  terminalSlashCommands: [],
+const DEFAULT_SLASH_CATALOGS: Record<string, SlashCatalog> = {
+  claude: {
+    skills: [],
+    slashCommands: ['compact', 'clear', 'model', 'cost', 'status', 'review', 'init', 'memory', 'plan', 'help'],
+    terminalSlashCommands: ['doctor', 'color', 'focus', 'reload-plugins'],
+  },
+  codex: {
+    skills: [],
+    slashCommands: ['review', 'compact', 'clear', 'plan', 'diff', 'status', 'init', 'model', 'mcp'],
+    terminalSlashCommands: [],
+  },
+  antigravity: {
+    skills: [],
+    slashCommands: ['model', 'config', 'permissions', 'mcp', 'plan', 'context', 'btw', 'compact', 'clear', 'help'],
+    terminalSlashCommands: [],
+  },
 };
+
+function mergeSlashCatalogs(primary: SlashCatalog | null | undefined, fallback: SlashCatalog | null | undefined): SlashCatalog | null {
+  if (!primary) return fallback ?? null;
+  if (!fallback) return primary;
+  const dedup = (items: string[]) => Array.from(new Set(items.map(s => s.trim()).filter(Boolean)));
+  const skills = dedup([...primary.skills, ...fallback.skills]);
+  const slashCommands = dedup([...primary.slashCommands, ...fallback.slashCommands, ...skills]);
+  const terminalSlashCommands = dedup([...primary.terminalSlashCommands, ...fallback.terminalSlashCommands]);
+  return { skills, slashCommands, terminalSlashCommands };
+}
 
 function readCachedCatalog(provider: string, projectPath: string): SlashCatalog | null {
   try {
@@ -437,7 +459,10 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       .catch(() => {});
     return () => { disposed = true; };
   }, [session?.slashCatalog, tab.provider, tab.projectPath, fallbackCatalog]);
-  const slashCatalog = session?.slashCatalog ?? fallbackCatalog ?? (tab.provider === 'codex' ? CODEX_DEFAULT_SLASH_CATALOG : null);
+  const slashCatalog = useMemo(
+    () => mergeSlashCatalogs(session?.slashCatalog ?? fallbackCatalog, DEFAULT_SLASH_CATALOGS[tab.provider]),
+    [session?.slashCatalog, fallbackCatalog, tab.provider],
+  );
 
   // 子代理 chip 与正文 Task 组头共用同一个抽屉：点击同一个已选中的 chip 关闭。
   const openAgent = useCallback((agent: AiAgent) => {
@@ -626,7 +651,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   }, [blocks]);
 
   const slashItems = useMemo(() => {
-    if (!draft.startsWith('/') || /\s/.test(draft)) return [];
+    if ((!draft.startsWith('/') && !draft.startsWith('／')) || /\s/.test(draft)) return [];
     return filterSlashCommands(slashCatalog, draft.slice(1)).slice(0, 12);
   }, [draft, slashCatalog]);
 
