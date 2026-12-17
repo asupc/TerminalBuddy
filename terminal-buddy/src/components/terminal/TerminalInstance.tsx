@@ -417,8 +417,8 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
 
       terminal.loadAddon(unicode11Addon);
       terminal.unicode.activeVersion = '11';
-      if (isBrowserClient()) {
-        // WebSocket 延迟可能使 XTVERSION 回包落入 Codex 的输入框，跳过可选的版本探测。
+      if (isWebBackend()) {
+        // 浏览器和桌面远程工作区都跳过可选的 XTVERSION 探测，避免迟到的回包被 Codex 当作输入。
         const xtVersionHandler = terminal.parser.registerCsiHandler({ prefix: '>', final: 'q' }, () => true);
         cleanupFns.push(() => xtVersionHandler.dispose());
       }

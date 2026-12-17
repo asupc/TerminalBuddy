@@ -1,3 +1,15 @@
+/// 只识别作为整条输入发送的 xterm.js 版本回包，不匹配可见文本或其他控制序列。
+fn is_xterm_version_reply(data: &str) -> bool {
+    data.strip_prefix("\x1bP>|xterm.js(")
+        .and_then(|version| version.strip_suffix(")\x1b\\"))
+        .is_some_and(|version| {
+            !version.is_empty()
+                && version.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+')
+                })
+        })
+}
+
 impl TerminalService {
     pub fn new() -> Self {
         let (session_change_tx, _) = broadcast::channel::<()>(16);
@@ -461,6 +473,12 @@ impl TerminalService {
     ) -> Result<(), String> {
         self.authorize(id, actor, TerminalAction::Input)
             .map_err(|error| error.to_string())?;
+        // 旧页面或共享会话的其他客户端仍可能发送 XTVERSION 回包，在写入 PTY 前兜底。
+        if is_xterm_version_reply(data)
+            && (actor == TerminalActor::Web || SettingsService::share_sessions_enabled())
+        {
+            return Ok(());
+        }
         // 全局锁内只取共享写句柄；可能无限阻塞的 write_all 必须在锁外执行，
         // 否则单终端输入管道堵塞会冻结全部终端（审查 H-2）。
         let handle = {
@@ -927,3 +945,27 @@ impl TerminalService {
     }
 }
 
+#[cfg(test)]
+mod input_tests {
+    use super::is_xterm_version_reply;
+
+    #[test]
+    fn recognizes_standalone_xterm_version_reply() {
+        assert!(is_xterm_version_reply("\x1bP>|xterm.js(6.1.0-beta.337)\x1b\\"));
+        assert!(is_xterm_version_reply("\x1bP>|xterm.js(6.1.0)\x1b\\"));
+    }
+
+    #[test]
+    fn preserves_text_and_other_terminal_input() {
+        for data in [
+            ">|xterm.js(6.1.0-beta.337)",
+            "\x1bP>|xterm.js(6.1.0-beta.337)",
+            "\x1bP>|xterm.js(6.1.0-beta.337)\x1b\\\r",
+            "\x1b[200~>|xterm.js(6.1.0-beta.337)\x1b[201~",
+            "\x1bP>|tmux(3.5)\x1b\\",
+            "\x1b[?0u",
+        ] {
+            assert!(!is_xterm_version_reply(data), "{data:?}");
+        }
+    }
+}
