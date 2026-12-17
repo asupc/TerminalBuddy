@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { AlignLeft, AlignRight, Bell, BellOff, Bot, Command, Compass, Download, Eraser, GitBranch, Minimize2, MoveHorizontal } from 'lucide-react';
+import { AlignLeft, AlignRight, Bell, BellOff, Bot, Command, Compass, Download, Eraser, GitBranch, Minimize2, MoveHorizontal , Globe } from 'lucide-react';
 import { AgentIcon } from './AgentIcon';
 import { ChatNodeRail, type ChatNode } from './ChatNodeRail';
 import {
@@ -37,6 +37,8 @@ import {
 import { useAppStore, type AgentDraftImage, type NativeAgentTab } from '../../stores/appStore';
 import { AgentMessageList, type AgentMessageListHandle, type ChatBlock } from './AgentMessageList';
 import { AgentDrawer } from './AgentDrawer';
+import { ArtifactPreviewPanel } from '../preview/ArtifactPreviewPanel';
+import { isPreviewableFilePath, resolveSessionFilePath, type PreviewTarget } from '../../services/preview';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatComposer, type DraftFileAttachment } from './ChatComposer';
 import { UsagePanel } from './UsagePanel';
@@ -262,6 +264,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     () => clampAgentChatWidth(getAppSettings().agentChatWidth),
   );
   const [widthPopoverOpen, setWidthPopoverOpen] = useState(false);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const widthPopoverRef = useRef<HTMLDivElement>(null);
   const widthBtnRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -1273,14 +1276,47 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       .catch(() => { handleOpenFileLink(filePath); });
   }, [effectiveWorkDir, sessionGitChanges]);
 
-  const handleOpenFileLink = useCallback((relPath: string, _line?: number) => {
-    const clean = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
-    if (!clean || clean.includes('..')) return;
-    const isAbsolute = clean.startsWith('/') || /^[A-Za-z]:\//.test(clean);
-    const base = tab.projectPath.replace(/\\/g, '/').replace(/\/+$/, '');
-    const fullPath = isAbsolute ? clean : `${base}/${clean}`;
+  const handlePreviewFile = useCallback((rawPath: string) => {
+    const fullPath = resolveSessionFilePath(rawPath, effectiveWorkDir || tab.projectPath);
+    if (!fullPath || fullPath.includes('..')) return;
+    setPreviewTarget({
+      kind: 'file',
+      path: fullPath,
+      rootDir: effectiveWorkDir || tab.projectPath,
+    });
+  }, [effectiveWorkDir, tab.projectPath]);
+
+  const handlePreviewCode = useCallback((format: 'html' | 'svg', code: string) => {
+    setPreviewTarget({
+      kind: 'inline',
+      format,
+      code,
+      title: format === 'svg' ? 'SVG 实时预览' : 'HTML 实时预览',
+    });
+  }, []);
+
+  const handlePreviewPort = useCallback((port: number, path = '/') => {
+    setPreviewTarget({
+      kind: 'port',
+      port,
+      path,
+      title: `远程端口 :${port}`,
+    });
+  }, []);
+
+  const handleOpenFileLink = useCallback((relPath: string, line?: number) => {
+    const fullPath = resolveSessionFilePath(relPath, effectiveWorkDir || tab.projectPath);
+    if (!fullPath || fullPath.includes('..')) return;
+    if (!line && isPreviewableFilePath(fullPath)) {
+      setPreviewTarget({
+        kind: 'file',
+        path: fullPath,
+        rootDir: effectiveWorkDir || tab.projectPath,
+      });
+      return;
+    }
     void openPath(fullPath).catch(reason => setError(`打开文件失败：${String(reason)}`));
-  }, [tab.projectPath]);
+  }, [effectiveWorkDir, tab.projectPath]);
 
 
   // 全局 Ctrl+K / F1 打开命令面板
@@ -1404,6 +1440,16 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
               </span>
             </button>
           )}
+          <button
+            type="button"
+            className={`agent-header-icon-btn${previewTarget?.kind === 'port' ? ' active' : ''}`}
+            onClick={() => setPreviewTarget(cur => (cur?.kind === 'port' ? null : { kind: 'port', port: 5173, path: '/', title: '远程端口 :5173' }))}
+            title="内置预览远程本地端口（如 5173 / 3000 / 8000）"
+            aria-label="远程端口预览"
+            aria-pressed={previewTarget?.kind === 'port'}
+          >
+            <Globe aria-hidden="true" />
+          </button>
           <div className="agent-width-control">
             <button
               ref={widthBtnRef}
@@ -1546,6 +1592,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           onRewind={handleRewind}
           onFork={handleFork}
           onOpenFileLink={handleOpenFileLink}
+          onPreviewFile={handlePreviewFile}
+          onPreviewCode={handlePreviewCode}
+          onPreviewPort={handlePreviewPort}
           forkedFrom={session?.forkedFrom}
           onOpenParentSession={handleOpenParentSession}
           sessionChangedFiles={sessionGitChanges}
@@ -1570,6 +1619,14 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
             onSwitchAgent={switchDrawerAgent}
             parentNeedsApproval={parentNeedsApproval}
             onJumpToApproval={jumpToApproval}
+          />
+        )}
+        {previewTarget && (
+          <ArtifactPreviewPanel
+            mode="drawer"
+            target={previewTarget}
+            onClose={() => setPreviewTarget(null)}
+            onChangeTarget={setPreviewTarget}
           />
         )}
       </div>

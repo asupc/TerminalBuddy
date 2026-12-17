@@ -89,6 +89,12 @@ interface Props {
   onFork?: (message: AiMessage) => void;
   /** 点击聊天中的 file:line 链接。 */
   onOpenFileLink?: (filePath: string, line?: number) => void;
+  /** 内置预览文件（图片/HTML/SVG/PDF/MD）。 */
+  onPreviewFile?: (filePath: string) => void;
+  /** 内置预览聊天中的 HTML/SVG 代码块。 */
+  onPreviewCode?: (format: 'html' | 'svg', code: string) => void;
+  /** 内置预览远程本地端口服务。 */
+  onPreviewPort?: (port: number, path?: string) => void;
   /** 分叉来源横幅与跳转回调。 */
   forkedFrom?: AiForkOrigin | null;
   onOpenParentSession?: (sessionId: string) => void;
@@ -350,12 +356,20 @@ const AssistantBubble = memo(function AssistantBubble({
   onReply,
   onFork,
   onOpenFileLink,
+  projectPath,
+  onPreviewFile,
+  onPreviewCode,
+  onPreviewPort,
 }: {
   message: AiMessage;
   streaming?: boolean;
   onReply?: (message: AiMessage) => void;
   onFork?: (message: AiMessage) => void;
   onOpenFileLink?: (filePath: string, line?: number) => void;
+  projectPath?: string;
+  onPreviewFile?: (filePath: string) => void;
+  onPreviewCode?: (format: 'html' | 'svg', code: string) => void;
+  onPreviewPort?: (port: number, path?: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const copyText = () => {
@@ -368,7 +382,15 @@ const AssistantBubble = memo(function AssistantBubble({
   return (
     <div className="agent-bubble-row assistant">
       <div className="agent-bubble assistant">
-        <ChatMarkdown text={message.text} streaming={streaming} onOpenFileLink={onOpenFileLink} />
+        <ChatMarkdown
+          text={message.text}
+          streaming={streaming}
+          projectPath={projectPath}
+          onOpenFileLink={onOpenFileLink}
+          onPreviewFile={onPreviewFile}
+          onPreviewCode={onPreviewCode}
+          onPreviewPort={onPreviewPort}
+        />
         {!streaming && message.text.trim() && (
           <div className="agent-assistant-actions" role="toolbar" aria-label="回复操作">
             <button type="button" className="agent-bubble-action" onClick={copyText} title="复制回复" aria-label="复制回复">
@@ -459,6 +481,9 @@ export const AgentMessageList = memo(function AgentMessageList({
   onRewind,
   onFork,
   onOpenFileLink,
+  onPreviewFile,
+  onPreviewCode,
+  onPreviewPort,
   forkedFrom,
   onOpenParentSession,
   sessionChangedFiles,
@@ -985,6 +1010,10 @@ export const AgentMessageList = memo(function AgentMessageList({
                             onReply={onReply}
                             onFork={!busy ? onFork : undefined}
                             onOpenFileLink={onOpenFileLink}
+                            projectPath={projectPath}
+                            onPreviewFile={onPreviewFile}
+                            onPreviewCode={onPreviewCode}
+                            onPreviewPort={onPreviewPort}
                           />
                         );
                       }
@@ -1031,6 +1060,7 @@ export const AgentMessageList = memo(function AgentMessageList({
           repoRoot={sessionChangedFiles.repoRoot}
           files={sessionChangedFiles.files}
           onOpenGitDiff={onOpenGitDiff}
+          onPreviewFile={onPreviewFile}
         />
       )}
       {sessionError && <div className="agent-chat-error">{sessionError}</div>}

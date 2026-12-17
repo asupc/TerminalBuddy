@@ -313,6 +313,10 @@ impl RemoteWorkspaceService {
             .allow_headers(tower_http::cors::Any);
         let router = Router::new()
             .route("/__tb_remote/ws/{*path}", axum::routing::get(proxy_socket))
+            .route("/__tb_remote/api/preview/port/{mount_id}", axum::routing::any(proxy_preview_port))
+            .route("/__tb_remote/api/preview/port/{mount_id}/{*rel_path}", axum::routing::any(proxy_preview_port))
+            .route("/api/preview/port/{mount_id}", axum::routing::any(proxy_preview_port))
+            .route("/api/preview/port/{mount_id}/{*rel_path}", axum::routing::any(proxy_preview_port))
             .fallback(proxy_request)
             .layer(cors)
             .layer(axum::extract::DefaultBodyLimit::max(MAX_PROXY_BODY_BYTES))
@@ -618,7 +622,8 @@ impl RemoteWorkspaceService {
 
     async fn forward(&self, request: Request<Body>) -> Result<Response, String> {
         let connection = self.require_connection()?;
-        let path = request.uri().path().strip_prefix("/__tb_remote").unwrap_or("");
+        let raw_path = request.uri().path();
+        let path = raw_path.strip_prefix("/__tb_remote").unwrap_or_else(|| if raw_path.starts_with("/api/preview/") { raw_path } else { "" });
         let base = endpoint(&connection.info.server, path, None)?;
         let url = match request.uri().query() {
             Some(query) => format!("{}?{}", base, query),
@@ -629,22 +634,47 @@ impl RemoteWorkspaceService {
         let mut outgoing = self.inner.client.request(parts.method, url)
             .timeout(REQUEST_TIMEOUT)
             .body(bytes);
-        for name in [header::ACCEPT, header::CONTENT_TYPE] {
+        for name in [
+            header::ACCEPT,
+            header::CONTENT_TYPE,
+            header::RANGE,
+            header::IF_NONE_MATCH,
+            header::IF_MODIFIED_SINCE,
+        ] {
             // HeaderName 不实现 Copy，查询用引用，转发时再移入 header()。
             if let Some(value) = parts.headers.get(&name) {
                 outgoing = outgoing.header(name, value);
             }
         }
-        if !connection.token.is_empty() {
+        let is_capability_preview = path.starts_with("/api/preview/fs/")
+            || path.starts_with("/api/preview/port/");
+        if !is_capability_preview && !connection.token.is_empty() {
             outgoing = outgoing.bearer_auth(&connection.token);
         }
         let response = outgoing.send().await.map_err(network_error)?;
         let status = response.status();
         let headers = response.headers().clone();
         let mut builder = Response::builder().status(status);
-        for name in [header::CONTENT_TYPE, header::CONTENT_DISPOSITION, header::CACHE_CONTROL] {
+        for name in [
+            header::CONTENT_TYPE,
+            header::CONTENT_LENGTH,
+            header::CONTENT_RANGE,
+            header::ACCEPT_RANGES,
+            header::CONTENT_DISPOSITION,
+            header::CACHE_CONTROL,
+        ] {
             if let Some(value) = headers.get(&name) {
                 builder = builder.header(name, value);
+            }
+        }
+        if let Some(loc) = headers.get(header::LOCATION).and_then(|v| v.to_str().ok()) {
+            let rewritten = if loc.starts_with("/api/preview/") {
+                format!("/__tb_remote{}", loc)
+            } else {
+                loc.to_string()
+            };
+            if let Ok(hv) = axum::http::HeaderValue::from_str(&rewritten) {
+                builder = builder.header(header::LOCATION, hv);
             }
         }
         builder.body(Body::from_stream(response.bytes_stream())).map_err(|error| error.to_string())
@@ -719,6 +749,30 @@ impl RemoteWorkspaceService {
 #[derive(Deserialize)]
 struct UploadResponse {
     paths: Vec<String>,
+}
+
+/// 远程端口预览代理：支持 HTTP 与 WebSocket（如 Vite HMR）双向转发。
+/// 预览端点由远端 256-bit mount_id 鉴权，不携带主站 JWT，也不要求 Tauri Origin（沙箱 iframe 为 null）。
+async fn proxy_preview_port(
+    State(service): State<RemoteWorkspaceService>,
+    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
+    request: Request<Body>,
+) -> Response {
+    if let Ok(upgrade) = ws {
+        let raw_path = request.uri().path();
+        let path = raw_path.strip_prefix("/__tb_remote").unwrap_or(raw_path).to_string();
+        let query = request.uri().query().map(str::to_string);
+        let headers = request.headers().clone();
+        return upgrade.on_upgrade(move |socket| async move {
+            if let Err(error) = service.forward_socket(socket, path, query, headers).await {
+                eprintln!("远程预览 WebSocket 代理结束：{}", error);
+            }
+        });
+    }
+    match service.forward(request).await {
+        Ok(response) => response,
+        Err(error) => (StatusCode::BAD_GATEWAY, error).into_response(),
+    }
 }
 
 async fn proxy_request(State(service): State<RemoteWorkspaceService>, request: Request<Body>) -> Response {

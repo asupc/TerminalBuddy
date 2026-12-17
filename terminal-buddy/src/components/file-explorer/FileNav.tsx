@@ -16,6 +16,8 @@ import { getGitOperation, subscribeGitOperations } from '../../services/gitOpera
 import { getCachedGitRepositoryStatus, loadGitRepositoryStatus, subscribeGitRepositoryStatus } from '../../services/gitStatusCache';
 import { RemoteFileTree } from './RemoteFileTree';
 import { ConfirmDialog, Dialog } from '../shared/Dialog';
+import { ArtifactPreviewPanel } from '../preview/ArtifactPreviewPanel';
+import { isPreviewableFilePath, type PreviewTarget } from '../../services/preview';
 import './FileNav.css';
 
 /** 去重键：只有大小写不敏感的服务端才折叠大小写（Linux 上 a/A 是不同目录）。 */
@@ -74,6 +76,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
   const [rootRefreshVersion, setRootRefreshVersion] = useState(0);
   const [rootCollapseVersion, setRootCollapseVersion] = useState(0);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; path?: string; isDir?: boolean; dir?: string; root?: boolean } | null>(null);
   const gitNavRef = useRef<GitOperationsHostHandle>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -830,6 +833,17 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
                   在文件资源管理器中显示
                 </div>
               )}
+              {!ctxMenu.isDir && ctxMenu.path && isPreviewableFilePath(ctxMenu.path) && (
+                <div
+                  className="context-menu-item"
+                  onClick={() => {
+                    if (ctxMenu.path) setPreviewTarget({ kind: 'file', path: ctxMenu.path });
+                    setCtxMenu(null);
+                  }}
+                >
+                  内置预览
+                </div>
+              )}
               {!ctxMenu.isDir && supportsSystemExplorerOpen() && (
                 <div className="context-menu-item" onClick={handleOpenInSystem}>
                   在系统中打开
@@ -853,6 +867,14 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
           onClose={cancelDeleteItem}
           onConfirm={confirmDeleteItem}
           confirmText="删除"
+        />
+      )}
+      {previewTarget && (
+        <ArtifactPreviewPanel
+          mode="modal"
+          target={previewTarget}
+          onClose={() => setPreviewTarget(null)}
+          onChangeTarget={setPreviewTarget}
         />
       )}
     </div>

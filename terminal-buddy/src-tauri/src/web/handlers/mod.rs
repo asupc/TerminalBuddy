@@ -75,3 +75,4 @@ pub(super) fn canonical_path(path: &str) -> Result<PathBuf, ApiError> {
 }
 
 pub mod ai_chat_handler;
+pub mod preview_handler;
