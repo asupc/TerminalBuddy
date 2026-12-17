@@ -15,16 +15,28 @@ const markdown = new MarkdownIt({
   linkify: true,
   breaks: true,
   highlight(code: string, language: string): string {
-    if (language && hljs.getLanguage(language)) {
+    const langLabel = language.trim().toLowerCase();
+    let highlighted = escapeHtml(code);
+    if (langLabel && hljs.getLanguage(langLabel)) {
       try {
-        return `<pre class="hljs"><code>${hljs.highlight(code, { language, ignoreIllegals: true }).value}</code></pre>`;
+        highlighted = hljs.highlight(code, { language: langLabel, ignoreIllegals: true }).value;
       } catch {
         // 高亮失败时退回纯文本块。
       }
     }
-    return `<pre class="hljs"><code>${escapeHtml(code)}</code></pre>`;
+    const header = `<div class="agent-code-head"><span class="agent-code-lang">${escapeHtml(langLabel || 'code')}</span><button type="button" class="agent-code-copy">复制</button></div>`;
+    return `<div class="agent-code-block">${header}<pre class="hljs"><code>${highlighted}</code></pre></div>`;
   },
 });
+
+// markdown-it 默认在 highlight 返回非 `<pre>` 开头的字符串时会再套一层 `<pre><code>`，
+// 重写 fence 渲染器直接输出 highlight 结果，避免嵌套双重 `<pre>`。
+markdown.renderer.rules.fence = (tokens, idx) => {
+  const token = tokens[idx];
+  const info = token.info ? markdown.utils.unescapeAll(token.info).trim() : '';
+  const langName = info ? info.split(/\s+/g)[0] : '';
+  return markdown.options.highlight?.(token.content, langName, '') ?? `<pre class="hljs"><code>${escapeHtml(token.content)}</code></pre>`;
+};
 
 // `.md` 是有效国家顶级域名：fuzzy link 会把 AGENTS.md 之类的文件名识别成网址并跳转。
 // 只保留带协议（http://、https:// 等）的显式链接。
@@ -86,9 +98,27 @@ export const ChatMarkdown = memo(function ChatMarkdown({ text, streaming }: { te
       .replace(/<a href=/g, '<a target="_blank" rel="noopener noreferrer" href='),
     [source],
   );
+  const handleMarkdownClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    const target = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('.agent-code-copy');
+    if (!target) return;
+    const code = target.closest('.agent-code-block')?.querySelector('pre code')?.textContent ?? '';
+    if (!code) return;
+    void navigator.clipboard?.writeText(code).then(() => {
+      target.textContent = '已复制';
+      target.classList.add('copied');
+      window.setTimeout(() => {
+        target.textContent = '复制';
+        target.classList.remove('copied');
+      }, 1500);
+    }).catch(() => {});
+  };
   return (
     <>
-      <div className="agent-chat-markdown" dangerouslySetInnerHTML={{ __html: html }} />
+      <div
+        className="agent-chat-markdown"
+        onClick={handleMarkdownClick}
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
       {truncated && (
         <button type="button" className="agent-btn small agent-expand-full" onClick={() => setExpanded(true)}>
           展开全部（{text.length} 字符）

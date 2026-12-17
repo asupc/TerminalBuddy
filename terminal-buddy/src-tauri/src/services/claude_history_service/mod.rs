@@ -61,6 +61,7 @@ pub use crate::models::session_history::{
 
 
 mod transcript;
+#[cfg(test)]
 use transcript::*;
 pub use transcript::{IndexMessage, TranscriptAnalysis, analyze_transcript, parse_replay_messages, display_title, render_markdown};
 pub(crate) use transcript::render_markdown_for_assistant;

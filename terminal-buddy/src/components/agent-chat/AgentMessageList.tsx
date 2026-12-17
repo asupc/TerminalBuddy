@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Bot, Check, ChevronDown, ChevronUp, Copy, CornerDownLeft, Reply, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, ChevronUp, Copy, Reply, X } from 'lucide-react';
 import { convertFileSrc } from './../../services/remoteWorkspace/core';
 import { AgentIcon } from './AgentIcon';
 import { ChatMarkdown } from './ChatMarkdown';
@@ -8,7 +8,10 @@ import { ApprovalCard } from './ApprovalCard';
 import { ThinkingPanel } from './ThinkingPanel';
 import { ImageLightbox } from './ImageLightbox';
 import { extractTurnChanges, TurnDiffCard, type TurnFileChange } from './TurnDiffCard';
-import type { AiApproval, AiChatImage, AiMessage, AiModelSwitch, AiSystemNotice, AiThinking, AnswerAiApproval } from '../../services/tauri';
+import { PairedToolList } from './ToolCallCards';
+import { SubagentCard, type SubagentPreviewStats } from './SubagentCard';
+import { parseToolMessageId, type PairedToolCall } from './toolGrouping';
+import type { AiAgent, AiApproval, AiChatImage, AiMessage, AiModelSwitch, AiSystemNotice, AiThinking, AnswerAiApproval } from '../../services/tauri';
 
 /**
  * 虚拟化消息列表：长会话（数千条消息、超大工具输出）全量常驻 DOM 是内存暴涨的主因，
@@ -55,25 +58,35 @@ interface Props {
   thinking?: AiThinking | null;
   /** 会话项目根目录：工具组标题里的绝对路径按它缩成相对路径。 */
   projectPath?: string;
+  /** 当前会话的子代理列表（用于主消息流 SubagentCard 展示状态/耗时/模型/当前动作）。 */
+  agents?: readonly AiAgent[];
+  /** 当前右侧抽屉打开的子代理 toolUseId，用于高亮对应 SubagentCard。 */
+  selectedToolUseId?: string | null;
+  /** 按 toolUseId 预聚合的子代理消息统计（文本数、工具数、最新预览）。 */
+  subagentStats?: ReadonlyMap<string, SubagentPreviewStats>;
+  /** 按 toolUseId 归集的子代理工具消息，用于把子代理文件编辑统一并入本轮 TurnDiffCard。 */
+  subagentToolsById?: ReadonlyMap<string, AiMessage[]>;
   /** 是否粘住底部：由父组件持有，用户上滚后置 false。 */
   stickRef: { current: boolean };
+  /** 用户消息对齐方式：右对齐卡片或左对齐文档流。 */
+  messageAlignment?: 'right' | 'left';
   onAnswer: (approval: AnswerAiApproval) => Promise<boolean> | void;
   /** 视口内第一个用户消息变化时上报，驱动右侧导航的当前节点高亮。 */
   onActiveUserChange: (id: string | null) => void;
+  /** 是否处于列表底部变化时上报，驱动「回到底部」悬浮胶囊显隐。 */
+  onAtBottomChange?: (atBottom: boolean) => void;
   /** 正文 Task 组头点击：按 tool_use_id 打开子代理抽屉（与 chip 指向同一分组）。 */
   onOpenTask?: (toolUseId: string) => void;
-  /** 点击用户消息的「引用回复」按钮。 */
+  /** 点击用户消息或助手消息的「引用回复」按钮。 */
   onReply?: (message: AiMessage) => void;
+  /** 点击空态快捷建议芯片时填入输入框。 */
+  onPickSuggestion?: (text: string) => void;
 }
 
 export function formatClock(at: number): string {
   const date = new Date(at);
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
-
-/** 工具标题的渲染上限：单行巨型输出（如 base64/长命令）整段进常驻 DOM
- * 会绕过正文截断（审查 V-8）。 */
-const TOOL_TITLE_LIMIT = 200;
 
 /** 思考等待计时：内部每秒 tick，只重渲染这一个徽标（审查 V-16）。 */
 const ElapsedBadge = memo(function ElapsedBadge({ since }: { since: number }) {
@@ -87,49 +100,9 @@ const ElapsedBadge = memo(function ElapsedBadge({ since }: { since: number }) {
   return <span className="agent-thinking-elapsed"> 已等待 {seconds} 秒</span>;
 });
 
-function toolTitle(message: AiMessage): string {
-  const newline = message.text.indexOf('\n');
-  const raw = (newline >= 0 ? message.text.slice(0, newline) : message.text).trim();
-  return raw.length > TOOL_TITLE_LIMIT ? `${raw.slice(0, TOOL_TITLE_LIMIT)}…` : raw;
-}
-
-/** 工具调用的「动作描述」：命令 / 文件路径等，用来回答「它现在在干什么」。
- * 工具的 input 是 JSON，`description` 是最贴近人话的字段；没有时依次回落
- * 到命令、文件路径、查询串。解析失败就返回空串（标题只显示工具名）。 */
-function toolAction(message: AiMessage): string {
-  const newline = message.text.indexOf('\n');
-  if (newline < 0) return '';
-  const json = message.text.slice(newline + 1).trim();
-  if (!json.startsWith('{')) return '';
-  let input: Record<string, unknown>;
-  try {
-    input = JSON.parse(json) as Record<string, unknown>;
-  } catch {
-    return '';
-  }
-  const pick = (key: string) => {
-    const value = input[key];
-    return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
-  };
-  const action = pick('description') || pick('command') || pick('file_path')
-    || pick('path') || pick('pattern') || pick('query') || pick('url') || pick('prompt');
-  return action.length > TOOL_TITLE_LIMIT ? `${action.slice(0, TOOL_TITLE_LIMIT)}…` : action;
-}
-
-/** 库里常见的绝对路径：折叠态只保留仓库内相对路径，省一半宽度。 */
-function shortenPath(action: string, projectPath?: string): string {
-  if (!projectPath) return action;
-  const prefix = projectPath.endsWith('/') ? projectPath : `${projectPath}/`;
-  return action.includes(prefix) ? action.split(prefix).join('') : action;
-}
-
-/** 工具输出的渲染上限：巨型日志整段进 DOM 同样会撑爆内存，默认截断、可手动展开。 */
-const TOOL_BODY_LIMIT = 20000;
-
-/** 展开/全文状态跨虚拟化卸载保留（审查 V-9）：块滚出渲染窗口后组件卸载，
+/** 展开状态跨虚拟化卸载保留（审查 V-9）：块滚出渲染窗口后组件卸载，
  * 本地 state 会丢；模块级记录在重新挂载时恢复。 */
 const toolOpenState = new Map<string, boolean>();
-const toolFullState = new Map<string, boolean>();
 /** 模块级 Map 不能无界增长：超过上限时按插入顺序淘汰最旧条目（复核 #8）。 */
 const TOOL_STATE_LIMIT = 2000;
 function rememberToggle(map: Map<string, boolean>, key: string, value: boolean) {
@@ -153,93 +126,6 @@ const CollapseRow = memo(function CollapseRow({ label = '收起', onCollapse }: 
     </button>
   );
 });
-
-const ToolMessage = memo(function ToolMessage({ message }: { message: AiMessage }) {
-  const [open, setOpen] = useState(() => toolOpenState.get(message.id) ?? false);
-  const [full, setFull] = useState(() => toolFullState.get(message.id) ?? false);
-  const newline = message.text.indexOf('\n');
-  const rawTitle = message.text.slice(0, newline >= 0 ? newline : undefined);
-  const title = rawTitle.length > TOOL_TITLE_LIMIT ? `${rawTitle.slice(0, TOOL_TITLE_LIMIT)}…` : rawTitle;
-  const body = newline >= 0 ? message.text.slice(newline + 1) : '';
-  const truncated = !full && body.length > TOOL_BODY_LIMIT;
-  const toggle = (next: boolean) => {
-    setOpen(next);
-    rememberToggle(toolOpenState, message.id, next);
-  };
-  return (
-    <div className={`agent-tool-entry${open ? ' open' : ''}`}>
-      <button className="agent-tool-header" onClick={() => toggle(!open)} aria-expanded={open}>
-        <span className="agent-tool-title">{title || '工具调用'}</span>
-        <CornerDownLeft aria-hidden="true" />
-      </button>
-      {open && body && (
-        truncated ? (
-          <div className="agent-tool-body-wrap">
-            <pre className="agent-tool-body">{body.slice(0, TOOL_BODY_LIMIT)}</pre>
-            <button className="agent-btn small agent-expand-full" onClick={() => {
-              setFull(true);
-              rememberToggle(toolFullState, message.id, true);
-            }}>
-              展开全部（{body.length} 字符）
-            </button>
-          </div>
-        ) : <pre className="agent-tool-body">{body}</pre>
-      )}
-      {open && body && <CollapseRow onCollapse={() => toggle(false)} />}
-    </div>
-  );
-});
-
-/**
- * 连续的工具调用合并成一个可展开条目：多轮命令不再把对话刷成一长串工具名。
- * 比较器按消息对象引用判断：流式更新未触及的消息引用稳定，可整组跳过重渲染。
- *
- * 折叠态标题不只要有「多少次」，还要有「此刻在干什么」——长回合里用户扫一眼
- * 消息列表就能知道模型在读哪个文件、跑什么命令，而不必点开或滚进抽屉。
- * 展示的是**最后一次**调用：它代表当前正在推进的动作。
- */
-const ToolGroup = memo(function ToolGroup({ messages, projectPath }: {
-  messages: AiMessage[];
-  projectPath?: string;
-}) {
-  const [open, setOpen] = useState(() => toolOpenState.get(`group-${messages[0]?.id}`) ?? false);
-  const names = Array.from(new Set(messages.map(toolTitle).filter(Boolean)));
-  const summary = names.slice(0, 3).join('、');
-  const toggle = (next: boolean) => {
-    setOpen(next);
-    if (messages[0]) rememberToggle(toolOpenState, `group-${messages[0].id}`, next);
-  };
-  // 倒序找最近一次带动作描述的调用：最后几条往往是 TodoWrite 之类的状态同步，
-  // 没有可读的动作，直接跳过它们就能对上用户看到的「正在做什么」。
-  const latest = useMemo(() => {
-    for (let index = messages.length - 1; index >= 0; index--) {
-      const action = toolAction(messages[index]);
-      if (action) return { name: toolTitle(messages[index]), action: shortenPath(action, projectPath) };
-    }
-    return null;
-  }, [messages, projectPath]);
-  return (
-    <div className={`agent-tool-entry agent-tool-group${open ? ' open' : ''}`}>
-      <button className="agent-tool-header" onClick={() => toggle(!open)} aria-expanded={open}>
-        <span className="agent-tool-title">
-          {messages.length} 个工具调用
-          {latest
-            ? <span className="agent-tool-summary"> · {latest.name} {latest.action}</span>
-            : summary && <span className="agent-tool-summary"> · {summary}{names.length > 3 ? ' 等' : ''}</span>}
-        </span>
-        <CornerDownLeft aria-hidden="true" />
-      </button>
-      {open && (
-        <div className="agent-tool-group-body">
-          {messages.map(message => <ToolMessage key={message.id} message={message} />)}
-        </div>
-      )}
-      {open && <CollapseRow label="收起本组" onCollapse={() => toggle(false)} />}
-    </div>
-  );
-}, (prev, next) => prev.messages.length === next.messages.length
-  && prev.projectPath === next.projectPath
-  && prev.messages.every((message, index) => message === next.messages[index]));
 
 /** 模型切换分隔线：明示从这一段开始会话换用了哪个供应商与模型。 */
 const ModelSwitchDivider = memo(function ModelSwitchDivider({ at, info }: { at: number; info: AiModelSwitch }) {
@@ -360,10 +246,14 @@ const UserBubble = memo(function UserBubble({
 });
 
 /**
- * 子代理（Task 工具启动）消息组：连续的同名子代理消息合并为一个可折叠条目，
- * 默认折叠只显示概要，展开后按原顺序显示文本回复与工具调用。
+ * 历史兜底子代理消息组：仅用于没有对应主线程 Task/Agent 卡片的旧会话数据，
+ * 避免历史子代理记录丢失；新会话统一由单一 SubagentCard + 右侧 Sheet 呈现。
  */
-const SubagentGroup = memo(function SubagentGroup({ name, messages }: { name: string; messages: AiMessage[] }) {
+const SubagentGroup = memo(function SubagentGroup({ name, messages, projectPath }: {
+  name: string;
+  messages: AiMessage[];
+  projectPath?: string;
+}) {
   const [open, setOpen] = useState(() => toolOpenState.get(`sub-${messages[0]?.id}`) ?? false);
   const toolCount = messages.filter(message => message.role === 'tool').length;
   const textCount = messages.length - toolCount;
@@ -383,7 +273,7 @@ const SubagentGroup = memo(function SubagentGroup({ name, messages }: { name: st
       {open && (
         <div className="agent-subagent-body">
           {messages.map(message => message.role === 'tool'
-            ? <ToolMessage key={message.id} message={message} />
+            ? <PairedToolList key={message.id} messages={[message]} projectPath={projectPath} />
             : (
               <div key={message.id} className="agent-bubble-row assistant agent-subagent-row">
                 <div className="agent-bubble assistant agent-subagent-bubble"><ChatMarkdown text={message.text} /></div>
@@ -395,58 +285,54 @@ const SubagentGroup = memo(function SubagentGroup({ name, messages }: { name: st
     </div>
   );
 }, (prev, next) => prev.name === next.name
+  && prev.projectPath === next.projectPath
   && prev.messages.length === next.messages.length
   && prev.messages.every((message, index) => message === next.messages[index]));
 
-/**
- * 主线程 Task 工具调用的组头：不再显示 `Task\n{json}` 原文，改为
- * 「代理名 — 描述」，点击打开同一个子代理抽屉（规格见实施计划 6.4）。
- * 新版 CLI 把该工具改名为 `Agent`，旧会话里仍是 `Task`，两者都要识别。
- */
-function isSubagentToolMessage(text: string): boolean {
-  return text.startsWith('Task\n') || text.startsWith('Agent\n');
-}
-
-const TaskHead = memo(function TaskHead({ message, onOpen }: {
+const AssistantBubble = memo(function AssistantBubble({
+  message,
+  streaming,
+  onReply,
+}: {
   message: AiMessage;
-  onOpen?: (toolUseId: string) => void;
+  streaming?: boolean;
+  onReply?: (message: AiMessage) => void;
 }) {
-  const parsed = useMemo(() => {
-    const newline = message.text.indexOf('\n');
-    if (newline < 0) return { name: '', description: '' };
-    try {
-      const input = JSON.parse(message.text.slice(newline + 1)) as { subagent_type?: string; description?: string };
-      return { name: input.subagent_type ?? '', description: input.description ?? '' };
-    } catch {
-      return { name: '', description: '' };
-    }
-  }, [message.text]);
-  // 工具消息 id 形如 `{turn}-tool-{tool_use_id}`，后半段即子代理关联键。
-  // turn 本身是 UUID，可能含 `-tool-` 片段，因此取最后一段才稳妥。
-  const toolUseId = message.id.split('-tool-').pop() ?? '';
-  const name = parsed.name || '子代理';
-  return (
-    <button
-      type="button"
-      className="agent-task-head"
-      onClick={() => toolUseId && onOpen?.(toolUseId)}
-      title={parsed.description || name}
-      aria-label={`查看子代理 ${name} 的工作过程`}
-    >
-      <span className="agent-task-glyph" aria-hidden="true">◈</span>
-      <span className="agent-task-name">{name}</span>
-      {parsed.description && <span className="agent-task-desc">— {parsed.description}</span>}
-    </button>
-  );
-});
-
-const AssistantBubble = memo(function AssistantBubble({ text, streaming }: { text: string; streaming?: boolean }) {
+  const [copied, setCopied] = useState(false);
+  const copyText = () => {
+    if (!message.text) return;
+    void navigator.clipboard?.writeText(message.text).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    }).catch(() => {});
+  };
   return (
     <div className="agent-bubble-row assistant">
-      <div className="agent-bubble assistant"><ChatMarkdown text={text} streaming={streaming} /></div>
+      <div className="agent-bubble assistant">
+        <ChatMarkdown text={message.text} streaming={streaming} />
+        {!streaming && message.text.trim() && (
+          <div className="agent-assistant-actions" role="toolbar" aria-label="回复操作">
+            <button type="button" className="agent-bubble-action" onClick={copyText} title="复制回复" aria-label="复制回复">
+              {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+            </button>
+            {onReply && (
+              <button type="button" className="agent-bubble-action" onClick={() => onReply(message)} title="引用回复" aria-label="引用回复">
+                <Reply aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 });
+
+const EMPTY_SUGGESTIONS: { label: string; prompt: string }[] = [
+  { label: '梳理项目结构', prompt: '请先梳理当前项目的目录结构、核心模块和入口文件。' },
+  { label: '查看近期改动', prompt: '请检查最近的 Git 提交和未提交改动，并总结重点。' },
+  { label: '排查问题', prompt: '帮我定位并分析一个问题：' },
+  { label: '规划实现方案', prompt: '先调研相关代码，不要直接修改，给我一份详细的实现计划：' },
+];
 
 /** 折叠态工具条目的实测高度约 33px（含边距），估算值取 36 以贴近真实，
  * 减少未测量区占位虚增与滚动条跳动（审查 V-10）。 */
@@ -483,13 +369,26 @@ export const AgentMessageList = memo(function AgentMessageList({
   thinkingSince,
   thinking,
   projectPath,
+  agents,
+  selectedToolUseId,
+  subagentStats,
+  subagentToolsById,
   stickRef,
+  messageAlignment = 'right',
   onAnswer,
   onActiveUserChange,
+  onAtBottomChange,
   onOpenTask,
   onReply,
+  onPickSuggestion,
 }: Props & { ref?: React.Ref<AgentMessageListHandle> }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const lastReportedAtBottomRef = useRef(true);
+  const reportAtBottom = useCallback((value: boolean) => {
+    if (lastReportedAtBottomRef.current === value) return;
+    lastReportedAtBottomRef.current = value;
+    onAtBottomChange?.(value);
+  }, [onAtBottomChange]);
   const itemRefs = useRef<(HTMLDivElement | undefined)[]>([]);
   const heights = useRef(new Map<string, number>());
   const heightObserverRef = useRef<ResizeObserver | null>(null);
@@ -509,7 +408,33 @@ export const AgentMessageList = memo(function AgentMessageList({
     });
   }, []);
 
-  // 按用户轮次归并每轮的改动文件并应用折叠态：折叠时只收起本轮回复块，保留用户气泡、审批卡与底部思考态。
+  const agentsByToolId = useMemo(() => {
+    const map = new Map<string, AiAgent>();
+    for (const item of agents ?? []) {
+      if (item.toolUseId) map.set(item.toolUseId, item);
+    }
+    return map;
+  }, [agents]);
+
+  const renderSubagentCard = useCallback((call: PairedToolCall) => {
+    const toolUseId = call.toolUseId ?? '';
+    const liveAgent = toolUseId ? agentsByToolId.get(toolUseId) ?? null : null;
+    const stats = toolUseId ? subagentStats?.get(toolUseId) ?? null : null;
+    return (
+      <SubagentCard
+        toolUseId={toolUseId}
+        fallbackName={call.summary || '子代理'}
+        fallbackDescription={call.description}
+        agent={liveAgent}
+        stats={stats}
+        resultSummary={call.resultText}
+        active={Boolean(toolUseId && selectedToolUseId === toolUseId)}
+        onOpen={onOpenTask}
+      />
+    );
+  }, [agentsByToolId, subagentStats, selectedToolUseId, onOpenTask]);
+
+  // 按用户轮次归并每轮的改动文件并应用折叠态：折叠时只收起本轮回复块，保留用户气泡与底部思考态。
   const { renderBlocks, turnHasResponse } = useMemo(() => {
     const hasResp = new Set<string>();
     const result: RenderBlock[] = [];
@@ -523,8 +448,23 @@ export const AgentMessageList = memo(function AgentMessageList({
         while (j < blocks.length) {
           const next = blocks[j];
           if (next.kind === 'message' && next.message.role === 'user' && !next.message.skillName) break;
-          if (next.kind === 'tools') turnToolMessages.push(...next.messages);
-          else if (next.kind === 'message' && next.message.role === 'tool') turnToolMessages.push(next.message);
+          if (next.kind === 'tools') {
+            turnToolMessages.push(...next.messages);
+            // 同步纳入该轮派发的子代理产生的文件改动（对齐 Orca Changed Files 聚合）。
+            if (subagentToolsById && subagentToolsById.size > 0) {
+              for (const msg of next.messages) {
+                const parsed = parseToolMessageId(msg.id);
+                if (parsed.role === 'call' && parsed.toolUseId) {
+                  const subTools = subagentToolsById.get(parsed.toolUseId);
+                  if (subTools) turnToolMessages.push(...subTools);
+                }
+              }
+            }
+          } else if (next.kind === 'subagent') {
+            turnToolMessages.push(...next.messages);
+          } else if (next.kind === 'message' && next.message.role === 'tool') {
+            turnToolMessages.push(next.message);
+          }
           j++;
         }
         const respCount = j - i - 1;
@@ -533,7 +473,7 @@ export const AgentMessageList = memo(function AgentMessageList({
         if (respCount > 0 && collapsedTurns.has(turnId)) {
           result.push({ kind: 'collapsedTurn', turnId, count: respCount });
         } else if (respCount > 0) {
-          const changes = extractTurnChanges(turnToolMessages, projectPath);
+          const changes = extractTurnChanges(turnToolMessages, projectPath, true);
           for (let k = i + 1; k < j; k++) {
             if (k === j - 1 && changes.length > 0) {
               result.push({ ...blocks[k], turnChanges: changes });
@@ -549,7 +489,7 @@ export const AgentMessageList = memo(function AgentMessageList({
       i++;
     }
     return { renderBlocks: result, turnHasResponse: hasResp };
-  }, [blocks, collapsedTurns, projectPath]);
+  }, [blocks, collapsedTurns, projectPath, subagentToolsById]);
   // 图片预览：记录被点击的那组图片与下标，点击缩略图时打开弹窗而不是新开标签页。
   const [preview, setPreview] = useState<{ images: AiChatImage[]; index: number } | null>(null);
   const openPreview = useCallback((images: AiChatImage[], index: number) => setPreview({ images, index }), []);
@@ -633,10 +573,12 @@ export const AgentMessageList = memo(function AgentMessageList({
   const onScroll = useCallback(() => {
     const element = scrollRef.current;
     if (!element) return;
-    stickRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+    const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+    stickRef.current = atBottom;
+    reportAtBottom(atBottom);
     if (frameRef.current) return;
     frameRef.current = requestAnimationFrame(() => { frameRef.current = 0; recompute(); });
-  }, [recompute]);
+  }, [recompute, reportAtBottom, stickRef]);
 
   // 初次加载（或 /clear 后重来）锚定尾部：恢复长会话直接看到最新消息，更早的滚动到时再渲染。
   const seededRef = useRef(false);
@@ -716,14 +658,16 @@ export const AgentMessageList = memo(function AgentMessageList({
     // 用户主动跳离底部：解除贴底跟随，否则流式贴底 effect 会立刻把视口
     // 拽回底部（审查 N-8）。
     stickRef.current = false;
+    reportAtBottom(false);
     // 以目标为中心开窗（审查 V-1）：旧实现用新旧窗口并集，长会话一次跳转
     // 会把两点之间全部块挂载，直接击穿虚拟化。
     setRange([Math.max(0, index - ITEM_OVERSCAN), Math.min(blocksRef.current.length, index + 1 + ITEM_OVERSCAN)]);
     setHighlight(messageId);
-  }, [stickRef]);
+  }, [reportAtBottom, stickRef]);
 
   const scrollToBottom = useCallback(() => {
     stickRef.current = true;
+    reportAtBottom(true);
     const total = blocksRef.current.length;
     setRange([Math.max(0, total - INITIAL_TAIL), total]);
     requestAnimationFrame(() => {
@@ -731,7 +675,7 @@ export const AgentMessageList = memo(function AgentMessageList({
       if (element) element.scrollTop = element.scrollHeight;
       recomputeRef.current();
     });
-  }, [stickRef]);
+  }, [reportAtBottom, stickRef]);
 
   useImperativeHandle(ref, () => ({ jumpTo, scrollToBottom }), [jumpTo, scrollToBottom]);
 
@@ -770,12 +714,36 @@ export const AgentMessageList = memo(function AgentMessageList({
   }, [blocks, busy]);
 
   return (
-    <div className="agent-chat-messages" ref={scrollRef} onScroll={onScroll}>
+    <div
+      className={`agent-chat-messages align-${messageAlignment}`}
+      ref={scrollRef}
+      onScroll={onScroll}
+      data-has-suggestions={onPickSuggestion ? 'true' : undefined}
+    >
       {blocks.length === 0 && !localError && (
         <div className="agent-chat-empty">
-          <AgentIcon provider={provider} className="agent-chat-empty-logo" />
-          <div>在下方输入消息开始对话。</div>
-          <div className="agent-chat-empty-hint">输入 / 可查看命令与 Skill 补全。</div>
+          <div className="agent-empty-badge">
+            <AgentIcon provider={provider} className="agent-chat-empty-logo" />
+          </div>
+          <div className="agent-empty-title">
+            {projectPath ? projectPath.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() || '新对话' : '新对话'}
+          </div>
+          {projectPath && <div className="agent-empty-path" title={projectPath}>{projectPath}</div>}
+          <div className="agent-chat-empty-hint">输入消息开始对话，输入 / 查看命令与 Skill，输入 @ 引用项目文件。</div>
+          {onPickSuggestion && (
+            <div className="agent-empty-suggestions">
+              {EMPTY_SUGGESTIONS.map(item => (
+                <button
+                  key={item.label}
+                  type="button"
+                  className="agent-empty-suggestion"
+                  onClick={() => onPickSuggestion(item.prompt)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
       {renderBlocks.map((block, index) => {
@@ -806,13 +774,16 @@ export const AgentMessageList = memo(function AgentMessageList({
               ) : (
                 <>
                   {block.kind === 'tools'
-                    ? (block.messages.length > 1
-                      ? <ToolGroup messages={block.messages} projectPath={projectPath} />
-                      : (isSubagentToolMessage(block.messages[0].text)
-                        ? <TaskHead message={block.messages[0]} onOpen={onOpenTask} />
-                        : <ToolMessage message={block.messages[0]} />))
+                    ? (
+                      <PairedToolList
+                        messages={block.messages}
+                        projectPath={projectPath}
+                        isTailRunning={busy && index === renderBlocks.length - 1}
+                        renderSubagent={renderSubagentCard}
+                      />
+                    )
                     : block.kind === 'subagent'
-                      ? <SubagentGroup name={block.name} messages={block.messages} />
+                      ? <SubagentGroup name={block.name} messages={block.messages} projectPath={projectPath} />
                       : (() => {
                       const message = block.message;
                       if (message.modelSwitch) {
@@ -834,9 +805,21 @@ export const AgentMessageList = memo(function AgentMessageList({
                         );
                       }
                       if (message.role === 'assistant') {
-                        return <AssistantBubble text={message.text} streaming={message.id === streamingTailId} />;
+                        return (
+                          <AssistantBubble
+                            message={message}
+                            streaming={message.id === streamingTailId}
+                            onReply={onReply}
+                          />
+                        );
                       }
-                      return <ToolMessage message={message} />;
+                      return (
+                        <PairedToolList
+                          messages={[message]}
+                          projectPath={projectPath}
+                          renderSubagent={renderSubagentCard}
+                        />
+                      );
                     })()}
                   {block.turnChanges && block.turnChanges.length > 0 && (
                     <TurnDiffCard changes={block.turnChanges} />

@@ -20,6 +20,8 @@ interface ModelSwitcherProps {
   onProbe?: () => void;
   onPickConfigOption?: (configId: string, value: string) => void;
   onPick: (providerId: string, model: string) => void;
+  /** 下拉菜单首选弹出方向：置于底部 Composer 时使用 'up' 向上展开。 */
+  placement?: 'down' | 'up';
 }
 
 const MENU_WIDTH = 300;
@@ -42,9 +44,10 @@ export function ModelSwitcher({
   onProbe,
   onPickConfigOption,
   onPick,
+  placement = 'down',
 }: ModelSwitcherProps) {
   const [open, setOpen] = useState(false);
-  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [menuPos, setMenuPos] = useState<{ left: number; top?: number; bottom?: number } | null>(null);
   const [catalog, setCatalog] = useState<AiCatalog | null>(null);
   const [error, setError] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -67,10 +70,19 @@ export function ModelSwitcher({
   const openMenu = () => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (rect) {
-      let top = rect.bottom + 6;
-      if (top + 380 > window.innerHeight - 8) top = Math.max(8, rect.top - 386);
       const left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - MENU_WIDTH - 8));
-      setMenuPos({ left, top });
+      if (placement === 'up') {
+        const spaceAbove = rect.top - 8;
+        if (spaceAbove >= 180 || spaceAbove >= window.innerHeight - rect.bottom) {
+          setMenuPos({ left, bottom: Math.max(8, window.innerHeight - rect.top + 6) });
+        } else {
+          setMenuPos({ left, top: rect.bottom + 6 });
+        }
+      } else {
+        let top = rect.bottom + 6;
+        if (top + 380 > window.innerHeight - 8) top = Math.max(8, rect.top - 386);
+        setMenuPos({ left, top });
+      }
     }
     setOpen(true);
     if (agent === 'antigravity' && (!modelConfigOption || modelConfigOption.options.length === 0) && !probing) {
@@ -137,7 +149,16 @@ export function ModelSwitcher({
         <ChevronDown className="agent-model-caret" aria-hidden="true" />
       </button>
       {open && menuPos && createPortal(
-        <div className="agent-model-menu" ref={menuRef} role="listbox" style={{ left: menuPos.left, top: menuPos.top, width: MENU_WIDTH }}>
+        <div
+          className="agent-model-menu"
+          ref={menuRef}
+          role="listbox"
+          style={{
+            left: menuPos.left,
+            ...(menuPos.bottom != null ? { bottom: menuPos.bottom } : { top: menuPos.top }),
+            width: MENU_WIDTH,
+          }}
+        >
           {agent === 'antigravity' && (
             <div className="agent-model-group">
               <div className="agent-model-group-title agent-model-group-row">

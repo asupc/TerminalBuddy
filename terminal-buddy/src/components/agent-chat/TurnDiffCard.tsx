@@ -116,8 +116,12 @@ function buildHunkLines(hunk: DiffHunk): RenderedDiffLine[] {
   return lines;
 }
 
-/** 从本轮工具消息里提取文件改动（Claude Edit/MultiEdit/Write 与 Codex 文件变更）。 */
-export function extractTurnChanges(messages: AiMessage[], projectPath?: string): TurnFileChange[] {
+/** 从本轮工具消息里提取文件改动（Claude Edit/MultiEdit/Write 与 Codex 文件变更，含子代理改动）。 */
+export function extractTurnChanges(
+  messages: readonly AiMessage[],
+  projectPath?: string,
+  includeSubagents = true,
+): TurnFileChange[] {
   const byPath = new Map<string, TurnFileChange>();
   const addEntry = (rawPath: string, hunk: DiffHunk, added: number, removed: number) => {
     const filePath = rawPath.trim();
@@ -144,7 +148,8 @@ export function extractTurnChanges(messages: AiMessage[], projectPath?: string):
   };
 
   for (const message of messages) {
-    if (message.role !== 'tool' || message.subagent) continue;
+    if (message.role !== 'tool') continue;
+    if (!includeSubagents && message.subagent) continue;
     const newline = message.text.indexOf('\n');
     if (newline < 0) continue;
     const toolName = message.text.slice(0, newline).trim();
@@ -220,6 +225,28 @@ export function formatUnifiedPatch(change: TurnFileChange): string {
 
 const MAX_DIFF_LINES_PER_HUNK = 240;
 
+/** 单个文件改动的内联彩色 Diff 渲染器：供本轮汇总卡与单条 Edit/Write 工具卡复用。 */
+export const DiffHunkList = memo(function DiffHunkList({ hunks }: { hunks: DiffHunk[] }) {
+  return (
+    <div className="agent-diff-hunks">
+      {hunks.map((hunk, idx) => {
+        const rendered = buildHunkLines(hunk);
+        const truncated = rendered.length > MAX_DIFF_LINES_PER_HUNK;
+        return (
+          <pre key={idx} className="agent-diff-code">
+            {rendered.slice(0, MAX_DIFF_LINES_PER_HUNK).map((line, i) => (
+              <div key={i} className={`agent-diff-line ${line.kind}`}>{line.text}</div>
+            ))}
+            {truncated && (
+              <div className="agent-diff-line meta">… 省略其余 {rendered.length - MAX_DIFF_LINES_PER_HUNK} 行</div>
+            )}
+          </pre>
+        );
+      })}
+    </div>
+  );
+});
+
 const DiffFileRow = memo(function DiffFileRow({ change }: { change: TurnFileChange }) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -258,24 +285,7 @@ const DiffFileRow = memo(function DiffFileRow({ change }: { change: TurnFileChan
           {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
         </button>
       </div>
-      {open && (
-        <div className="agent-diff-hunks">
-          {change.hunks.map((hunk, idx) => {
-            const rendered = buildHunkLines(hunk);
-            const truncated = rendered.length > MAX_DIFF_LINES_PER_HUNK;
-            return (
-              <pre key={idx} className="agent-diff-code">
-                {rendered.slice(0, MAX_DIFF_LINES_PER_HUNK).map((line, i) => (
-                  <div key={i} className={`agent-diff-line ${line.kind}`}>{line.text}</div>
-                ))}
-                {truncated && (
-                  <div className="agent-diff-line meta">… 省略其余 {rendered.length - MAX_DIFF_LINES_PER_HUNK} 行</div>
-                )}
-              </pre>
-            );
-          })}
-        </div>
-      )}
+      {open && <DiffHunkList hunks={change.hunks} />}
     </div>
   );
 });

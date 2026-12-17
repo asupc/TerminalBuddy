@@ -45,7 +45,9 @@ const ChipClock = memo(function ChipClock({ since }: { since: number }) {
 
 interface Props {
   agents: AiAgent[];
-  /** 当前选中的子代理（按 subagentKey 关联），用于 aria-pressed。 */
+  /** 当前选中的子代理 taskId（优先匹配，兼容 toolUseId 缺失的子代理）。 */
+  selectedTaskId?: string | null;
+  /** 当前选中的子代理（按 toolUseId 关联），用于 aria-pressed。 */
   selectedKey: string | null;
   onSelect: (agent: AiAgent) => void;
   /** 会话切换时重置「展开全部」。 */
@@ -54,7 +56,7 @@ interface Props {
   parentWaitingApproval?: boolean;
 }
 
-export const AgentChips = memo(function AgentChips({ agents, selectedKey, onSelect, sessionId, parentWaitingApproval }: Props) {
+export const AgentChips = memo(function AgentChips({ agents, selectedTaskId, selectedKey, onSelect, sessionId, parentWaitingApproval }: Props) {
   const [expanded, setExpanded] = useState(false);
   // 淘汰已结束超过保留时长的 chip：只是显示层过滤。
   const [sweep, setSweep] = useState(() => Date.now());
@@ -105,7 +107,8 @@ export const AgentChips = memo(function AgentChips({ agents, selectedKey, onSele
             key={agent.taskId}
             type="button"
             className={`agent-chip ${state}${waiting ? ' waiting' : ''}`}
-            aria-pressed={selectedKey != null && agent.toolUseId === selectedKey}
+            aria-pressed={(selectedTaskId != null && agent.taskId === selectedTaskId)
+              || (selectedKey != null && agent.toolUseId === selectedKey)}
             aria-label={`${agent.name}${agent.model ? `，模型 ${agent.model}` : ''}，${waiting ? '等待审批' : state === 'running' ? '执行中' : state === 'completed' ? '已完成' : state === 'failed' ? '失败' : '已停止'}，${state === 'running' ? '实时计时' : duration}`}
             title={tooltip}
             onClick={() => onSelect(agent)}

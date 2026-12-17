@@ -48,6 +48,8 @@ export type TerminalLoadingMode = 'default' | 'vsCode';
 export type UiStyle = 'default' | 'sidebar';
 /** Markdown 文档默认打开方式：源码 / 分屏 / 预览。 */
 export type MarkdownDefaultViewMode = 'source' | 'split' | 'preview';
+/** 原生会话用户消息对齐方式：右对齐卡片（默认）或左对齐文档风。 */
+export type AgentMessageAlignment = 'right' | 'left';
 
 export const isMarkdownDefaultViewMode = (value: unknown): value is MarkdownDefaultViewMode => (
   value === 'source' || value === 'split' || value === 'preview'
@@ -95,6 +97,8 @@ export interface AppSettings {
   nativeChatSessions: boolean;
   /** 用户消息快捷定位：在原生会话与 TUI 终端右侧显示用户消息导轨（默认开启）。 */
   messageQuickJump: boolean;
+  /** 原生会话用户消息对齐方式：right = 右对齐卡片（默认），left = 左对齐文档风。 */
+  agentMessageAlignment: AgentMessageAlignment;
   /** Agent 历史会话自动归档：开启后把超过 N 天未使用的会话标记为已归档。 */
   agentAutoArchiveEnabled: boolean;
   agentAutoArchiveDays: number;
@@ -154,6 +158,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   webApiShareSessions: false,
   nativeChatSessions: false,
   messageQuickJump: true,
+  agentMessageAlignment: 'right',
   agentAutoArchiveEnabled: false,
   agentAutoArchiveDays: 30,
   agentIdleRecycleEnabled: true,
@@ -271,6 +276,9 @@ export const initAppSettings = async (): Promise<void> => {
         && parsed.sidebarPanel !== 'tabs'
         && parsed.sidebarPanel !== 'history') {
         parsed.sidebarPanel = DEFAULT_SETTINGS.sidebarPanel;
+      }
+      if (parsed.agentMessageAlignment !== 'left' && parsed.agentMessageAlignment !== 'right') {
+        parsed.agentMessageAlignment = DEFAULT_SETTINGS.agentMessageAlignment;
       }
       _cachedSettings = parsed as AppSettings;
       applyAppOpacity(getAppSettings());

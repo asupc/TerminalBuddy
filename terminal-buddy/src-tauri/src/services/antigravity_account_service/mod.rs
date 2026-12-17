@@ -697,6 +697,7 @@ mod identity;
 use identity::*;
 
 mod quota;
+#[cfg(test)]
 use quota::*;
 pub use quota::{get_account_quota};
 

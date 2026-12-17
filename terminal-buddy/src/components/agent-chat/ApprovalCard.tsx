@@ -121,7 +121,13 @@ export function ApprovalCard({ approval, onAnswer, keyboardActive = true }: {
     const toolName = typeof details.toolName === 'string' && details.toolName.trim()
       ? details.toolName
       : (typeof details.title === 'string' ? details.title : '');
-    const command = typeof details.command === 'string' ? details.command : '';
+    const command = typeof details.command === 'string'
+      ? details.command
+      : (typeof details.parsedCmd === 'string' ? details.parsedCmd : '');
+    const filePath = typeof details.filePath === 'string'
+      ? details.filePath
+      : (typeof details.path === 'string' ? details.path : '');
+    const reason = typeof details.reason === 'string' ? details.reason : '';
     return (
       <div className="agent-approval-card">
         <div className="agent-approval-title">
@@ -129,7 +135,9 @@ export function ApprovalCard({ approval, onAnswer, keyboardActive = true }: {
           <span>需要授权：{toolName || '工具调用'}</span>
           {keyboardActive && <span className="agent-approval-hint">按 1 允许 / 2 拒绝</span>}
         </div>
-        {command && <pre className="agent-approval-command">{command}</pre>}
+        {filePath && <div className="agent-approval-path">{filePath}</div>}
+        {command && <pre className="agent-approval-command">$ {command}</pre>}
+        {reason && !command && <div className="agent-approval-reason">{reason}</div>}
         <div className="agent-approval-actions">
           <button className="agent-btn primary" disabled={busy}
             onClick={() => submit({ approvalId: approval.id, decision: 'accept' })}>

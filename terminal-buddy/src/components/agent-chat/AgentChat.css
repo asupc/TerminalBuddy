@@ -1,6 +1,7 @@
 @import './AgentChat-messages.css';
 @import './AgentChat-composer.css';
 @import './AgentChat-tasks.css';
+@import './AgentChat-orca.css';
 
 /* === ModelSwitcher AGY probe + @ Mention + File attachment chips === */
 .agent-model-group-row {

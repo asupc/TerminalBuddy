@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, AtSign, CircleStop, FileText, Layers, Paperclip, Play, Reply, Send, X } from 'lucide-react';
+import { AlignLeft, AlignRight, Bot } from 'lucide-react';
 import { AgentIcon } from './AgentIcon';
 import { ChatNodeRail, type ChatNode } from './ChatNodeRail';
-import { ModelSwitcher } from './ModelSwitcher';
 import {
   AI_SESSION_REMOVED_EVENT,
   AI_SESSION_UPDATE_EVENT,
@@ -30,13 +29,21 @@ import {
 } from '../../services/tauri';
 import { useAppStore, type AgentDraftImage, type NativeAgentTab } from '../../stores/appStore';
 import { AgentMessageList, type AgentMessageListHandle, type ChatBlock } from './AgentMessageList';
-import { TodoCard } from './TodoCard';
-import { AgentChips } from './AgentChips';
 import { AgentDrawer } from './AgentDrawer';
-import { PendingItem } from './PendingItem';
-import { filterSlashCommands, SlashCompletions } from './SlashCompletions';
-import { detectActiveMention, MentionCompletions, type ActiveMention } from './MentionCompletions';
-import { getAppSettings } from '../../utils/settings';
+import { ApprovalCard } from './ApprovalCard';
+import { ChatComposer, type DraftFileAttachment } from './ChatComposer';
+import { UsagePanel } from './UsagePanel';
+import { parseToolMessageId } from './toolGrouping';
+import type { SubagentPreviewStats } from './SubagentCard';
+import {
+  findLiveSubagent,
+  shouldKeepSubagentDrawerOpen,
+  subagentKeyFor,
+  type SelectedSubagent,
+} from './subagentDrawer';
+import { filterSlashCommands } from './SlashCompletions';
+import { detectActiveMention, type ActiveMention } from './MentionCompletions';
+import { getAppSettings, saveAppSettings, type AgentMessageAlignment } from '../../utils/settings';
 import './AgentChat.css';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -120,26 +127,10 @@ function outlineLabel(text: string): string {
   return firstLine.trim().slice(0, 48);
 }
 
-/** 由 Task 的 tool_use_id 找子代理分组键：消息的 subagentKey 是 `{turn}:{parent}`，
- * 后缀即 tool_use_id（与后端 `format!("{turn}:{parent}")` 同源）。 */
-function subagentKeyFor(messages: { subagentKey?: string }[], toolUseId: string): string | null {
-  const match = messages.find(message => message.subagentKey?.endsWith(`:${toolUseId}`));
-  return match?.subagentKey ?? null;
-}
-
 /** 输入框上方待发送的图片：dataUrl 用于即时预览，data 是交给服务端的 base64。 */
 const MAX_DRAFT_IMAGES = 8;
 const MAX_DRAFT_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_DRAFT_FILE_BYTES = 256 * 1024;
-
-interface DraftFileAttachment {
-  id: string;
-  name: string;
-  /** 项目相对路径或文件名（@引用形式） */
-  path: string;
-  /** 非工作区文本/代码文件时内联其正文内容 */
-  inlineText?: string;
-}
 
 function normalizeRelativePath(filePath: string, projectPath: string): string {
   const normFile = filePath.replace(/\\/g, '/');
@@ -239,14 +230,29 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const listRef = useRef<AgentMessageListHandle>(null);
   // 右侧输入节点导轨：当前视口内的用户输入（scroll spy 驱动高亮）。
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
+  const [atBottom, setAtBottom] = useState(true);
+  const [usageOpen, setUsageOpen] = useState(false);
   const [messageQuickJump, setMessageQuickJump] = useState(() => getAppSettings().messageQuickJump);
+  const [messageAlignment, setMessageAlignment] = useState<AgentMessageAlignment>(
+    () => getAppSettings().agentMessageAlignment,
+  );
   useEffect(() => {
-    const sync = () => setMessageQuickJump(getAppSettings().messageQuickJump);
+    const sync = () => {
+      const next = getAppSettings();
+      setMessageQuickJump(next.messageQuickJump);
+      setMessageAlignment(next.agentMessageAlignment);
+    };
     window.addEventListener('app-settings-changed', sync);
     return () => window.removeEventListener('app-settings-changed', sync);
   }, []);
+  const toggleMessageAlignment = useCallback(() => {
+    const current = getAppSettings();
+    const nextAlignment: AgentMessageAlignment = current.agentMessageAlignment === 'left' ? 'right' : 'left';
+    setMessageAlignment(nextAlignment);
+    saveAppSettings({ ...current, agentMessageAlignment: nextAlignment });
+  }, []);
   // 子代理抽屉：记录选中的 (agent, subagentKey)。抽屉只读 messages，不影响主列表虚拟化。
-  const [selected, setSelected] = useState<{ agent: AiAgent; key: string | null } | null>(null);
+  const [selected, setSelected] = useState<SelectedSubagent | null>(null);
   // 关闭抽屉后把焦点还给触发它的 chip（按 taskId 找回；chip 可能已被淘汰，找不到就算了）。
   const restoreFocus = useRef<string | null>(null);
   // 回调里需要读到最新的消息与选中项，但又不能因此重新绑定回调。
@@ -262,7 +268,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       loadedSessionIdRef.current = tab.sessionId;
       answeredApprovalsRef.current.clear();
       previousStatus.current = null;
+      restoreFocus.current = null;
       setSession(null);
+      setSelected(null);
       setReplyTo(null);
       setAttachedFiles([]);
       setActiveMention(null);
@@ -386,32 +394,58 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     restoreFocus.current = selectedRef.current?.agent.taskId ?? null;
     setSelected(null);
   }, []);
-  // 正文 Task 组头：按 tool_use_id 找到对应 agent 并开同一个抽屉；agent 尚未登记时
-  // （旧会话 / 事件缺失）也允许打开，抽屉按消息分组键筛选内容。
+  // 正文 SubagentCard：按 tool_use_id 找到对应 agent 并开同一个抽屉；agent 尚未登记时
+  // （旧会话 / 历史轮次 / 事件缺失）也允许打开，抽屉按消息分组键或主线程 Task 工具参数/结果展示内容。
   const openAgentByToolUseId = useCallback((toolUseId: string) => {
     const agent = sessionRef.current?.agents?.find(item => item.toolUseId === toolUseId);
     if (agent) { openAgent(agent); return; }
     const key = subagentKeyFor(messagesRef.current, toolUseId);
-    if (!key) return;
-    // 没有 agent 记录时用该组消息里的子代理名，避免把分组键（turn:tool_use_id）当名字显示。
-    const groupName = messagesRef.current.find(message => message.subagentKey === key)?.subagent ?? '子代理';
-    setSelected(current => (current?.key === key ? null : {
+    const toolSuffix = `-tool-${toolUseId}`;
+    const resultSuffix = `-result-${toolUseId}`;
+    const callMsg = messagesRef.current.find(message => message.id.endsWith(toolSuffix));
+    const resultMsg = messagesRef.current.find(message => message.id.endsWith(resultSuffix));
+    if (!key && !callMsg) return;
+    let parsedName = '';
+    let parsedDesc = '';
+    let parsedPrompt = '';
+    if (callMsg) {
+      const nl = callMsg.text.indexOf('\n');
+      if (nl >= 0) {
+        try {
+          const input = JSON.parse(callMsg.text.slice(nl + 1)) as {
+            subagent_type?: string;
+            description?: string;
+            prompt?: string;
+          };
+          parsedName = input.subagent_type?.trim() ?? '';
+          parsedDesc = input.description?.trim() ?? '';
+          parsedPrompt = input.prompt?.trim() ?? '';
+        } catch {
+          // 忽略非 JSON 入参
+        }
+      }
+    }
+    const groupName = parsedName
+      || (key ? messagesRef.current.find(message => message.subagentKey === key)?.subagent : undefined)
+      || '子代理';
+    const syntheticId = key ?? `tool:${toolUseId}`;
+    setSelected(current => (current?.agent.taskId === syntheticId || (key && current?.key === key) ? null : {
       agent: {
-        taskId: key, toolUseId, name: groupName, status: 'completed',
-        background: false, depth: 1, startedAt: 0,
+        taskId: syntheticId,
+        toolUseId,
+        name: groupName,
+        description: parsedDesc || undefined,
+        prompt: parsedPrompt || undefined,
+        summary: !key && resultMsg?.text ? resultMsg.text : undefined,
+        status: 'completed',
+        background: false,
+        depth: 1,
+        startedAt: callMsg?.createdAt ?? 0,
+        endedAt: resultMsg?.createdAt ?? null,
       },
       key,
     }));
   }, [openAgent]);
-  // 会话切换、/clear 之后选中的子代理已不存在：自动收起，避免悬空抽屉。
-  // 依赖只看消息条数：流式期间内容每帧变化，但组是否存在的结论不会变。
-  useEffect(() => {
-    if (!selected) return;
-    const key = selected.key;
-    const exists = messagesRef.current.some(message =>
-      (key ? message.subagentKey === key : message.subagent === selected.agent.name));
-    if (!exists && !running) setSelected(null);
-  }, [messageCount, running, selected]);
   messagesRef.current = messages;
   selectedRef.current = selected;
   sessionRef.current = session;
@@ -426,17 +460,54 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     });
   }, [selected]);
 
-  // 连续工具调用合并为一个块；子代理消息按 subagentKey（turn + parent_tool_use_id，
-  // 审查 V-5）精确分组——同名代理不误并组、同一代理被主线程消息隔开也不拆组，
-  // 组位置取首次出现处；用户/助手消息保持原顺序。旧会话无 subagentKey 时回落
-  // 按名称相邻合并（兼容历史数据）。
-  const blocks = useMemo<ChatBlock[]>(() => {
+  // 连续工具调用合并为一个块；正文仅通过单一 SubagentCard 呈现已有主线程 Task/Agent 调用的子代理，
+  // 不再同时渲染重复的紫色 SubagentGroup 折叠块（旧无 TaskHead 历史会话自动降级保留 SubagentGroup）。
+  const { blocks, subagentStats, subagentToolsById } = useMemo(() => {
+    const taskToolIds = new Set<string>();
+    for (const message of messages) {
+      if (message.role === 'tool' && !message.subagent
+        && (message.text.startsWith('Task\n') || message.text.startsWith('Agent\n'))) {
+        const parsed = parseToolMessageId(message.id);
+        if (parsed.role === 'call' && parsed.toolUseId) {
+          taskToolIds.add(parsed.toolUseId);
+        }
+      }
+    }
+
+    const statsMap = new Map<string, SubagentPreviewStats>();
+    const subToolsMap = new Map<string, AiMessage[]>();
     const result: ChatBlock[] = [];
     const groupIndex = new Map<string, number>();
+
     for (const message of messages) {
       // TodoWrite 的工具调用与结果由底部清单卡统一呈现，正文不重复显示。
       if (message.todo) continue;
       if (message.subagent) {
+        const colonIdx = message.subagentKey ? message.subagentKey.indexOf(':') : -1;
+        const parentToolId = colonIdx >= 0 ? message.subagentKey!.slice(colonIdx + 1) : '';
+        if (parentToolId) {
+          let stats = statsMap.get(parentToolId);
+          if (!stats) {
+            stats = { textCount: 0, toolCount: 0, latestPreview: '' };
+            statsMap.set(parentToolId, stats);
+          }
+          if (message.role === 'tool') {
+            const parsed = parseToolMessageId(message.id);
+            if (parsed.role !== 'result') stats.toolCount += 1;
+            let list = subToolsMap.get(parentToolId);
+            if (!list) {
+              list = [];
+              subToolsMap.set(parentToolId, list);
+            }
+            list.push(message);
+          } else {
+            stats.textCount += 1;
+            const firstLine = message.text.split('\n').find(line => line.trim())?.trim() ?? '';
+            if (firstLine) stats.latestPreview = firstLine;
+          }
+          // 主线程已有对应 SubagentCard 入口：不再于主流程重复渲染 SubagentGroup。
+          if (taskToolIds.has(parentToolId)) continue;
+        }
         const groupKey = message.subagentKey ?? `name:${message.subagent}`;
         const at = message.subagentKey ? groupIndex.get(groupKey) : undefined;
         if (at != null) {
@@ -460,7 +531,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       if (last?.kind === 'tools') last.messages.push(message);
       else result.push({ kind: 'tools', messages: [message] });
     }
-    return result;
+    return { blocks: result, subagentStats: statsMap, subagentToolsById: subToolsMap };
   }, [messages]);
 
   // 右侧输入节点导轨：每条用户输入一根横线（含 Skill 展开），悬停看输入与回复摘要、点击定位。
@@ -892,10 +963,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   // 而不是停在打开那一刻的快照上。
   const drawerAgent = useMemo(() => {
     if (!selected) return null;
-    const live = selected.agent.toolUseId
-      ? session?.agents?.find(item => item.toolUseId === selected.agent.toolUseId)
-      : session?.agents?.find(item => item.taskId === selected.agent.taskId);
-    return live ?? selected.agent;
+    return findLiveSubagent(session?.agents, selected.agent) ?? selected.agent;
   }, [selected, session?.agents]);
 
   // 打开尚未产生输出的运行中子代理时，首条消息到达后按 toolUseId 实时补齐分组键。
@@ -906,6 +974,20 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     return toolUseId ? subagentKeyFor(messages, toolUseId) : null;
   }, [selected, drawerAgent?.toolUseId, messages]);
 
+  // /clear 或历史替换之后选中的子代理已彻底不存在：自动收起，避免悬空抽屉。
+  // 只要子代理仍存在于 session.agents 或对应消息中，就保持打开（含无流式子消息的已完成子代理）。
+  useEffect(() => {
+    if (!selected || !session) return;
+    const keep = shouldKeepSubagentDrawerOpen({
+      selected,
+      drawerKey,
+      agents: session.agents,
+      messages: messagesRef.current,
+      running,
+    });
+    if (!keep) setSelected(null);
+  }, [messageCount, session?.agents, drawerKey, running, selected, session?.id]);
+
   const drawerSiblings = useMemo(
     () => (session?.agents ?? EMPTY_AGENTS).filter(a => a.depth === 1 && a.taskType !== 'local_bash' && a.taskType !== 'background_shell'),
     [session?.agents],
@@ -913,56 +995,119 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const parentNeedsApproval = session?.status === 'approval' && (session?.approvals?.length ?? 0) > 0;
   const jumpToApproval = useCallback(() => {
     setSelected(null);
+  }, []);
+
+  const scrollToBottom = useCallback(() => {
+    setAtBottom(true);
     listRef.current?.scrollToBottom();
   }, []);
 
+  const toggleSubagentSheet = useCallback(() => {
+    if (selected) {
+      closeDrawer();
+      return;
+    }
+    const target = drawerSiblings.find(item => item.status === 'running') ?? drawerSiblings[drawerSiblings.length - 1];
+    if (target) openAgent(target);
+  }, [selected, closeDrawer, drawerSiblings, openAgent]);
+
+  const handleDraftChange = useCallback((nextVal: string, cursor: number) => {
+    historyIndexRef.current = -1;
+    setDraft(nextVal);
+    setActiveMention(detectActiveMention(nextVal, cursor));
+  }, [setDraft]);
+
+  const handleInputCursorChange = useCallback((val: string, cursor: number) => {
+    setActiveMention(detectActiveMention(val, cursor));
+  }, []);
+
+  const handleSteerFirstPending = useCallback(() => {
+    const firstPending = sessionRef.current?.pendingInputs?.[0];
+    if (firstPending) {
+      void aiSessionFlush(tab.sessionId, firstPending.requestId).catch(reason => setError(String(reason)));
+    }
+  }, [tab.sessionId]);
+
+  const applyPromptSuggestion = useCallback((promptText: string) => {
+    setDraft(promptText);
+    window.requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(promptText.length, promptText.length);
+      }
+    });
+  }, [setDraft]);
+
+  const shortProjectPath = useMemo(() => {
+    const normalized = tab.projectPath.replace(/\\/g, '/').replace(/\/+$/, '');
+    const parts = normalized.split('/').filter(Boolean);
+    return parts.length >= 2 ? parts.slice(-2).join('/') : (normalized || tab.projectPath);
+  }, [tab.projectPath]);
+
+  const activeSubagentCount = useMemo(
+    () => drawerSiblings.filter(item => item.status === 'running' || item.status === 'pending' || item.status === 'paused').length,
+    [drawerSiblings],
+  );
+
+  const usageModelLabel = useMemo(() => {
+    const modelName = session?.model || '服务端默认模型';
+    return session?.providerName ? `${modelName} · ${session.providerName}` : modelName;
+  }, [session?.model, session?.providerName]);
+
+  const usageEffortLabel = useMemo(() => {
+    if (tab.provider === 'antigravity') {
+      const opt = session?.configOptions?.find(item => item.id.toLowerCase().includes('effort') || item.id.toLowerCase().includes('reason'));
+      if (opt) {
+        return opt.options.find(choice => choice.value === opt.currentValue)?.name ?? opt.currentValue;
+      }
+    }
+    return session?.reasoningEffort || '跟随默认';
+  }, [tab.provider, session?.configOptions, session?.reasoningEffort]);
+
   return (
-    <div className="agent-chat-page">
-      <header className="agent-chat-header">        <div className="agent-chat-heading">
+    <div className="agent-chat-page native">
+      <header className="agent-chat-header">
+        <div className="agent-chat-heading">
           <AgentIcon provider={tab.provider} className="agent-chat-icon" />
-          <div className="agent-chat-titles">
-            <div className="agent-chat-title">{session?.title ?? tab.title}</div>
-            <div className="agent-chat-subtitle">
-              <span className={`agent-status-badge ${session?.status ?? 'idle'}`}>
-                {STATUS_LABEL[session?.status ?? 'idle'] ?? session?.status}
-              </span>
-              <ModelSwitcher
-                agent={tab.provider}
-                providerId={session?.providerId}
-                providerName={session?.providerName}
-                model={session?.model}
-                configOptions={tab.provider === 'antigravity' ? session?.configOptions : undefined}
-                probing={probingModels}
-                onProbe={tab.provider === 'antigravity' ? () => { void probeConfigOptions(); } : undefined}
-                onPickConfigOption={tab.provider === 'antigravity' ? (configId, value) => { void setConfigOption(configId, value); } : undefined}
-                disabled={busy || (session?.pendingInputs?.length ?? 0) > 0 || session == null}
-                disabledReason={busy ? '执行中无法切换模型，请等待完成或先中断' : '有排队消息，请等待发出后再切换'}
-                onPick={(providerId, model) => { void switchModel(providerId, model); }}
-              />
-              {tab.provider === 'antigravity' && session?.configOptions && session.configOptions.some(opt => opt.category !== 'model' && opt.id !== 'model') && (
-                <span className="agent-acp-configs">
-                  {session.configOptions
-                    .filter(opt => opt.category !== 'model' && opt.id !== 'model')
-                    .map(opt => (
-                      <select
-                        key={opt.id}
-                        className="agent-acp-config-select"
-                        aria-label={opt.name}
-                        title={`${opt.name}（ACP 热切换）`}
-                        value={opt.currentValue}
-                        disabled={session == null}
-                        onChange={event => { void setConfigOption(opt.id, event.target.value); }}
-                      >
-                        {opt.options.map(choice => (
-                          <option key={choice.value} value={choice.value}>{choice.name}</option>
-                        ))}
-                      </select>
-                    ))}
-                </span>
-              )}
-              <span className="agent-chat-meta agent-chat-path" title={tab.projectPath}>{tab.projectPath}</span>
-            </div>
+          <div className="agent-chat-title" title={session?.title ?? tab.title}>
+            {session?.title ?? tab.title}
           </div>
+          <span className={`agent-status-badge ${session?.status ?? 'idle'}`}>
+            {STATUS_LABEL[session?.status ?? 'idle'] ?? session?.status}
+          </span>
+          {tab.projectPath && (
+            <span className="agent-chat-meta agent-chat-path" title={tab.projectPath}>
+              {shortProjectPath}
+            </span>
+          )}
+        </div>
+        <div className="agent-chat-header-actions">
+          {drawerSiblings.length > 0 && (
+            <button
+              type="button"
+              className={`agent-header-icon-btn${selected ? ' active' : ''}`}
+              onClick={toggleSubagentSheet}
+              title={selected ? '收起子代理面板' : `查看子代理（${drawerSiblings.length} 个）`}
+              aria-label="切换子代理面板"
+              aria-pressed={Boolean(selected)}
+            >
+              <Bot aria-hidden="true" />
+              <span className="agent-header-count">
+                {activeSubagentCount > 0 ? `${activeSubagentCount}/${drawerSiblings.length}` : drawerSiblings.length}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            className={`agent-header-icon-btn${messageAlignment === 'left' ? ' active' : ''}`}
+            onClick={toggleMessageAlignment}
+            title={messageAlignment === 'left' ? '当前为左对齐文档流，点击切换为右对齐卡片' : '当前为右对齐卡片，点击切换为左对齐文档流'}
+            aria-label="切换用户消息对齐方式"
+            aria-pressed={messageAlignment === 'left'}
+          >
+            {messageAlignment === 'left' ? <AlignLeft aria-hidden="true" /> : <AlignRight aria-hidden="true" />}
+          </button>
         </div>
       </header>
 
@@ -972,7 +1117,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           sessionId={tab.sessionId}
           provider={tab.provider}
           blocks={blocks}
-          approvals={session?.approvals ?? EMPTY_APPROVALS}
+          approvals={EMPTY_APPROVALS}
           sessionError={session?.error ?? null}
           localError={error}
           busy={busy}
@@ -980,11 +1125,18 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           thinkingSince={thinkingSince}
           thinking={session?.thinking ?? null}
           projectPath={tab.projectPath}
+          agents={session?.agents ?? EMPTY_AGENTS}
+          selectedToolUseId={selected?.agent.toolUseId ?? null}
+          subagentStats={subagentStats}
+          subagentToolsById={subagentToolsById}
           stickRef={stickToBottom}
+          messageAlignment={messageAlignment}
           onAnswer={answer}
           onActiveUserChange={setActiveNodeId}
+          onAtBottomChange={setAtBottom}
           onOpenTask={openAgentByToolUseId}
           onReply={handleReply}
+          onPickSuggestion={applyPromptSuggestion}
         />
         {messageQuickJump && (
           <ChatNodeRail
@@ -998,6 +1150,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
             agent={drawerAgent}
             subagentKey={drawerKey}
             messages={messages}
+            projectPath={tab.projectPath}
             onClose={closeDrawer}
             siblings={drawerSiblings}
             onSwitchAgent={switchDrawerAgent}
@@ -1007,216 +1160,90 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         )}
       </div>
 
-      <footer className="agent-chat-composer">
-        <TodoCard todos={session?.todos ?? EMPTY_TODOS} sessionId={tab.sessionId} running={running} />
-        <AgentChips
-          agents={session?.agents ?? EMPTY_AGENTS}
-          selectedKey={selected?.agent.toolUseId ?? null}
-          onSelect={openAgent}
-          sessionId={tab.sessionId}
-          parentWaitingApproval={parentNeedsApproval}
-        />
-        {pending.length > 0 && (
-          <div className="agent-pending-list">
-            {session?.queuePaused && (
-              <div className="agent-queue-paused" role="alert">
-                <AlertTriangle aria-hidden="true" />
-                <span>上一轮执行异常，排队消息已暂停自动发送</span>
-                <div className="agent-queue-paused-actions">
-                  <button
-                    type="button"
-                    className="agent-btn small primary"
-                    onClick={() => { void aiSessionFlush(tab.sessionId).catch(reason => setError(String(reason))); }}
-                  >
-                    <Play aria-hidden="true" />继续执行
-                  </button>
-                  {pending.length >= 2 && (
-                    <button type="button" className="agent-btn small" onClick={flushAll}>
-                      <Layers aria-hidden="true" />全部合并发送
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-            <div className="agent-pending-header">
-              <div className="agent-pending-title">{pending.length} 条排队中</div>
-              {pending.length >= 2 && !session?.queuePaused && (
-                <button type="button" className="agent-btn small" onClick={flushAll} title="将全部排队消息合并为一条立即发送">
-                  <Layers aria-hidden="true" />全部合并发送
-                </button>
-              )}
-            </div>
-            {pending.map(item => (
-              <PendingItem
-                key={item.requestId}
-                item={item}
-                onSave={editPending}
-                onFlush={requestId => { void aiSessionFlush(tab.sessionId, requestId).catch(reason => setError(String(reason))); }}
-                onDelete={requestId => { void aiSessionPendingDelete(tab.sessionId, requestId).catch(reason => setError(String(reason))); }}
+      <ChatComposer
+        sessionId={tab.sessionId}
+        provider={tab.provider}
+        sessionReady={session != null}
+        providerId={session?.providerId}
+        providerName={session?.providerName}
+        model={session?.model}
+        configOptions={session?.configOptions}
+        probingModels={probingModels}
+        onProbeModels={tab.provider === 'antigravity' ? () => { void probeConfigOptions(); } : undefined}
+        onSetConfigOption={tab.provider === 'antigravity' ? (configId, value) => { void setConfigOption(configId, value); } : undefined}
+        onSwitchModel={(providerId, model) => { void switchModel(providerId, model); }}
+        todos={session?.todos ?? EMPTY_TODOS}
+        agents={session?.agents ?? EMPTY_AGENTS}
+        selectedTaskId={selected?.agent.taskId ?? null}
+        selectedToolUseId={selected?.agent.toolUseId ?? null}
+        onSelectAgent={openAgent}
+        parentNeedsApproval={parentNeedsApproval}
+        pending={pending}
+        queuePaused={Boolean(session?.queuePaused)}
+        onResumeQueue={() => { void aiSessionFlush(tab.sessionId).catch(reason => setError(String(reason))); }}
+        onFlushAll={flushAll}
+        onEditPending={editPending}
+        onFlushPending={requestId => { void aiSessionFlush(tab.sessionId, requestId).catch(reason => setError(String(reason))); }}
+        onDeletePending={requestId => { void aiSessionPendingDelete(tab.sessionId, requestId).catch(reason => setError(String(reason))); }}
+        replyTo={replyTo}
+        onJumpToReply={jumpToNode}
+        onClearReply={() => setReplyTo(null)}
+        slashItems={slashItems}
+        slashIndex={slashIndex}
+        onPickSlash={pickSlash}
+        activeMention={activeMention}
+        mentionItems={mentionItems}
+        mentionLoading={mentionLoading}
+        mentionIndex={mentionIndex}
+        onPickMention={pickMention}
+        attachedFiles={attachedFiles}
+        onRemoveAttachedFile={removeAttachedFile}
+        draftImages={draftImages}
+        onRemoveDraftImage={removeDraftImage}
+        onAddAttachments={files => { void addAttachments(files); }}
+        draft={draft}
+        onDraftChange={handleDraftChange}
+        onInputCursorChange={handleInputCursorChange}
+        onKeyDown={onKeyDown}
+        onPaste={onPaste}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={() => { composing.current = false; }}
+        onTriggerAtMention={triggerAtMention}
+        onSend={steer => { void send(steer); }}
+        onSteerFirstPending={handleSteerFirstPending}
+        onStop={stop}
+        running={running}
+        busy={busy}
+        sending={sending}
+        contextUsage={session?.usage?.context}
+        onOpenUsage={() => setUsageOpen(true)}
+        atBottom={atBottom}
+        onScrollToBottom={scrollToBottom}
+        approvalsSlot={(session?.approvals?.length ?? 0) > 0 ? (
+          <div className="agent-docked-approvals" role="region" aria-label="待处理的确认请求">
+            {(session?.approvals ?? EMPTY_APPROVALS).map((approval, index) => (
+              <ApprovalCard
+                key={approval.id}
+                approval={approval}
+                onAnswer={answer}
+                keyboardActive={index === 0}
               />
             ))}
           </div>
-        )}
-        <div className="agent-input-wrap">
-          {replyTo && (
-            <div className="agent-reply-strip">
-              <button
-                type="button"
-                className="agent-reply-jump"
-                onClick={() => jumpToNode(replyTo.id)}
-                title={`点击跳转到原消息：${replyTo.preview}`}
-              >
-                <Reply aria-hidden="true" />
-                <span className="agent-reply-preview">回复：{replyTo.preview}</span>
-              </button>
-              <button
-                type="button"
-                className="agent-reply-close"
-                title="取消引用 (Esc)"
-                aria-label="取消引用"
-                onClick={() => setReplyTo(null)}
-              >
-                <X aria-hidden="true" />
-              </button>
-            </div>
-          )}
-          {slashItems.length > 0 && (
-            <SlashCompletions items={slashItems} activeIndex={slashIndex} onPick={pickSlash} />
-          )}
-          {activeMention && slashItems.length === 0 && (
-            <MentionCompletions
-              items={mentionItems}
-              loading={mentionLoading}
-              activeIndex={mentionIndex}
-              onPick={pickMention}
-            />
-          )}
-          {attachedFiles.length > 0 && (
-            <div className="agent-file-chips" aria-label="待发送文件附件">
-              {attachedFiles.map(file => (
-                <span className="agent-file-chip" key={file.id} title={file.path}>
-                  <FileText aria-hidden="true" />
-                  <span className="agent-file-chip-name">{file.inlineText != null ? file.name : `@${file.path}`}</span>
-                  <button
-                    type="button"
-                    className="agent-file-chip-remove"
-                    title="移除附件"
-                    aria-label="移除附件"
-                    onClick={() => removeAttachedFile(file.id)}
-                  >
-                    <X aria-hidden="true" />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-          {/* 与 ZCode 一致的附件区：粘贴/选择后的图片缩略图排在输入框上方，可逐张移除。 */}
-          {draftImages.length > 0 && (
-            <div className="agent-attachments" aria-label="待发送图片">
-              {draftImages.map(image => (
-                <div className="agent-attachment" key={image.id}>
-                  <img src={image.dataUrl} alt={image.name} title={image.name} />
-                  <button
-                    type="button"
-                    className="agent-attachment-remove"
-                    title="移除图片"
-                    aria-label="移除图片"
-                    onClick={() => removeDraftImage(image.id)}
-                  >
-                    <X aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            className="agent-image-input"
-            onChange={event => {
-              const files = Array.from(event.target.files ?? []);
-              // 清空值，连续选择同一文件也能再次触发 change。
-              event.target.value = '';
-              void addAttachments(files);
-            }}
-          />
-          <textarea
-            ref={inputRef}
-            className="agent-input"
-            value={draft}
-            rows={3}
-            placeholder="Enter 发送，Ctrl+Enter 插话，Shift+Enter 换行，输入 @ 搜索项目文件"
-            onChange={event => {
-              historyIndexRef.current = -1;
-              const nextVal = event.target.value;
-              setDraft(nextVal);
-              setActiveMention(detectActiveMention(nextVal, event.target.selectionStart ?? nextVal.length));
-            }}
-            onClick={event => {
-              const target = event.currentTarget;
-              setActiveMention(detectActiveMention(target.value, target.selectionStart ?? target.value.length));
-            }}
-            onKeyUp={event => {
-              if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-                const target = event.currentTarget;
-                setActiveMention(detectActiveMention(target.value, target.selectionStart ?? target.value.length));
-              }
-            }}
-            onKeyDown={onKeyDown}
-            onPaste={onPaste}
-            onDragOver={event => {
-              // 只有拖动文件时才接管，普通文本拖拽保持浏览器默认行为。
-              if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
-            }}
-            onDrop={event => {
-              const files = Array.from(event.dataTransfer?.files ?? []);
-              if (files.length === 0) return;
-              event.preventDefault();
-              void addAttachments(files);
-            }}
-            onCompositionStart={() => { composing.current = true; }}
-            onCompositionEnd={() => { composing.current = false; }}
-          />
-          <div className="agent-input-bar">
-            <div className="agent-input-actions">
-              <button
-                type="button"
-                className="agent-btn"
-                title="引用项目文件 (@)"
-                aria-label="引用项目文件"
-                disabled={sending}
-                onClick={triggerAtMention}
-              >
-                <AtSign aria-hidden="true" />文件
-              </button>
-              <button
-                type="button"
-                className="agent-btn"
-                title="添加图片或文本附件"
-                aria-label="添加附件"
-                disabled={sending}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Paperclip aria-hidden="true" />附件
-              </button>
-              <button
-                className="agent-btn primary"
-                disabled={sending || (!draft.trim() && draftImages.length === 0 && attachedFiles.length === 0)}
-                onClick={() => { void send(); }}
-              >
-                <Send aria-hidden="true" />发送
-              </button>
-              {/* 运行中的停止按钮紧跟发送按钮，不用再去顶部找中断入口。 */}
-              {running && (
-                <button className="agent-btn danger agent-stop-btn" title="中断当前任务" onClick={stop}>
-                  <CircleStop aria-hidden="true" />停止
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </footer>
+        ) : null}
+        inputRef={inputRef}
+        fileInputRef={fileInputRef}
+      />
+
+      {usageOpen && (
+        <UsagePanel
+          usage={session?.usage}
+          modelLabel={usageModelLabel}
+          effortLabel={usageEffortLabel}
+          running={running}
+          onClose={() => setUsageOpen(false)}
+        />
+      )}
     </div>
   );
 }

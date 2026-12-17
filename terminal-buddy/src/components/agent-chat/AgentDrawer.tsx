@@ -1,19 +1,21 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CornerDownLeft } from 'lucide-react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, X } from 'lucide-react';
 import { ChatMarkdown } from './ChatMarkdown';
+import { PairedToolList } from './ToolCallCards';
 import type { AiAgent, AiMessage } from '../../services/tauri';
 
 /**
- * 子代理抽屉：展示单个子代理的完整工作过程。
+ * 子代理右侧 Sheet / Drawer：展示单个子代理的完整工作过程。
  *
- * 按 `subagentKey` 过滤父组件已持有的 `messages`（旧会话无分组键时按子代理名回落），
- * 不触碰 AgentMessageList 的虚拟化窗口；
- * 无全屏遮罩，主列表保持可见可滚动。窄屏（< 640px）由 CSS 铺满宽度。
- * 规格见 docs/原生会话任务清单与子代理面板实施计划.md 第 6.3 节。
+ * - 按 `subagentKey` 过滤父组件已持有的 `messages`（旧会话无分组键时按子代理名回落）；
+ * - 内部连续工具调用复用 `PairedToolList`（Bash 终端条、Edit 行内 Diff、Read 探索组），告别原始 JSON；
+ * - 桌面宽屏支持左缘拖拽调宽（340px–720px），窄屏（< 640px）由 CSS 铺满宽度；
+ * - 运行中自动流式贴底，用户上翻阅读时暂停贴底。
  */
 
-const TOOL_BODY_LIMIT = 20000;
-const TOOL_TITLE_LIMIT = 200;
+const DEFAULT_WIDTH = 460;
+const MIN_WIDTH = 340;
+const MAX_WIDTH = 740;
 
 function formatClock(at: number): string {
   const date = new Date(at);
@@ -61,25 +63,16 @@ const SubagentLiveBar = memo(function SubagentLiveBar({ currentAction, lastActiv
   );
 });
 
-/** 抽屉内的工具条目：默认收起，长结果截断（与主列表一致）。 */
-const DrawerTool = memo(function DrawerTool({ message }: { message: AiMessage }) {
-  const newline = message.text.indexOf('\n');
-  const rawTitle = message.text.slice(0, newline >= 0 ? newline : undefined);
-  const title = rawTitle.length > TOOL_TITLE_LIMIT ? `${rawTitle.slice(0, TOOL_TITLE_LIMIT)}…` : rawTitle;
-  const body = newline >= 0 ? message.text.slice(newline + 1) : '';
-  return (
-    <details className="agent-drawer-tool">
-      <summary><CornerDownLeft aria-hidden="true" /><span>{title || '工具调用'}</span></summary>
-      {body && <pre>{body.length > TOOL_BODY_LIMIT ? `${body.slice(0, TOOL_BODY_LIMIT)}…` : body}</pre>}
-    </details>
-  );
-});
+type DrawerSegment =
+  | { kind: 'tools'; id: string; messages: AiMessage[] }
+  | { kind: 'message'; message: AiMessage };
 
 interface Props {
   agent: AiAgent;
   /** 该子代理的分组键（`{turn}:{parent}`）；为空时不筛选任何消息。 */
   subagentKey: string | null;
   messages: AiMessage[];
+  projectPath?: string;
   onClose: () => void;
   /** 同会话内可切换的其他子代理列表。 */
   siblings?: AiAgent[];
@@ -93,6 +86,7 @@ export const AgentDrawer = memo(function AgentDrawer({
   agent,
   subagentKey,
   messages,
+  projectPath,
   onClose,
   siblings,
   onSwitchAgent,
@@ -101,16 +95,70 @@ export const AgentDrawer = memo(function AgentDrawer({
 }: Props) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+  const [width, setWidth] = useState(DEFAULT_WIDTH);
+  const [resizing, setResizing] = useState(false);
 
   const own = useMemo(() => {
-    // 有分组键时精确筛选（同名代理不误并组）；旧会话没有 subagentKey 时回落按名字，
-    // 与主列表的分组回落规则保持一致，避免抽屉永远是空态。
     if (subagentKey) return messages.filter(message => message.subagentKey === subagentKey);
     return messages.filter(message => !message.subagentKey && message.subagent === agent.name);
   }, [messages, subagentKey, agent.name]);
 
-  // 打开时聚焦关闭按钮：Esc 关闭后焦点回到触发它的 chip（父组件负责回焦）。
-  useEffect(() => { closeRef.current?.focus(); }, [agent.taskId]);
+  // 将抽屉内连续工具消息合并为段，交给 PairedToolList 配对渲染（与主流程一致）。
+  const segments = useMemo<DrawerSegment[]>(() => {
+    const result: DrawerSegment[] = [];
+    for (const msg of own) {
+      if (msg.role === 'tool') {
+        const last = result[result.length - 1];
+        if (last?.kind === 'tools') last.messages.push(msg);
+        else result.push({ kind: 'tools', id: `dtools-${msg.id}`, messages: [msg] });
+      } else {
+        result.push({ kind: 'message', message: msg });
+      }
+    }
+    return result;
+  }, [own]);
+
+  const isRunning = agent.status === 'running' || agent.status === 'pending' || agent.status === 'paused';
+
+  // 打开或切换子代理时重置贴底并聚焦关闭按钮。
+  useEffect(() => {
+    stickRef.current = true;
+    closeRef.current?.focus();
+  }, [agent.taskId]);
+
+  // 运行中流式输出到达时若处于底部，自动平滑跟随。
+  useEffect(() => {
+    if (!stickRef.current) return;
+    const node = bodyRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [own.length, own[own.length - 1]?.text]);
+
+  const onBodyScroll = useCallback(() => {
+    const node = bodyRef.current;
+    if (!node) return;
+    stickRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
+  }, []);
+
+  // 宽屏左缘拖拽调宽。
+  const startResize = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = width;
+    setResizing(true);
+    const onMove = (moveEvent: MouseEvent) => {
+      const delta = startX - moveEvent.clientX;
+      const maxAllowed = Math.min(MAX_WIDTH, Math.round(window.innerWidth * 0.82));
+      setWidth(Math.min(maxAllowed, Math.max(MIN_WIDTH, startWidth + delta)));
+    };
+    const onUp = () => {
+      setResizing(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }, [width]);
 
   // Esc 关闭。监听挂在 document 上：焦点可能落在抽屉内的任意元素。
   useEffect(() => {
@@ -124,23 +172,37 @@ export const AgentDrawer = memo(function AgentDrawer({
   }, [onClose]);
 
   const endedAt = agent.endedAt ?? Date.now();
-  const duration = agent.durationMs ?? (agent.status === 'running' ? null : endedAt - agent.startedAt);
+  const duration = agent.durationMs ?? (isRunning ? null : (agent.startedAt > 0 ? endedAt - agent.startedAt : null));
   const meta = [
     agent.description,
-    `开始 ${formatClock(agent.startedAt)}`,
+    agent.startedAt > 0 ? `开始 ${formatClock(agent.startedAt)}` : null,
     duration != null ? `耗时 ${durationText(duration)}` : null,
     agent.toolUses != null ? `${agent.toolUses} 次工具` : null,
     agent.depth > 1 ? `深度 ${agent.depth}` : null,
   ].filter((item): item is string => Boolean(item && item.trim()));
 
   return (
-    <aside className="agent-drawer" aria-label={`${agent.name} 的工作过程`}>
+    <aside
+      className={`agent-drawer${resizing ? ' resizing' : ''}`}
+      style={{ width: `min(${width}px, 82%)` }}
+      aria-label={`${agent.name} 的工作过程`}
+    >
+      <div
+        className="agent-drawer-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖动调整子代理面板宽度"
+        onMouseDown={startResize}
+      />
       <div className="agent-drawer-head">
         <span className={`agent-drawer-dot ${agent.status}`} aria-hidden="true" />
         <span className="agent-drawer-name">{agent.name}</span>
+        {agent.model && <span className="agent-drawer-model" title={agent.model}>{agent.model}</span>}
         <span className={`agent-drawer-badge ${agent.status}`}>{statusText(agent.status)}</span>
         <span className="agent-drawer-spacer" />
-        <button ref={closeRef} type="button" className="agent-btn small" onClick={onClose}>✕ 关闭</button>
+        <button ref={closeRef} type="button" className="agent-drawer-close" onClick={onClose} aria-label="关闭子代理面板" title="关闭 (Esc)">
+          <X aria-hidden="true" />
+        </button>
       </div>
       {parentNeedsApproval && (
         <div className="agent-drawer-approval-banner" role="alert">
@@ -179,29 +241,46 @@ export const AgentDrawer = memo(function AgentDrawer({
           {meta.map(text => <span key={text}>{text}</span>)}
         </div>
       )}
-      {agent.status === 'running' && (
+      {isRunning && (
         <SubagentLiveBar
           currentAction={agent.currentAction}
           lastActivityAt={agent.lastActivityAt ?? agent.startedAt}
         />
       )}
-      <div className="agent-drawer-body" ref={bodyRef}>
+      <div className="agent-drawer-body" ref={bodyRef} onScroll={onBodyScroll}>
         {agent.prompt && (
           <details className="agent-drawer-prompt">
             <summary>初始任务 Prompt</summary>
             <pre>{agent.prompt}</pre>
           </details>
         )}
-        {own.length === 0 && <div className="agent-drawer-empty">该子代理尚未产生输出</div>}
-        {own.map(message => message.role === 'tool'
-          ? <DrawerTool key={message.id} message={message} />
-          : (
-            <div key={message.id} className="agent-drawer-row">
-              <div className={`agent-drawer-bubble ${message.role}`}>
-                <ChatMarkdown text={message.text} />
+        {own.length === 0 && agent.summary && (
+          <div className="agent-drawer-row">
+            <div className="agent-drawer-bubble assistant">
+              <ChatMarkdown text={agent.summary} />
+            </div>
+          </div>
+        )}
+        {own.length === 0 && !agent.summary && <div className="agent-drawer-empty">该子代理尚未产生输出</div>}
+        {segments.map((segment, index) => (
+          segment.kind === 'tools' ? (
+            <PairedToolList
+              key={segment.id}
+              messages={segment.messages}
+              projectPath={projectPath}
+              isTailRunning={isRunning && index === segments.length - 1}
+            />
+          ) : (
+            <div key={segment.message.id} className="agent-drawer-row">
+              <div className={`agent-drawer-bubble ${segment.message.role}`}>
+                <ChatMarkdown
+                  text={segment.message.text}
+                  streaming={isRunning && index === segments.length - 1}
+                />
               </div>
             </div>
-          ))}
+          )
+        ))}
       </div>
     </aside>
   );

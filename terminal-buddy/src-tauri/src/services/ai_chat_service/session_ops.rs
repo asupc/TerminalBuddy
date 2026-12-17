@@ -514,7 +514,8 @@ pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) ->
         opt.current_value = value.to_string();
     }
     if is_model && before.model.as_deref() != Some(value) {
-        push_model_switch_divider(&mut data, &before, data.provider_name.clone(), Some(value.to_string()));
+        let provider_name = data.provider_name.clone();
+        push_model_switch_divider(&mut data, &before, provider_name, Some(value.to_string()));
         data.model = Some(value.to_string());
     } else if is_model {
         data.model = Some(value.to_string());
