@@ -62,6 +62,7 @@ import { compareVersions } from '../../utils/version';
 interface TitleBarProps {
   uiStyle: UiStyle;
   experimentalProjectTasks?: boolean;
+  unifiedWorkspaceMode?: boolean;
   onSettings: () => void;
   configPanelVisible: boolean;
   fileTreeVisible: boolean;
@@ -94,6 +95,7 @@ const THEME_SKINS: ReadonlyArray<ThemeSkinOption> = [
 export const TitleBar: FC<TitleBarProps> = ({
   uiStyle,
   experimentalProjectTasks = false,
+  unifiedWorkspaceMode = false,
   onSettings,
   configPanelVisible,
   fileTreeVisible,
@@ -305,7 +307,17 @@ export const TitleBar: FC<TitleBarProps> = ({
         <span className="titlebar-title">TerminalBuddy</span>
         <span className="titlebar-version">v{APP_VERSION}</span>
         <div className="titlebar-nav-btns">
-          {uiStyle === 'default' && (
+          {unifiedWorkspaceMode ? (
+            <button
+              className={`titlebar-nav-btn ${configPanelVisible ? 'active' : ''}`}
+              onClick={onToggleConfigPanel}
+              title={configPanelVisible ? '隐藏工作区' : '显示工作区'}
+              aria-label={configPanelVisible ? '隐藏工作区' : '显示工作区'}
+              aria-pressed={configPanelVisible}
+            >
+              <PanelLeft aria-hidden="true" />
+            </button>
+          ) : uiStyle === 'default' && (
             <>
               <button
                 className={`titlebar-nav-btn ${configPanelVisible ? 'active' : ''}`}
@@ -528,7 +540,7 @@ export const TitleBar: FC<TitleBarProps> = ({
           >
             <Info />
           </button>
-          {uiStyle === 'default' && (
+          {(uiStyle === 'default' || unifiedWorkspaceMode) && (
             <button
               type="button"
               className="titlebar-btn titlebar-action-btn"

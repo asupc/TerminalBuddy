@@ -100,14 +100,14 @@ function App() {
   const [workspaceLayoutMode, setWorkspaceLayoutMode] = useState(() => getAppSettings().workspaceLayoutMode);
   const [uiStyle, setUiStyle] = useState(() => getAppSettings().uiStyle);
   const isUnifiedLayout = workspaceLayoutMode === 'unified';
-  const effectiveUiStyle = isUnifiedLayout ? 'sidebar' : uiStyle;
+  const effectiveUiStyle = isUnifiedLayout ? 'default' : uiStyle;
   const [showStatusBar, setShowStatusBar] = useState(() => getAppSettings().showStatusBar);
   const [sidebarPanel, setSidebarPanel] = useState<SidebarPanel | null>(() => getAppSettings().sidebarPanel);
   // 文件与历史面板首次可见才挂载，之后保留组件状态，隐藏时暂停目录读取与历史刷新。
   const [everOpened, setEverOpened] = useState({ files: false, history: false });
-  const filePanelActive = panelSettingsReady && windowMode !== 'panels-hidden'
+  const filePanelActive = !isUnifiedLayout && panelSettingsReady && windowMode !== 'panels-hidden'
     && (effectiveUiStyle === 'sidebar' ? sidebarPanel === 'files' : fileTreeVisible);
-  const historyPanelActive = panelSettingsReady && windowMode !== 'panels-hidden'
+  const historyPanelActive = !isUnifiedLayout && panelSettingsReady && windowMode !== 'panels-hidden'
     && (effectiveUiStyle === 'sidebar' ? sidebarPanel === 'history' : historyPanelVisible);
 
   useEffect(() => {
@@ -814,6 +814,7 @@ function App() {
       <TitleBar
         uiStyle={effectiveUiStyle}
         experimentalProjectTasks={experimentalProjectTasks || isUnifiedLayout}
+        unifiedWorkspaceMode={isUnifiedLayout}
         onSettings={handleSettings}
         configPanelVisible={configPanelVisible}
         fileTreeVisible={fileTreeVisible}
@@ -828,25 +829,26 @@ function App() {
         onUpdateLastChecked={setLastCheckedAt}
       />
       <div className="main-content">
-        {effectiveUiStyle === 'sidebar' && (
+        {!isUnifiedLayout && effectiveUiStyle === 'sidebar' && (
           <ActivityBar
             activePanel={sidebarPanel}
             tabNavigationEnabled={enableTabNav}
             experimentalProjectTasks={experimentalProjectTasks}
-            unifiedWorkspaceMode={isUnifiedLayout}
             onSelectPanel={handleSidebarPanel}
             onSettings={handleSettings}
           />
         )}
         <div className={`nav-panel-slot nav-panel-config${sidebarPanel === 'config' ? ' active' : ''}`}>
           {isUnifiedLayout ? (
-            <UnifiedWorkspaceNav
-              isActive={windowMode !== 'panels-hidden' && sidebarPanel === 'config'}
-              onStartTerminal={handleStartTerminal}
-              onEditProfile={handleEditProfile}
-              onCopyProfile={handleCopyProfile}
-              onAddProfile={handleAddProfile}
-            />
+            configPanelVisible && windowMode !== 'panels-hidden' && (
+              <UnifiedWorkspaceNav
+                isActive={true}
+                onStartTerminal={handleStartTerminal}
+                onEditProfile={handleEditProfile}
+                onCopyProfile={handleCopyProfile}
+                onAddProfile={handleAddProfile}
+              />
+            )
           ) : (
             <ConfigNav
               isActive={windowMode !== 'panels-hidden' && (uiStyle !== 'sidebar' || sidebarPanel === 'config')}
@@ -862,23 +864,27 @@ function App() {
             />
           )}
         </div>
-        <div className={`nav-panel-slot nav-panel-files${sidebarPanel === 'files' ? ' active' : ''}`}>
-          {(filePanelActive || everOpened.files) && (
-            <Suspense fallback={null}>
-              <FileNav isSidebarMode={effectiveUiStyle === 'sidebar'} isActive={filePanelActive} />
-            </Suspense>
-          )}
-        </div>
-        <div className={`nav-panel-slot nav-panel-history${sidebarPanel === 'history' ? ' active' : ''}`}>
-          {(historyPanelActive || everOpened.history) && (
-            <Suspense fallback={null}>
-              <HistoryPanel
-                isSidebarMode={effectiveUiStyle === 'sidebar'}
-                isActive={historyPanelActive}
-              />
-            </Suspense>
-          )}
-        </div>
+        {!isUnifiedLayout && (
+          <>
+            <div className={`nav-panel-slot nav-panel-files${sidebarPanel === 'files' ? ' active' : ''}`}>
+              {(filePanelActive || everOpened.files) && (
+                <Suspense fallback={null}>
+                  <FileNav isSidebarMode={effectiveUiStyle === 'sidebar'} isActive={filePanelActive} />
+                </Suspense>
+              )}
+            </div>
+            <div className={`nav-panel-slot nav-panel-history${sidebarPanel === 'history' ? ' active' : ''}`}>
+              {(historyPanelActive || everOpened.history) && (
+                <Suspense fallback={null}>
+                  <HistoryPanel
+                    isSidebarMode={effectiveUiStyle === 'sidebar'}
+                    isActive={historyPanelActive}
+                  />
+                </Suspense>
+              )}
+            </div>
+          </>
+        )}
         {!isUnifiedLayout && enableTabNav && !experimentalProjectTasks && (
           <div className={`nav-panel-slot nav-panel-tabs${sidebarPanel === 'tabs' ? ' active' : ''}`}>
             <TabNav
