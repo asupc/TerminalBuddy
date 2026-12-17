@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlignLeft, AlignRight, Bot } from 'lucide-react';
+import { AlignLeft, AlignRight, Bot, MoveHorizontal } from 'lucide-react';
 import { AgentIcon } from './AgentIcon';
 import { ChatNodeRail, type ChatNode } from './ChatNodeRail';
 import {
@@ -43,7 +43,13 @@ import {
 } from './subagentDrawer';
 import { filterSlashCommands } from './SlashCompletions';
 import { detectActiveMention, type ActiveMention } from './MentionCompletions';
-import { getAppSettings, saveAppSettings, type AgentMessageAlignment } from '../../utils/settings';
+import {
+  AGENT_CHAT_WIDTH_OPTIONS,
+  getAppSettings,
+  saveAppSettings,
+  type AgentChatWidth,
+  type AgentMessageAlignment,
+} from '../../utils/settings';
 import './AgentChat.css';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -236,11 +242,15 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const [messageAlignment, setMessageAlignment] = useState<AgentMessageAlignment>(
     () => getAppSettings().agentMessageAlignment,
   );
+  const [chatWidth, setChatWidth] = useState<AgentChatWidth>(
+    () => getAppSettings().agentChatWidth,
+  );
   useEffect(() => {
     const sync = () => {
       const next = getAppSettings();
       setMessageQuickJump(next.messageQuickJump);
       setMessageAlignment(next.agentMessageAlignment);
+      setChatWidth(next.agentChatWidth);
     };
     window.addEventListener('app-settings-changed', sync);
     return () => window.removeEventListener('app-settings-changed', sync);
@@ -250,6 +260,13 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     const nextAlignment: AgentMessageAlignment = current.agentMessageAlignment === 'left' ? 'right' : 'left';
     setMessageAlignment(nextAlignment);
     saveAppSettings({ ...current, agentMessageAlignment: nextAlignment });
+  }, []);
+  const cycleChatWidth = useCallback(() => {
+    const current = getAppSettings();
+    const index = AGENT_CHAT_WIDTH_OPTIONS.indexOf(current.agentChatWidth);
+    const nextWidth = AGENT_CHAT_WIDTH_OPTIONS[(index + 1) % AGENT_CHAT_WIDTH_OPTIONS.length];
+    setChatWidth(nextWidth);
+    saveAppSettings({ ...current, agentChatWidth: nextWidth });
   }, []);
   // 子代理抽屉：记录选中的 (agent, subagentKey)。抽屉只读 messages，不影响主列表虚拟化。
   const [selected, setSelected] = useState<SelectedSubagent | null>(null);
@@ -1066,7 +1083,11 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   }, [tab.provider, session?.configOptions, session?.reasoningEffort]);
 
   return (
-    <div className="agent-chat-page native">
+    <div
+      className="agent-chat-page native"
+      data-content-width={chatWidth}
+      data-has-rail={messageQuickJump && outlineNodes.length > 0 ? 'true' : 'false'}
+    >
       <header className="agent-chat-header">
         <div className="agent-chat-heading">
           <AgentIcon provider={tab.provider} className="agent-chat-icon" />
@@ -1098,6 +1119,16 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
               </span>
             </button>
           )}
+          <button
+            type="button"
+            className="agent-header-icon-btn"
+            onClick={cycleChatWidth}
+            title={`对话内容宽度：${chatWidth}%${chatWidth === 100 ? '（两边对齐）' : ''}，点击切换（50% / 80% / 100%）`}
+            aria-label={`切换对话内容宽度，当前 ${chatWidth}%`}
+          >
+            <MoveHorizontal aria-hidden="true" />
+            <span className="agent-header-count">{chatWidth}%</span>
+          </button>
           <button
             type="button"
             className={`agent-header-icon-btn${messageAlignment === 'left' ? ' active' : ''}`}

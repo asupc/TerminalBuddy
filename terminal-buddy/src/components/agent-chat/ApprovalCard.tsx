@@ -227,9 +227,9 @@ export function ApprovalCard({ approval, onAnswer, keyboardActive = true }: {
         );
       })}
       <div className="agent-approval-actions">
-        <button className="agent-btn primary" disabled={!allAnswered || busy} onClick={submitAnswers}>提交</button>
         <button className="agent-btn" disabled={busy}
           onClick={() => submit({ approvalId: approval.id, decision: 'decline' })}>跳过</button>
+        <button className="agent-btn primary" disabled={!allAnswered || busy} onClick={submitAnswers}>提交</button>
       </div>
     </div>
   );

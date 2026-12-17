@@ -5,17 +5,20 @@ import { PairedToolList } from './ToolCallCards';
 import type { AiAgent, AiMessage } from '../../services/tauri';
 
 /**
- * 子代理右侧 Sheet / Drawer：展示单个子代理的完整工作过程。
+ * 子代理右侧 Sheet / Drawer：展示子代理列表与完整工作过程。
  *
  * - 按 `subagentKey` 过滤父组件已持有的 `messages`（旧会话无分组键时按子代理名回落）；
  * - 内部连续工具调用复用 `PairedToolList`（Bash 终端条、Edit 行内 Diff、Read 探索组），告别原始 JSON；
- * - 桌面宽屏支持左缘拖拽调宽（340px–720px），窄屏（< 640px）由 CSS 铺满宽度；
+ * - 存在多个子代理时，左侧提供纵向选项卡列表，点击切换右侧详情；
+ * - 桌面宽屏支持左缘拖拽调宽，窄屏（< 720px）铺满宽度并退化为上下堆叠；
  * - 运行中自动流式贴底，用户上翻阅读时暂停贴底。
  */
 
-const DEFAULT_WIDTH = 460;
-const MIN_WIDTH = 340;
-const MAX_WIDTH = 740;
+const DEFAULT_SINGLE_WIDTH = 620;
+const DEFAULT_MULTI_WIDTH = 840;
+const MIN_SINGLE_WIDTH = 420;
+const MIN_MULTI_WIDTH = 560;
+const MAX_WIDTH = 1200;
 
 function formatClock(at: number): string {
   const date = new Date(at);
@@ -82,6 +85,23 @@ interface Props {
   onJumpToApproval?: () => void;
 }
 
+function tabDurationLabel(item: AiAgent): string {
+  const active = item.status === 'running' || item.status === 'pending' || item.status === 'paused';
+  if (active) return statusText(item.status);
+  const ms = item.durationMs ?? (item.startedAt > 0 && item.endedAt ? item.endedAt - item.startedAt : null);
+  if (ms != null) return durationText(ms);
+  return statusText(item.status);
+}
+
+function tabSubtitle(item: AiAgent): string | null {
+  const desc = item.description?.trim();
+  if (desc && desc !== item.name.trim()) return desc;
+  const active = item.status === 'running' || item.status === 'pending' || item.status === 'paused';
+  if (active && item.currentAction?.trim()) return item.currentAction.trim();
+  if (item.model?.trim()) return item.model.trim();
+  return null;
+}
+
 export const AgentDrawer = memo(function AgentDrawer({
   agent,
   subagentKey,
@@ -95,9 +115,21 @@ export const AgentDrawer = memo(function AgentDrawer({
 }: Props) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const stickRef = useRef(true);
-  const [width, setWidth] = useState(DEFAULT_WIDTH);
+  const [customWidth, setCustomWidth] = useState<number | null>(null);
   const [resizing, setResizing] = useState(false);
+
+  const tabItems = useMemo<AiAgent[]>(() => {
+    if (!siblings || siblings.length <= 1 || !onSwitchAgent) return [];
+    const hasCurrent = siblings.some(item => item.taskId === agent.taskId);
+    return hasCurrent ? siblings : [agent, ...siblings];
+  }, [siblings, onSwitchAgent, agent]);
+
+  const hasVerticalTabs = tabItems.length > 1;
+  const minWidth = hasVerticalTabs ? MIN_MULTI_WIDTH : MIN_SINGLE_WIDTH;
+  const defaultWidth = hasVerticalTabs ? DEFAULT_MULTI_WIDTH : DEFAULT_SINGLE_WIDTH;
+  const width = customWidth != null ? Math.max(minWidth, Math.min(MAX_WIDTH, customWidth)) : defaultWidth;
 
   const own = useMemo(() => {
     if (subagentKey) return messages.filter(message => message.subagentKey === subagentKey);
@@ -121,10 +153,15 @@ export const AgentDrawer = memo(function AgentDrawer({
 
   const isRunning = agent.status === 'running' || agent.status === 'pending' || agent.status === 'paused';
 
-  // 打开或切换子代理时重置贴底并聚焦关闭按钮。
+  // 首次打开抽屉时聚焦关闭按钮；切换子代理时只重置贴底，避免抢走纵向选项卡的键盘焦点。
+  useEffect(() => {
+    closeRef.current?.focus();
+  }, []);
+
   useEffect(() => {
     stickRef.current = true;
-    closeRef.current?.focus();
+    const node = bodyRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
   }, [agent.taskId]);
 
   // 运行中流式输出到达时若处于底部，自动平滑跟随。
@@ -148,8 +185,8 @@ export const AgentDrawer = memo(function AgentDrawer({
     setResizing(true);
     const onMove = (moveEvent: MouseEvent) => {
       const delta = startX - moveEvent.clientX;
-      const maxAllowed = Math.min(MAX_WIDTH, Math.round(window.innerWidth * 0.82));
-      setWidth(Math.min(maxAllowed, Math.max(MIN_WIDTH, startWidth + delta)));
+      const maxAllowed = Math.min(MAX_WIDTH, Math.round(window.innerWidth * 0.92));
+      setCustomWidth(Math.min(maxAllowed, Math.max(minWidth, startWidth + delta)));
     };
     const onUp = () => {
       setResizing(false);
@@ -158,7 +195,7 @@ export const AgentDrawer = memo(function AgentDrawer({
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
-  }, [width]);
+  }, [minWidth, width]);
 
   // Esc 关闭。监听挂在 document 上：焦点可能落在抽屉内的任意元素。
   useEffect(() => {
@@ -171,6 +208,22 @@ export const AgentDrawer = memo(function AgentDrawer({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
+  const handleTabKeyDown = useCallback((event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (!onSwitchAgent || tabItems.length <= 1) return;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowDown') nextIndex = (index + 1) % tabItems.length;
+    else if (event.key === 'ArrowUp') nextIndex = (index - 1 + tabItems.length) % tabItems.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = tabItems.length - 1;
+    if (nextIndex == null) return;
+    event.preventDefault();
+    const target = tabItems[nextIndex];
+    if (target) {
+      onSwitchAgent(target);
+      tabRefs.current[nextIndex]?.focus();
+    }
+  }, [onSwitchAgent, tabItems]);
+
   const endedAt = agent.endedAt ?? Date.now();
   const duration = agent.durationMs ?? (isRunning ? null : (agent.startedAt > 0 ? endedAt - agent.startedAt : null));
   const meta = [
@@ -181,10 +234,15 @@ export const AgentDrawer = memo(function AgentDrawer({
     agent.depth > 1 ? `深度 ${agent.depth}` : null,
   ].filter((item): item is string => Boolean(item && item.trim()));
 
+  const runningTabCount = useMemo(
+    () => tabItems.filter(item => item.status === 'running' || item.status === 'pending' || item.status === 'paused').length,
+    [tabItems],
+  );
+
   return (
     <aside
-      className={`agent-drawer${resizing ? ' resizing' : ''}`}
-      style={{ width: `min(${width}px, 82%)` }}
+      className={`agent-drawer${hasVerticalTabs ? ' has-tabs' : ''}${resizing ? ' resizing' : ''}`}
+      style={{ width: `min(${width}px, 92%)` }}
       aria-label={`${agent.name} 的工作过程`}
     >
       <div
@@ -194,93 +252,127 @@ export const AgentDrawer = memo(function AgentDrawer({
         aria-label="拖动调整子代理面板宽度"
         onMouseDown={startResize}
       />
-      <div className="agent-drawer-head">
-        <span className={`agent-drawer-dot ${agent.status}`} aria-hidden="true" />
-        <span className="agent-drawer-name">{agent.name}</span>
-        {agent.model && <span className="agent-drawer-model" title={agent.model}>{agent.model}</span>}
-        <span className={`agent-drawer-badge ${agent.status}`}>{statusText(agent.status)}</span>
-        <span className="agent-drawer-spacer" />
-        <button ref={closeRef} type="button" className="agent-drawer-close" onClick={onClose} aria-label="关闭子代理面板" title="关闭 (Esc)">
-          <X aria-hidden="true" />
-        </button>
-      </div>
-      {parentNeedsApproval && (
-        <div className="agent-drawer-approval-banner" role="alert">
-          <AlertTriangle aria-hidden="true" />
-          <span>主会话正在等待你的审批</span>
-          {onJumpToApproval && (
-            <button type="button" className="agent-btn small primary" onClick={onJumpToApproval}>
-              前往处理
-            </button>
-          )}
-        </div>
-      )}
-      {siblings && siblings.length > 1 && onSwitchAgent && (
-        <div className="agent-drawer-siblings" role="tablist" aria-label="切换子代理">
-          {siblings.map(item => {
-            const active = item.taskId === agent.taskId;
-            return (
-              <button
-                key={item.taskId}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                className={`agent-drawer-sibling${active ? ' active' : ''}`}
-                onClick={() => { if (!active) onSwitchAgent(item); }}
-                title={item.description ?? item.name}
-              >
-                <span className={`agent-drawer-dot ${item.status}`} aria-hidden="true" />
-                <span>{item.name}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-      {meta.length > 0 && (
-        <div className="agent-drawer-meta">
-          {meta.map(text => <span key={text}>{text}</span>)}
-        </div>
-      )}
-      {isRunning && (
-        <SubagentLiveBar
-          currentAction={agent.currentAction}
-          lastActivityAt={agent.lastActivityAt ?? agent.startedAt}
-        />
-      )}
-      <div className="agent-drawer-body" ref={bodyRef} onScroll={onBodyScroll}>
-        {agent.prompt && (
-          <details className="agent-drawer-prompt">
-            <summary>初始任务 Prompt</summary>
-            <pre>{agent.prompt}</pre>
-          </details>
-        )}
-        {own.length === 0 && agent.summary && (
-          <div className="agent-drawer-row">
-            <div className="agent-drawer-bubble assistant">
-              <ChatMarkdown text={agent.summary} />
+      <div className="agent-drawer-shell">
+        {hasVerticalTabs && onSwitchAgent && (
+          <div className="agent-drawer-rail">
+            <div className="agent-drawer-rail-head">
+              <span>子代理</span>
+              <span className="agent-drawer-rail-count">
+                {runningTabCount > 0 ? `${runningTabCount}/${tabItems.length}` : tabItems.length}
+              </span>
+            </div>
+            <div
+              className="agent-drawer-tabs"
+              role="tablist"
+              aria-label="切换子代理"
+              aria-orientation="vertical"
+            >
+              {tabItems.map((item, index) => {
+                const active = item.taskId === agent.taskId;
+                const subtitle = tabSubtitle(item);
+                const tooltip = [item.name, item.description, item.model].filter(Boolean).join(' · ');
+                return (
+                  <button
+                    key={item.taskId}
+                    ref={el => { tabRefs.current[index] = el; }}
+                    type="button"
+                    role="tab"
+                    id={`agent-drawer-tab-${item.taskId}`}
+                    aria-selected={active}
+                    aria-controls="agent-drawer-detail-panel"
+                    tabIndex={active ? 0 : -1}
+                    className={`agent-drawer-tab${active ? ' active' : ''}`}
+                    onClick={() => { if (!active) onSwitchAgent(item); }}
+                    onKeyDown={event => handleTabKeyDown(event, index)}
+                    title={tooltip}
+                  >
+                    <span className="agent-drawer-tab-top">
+                      <span className={`agent-drawer-dot ${item.status}`} aria-hidden="true" />
+                      <span className="agent-drawer-tab-name">{item.name}</span>
+                      <span className="agent-drawer-tab-meta">{tabDurationLabel(item)}</span>
+                    </span>
+                    {subtitle && <span className="agent-drawer-tab-desc">{subtitle}</span>}
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
-        {own.length === 0 && !agent.summary && <div className="agent-drawer-empty">该子代理尚未产生输出</div>}
-        {segments.map((segment, index) => (
-          segment.kind === 'tools' ? (
-            <PairedToolList
-              key={segment.id}
-              messages={segment.messages}
-              projectPath={projectPath}
-              isTailRunning={isRunning && index === segments.length - 1}
-            />
-          ) : (
-            <div key={segment.message.id} className="agent-drawer-row">
-              <div className={`agent-drawer-bubble ${segment.message.role}`}>
-                <ChatMarkdown
-                  text={segment.message.text}
-                  streaming={isRunning && index === segments.length - 1}
-                />
-              </div>
+
+        <div
+          id="agent-drawer-detail-panel"
+          className="agent-drawer-main"
+          role={hasVerticalTabs ? 'tabpanel' : undefined}
+          aria-labelledby={hasVerticalTabs ? `agent-drawer-tab-${agent.taskId}` : undefined}
+        >
+          <div className="agent-drawer-head">
+            <span className={`agent-drawer-dot ${agent.status}`} aria-hidden="true" />
+            <span className="agent-drawer-name" title={agent.name}>{agent.name}</span>
+            {agent.model && <span className="agent-drawer-model" title={agent.model}>{agent.model}</span>}
+            <span className={`agent-drawer-badge ${agent.status}`}>{statusText(agent.status)}</span>
+            <span className="agent-drawer-spacer" />
+            <button ref={closeRef} type="button" className="agent-drawer-close" onClick={onClose} aria-label="关闭子代理面板" title="关闭 (Esc)">
+              <X aria-hidden="true" />
+            </button>
+          </div>
+          {parentNeedsApproval && (
+            <div className="agent-drawer-approval-banner" role="alert">
+              <AlertTriangle aria-hidden="true" />
+              <span>主会话正在等待你的审批</span>
+              {onJumpToApproval && (
+                <button type="button" className="agent-btn small primary" onClick={onJumpToApproval}>
+                  前往处理
+                </button>
+              )}
             </div>
-          )
-        ))}
+          )}
+          {meta.length > 0 && (
+            <div className="agent-drawer-meta">
+              {meta.map((text, index) => <span key={`${index}-${text}`}>{text}</span>)}
+            </div>
+          )}
+          {isRunning && (
+            <SubagentLiveBar
+              currentAction={agent.currentAction}
+              lastActivityAt={agent.lastActivityAt ?? agent.startedAt}
+            />
+          )}
+          <div className="agent-drawer-body" ref={bodyRef} onScroll={onBodyScroll}>
+            {agent.prompt && (
+              <details className="agent-drawer-prompt">
+                <summary>初始任务 Prompt</summary>
+                <pre>{agent.prompt}</pre>
+              </details>
+            )}
+            {own.length === 0 && agent.summary && (
+              <div className="agent-drawer-row">
+                <div className="agent-drawer-bubble assistant">
+                  <ChatMarkdown text={agent.summary} />
+                </div>
+              </div>
+            )}
+            {own.length === 0 && !agent.summary && <div className="agent-drawer-empty">该子代理尚未产生输出</div>}
+            {segments.map((segment, index) => (
+              segment.kind === 'tools' ? (
+                <PairedToolList
+                  key={segment.id}
+                  messages={segment.messages}
+                  projectPath={projectPath}
+                  isTailRunning={isRunning && index === segments.length - 1}
+                />
+              ) : (
+                <div key={segment.message.id} className="agent-drawer-row">
+                  <div className={`agent-drawer-bubble ${segment.message.role}`}>
+                    <ChatMarkdown
+                      text={segment.message.text}
+                      streaming={isRunning && index === segments.length - 1}
+                    />
+                  </div>
+                </div>
+              )
+            ))}
+          </div>
+        </div>
       </div>
     </aside>
   );

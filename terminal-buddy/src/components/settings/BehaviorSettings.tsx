@@ -3,7 +3,7 @@ import { isBrowserClient } from '../../services/platform';
 import { saveCloseBehavior, saveEnableTabNavigation, saveSingleInstance, saveLaunchAtLogin, saveLaunchWindowMode, saveTerminalLoadingMode, saveNativeChatSessions, saveAgentAutoArchive, saveAgentIdleRecycle, getDefaultTerminalStatus, setDefaultTerminalEnabled, getWebApiStatus, type VsCodeTerminalSupport, type DefaultTerminalStatus } from '../../services/tauri';
 import { useAppStore } from '../../stores/appStore';
 import { showAlert } from '../../services/dialog';
-import { type AppSettings } from '../../utils/settings';
+import { type AgentChatWidth, type AppSettings } from '../../utils/settings';
 import './SettingsAccessibility.css';
 
 interface BehaviorSettingsProps {
@@ -16,6 +16,12 @@ const MARKDOWN_VIEW_MODE_OPTIONS: { value: AppSettings['markdownDefaultViewMode'
   { value: 'source', label: '源码', title: '打开时只显示 Markdown 源文本' },
   { value: 'split', label: '分屏', title: '打开时源码与预览并排显示' },
   { value: 'preview', label: '预览', title: '打开时只显示渲染后的预览' },
+];
+
+const AGENT_CHAT_WIDTH_CHOICES: { value: AgentChatWidth; label: string; title: string }[] = [
+  { value: 50, label: '50%', title: '居中紧凑阅读宽度（50%）' },
+  { value: 80, label: '80%', title: '宽敞阅读宽度（默认 80%）' },
+  { value: 100, label: '100%', title: '铺满窗口，左右两边对齐（100%）' },
 ];
 
 export const BehaviorSettings: FC<BehaviorSettingsProps> = ({ settings, updateSetting, vsCodeSupport }) => {
@@ -223,6 +229,34 @@ export const BehaviorSettings: FC<BehaviorSettingsProps> = ({ settings, updateSe
                 />
                 <span>终端接力</span>
               </label>
+            </div>
+          </div>
+        </div>
+
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <div className="settings-row-title">对话内容宽度</div>
+            <p className="settings-row-desc">
+              调整原生 AI 会话消息正文与输入框的宽度，100% 时直接左右两边对齐；也可在会话右上角随时切换。
+            </p>
+          </div>
+          <div className="settings-row-ctrl">
+            <div className="breathing-light-mode-options" role="radiogroup" aria-label="对话内容宽度">
+              {AGENT_CHAT_WIDTH_CHOICES.map(({ value, label, title }) => (
+                <label
+                  key={value}
+                  className={`breathing-light-mode ${settings.agentChatWidth === value ? 'active' : ''}`}
+                  title={title}
+                >
+                  <input
+                    type="radio"
+                    name="agentChatWidth"
+                    checked={settings.agentChatWidth === value}
+                    onChange={() => updateSetting('agentChatWidth', value)}
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
             </div>
           </div>
         </div>

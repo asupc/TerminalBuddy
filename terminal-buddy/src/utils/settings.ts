@@ -50,6 +50,14 @@ export type UiStyle = 'default' | 'sidebar';
 export type MarkdownDefaultViewMode = 'source' | 'split' | 'preview';
 /** 原生会话用户消息对齐方式：右对齐卡片（默认）或左对齐文档风。 */
 export type AgentMessageAlignment = 'right' | 'left';
+/** 原生会话内容宽度档位：50% / 80%（默认）/ 100%（左右两边对齐）。 */
+export type AgentChatWidth = 50 | 80 | 100;
+
+export const AGENT_CHAT_WIDTH_OPTIONS: ReadonlyArray<AgentChatWidth> = [50, 80, 100];
+
+export const isAgentChatWidth = (value: unknown): value is AgentChatWidth => (
+  value === 50 || value === 80 || value === 100
+);
 
 export const isMarkdownDefaultViewMode = (value: unknown): value is MarkdownDefaultViewMode => (
   value === 'source' || value === 'split' || value === 'preview'
@@ -99,6 +107,8 @@ export interface AppSettings {
   messageQuickJump: boolean;
   /** 原生会话用户消息对齐方式：right = 右对齐卡片（默认），left = 左对齐文档风。 */
   agentMessageAlignment: AgentMessageAlignment;
+  /** 原生会话内容宽度百分比档位：50 / 80（默认）/ 100（两边对齐）。 */
+  agentChatWidth: AgentChatWidth;
   /** Agent 历史会话自动归档：开启后把超过 N 天未使用的会话标记为已归档。 */
   agentAutoArchiveEnabled: boolean;
   agentAutoArchiveDays: number;
@@ -159,6 +169,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   nativeChatSessions: false,
   messageQuickJump: true,
   agentMessageAlignment: 'right',
+  agentChatWidth: 80,
   agentAutoArchiveEnabled: false,
   agentAutoArchiveDays: 30,
   agentIdleRecycleEnabled: true,
@@ -279,6 +290,9 @@ export const initAppSettings = async (): Promise<void> => {
       }
       if (parsed.agentMessageAlignment !== 'left' && parsed.agentMessageAlignment !== 'right') {
         parsed.agentMessageAlignment = DEFAULT_SETTINGS.agentMessageAlignment;
+      }
+      if (!isAgentChatWidth(parsed.agentChatWidth)) {
+        parsed.agentChatWidth = DEFAULT_SETTINGS.agentChatWidth;
       }
       _cachedSettings = parsed as AppSettings;
       applyAppOpacity(getAppSettings());
