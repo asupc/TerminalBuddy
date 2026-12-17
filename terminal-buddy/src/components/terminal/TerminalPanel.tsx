@@ -1,6 +1,6 @@
 import { terminalDisplayTitle, useTaskSummaryStore } from '../../stores/taskSummaryStore';
 import { FC, Fragment, memo, useCallback, useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { LoaderCircle, SquareTerminal, X } from 'lucide-react';
 import type { TerminalSession } from '../../types';
 import { TerminalTabBar } from './TerminalTabBar';
@@ -85,7 +85,7 @@ const SplitPaneHeader = memo<SplitPaneHeaderProps>(({
   );
 });
 
-export const TerminalPanel: FC = () => {
+export const TerminalPanel: FC<{ topBar?: ReactNode }> = ({ topBar }) => {
   const sessions = useAppStore(s => s.sessions);
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const gitHistoryTab = useAppStore(s => s.gitHistoryTab);
@@ -373,7 +373,8 @@ export const TerminalPanel: FC = () => {
 
   return (
     <div className="terminal-panel">
-      {!settings.experimentalProjectTasks && !settings.enableTabNavigation && (sessions.length > 0 || gitHistoryTab || gitChangesTab || claudeReplayTab || agentTabs.length > 0 || scheduledTasksTabOpen) && (
+      {topBar}
+      {settings.workspaceLayoutMode !== 'unified' && !settings.experimentalProjectTasks && !settings.enableTabNavigation && (sessions.length > 0 || gitHistoryTab || gitChangesTab || claudeReplayTab || agentTabs.length > 0 || scheduledTasksTabOpen) && (
         <TerminalTabBar />
       )}
       <div

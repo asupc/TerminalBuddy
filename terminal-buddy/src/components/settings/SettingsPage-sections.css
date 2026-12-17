@@ -790,3 +790,193 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---------- 工作区界面方案缩略图切换卡片 ---------- */
+
+.settings-row--column {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.layout-scheme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 680px) {
+  .layout-scheme-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.layout-scheme-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--border);
+  background: var(--surface-card);
+  color: var(--settings-text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+
+.layout-scheme-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface-card));
+}
+
+.layout-scheme-card.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface-card));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.layout-scheme-thumb {
+  width: 100%;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-primary);
+}
+
+.layout-scheme-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.layout-scheme-svg .lst-bg {
+  fill: var(--bg-secondary);
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.layout-scheme-svg .lst-chrome {
+  fill: var(--bg-tertiary);
+}
+
+.layout-scheme-svg .lst-rail {
+  fill: color-mix(in srgb, var(--bg-primary) 92%, var(--bg-secondary));
+}
+
+.layout-scheme-svg .lst-sidebar {
+  fill: var(--bg-primary);
+}
+
+.layout-scheme-svg .lst-topbar {
+  fill: color-mix(in srgb, var(--bg-tertiary) 75%, var(--bg-secondary));
+}
+
+.layout-scheme-svg .lst-divider {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.layout-scheme-svg .lst-input {
+  fill: var(--surface-input, var(--bg-tertiary));
+  stroke: var(--border-subtle);
+  stroke-width: 0.75;
+}
+
+.layout-scheme-svg .lst-code-card {
+  fill: color-mix(in srgb, var(--bg-primary) 75%, var(--bg-tertiary));
+  stroke: var(--border-subtle);
+  stroke-width: 0.75;
+}
+
+.layout-scheme-svg .lst-cmd-row {
+  fill: color-mix(in srgb, var(--accent) 10%, transparent);
+  stroke: color-mix(in srgb, var(--accent) 28%, transparent);
+  stroke-width: 0.75;
+}
+
+.layout-scheme-svg .lst-selected {
+  fill: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.layout-scheme-svg .lst-accent {
+  fill: var(--accent);
+}
+
+.layout-scheme-svg .lst-accent-soft {
+  fill: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.layout-scheme-svg .lst-text-strong {
+  fill: color-mix(in srgb, var(--text-primary) 78%, transparent);
+}
+
+.layout-scheme-svg .lst-text-bright {
+  fill: var(--text-primary);
+}
+
+.layout-scheme-svg .lst-text-dim {
+  fill: color-mix(in srgb, var(--text-secondary) 55%, transparent);
+}
+
+.layout-scheme-svg .lst-muted {
+  fill: color-mix(in srgb, var(--text-secondary) 28%, transparent);
+}
+
+.layout-scheme-svg .lst-dot-muted {
+  fill: color-mix(in srgb, var(--text-secondary) 45%, transparent);
+}
+
+.layout-scheme-svg .lst-dot-green {
+  fill: #22c55e;
+}
+
+.layout-scheme-svg .lst-dot-amber {
+  fill: #f59e0b;
+}
+
+.layout-scheme-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.layout-scheme-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.layout-scheme-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--settings-text-primary);
+}
+
+.layout-scheme-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--settings-text-secondary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.layout-scheme-badge.active {
+  color: var(--accent-contrast, #ffffff);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.layout-scheme-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--settings-text-secondary);
+}

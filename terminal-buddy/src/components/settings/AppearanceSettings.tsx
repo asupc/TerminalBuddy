@@ -1,12 +1,115 @@
 import { setTaskSummaryEnabled, useTaskSummaryStore } from '../../stores/taskSummaryStore';
 import { FC, useRef } from 'react';
 import { BREATHING_LIGHT_COLORS } from '../../types';
-import { type AppSettings, type BreathingLightColorMode } from '../../utils/settings';
+import { Check } from 'lucide-react';
+import { type AppSettings, type BreathingLightColorMode, type WorkspaceLayoutMode } from '../../utils/settings';
 
 interface AppearanceSettingsProps {
   settings: AppSettings;
   updateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
 }
+
+
+const LayoutSchemeThumbnail: FC<{ mode: WorkspaceLayoutMode }> = ({ mode }) => {
+  if (mode === 'unified') {
+    return (
+      <svg className="layout-scheme-svg" viewBox="0 0 220 118" fill="none" aria-hidden="true">
+        {/* Window frame */}
+        <rect x="1" y="1" width="218" height="116" rx="7" className="lst-bg" />
+        {/* Top titlebar */}
+        <rect x="1" y="1" width="218" height="14" rx="7" className="lst-chrome" />
+        <rect x="1" y="9" width="218" height="6" className="lst-chrome" />
+        <circle cx="10" cy="8" r="2.2" className="lst-dot-muted" />
+        <circle cx="17" cy="8" r="2.2" className="lst-dot-muted" />
+        <circle cx="24" cy="8" r="2.2" className="lst-dot-muted" />
+        {/* Slim 3-icon Activity Bar */}
+        <rect x="1" y="15" width="16" height="102" className="lst-rail" />
+        <rect x="5" y="22" width="8" height="8" rx="2" className="lst-accent" />
+        <rect x="5" y="35" width="8" height="8" rx="2" className="lst-muted" />
+        <rect x="5" y="48" width="8" height="8" rx="2" className="lst-muted" />
+        <rect x="5" y="103" width="8" height="8" rx="2" className="lst-muted" />
+        {/* Unified Project Tree Sidebar */}
+        <rect x="17" y="15" width="70" height="102" className="lst-sidebar" />
+        {/* Search & filter pills */}
+        <rect x="22" y="20" width="60" height="7" rx="2" className="lst-input" />
+        <rect x="22" y="30" width="17" height="5" rx="2.5" className="lst-accent-soft" />
+        <rect x="42" y="30" width="19" height="5" rx="2.5" className="lst-muted" />
+        <rect x="64" y="30" width="18" height="5" rx="2.5" className="lst-muted" />
+        {/* Project 1 header */}
+        <rect x="22" y="41" width="42" height="5.5" rx="1.5" className="lst-text-strong" />
+        <rect x="69" y="41" width="13" height="5.5" rx="2" className="lst-accent-soft" />
+        {/* Active sessions under Project 1 */}
+        <rect x="24" y="50" width="58" height="11" rx="3" className="lst-selected" />
+        <circle cx="29" cy="55.5" r="2.2" className="lst-dot-green" />
+        <rect x="34" y="53.5" width="36" height="4" rx="1.5" className="lst-text-bright" />
+        <circle cx="29" cy="67" r="2.2" className="lst-dot-amber" />
+        <rect x="34" y="65" width="32" height="4" rx="1.5" className="lst-text-dim" />
+        {/* Collapsible Quick Commands row */}
+        <rect x="25" y="75" width="55" height="9" rx="2.5" className="lst-cmd-row" />
+        <polygon points="30,77.5 34,79.5 30,81.5" className="lst-accent" />
+        <rect x="37" y="77.8" width="28" height="3.5" rx="1.5" className="lst-text-dim" />
+        {/* Project 2 header */}
+        <rect x="22" y="90" width="36" height="5.5" rx="1.5" className="lst-text-strong" />
+        <circle cx="29" cy="101.5" r="2.2" className="lst-dot-green" />
+        <rect x="34" y="99.5" width="34" height="4" rx="1.5" className="lst-text-dim" />
+        {/* Main content area */}
+        <line x1="87" y1="15" x2="87" y2="117" className="lst-divider" />
+        {/* Top-right Run Bar */}
+        <rect x="88" y="15" width="131" height="16" className="lst-topbar" />
+        <rect x="94" y="21" width="46" height="4.5" rx="1.5" className="lst-text-dim" />
+        <rect x="155" y="18.5" width="36" height="9" rx="3" className="lst-input" />
+        <rect x="194" y="18.5" width="20" height="9" rx="3" className="lst-accent" />
+        <polygon points="202,21 207,23 202,25" fill="#ffffff" />
+        <line x1="88" y1="31" x2="219" y2="31" className="lst-divider" />
+        {/* Workspace canvas lines */}
+        <rect x="98" y="40" width="84" height="6" rx="2" className="lst-text-strong" />
+        <rect x="98" y="51" width="108" height="4.5" rx="1.5" className="lst-text-dim" />
+        <rect x="98" y="59" width="96" height="4.5" rx="1.5" className="lst-text-dim" />
+        <rect x="98" y="70" width="108" height="20" rx="4" className="lst-code-card" />
+        <rect x="98" y="97" width="108" height="12" rx="4" className="lst-input" />
+      </svg>
+    );
+  }
+
+  return (
+    <svg className="layout-scheme-svg" viewBox="0 0 220 118" fill="none" aria-hidden="true">
+      {/* Window frame */}
+      <rect x="1" y="1" width="218" height="116" rx="7" className="lst-bg" />
+      {/* Top titlebar */}
+      <rect x="1" y="1" width="218" height="14" rx="7" className="lst-chrome" />
+      <rect x="1" y="9" width="218" height="6" className="lst-chrome" />
+      <circle cx="10" cy="8" r="2.2" className="lst-dot-muted" />
+      <circle cx="17" cy="8" r="2.2" className="lst-dot-muted" />
+      <circle cx="24" cy="8" r="2.2" className="lst-dot-muted" />
+      {/* Panel 1: ConfigNav (项目与命令) */}
+      <rect x="1" y="15" width="52" height="102" className="lst-sidebar" />
+      <rect x="6" y="20" width="30" height="4.5" rx="1.5" className="lst-text-strong" />
+      <rect x="6" y="29" width="40" height="4" rx="1.5" className="lst-text-dim" />
+      <rect x="10" y="37" width="34" height="4" rx="1.5" className="lst-muted" />
+      <rect x="10" y="45" width="30" height="4" rx="1.5" className="lst-muted" />
+      <rect x="6" y="56" width="36" height="4" rx="1.5" className="lst-text-dim" />
+      <rect x="10" y="64" width="32" height="4" rx="1.5" className="lst-muted" />
+      <line x1="53" y1="15" x2="53" y2="117" className="lst-divider" />
+      {/* Panel 2: TabNav (独立会话标签栏) */}
+      <rect x="54" y="15" width="52" height="102" className="lst-rail" />
+      <rect x="59" y="20" width="28" height="4.5" rx="1.5" className="lst-text-strong" />
+      <rect x="58" y="29" width="44" height="11" rx="3" className="lst-selected" />
+      <circle cx="63" cy="34.5" r="2" className="lst-dot-green" />
+      <rect x="68" y="32.5" width="28" height="4" rx="1.5" className="lst-text-bright" />
+      <circle cx="63" cy="46.5" r="2" className="lst-dot-amber" />
+      <rect x="68" y="44.5" width="26" height="4" rx="1.5" className="lst-text-dim" />
+      <circle cx="63" cy="56.5" r="2" className="lst-dot-muted" />
+      <rect x="68" y="54.5" width="24" height="4" rx="1.5" className="lst-text-dim" />
+      <line x1="106" y1="15" x2="106" y2="117" className="lst-divider" />
+      {/* Main terminal area */}
+      <rect x="115" y="24" width="72" height="5.5" rx="2" className="lst-text-strong" />
+      <rect x="115" y="35" width="90" height="4.5" rx="1.5" className="lst-text-dim" />
+      <rect x="115" y="43" width="78" height="4.5" rx="1.5" className="lst-text-dim" />
+      <rect x="115" y="55" width="92" height="24" rx="4" className="lst-code-card" />
+      <rect x="115" y="87" width="92" height="12" rx="4" className="lst-input" />
+    </svg>
+  );
+};
 
 export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, updateSetting }) => {
   // 自定义列表选中色的文本框允许输入中间态，但失焦时必须回退到最近一次合法颜色，
@@ -42,6 +145,59 @@ export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, upda
           <span className="card-group-title">界面布局与主题</span>
         </div>
 
+        <div className="settings-row settings-row--column">
+          <div className="settings-row-info">
+            <div className="settings-row-title">工作区界面方案</div>
+            <p className="settings-row-desc">自由切换新版「项目一体树」与原有「经典分栏模式」，切换后立即生效，原有配置与会话保持不变。</p>
+          </div>
+          <div className="layout-scheme-grid" role="radiogroup" aria-label="工作区界面方案">
+            {([
+              {
+                id: 'unified' as const,
+                title: '项目一体树（新版）',
+                badge: '方案 A · 推荐',
+                desc: '以项目为中心整合激活会话与折叠快捷命令，右上角常驻一键运行栏。',
+              },
+              {
+                id: 'classic' as const,
+                title: '经典分栏模式',
+                badge: '原有 UI',
+                desc: '保留独立的项目与命令栏、会话标签栏，以及默认 / 侧边栏样式切换。',
+              },
+            ]).map(item => {
+              const active = settings.workspaceLayoutMode === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  className={`layout-scheme-card${active ? ' active' : ''}`}
+                  onClick={() => updateSetting('workspaceLayoutMode', item.id)}
+                >
+                  <div className="layout-scheme-thumb">
+                    <LayoutSchemeThumbnail mode={item.id} />
+                  </div>
+                  <div className="layout-scheme-meta">
+                    <div className="layout-scheme-head">
+                      <span className="layout-scheme-title">{item.title}</span>
+                      <span className={`layout-scheme-badge${active ? ' active' : ''}`}>
+                        {active ? (
+                          <>
+                            <Check size={11} strokeWidth={2.5} aria-hidden="true" />
+                            <span>当前使用</span>
+                          </>
+                        ) : item.badge}
+                      </span>
+                    </div>
+                    <p className="layout-scheme-desc">{item.desc}</p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="settings-row">
           <div className="settings-row-info">
             <div className="settings-row-title">显示任务摘要</div>
@@ -74,9 +230,10 @@ export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, upda
           </div>
         </div>
 
+        {settings.workspaceLayoutMode === 'classic' && (
         <div className="settings-row">
           <div className="settings-row-info">
-            <div className="settings-row-title">UI 样式</div>
+            <div className="settings-row-title">经典模式 UI 样式</div>
             <p className="settings-row-desc">侧边栏样式参考 VS Code，将项目与命令、文件与 Git、会话标签、Claude Code 会话和设置入口集中到左侧</p>
           </div>
           <div className="settings-row-ctrl">
@@ -104,6 +261,7 @@ export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, upda
             </div>
           </div>
         </div>
+        )}
 
         <div className="settings-row">
           <div className="settings-row-info">

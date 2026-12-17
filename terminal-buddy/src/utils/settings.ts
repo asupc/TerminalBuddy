@@ -46,6 +46,12 @@ export type BreathingLightColorMode = 'tab' | 'custom';
 export type LaunchWindowMode = 'windowed' | 'maximized';
 export type TerminalLoadingMode = 'default' | 'vsCode';
 export type UiStyle = 'default' | 'sidebar';
+/** 主界面布局方案：unified = 项目一体树（新版方案 A），classic = 经典分栏模式（原有 UI）。 */
+export type WorkspaceLayoutMode = 'unified' | 'classic';
+
+export const isWorkspaceLayoutMode = (value: unknown): value is WorkspaceLayoutMode => (
+  value === 'unified' || value === 'classic'
+);
 /** Markdown 文档默认打开方式：源码 / 分屏 / 预览。 */
 export type MarkdownDefaultViewMode = 'source' | 'split' | 'preview';
 /** 原生会话用户消息对齐方式：右对齐卡片（默认）或左对齐文档风。 */
@@ -78,6 +84,7 @@ export const getMarkdownDefaultViewMode = (): MarkdownDefaultViewMode => {
 };
 
 export interface AppSettings {
+  workspaceLayoutMode: WorkspaceLayoutMode;
   uiStyle: UiStyle;
   /** 侧栏风格下上次选中的面板，null 表示全部收起。 */
   sidebarPanel: 'config' | 'files' | 'tabs' | 'history' | null;
@@ -143,6 +150,7 @@ export interface AppSettings {
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
+  workspaceLayoutMode: 'unified',
   uiStyle: 'default',
   sidebarPanel: 'config',
   showStatusBar: true,
@@ -285,6 +293,9 @@ export const initAppSettings = async (): Promise<void> => {
         && parsed.sidebarPanel !== 'tabs'
         && parsed.sidebarPanel !== 'history') {
         parsed.sidebarPanel = DEFAULT_SETTINGS.sidebarPanel;
+      }
+      if (!isWorkspaceLayoutMode(parsed.workspaceLayoutMode)) {
+        parsed.workspaceLayoutMode = DEFAULT_SETTINGS.workspaceLayoutMode;
       }
       if (parsed.agentMessageAlignment !== 'left' && parsed.agentMessageAlignment !== 'right') {
         parsed.agentMessageAlignment = DEFAULT_SETTINGS.agentMessageAlignment;

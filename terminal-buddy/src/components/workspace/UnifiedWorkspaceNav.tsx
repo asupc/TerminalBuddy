@@ -1,0 +1,1129 @@
+import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  CalendarClock,
+  ChevronRight,
+  FileText,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  GitBranch,
+  Play,
+  Plus,
+  Search,
+  Sparkles,
+  Terminal,
+  X,
+} from 'lucide-react';
+import { useAppStore, sessionReplayTabKey, type TerminalActivityState } from '../../stores/appStore';
+import { terminalDisplayTitle, useTaskSummaryStore } from '../../stores/taskSummaryStore';
+import {
+  deleteProfile as deleteProfileCmd,
+  getAllProfiles,
+  getBackendAppSettings,
+  readClientData,
+  saveConfigNavWidth,
+  writeClientData,
+} from '../../services/tauri';
+import { isDockerClient } from '../../services/platform';
+import { useResizablePanel } from '../../hooks/useResizablePanel';
+import { useSessionCloseActions } from '../../hooks/useSessionCloseActions';
+import {
+  buildProjectTasksTree,
+  type ProjectTasksGroup,
+  type SessionLeaf,
+} from '../../utils/projectTasksTree';
+import {
+  getIndicatorClassName,
+  getIndicatorColor,
+  getIndicatorLight,
+  getIndicatorTitle,
+  getNativeAgentLight,
+  type IndicatorLight,
+} from '../../utils/claudeIndicator';
+import { openTerminalInDir } from '../../utils/openTerminalInDir';
+import { notifyTerminalPanelResize } from '../../utils/terminalResizeEvent';
+import { fitContextMenuToViewport } from '../../utils/contextMenu';
+import { AgentIcon } from '../agent-chat/AgentIcon';
+import { ProjectContextMenu } from '../shared/ProjectContextMenu';
+import { ProjectEditDialog } from '../shared/ProjectEditDialog';
+import { ProjectDeleteDialog } from '../shared/ProjectDeleteDialog';
+import { ProjectLaunchMenuItems } from '../shared/ProjectLaunchMenuItems';
+import { TabContextMenu } from '../shell/TabContextMenu';
+import { AgentTabContextMenu } from '../shell/AgentTabContextMenu';
+import { ConfirmDialog, Dialog } from '../shared/Dialog';
+import type { ExtraParamMode, Profile, Project, TerminalSession } from '../../types';
+import './UnifiedWorkspaceNav.css';
+
+type StatusFilter = 'all' | 'running' | 'approval';
+
+const TYPE_BADGE: Record<string, string> = {
+  powershell: 'PS',
+  pwsh: 'PS7',
+  cmd: 'CMD',
+  bash: 'SH',
+  sh: 'SH',
+  zsh: 'ZSH',
+  mstsc: 'RDP',
+};
+
+interface UnifiedWorkspaceNavProps {
+  isActive: boolean;
+  onStartTerminal: (profile: Profile, extraParams?: string, tabName?: string, extraParamMode?: ExtraParamMode) => void;
+  onEditProfile: (profile: Profile) => void;
+  onCopyProfile: (profile: Profile) => void;
+  onAddProfile: (defaultGroup?: string) => void;
+}
+
+interface UnifiedViewState {
+  collapsedProjects: string[];
+  expandedCmdGroups: string[];
+}
+
+function getLeafLight(
+  leaf: SessionLeaf,
+  terminalActivities: Record<string, TerminalActivityState>,
+): IndicatorLight {
+  if (leaf.kind === 'agent') return getNativeAgentLight(leaf.tab.status);
+  if (leaf.kind === 'terminal') return getIndicatorLight(terminalActivities[leaf.session.id]);
+  return 'none';
+}
+
+function statusPriority(light: IndicatorLight): number {
+  if (light === 'attention' || light === 'failed') return 0;
+  if (light === 'running') return 1;
+  if (light === 'completed') return 2;
+  return 3;
+}
+
+function matchesStatusFilter(light: IndicatorLight, filter: StatusFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'approval') return light === 'attention' || light === 'failed';
+  return light === 'running';
+}
+
+function leafKey(leaf: SessionLeaf): string {
+  switch (leaf.kind) {
+    case 'terminal': return `t:${leaf.session.id}`;
+    case 'agent': return `a:${leaf.tab.key}`;
+    case 'git-changes': return `gc:${leaf.tab.repoRoot}`;
+    case 'git-history': return `gh:${leaf.tab.repoRoot}`;
+  }
+}
+
+export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
+  isActive,
+  onStartTerminal,
+  onEditProfile,
+  onCopyProfile,
+  onAddProfile,
+}) => {
+  const projects = useAppStore(s => s.projects);
+  const profiles = useAppStore(s => s.profiles);
+  const sessions = useAppStore(s => s.sessions);
+  const agentTabs = useAppStore(s => s.agentTabs);
+  const tabGroups = useAppStore(s => s.groups);
+  const activeSessionId = useAppStore(s => s.activeSessionId);
+  const activeAgentTabKey = useAppStore(s => s.activeAgentTabKey);
+  const activeSpecialTab = useAppStore(s => s.activeSpecialTab);
+  const gitChangesTab = useAppStore(s => s.gitChangesTab);
+  const gitHistoryTab = useAppStore(s => s.gitHistoryTab);
+  const claudeReplayTab = useAppStore(s => s.claudeReplayTab);
+  const claudeReplayTabs = useAppStore(s => s.claudeReplayTabs);
+  const openClaudeReplayTab = useAppStore(s => s.openClaudeReplayTab);
+  const closeClaudeReplayTab = useAppStore(s => s.closeClaudeReplayTab);
+  const scheduledTasksTabOpen = useAppStore(s => s.scheduledTasksTabOpen);
+  const openScheduledTasksPage = useAppStore(s => s.openScheduledTasksPage);
+  const closeScheduledTasksPage = useAppStore(s => s.closeScheduledTasksPage);
+  const terminalActivities = useAppStore(s => s.terminalActivities);
+  const setProfiles = useAppStore(s => s.setProfiles);
+  const removeProfile = useAppStore(s => s.removeProfile);
+  const setActiveAgentTab = useAppStore(s => s.setActiveAgentTab);
+  const closeAgentTab = useAppStore(s => s.closeAgentTab);
+  const renameSession = useAppStore(s => s.renameSession);
+  const refreshClaudeLaunchTargets = useAppStore(s => s.refreshClaudeLaunchTargets);
+  const refreshCodexLaunchTargets = useAppStore(s => s.refreshCodexLaunchTargets);
+  useAppStore(s => s.settingsVersion);
+
+  const taskSummaries = useTaskSummaryStore(s => s.summaries);
+  const {
+    confirmDialog: sessionConfirmDialog,
+    setConfirmDialog: setSessionConfirmDialog,
+    draftCloseDialog,
+    setDraftCloseDialog,
+    handleCloseTerminal,
+    handleDraftSaveAs,
+    handleDraftDiscard,
+  } = useSessionCloseActions();
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set());
+  const [expandedCmdGroups, setExpandedCmdGroups] = useState<Set<string>>(() => new Set());
+  const [viewStateLoaded, setViewStateLoaded] = useState(false);
+
+  // Popovers & menus
+  const [quickCmdPopover, setQuickCmdPopover] = useState<{
+    x: number;
+    y: number;
+    groupName: string;
+    profiles: Profile[];
+  } | null>(null);
+  const [quickAiPopover, setQuickAiPopover] = useState<{
+    x: number;
+    y: number;
+    project: Project;
+  } | null>(null);
+  const [groupContextMenu, setGroupContextMenu] = useState<{ x: number; y: number; group: string } | null>(null);
+  const [profileContextMenu, setProfileContextMenu] = useState<{ x: number; y: number; profile: Profile } | null>(null);
+  const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; sessionId: string } | null>(null);
+  const [agentTabMenu, setAgentTabMenu] = useState<{ x: number; y: number; key: string } | null>(null);
+
+  // Dialogs
+  const [editingProject, setEditingProject] = useState<string | null>(null);
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState<string | null>(null);
+  const [confirmDeleteProfileId, setConfirmDeleteProfileId] = useState<string | null>(null);
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [renameBaseline, setRenameBaseline] = useState('');
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    void refreshClaudeLaunchTargets();
+    void refreshCodexLaunchTargets();
+  }, [refreshClaudeLaunchTargets, refreshCodexLaunchTargets]);
+
+  // Load/save collapse state
+  useEffect(() => {
+    let cancelled = false;
+    void readClientData('unified_workspace_view').then(raw => {
+      if (cancelled || !raw) return;
+      const saved = JSON.parse(raw) as Partial<UnifiedViewState> | null;
+      if (!saved || typeof saved !== 'object') return;
+      if (Array.isArray(saved.collapsedProjects)) {
+        setCollapsedProjects(new Set(saved.collapsedProjects.filter(v => typeof v === 'string')));
+      }
+      if (Array.isArray(saved.expandedCmdGroups)) {
+        setExpandedCmdGroups(new Set(saved.expandedCmdGroups.filter(v => typeof v === 'string')));
+      }
+    }).catch(() => {}).finally(() => {
+      if (!cancelled) setViewStateLoaded(true);
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!viewStateLoaded) return;
+    const state: UnifiedViewState = {
+      collapsedProjects: [...collapsedProjects],
+      expandedCmdGroups: [...expandedCmdGroups],
+    };
+    void writeClientData('unified_workspace_view', JSON.stringify(state)).catch(() => {});
+  }, [viewStateLoaded, collapsedProjects, expandedCmdGroups]);
+
+  // Resizable panel width synced with configNavWidth
+  const { width, setWidth, isResizing, resizeHandleProps } = useResizablePanel({
+    defaultWidth: 268,
+    minWidth: 210,
+    maxWidth: 420,
+    onResizeEnd: (w) => {
+      saveConfigNavWidth(w).catch(console.error);
+      notifyTerminalPanelResize();
+      window.dispatchEvent(new CustomEvent('navigation-width-changed', { detail: w }));
+    },
+  });
+
+  useEffect(() => {
+    if (isResizing) notifyTerminalPanelResize();
+  }, [isResizing, width]);
+
+  useEffect(() => {
+    getBackendAppSettings().then(s => {
+      if (s.configNavWidth) setWidth(Math.max(210, Math.min(420, s.configNavWidth)));
+    }).catch(() => {});
+  }, [setWidth]);
+
+  useEffect(() => {
+    const syncWidth = (event: Event) => {
+      const next = (event as CustomEvent<number>).detail;
+      if (Number.isFinite(next)) setWidth(Math.max(210, Math.min(420, next)));
+    };
+    window.addEventListener('navigation-width-changed', syncWidth);
+    return () => window.removeEventListener('navigation-width-changed', syncWidth);
+  }, [setWidth]);
+
+  // Close popovers on outside click / Escape
+  const closeAllMenus = useCallback(() => {
+    setQuickCmdPopover(null);
+    setQuickAiPopover(null);
+    setGroupContextMenu(null);
+    setProfileContextMenu(null);
+    setTabContextMenu(null);
+    setAgentTabMenu(null);
+  }, []);
+
+  useEffect(() => {
+    if (!quickCmdPopover && !quickAiPopover && !profileContextMenu && !tabContextMenu && !agentTabMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (popoverRef.current?.contains(e.target as Node)) return;
+      if (profileMenuRef.current?.contains(e.target as Node)) return;
+      setQuickCmdPopover(null);
+      setQuickAiPopover(null);
+      setProfileContextMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeAllMenus();
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [quickCmdPopover, quickAiPopover, profileContextMenu, tabContextMenu, agentTabMenu, closeAllMenus]);
+
+  useEffect(() => {
+    const el = popoverRef.current;
+    const anchor = quickCmdPopover || quickAiPopover;
+    if (!el || !anchor) return;
+    const rect = el.getBoundingClientRect();
+    const pos = fitContextMenuToViewport(anchor.x, anchor.y, rect.width, rect.height);
+    el.style.left = `${pos.x}px`;
+    el.style.top = `${pos.y}px`;
+  }, [quickCmdPopover, quickAiPopover]);
+
+  useEffect(() => {
+    const el = profileMenuRef.current;
+    if (!el || !profileContextMenu) return;
+    const rect = el.getBoundingClientRect();
+    const pos = fitContextMenuToViewport(profileContextMenu.x, profileContextMenu.y, rect.width, rect.height);
+    el.style.left = `${pos.x}px`;
+    el.style.top = `${pos.y}px`;
+  }, [profileContextMenu]);
+
+  useEffect(() => {
+    if (renamingSessionId && renameInputRef.current) {
+      renameInputRef.current.focus();
+      renameInputRef.current.select();
+    }
+  }, [renamingSessionId]);
+
+  // Build unified tree from canonical model
+  const model = useMemo(() => buildProjectTasksTree({
+    projects,
+    profiles,
+    sessions,
+    agentTabs,
+    tabGroups,
+    gitChangesTab,
+    gitHistoryTab,
+    taskSummaries,
+    searchQuery,
+  }), [projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries, searchQuery]);
+
+  // Status counts across all active sessions
+  const statusCounts = useMemo(() => {
+    let running = 0;
+    let approval = 0;
+    for (const group of model.groups) {
+      for (const leaf of group.sessions) {
+        const light = getLeafLight(leaf, terminalActivities);
+        if (light === 'running') running += 1;
+        else if (light === 'attention' || light === 'failed') approval += 1;
+      }
+    }
+    return { running, approval };
+  }, [model.groups, terminalActivities]);
+
+  const projectsByName = useMemo(() => new Map(projects.map(p => [p.name, p])), [projects]);
+
+  const filteredGroups = useMemo(() => {
+    const pinnedNames = new Set(projects.filter(p => p.pinned).map(p => p.name));
+    const list = model.groups.map(group => {
+      const sortedSessions = [...group.sessions]
+        .filter(leaf => matchesStatusFilter(getLeafLight(leaf, terminalActivities), statusFilter))
+        .sort((a, b) => statusPriority(getLeafLight(a, terminalActivities)) - statusPriority(getLeafLight(b, terminalActivities)));
+      return {
+        ...group,
+        sessions: sortedSessions,
+        isPinned: pinnedNames.has(group.id),
+      };
+    });
+    const visible = statusFilter === 'all'
+      ? list
+      : list.filter(g => g.sessions.length > 0);
+    // Pinned projects first, then projects with active sessions, then alphabetical
+    visible.sort((a, b) => {
+      if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+      const aHas = a.sessions.length > 0 ? 1 : 0;
+      const bHas = b.sessions.length > 0 ? 1 : 0;
+      if (aHas !== bHas) return bHas - aHas;
+      if (isDockerClient()) {
+        if (a.id === '服务器工作区') return -1;
+        if (b.id === '服务器工作区') return 1;
+      }
+      return a.label.localeCompare(b.label, 'zh-CN', { numeric: true, sensitivity: 'base' });
+    });
+    return visible;
+  }, [model.groups, projects, statusFilter, terminalActivities]);
+
+  const toggleProject = (id: string) => {
+    setCollapsedProjects(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleCmdGroup = (id: string) => {
+    setExpandedCmdGroups(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const activateTerminalSession = useCallback((sessionId: string) => {
+    const store = useAppStore.getState();
+    store.setLastClickRegion('tab');
+    store.selectProfile(null);
+    if (store.splitMode !== 'off') {
+      if (!store.splitSlots.some(slot => slot.sessionId === sessionId)) {
+        store.placeSessionInSplitSlot(sessionId);
+      } else {
+        store.setActiveSession(sessionId);
+      }
+    } else {
+      store.setActiveSession(sessionId);
+    }
+  }, []);
+
+  const handleRenameSubmit = (sessionId: string) => {
+    const trimmed = renameValue.trim();
+    if (trimmed && trimmed !== renameBaseline) renameSession(sessionId, trimmed);
+    setRenamingSessionId(null);
+  };
+
+  const confirmDeleteProfile = async () => {
+    if (!confirmDeleteProfileId) return;
+    const id = confirmDeleteProfileId;
+    setConfirmDeleteProfileId(null);
+    try {
+      await deleteProfileCmd(id);
+      removeProfile(id);
+      const updated = await getAllProfiles();
+      setProfiles(updated);
+    } catch (err) {
+      useAppStore.getState().showToast(`删除命令失败：${String(err)}`, 'error');
+    }
+  };
+
+  const handleOpenQuickAi = (e: React.MouseEvent, project: Project | undefined) => {
+    e.stopPropagation();
+    closeAllMenus();
+    if (!project?.path) {
+      setEditingProject(project?.name || '');
+      return;
+    }
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setQuickAiPopover({ x: rect.left, y: rect.bottom + 4, project });
+  };
+
+  const handleOpenQuickShell = (e: React.MouseEvent, group: ProjectTasksGroup, project: Project | undefined) => {
+    e.stopPropagation();
+    useAppStore.getState().setLastClickRegion('tab');
+    void openTerminalInDir(project?.path || undefined, { groupName: group.label }).catch(console.error);
+  };
+
+  const handleOpenQuickCmds = (e: React.MouseEvent, group: ProjectTasksGroup) => {
+    e.stopPropagation();
+    closeAllMenus();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setQuickCmdPopover({
+      x: rect.left,
+      y: rect.bottom + 4,
+      groupName: group.label,
+      profiles: group.profiles,
+    });
+  };
+
+  const isSearching = searchQuery.trim().length > 0;
+  const hasFooterItems = scheduledTasksTabOpen || claudeReplayTabs.length > 0;
+
+  return (
+    <aside
+      className="uwn-sidebar"
+      style={{ width: `${width}px` }}
+      aria-label="工作区"
+      data-active={isActive ? 'true' : 'false'}
+    >
+      {/* Top header */}
+      <div className="uwn-header">
+        <div className="uwn-header-title">
+          <span>工作区</span>
+          {model.openSessionCount > 0 && (
+            <span className="uwn-count-pill" title={`当前已打开 ${model.openSessionCount} 个会话`}>
+              {model.openSessionCount}
+            </span>
+          )}
+        </div>
+        <div className="uwn-header-actions">
+          <button
+            type="button"
+            className="uwn-icon-btn"
+            title="添加项目"
+            aria-label="添加项目"
+            onClick={() => setEditingProject('')}
+          >
+            <FolderPlus size={14} strokeWidth={1.8} />
+          </button>
+          <button
+            type="button"
+            className="uwn-icon-btn"
+            title="新建快捷命令"
+            aria-label="新建快捷命令"
+            onClick={() => onAddProfile(projects[0]?.name)}
+          >
+            <Plus size={15} strokeWidth={2} />
+          </button>
+        </div>
+      </div>
+
+      {/* Search + Status Filter Pills */}
+      <div className="uwn-controls">
+        <div className="uwn-search-wrap">
+          <Search size={13} className="uwn-search-icon" aria-hidden="true" />
+          <input
+            type="text"
+            className="uwn-search-input"
+            placeholder="搜索项目、会话、命令…"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            aria-label="搜索工作区"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              className="uwn-search-clear"
+              onClick={() => setSearchQuery('')}
+              aria-label="清空搜索"
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+
+        <div className="uwn-filter-pills" role="tablist" aria-label="按会话状态筛选">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === 'all'}
+            className={`uwn-pill${statusFilter === 'all' ? ' active' : ''}`}
+            onClick={() => setStatusFilter('all')}
+          >
+            全部
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === 'running'}
+            className={`uwn-pill${statusFilter === 'running' ? ' active' : ''}`}
+            onClick={() => setStatusFilter('running')}
+          >
+            <span className="uwn-pill-dot running" />
+            运行中{statusCounts.running > 0 ? ` ${statusCounts.running}` : ''}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === 'approval'}
+            className={`uwn-pill${statusFilter === 'approval' ? ' active' : ''}`}
+            onClick={() => setStatusFilter('approval')}
+          >
+            <span className="uwn-pill-dot approval" />
+            待处理{statusCounts.approval > 0 ? ` ${statusCounts.approval}` : ''}
+          </button>
+        </div>
+      </div>
+
+      {/* Unified Project -> Active Sessions + Collapsible Quick Commands Tree */}
+      <div className="uwn-tree" role="tree">
+        {filteredGroups.length === 0 ? (
+          <div className="uwn-empty">
+            {isSearching || statusFilter !== 'all' ? (
+              <span>没有匹配的项目或会话</span>
+            ) : (
+              <>
+                <span>还没有项目</span>
+                <button
+                  type="button"
+                  className="uwn-empty-btn"
+                  onClick={() => setEditingProject('')}
+                >
+                  <FolderPlus size={13} />
+                  <span>添加第一个项目</span>
+                </button>
+              </>
+            )}
+          </div>
+        ) : (
+          filteredGroups.map(group => {
+            const project = projectsByName.get(group.id);
+            const isExpanded = isSearching || !collapsedProjects.has(group.id);
+            const cmdExpanded = (isSearching && group.profiles.length > 0) || expandedCmdGroups.has(group.id);
+            return (
+              <div key={group.id} className="uwn-project-block" role="treeitem" aria-expanded={isExpanded}>
+                {/* Project Header */}
+                <div
+                  className="uwn-project-row"
+                  onClick={() => toggleProject(group.id)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    closeAllMenus();
+                    setGroupContextMenu({ x: e.clientX, y: e.clientY, group: group.id });
+                  }}
+                >
+                  <ChevronRight
+                    size={13}
+                    className={`uwn-chevron${isExpanded ? ' expanded' : ''}`}
+                    aria-hidden="true"
+                  />
+                  {isExpanded ? (
+                    <FolderOpen size={14} className="uwn-folder-icon" aria-hidden="true" />
+                  ) : (
+                    <Folder size={14} className="uwn-folder-icon" aria-hidden="true" />
+                  )}
+                  <span className="uwn-project-name" title={project?.path || group.label}>
+                    {group.label}
+                  </span>
+                  {group.sessions.length > 0 && (
+                    <span className="uwn-project-count">{group.sessions.length}</span>
+                  )}
+
+                  {/* Hover quick actions: +AI / >_ / ▶ */}
+                  <div className="uwn-project-actions" onClick={(e) => e.stopPropagation()}>
+                    {project?.path && (
+                      <button
+                        type="button"
+                        className="uwn-act-btn uwn-act-ai"
+                        title="新建 AI 会话"
+                        aria-label={`在 ${group.label} 新建 AI 会话`}
+                        onClick={(e) => handleOpenQuickAi(e, project)}
+                      >
+                        <Sparkles size={12} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="uwn-act-btn"
+                      title="打开命令行终端"
+                      aria-label={`在 ${group.label} 打开命令行`}
+                      onClick={(e) => handleOpenQuickShell(e, group, project)}
+                    >
+                      <Terminal size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="uwn-act-btn uwn-act-run"
+                      title="快捷命令"
+                      aria-label={`运行 ${group.label} 的快捷命令`}
+                      onClick={(e) => handleOpenQuickCmds(e, group)}
+                    >
+                      <Play size={11} fill="currentColor" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Project Children */}
+                {isExpanded && (
+                  <div className="uwn-project-children">
+                    {/* Active Sessions */}
+                    {group.sessions.map(leaf => {
+                      const key = leafKey(leaf);
+                      const light = getLeafLight(leaf, terminalActivities);
+
+                      if (leaf.kind === 'agent') {
+                        const tab = leaf.tab;
+                        const active = activeSpecialTab === 'agent-chat' && activeAgentTabKey === tab.key;
+                        return (
+                          <div
+                            key={key}
+                            className={`uwn-session-row${active ? ' active' : ''}`}
+                            title={tab.title}
+                            onClick={() => {
+                              useAppStore.getState().setLastClickRegion('tab');
+                              setActiveAgentTab(tab.key);
+                            }}
+                            onAuxClick={(e) => {
+                              if (e.button === 1) { e.preventDefault(); closeAgentTab(tab.key); }
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              closeAllMenus();
+                              setAgentTabMenu({ x: e.clientX, y: e.clientY, key: tab.key });
+                            }}
+                          >
+                            <span
+                              className={`uwn-status-dot${getIndicatorClassName(light)}`}
+                              style={{ background: getIndicatorColor(light) }}
+                              title={getIndicatorTitle(light, tab.provider) || undefined}
+                            />
+                            <AgentIcon provider={tab.provider} className="uwn-agent-icon" />
+                            <span className="uwn-session-title">{tab.title}</span>
+                            <button
+                              type="button"
+                              className="uwn-close-btn"
+                              title="关闭会话"
+                              onClick={(e) => { e.stopPropagation(); closeAgentTab(tab.key); }}
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+                        );
+                      }
+
+                      if (leaf.kind === 'terminal') {
+                        const session = leaf.session;
+                        const active = activeSpecialTab === null && activeSessionId === session.id;
+                        const summary = taskSummaries[session.id];
+                        const displayTitle = session.sessionType === 'editor'
+                          ? session.profileName
+                          : terminalDisplayTitle(session.profileName, summary, session.manualTitle);
+                        const isRenaming = renamingSessionId === session.id;
+                        const profile = profiles.find(p => p.id === session.profileId);
+                        const badge = session.sessionType === 'editor'
+                          ? null
+                          : (TYPE_BADGE[profile?.terminalType || ''] || 'SH');
+
+                        return (
+                          <div
+                            key={key}
+                            className={`uwn-session-row${active ? ' active' : ''}`}
+                            title={displayTitle}
+                            onClick={() => activateTerminalSession(session.id)}
+                            onAuxClick={(e) => {
+                              if (e.button === 1) { e.preventDefault(); handleCloseTerminal(session.id); }
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              closeAllMenus();
+                              setTabContextMenu({ x: e.clientX, y: e.clientY, sessionId: session.id });
+                            }}
+                          >
+                            {session.sessionType === 'editor' ? (
+                              <FileText size={13} className="uwn-editor-icon" aria-hidden="true" />
+                            ) : (
+                              <>
+                                <span
+                                  className={`uwn-status-dot${getIndicatorClassName(light)}`}
+                                  style={{ background: getIndicatorColor(light, session.tabColor) }}
+                                  title={getIndicatorTitle(light) || undefined}
+                                />
+                                {badge && <span className="uwn-type-badge">{badge}</span>}
+                              </>
+                            )}
+                            {isRenaming ? (
+                              <input
+                                ref={renameInputRef}
+                                className="uwn-rename-input"
+                                value={renameValue}
+                                onChange={(e) => setRenameValue(e.target.value)}
+                                onKeyDown={(e) => {
+                                  e.stopPropagation();
+                                  if (e.key === 'Enter') handleRenameSubmit(session.id);
+                                  if (e.key === 'Escape') setRenamingSessionId(null);
+                                }}
+                                onBlur={() => handleRenameSubmit(session.id)}
+                                onClick={(e) => e.stopPropagation()}
+                              />
+                            ) : (
+                              <span
+                                className="uwn-session-title"
+                                style={session.tabColor ? { color: session.tabColor } : undefined}
+                              >
+                                {displayTitle}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              className="uwn-close-btn"
+                              title="关闭会话"
+                              onClick={(e) => { e.stopPropagation(); handleCloseTerminal(session.id); }}
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+                        );
+                      }
+
+                      // Git changes / Git history tab
+                      const isChanges = leaf.kind === 'git-changes';
+                      const active = activeSpecialTab === leaf.kind;
+                      const label = isChanges ? '未提交变更' : 'Git 历史记录';
+                      return (
+                        <div
+                          key={key}
+                          className={`uwn-session-row${active ? ' active' : ''}`}
+                          onClick={() => {
+                            const store = useAppStore.getState();
+                            store.setLastClickRegion('tab');
+                            if (isChanges && store.gitChangesTab) store.openGitChangesTab(store.gitChangesTab);
+                            else if (!isChanges && store.gitHistoryTab) store.openGitHistoryTab(store.gitHistoryTab);
+                          }}
+                        >
+                          <GitBranch size={13} className="uwn-git-icon" aria-hidden="true" />
+                          <span className="uwn-session-title">{label}</span>
+                          <button
+                            type="button"
+                            className="uwn-close-btn"
+                            title="关闭"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const store = useAppStore.getState();
+                              if (isChanges) store.closeGitChangesTab();
+                              else store.closeGitHistoryTab();
+                            }}
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      );
+                    })}
+
+                    {/* Collapsible Quick Commands sub-section */}
+                    {statusFilter === 'all' && group.profiles.length > 0 && (
+                      <div className="uwn-cmd-section">
+                        <div
+                          className="uwn-cmd-header"
+                          onClick={() => toggleCmdGroup(group.id)}
+                        >
+                          <ChevronRight
+                            size={12}
+                            className={`uwn-chevron${cmdExpanded ? ' expanded' : ''}`}
+                            aria-hidden="true"
+                          />
+                          <Play size={11} className="uwn-cmd-header-icon" aria-hidden="true" />
+                          <span className="uwn-cmd-header-label">快捷命令</span>
+                          <span className="uwn-cmd-count">{group.profiles.length}</span>
+                          <button
+                            type="button"
+                            className="uwn-cmd-add-btn"
+                            title="在此项目添加快捷命令"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onAddProfile(group.id);
+                            }}
+                          >
+                            <Plus size={12} />
+                          </button>
+                        </div>
+                        {cmdExpanded && (
+                          <div className="uwn-cmd-list">
+                            {group.profiles.map(profile => {
+                              const firstCmd = profile.startupCommands?.find(c => c.trim()) || '';
+                              return (
+                                <div
+                                  key={profile.id}
+                                  className="uwn-cmd-row"
+                                  title={firstCmd ? `${profile.name}\n${firstCmd}` : profile.name}
+                                  onClick={() => onStartTerminal(profile)}
+                                  onContextMenu={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    closeAllMenus();
+                                    setProfileContextMenu({ x: e.clientX, y: e.clientY, profile });
+                                  }}
+                                >
+                                  <span className="uwn-cmd-badge">
+                                    {TYPE_BADGE[profile.terminalType] || profile.terminalType.toUpperCase()}
+                                  </span>
+                                  <span className="uwn-cmd-name">{profile.name}</span>
+                                  <button
+                                    type="button"
+                                    className="uwn-cmd-run-btn"
+                                    title={`运行 ${profile.name}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onStartTerminal(profile);
+                                    }}
+                                  >
+                                    <Play size={10} fill="currentColor" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+
+        {/* Special Views Footer (Scheduled tasks / Replay tabs) */}
+        {hasFooterItems && (
+          <div className="uwn-special-section">
+            <div className="uwn-special-label">其他视图</div>
+            {scheduledTasksTabOpen && (
+              <div
+                className={`uwn-session-row${activeSpecialTab === 'scheduled-tasks' ? ' active' : ''}`}
+                onClick={() => openScheduledTasksPage()}
+              >
+                <CalendarClock size={13} className="uwn-git-icon" aria-hidden="true" />
+                <span className="uwn-session-title">定时任务</span>
+                <button
+                  type="button"
+                  className="uwn-close-btn"
+                  title="关闭"
+                  onClick={(e) => { e.stopPropagation(); closeScheduledTasksPage(); }}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            )}
+            {claudeReplayTabs.map(tab => {
+              const tabKey = sessionReplayTabKey(tab);
+              const active = activeSpecialTab === 'claude-replay'
+                && claudeReplayTab !== null
+                && sessionReplayTabKey(claudeReplayTab) === tabKey;
+              return (
+                <div
+                  key={tabKey}
+                  className={`uwn-session-row${active ? ' active' : ''}`}
+                  onClick={() => openClaudeReplayTab(tab)}
+                >
+                  <AgentIcon provider={tab.provider ?? 'claude'} className="uwn-agent-icon" />
+                  <span className="uwn-session-title">{tab.title || '会话回放'}</span>
+                  <button
+                    type="button"
+                    className="uwn-close-btn"
+                    title="关闭"
+                    onClick={(e) => { e.stopPropagation(); closeClaudeReplayTab(tab.sessionId, tab.provider); }}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Quick Commands Portal Popover */}
+      {quickCmdPopover && createPortal(
+        <div
+          ref={popoverRef}
+          className="uwn-popover"
+          style={{ left: quickCmdPopover.x, top: quickCmdPopover.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="uwn-popover-head">
+            <span>{quickCmdPopover.groupName} · 快捷命令</span>
+          </div>
+          {quickCmdPopover.profiles.length === 0 ? (
+            <div className="uwn-popover-empty">暂无快捷命令</div>
+          ) : (
+            quickCmdPopover.profiles.map(profile => (
+              <button
+                key={profile.id}
+                type="button"
+                className="uwn-popover-item"
+                onClick={() => {
+                  setQuickCmdPopover(null);
+                  onStartTerminal(profile);
+                }}
+              >
+                <Play size={11} className="uwn-popover-play" fill="currentColor" />
+                <span className="uwn-popover-name">{profile.name}</span>
+                <span className="uwn-popover-badge">
+                  {TYPE_BADGE[profile.terminalType] || profile.terminalType.toUpperCase()}
+                </span>
+              </button>
+            ))
+          )}
+          <div className="uwn-popover-sep" />
+          <button
+            type="button"
+            className="uwn-popover-item uwn-popover-add"
+            onClick={() => {
+              const targetGroup = quickCmdPopover.groupName;
+              setQuickCmdPopover(null);
+              onAddProfile(targetGroup);
+            }}
+          >
+            <Plus size={12} />
+            <span>添加快捷命令</span>
+          </button>
+        </div>,
+        document.body,
+      )}
+
+      {/* Quick AI Launch Portal Popover */}
+      {quickAiPopover && createPortal(
+        <div
+          ref={popoverRef}
+          className="context-menu uwn-ai-popover"
+          style={{ left: quickAiPopover.x, top: quickAiPopover.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <ProjectLaunchMenuItems
+            project={quickAiPopover.project}
+            onLaunched={() => setQuickAiPopover(null)}
+          />
+        </div>,
+        document.body,
+      )}
+
+      {/* Profile Context Menu */}
+      {profileContextMenu && createPortal(
+        <div
+          ref={profileMenuRef}
+          className="context-menu"
+          style={{ left: profileContextMenu.x, top: profileContextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="context-menu-item" onClick={() => {
+            const p = profileContextMenu.profile;
+            setProfileContextMenu(null);
+            onStartTerminal(p);
+          }}>运行</div>
+          <div className="context-menu-item" onClick={() => {
+            const p = profileContextMenu.profile;
+            setProfileContextMenu(null);
+            onEditProfile(p);
+          }}>编辑</div>
+          <div className="context-menu-item" onClick={() => {
+            const p = profileContextMenu.profile;
+            setProfileContextMenu(null);
+            onCopyProfile(p);
+          }}>复制</div>
+          <div className="context-menu-separator" />
+          <div className="context-menu-item danger" onClick={() => {
+            const id = profileContextMenu.profile.id;
+            setProfileContextMenu(null);
+            setConfirmDeleteProfileId(id);
+          }}>删除</div>
+        </div>,
+        document.body,
+      )}
+
+      {/* Project Context Menu */}
+      {groupContextMenu && (
+        <ProjectContextMenu
+          x={groupContextMenu.x}
+          y={groupContextMenu.y}
+          groupName={groupContextMenu.group}
+          onStartTerminal={onStartTerminal}
+          onAddProfile={onAddProfile}
+          onEditProject={(name) => setEditingProject(name || '')}
+          onDeleteProject={setConfirmDeleteProject}
+          onClose={() => setGroupContextMenu(null)}
+        />
+      )}
+
+      {/* Session & Agent Tab Context Menus */}
+      {tabContextMenu && (
+        <TabContextMenu
+          x={tabContextMenu.x}
+          y={tabContextMenu.y}
+          sessionId={tabContextMenu.sessionId}
+          sessions={sessions}
+          profiles={profiles}
+          onStartTerminal={onStartTerminal}
+          onClose={() => setTabContextMenu(null)}
+          onRename={(s: TerminalSession | undefined) => {
+            if (!s) return;
+            const displayed = s.manualTitle
+              ? s.profileName
+              : (useTaskSummaryStore.getState().summaries[s.id]?.summary?.trim() || s.profileName);
+            setRenameValue(displayed);
+            setRenameBaseline(displayed);
+            setRenamingSessionId(s.id);
+            setTabContextMenu(null);
+          }}
+          onCloseSession={(id: string) => {
+            setTabContextMenu(null);
+            handleCloseTerminal(id);
+          }}
+          onCloseOthers={(keepId: string) => {
+            setTabContextMenu(null);
+            for (const s of sessions) {
+              if (s.id !== keepId) handleCloseTerminal(s.id);
+            }
+          }}
+        />
+      )}
+
+      {agentTabMenu && (() => {
+        const tab = agentTabs.find(t => t.key === agentTabMenu.key && t.shape === 'native');
+        if (!tab || tab.shape !== 'native') return null;
+        return (
+          <AgentTabContextMenu
+            x={agentTabMenu.x}
+            y={agentTabMenu.y}
+            tab={tab}
+            onClose={() => setAgentTabMenu(null)}
+          />
+        );
+      })()}
+
+      {/* Dialogs */}
+      {editingProject !== null && (
+        <ProjectEditDialog targetName={editingProject || undefined} onClose={() => setEditingProject(null)} />
+      )}
+      {confirmDeleteProject && (
+        <ProjectDeleteDialog projectName={confirmDeleteProject} onClose={() => setConfirmDeleteProject(null)} />
+      )}
+      {confirmDeleteProfileId && (
+        <ConfirmDialog
+          title="确认删除"
+          message="确定要删除此快捷命令配置吗？"
+          onClose={() => setConfirmDeleteProfileId(null)}
+          onConfirm={confirmDeleteProfile}
+          confirmText="删除"
+        />
+      )}
+      {sessionConfirmDialog && (
+        <ConfirmDialog
+          title={sessionConfirmDialog.title}
+          message={sessionConfirmDialog.message}
+          onClose={() => setSessionConfirmDialog(null)}
+          onConfirm={sessionConfirmDialog.onConfirm}
+        />
+      )}
+      {draftCloseDialog && (
+        <Dialog
+          title="草稿有未保存的内容"
+          role="alertdialog"
+          className="tb-confirm-dialog"
+          onClose={() => setDraftCloseDialog(null)}
+          footer={(
+            <>
+              <button className="btn-secondary" onClick={() => setDraftCloseDialog(null)}>取消</button>
+              <button className="btn-danger" onClick={handleDraftDiscard}>不保存</button>
+              <button className="btn-primary" onClick={handleDraftSaveAs}>另存为...</button>
+            </>
+          )}
+        >
+          <div className="tb-confirm-message">是否保存此草稿？</div>
+        </Dialog>
+      )}
+
+      {/* Resize handle */}
+      <div
+        className={`uwn-resize-handle${isResizing ? ' active' : ''}`}
+        {...resizeHandleProps}
+      />
+    </aside>
+  );
+};

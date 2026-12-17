@@ -1,5 +1,5 @@
 import type { FC } from 'react';
-import { Files, History, ListTree, Server, Settings } from 'lucide-react';
+import { Files, History, LayoutGrid, ListTree, Server, Settings } from 'lucide-react';
 import './ActivityBar.css';
 
 export type SidebarPanel = 'config' | 'files' | 'tabs' | 'history';
@@ -8,6 +8,7 @@ interface ActivityBarProps {
   activePanel: SidebarPanel | null;
   tabNavigationEnabled: boolean;
   experimentalProjectTasks?: boolean;
+  unifiedWorkspaceMode?: boolean;
   onSelectPanel: (panel: SidebarPanel) => void;
   onSettings: () => void;
 }
@@ -23,14 +24,17 @@ export const ActivityBar: FC<ActivityBarProps> = ({
   activePanel,
   tabNavigationEnabled,
   experimentalProjectTasks = false,
+  unifiedWorkspaceMode = false,
   onSelectPanel,
   onSettings,
 }) => (
   <aside className="activity-bar" aria-label="主侧边栏">
     <nav className="activity-bar-nav" aria-label="导航面板">
-      {NAV_ITEMS.filter(item => !(experimentalProjectTasks && item.id === 'tabs')).map(item => {
-        const Icon = item.icon;
-        const label = item.id === 'config' && experimentalProjectTasks ? '项目与任务' : item.label;
+      {NAV_ITEMS.filter(item => !((experimentalProjectTasks || unifiedWorkspaceMode) && item.id === 'tabs')).map(item => {
+        const Icon = item.id === 'config' && unifiedWorkspaceMode ? LayoutGrid : item.icon;
+        const label = item.id === 'config'
+          ? (unifiedWorkspaceMode ? '工作区' : experimentalProjectTasks ? '项目与任务' : item.label)
+          : item.label;
         const isDisabled = item.id === 'tabs' && !tabNavigationEnabled;
         const isActive = activePanel === item.id && !isDisabled;
         return (
