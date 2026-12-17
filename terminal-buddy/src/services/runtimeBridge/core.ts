@@ -28,6 +28,8 @@ export async function invoke<T>(
 }
 
 export function convertFileSrc(filePath: string, protocol?: string): string {
+  if (!filePath) return '';
+  if (/^(?:data:|blob:|https?:\/\/)/i.test(filePath)) return filePath;
   if (isTauriRuntime()) {
     return tauriConvertFileSrc(filePath, protocol);
   }

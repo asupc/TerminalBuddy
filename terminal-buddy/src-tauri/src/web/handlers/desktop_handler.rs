@@ -1,5 +1,5 @@
 //! 完整桌面界面的网页适配层；始终以 Web 身份访问终端。
-use axum::{body::Body, extract::{Multipart, Path, Query, State, ws::{WebSocketUpgrade, Message}}, http::{header, HeaderValue}, response::{IntoResponse, Response}, Json};
+use axum::{body::Body, extract::{Multipart, Path, Query, State, ws::{WebSocketUpgrade, Message}}, http::{header, HeaderMap, HeaderValue}, response::{IntoResponse, Response}, Json};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use futures_util::{SinkExt, Stream};
@@ -406,8 +406,22 @@ pub async fn upload(State(_state): State<AppState>, _claims: ClaimsFromRequest, 
     Ok(Json(json!({"paths": paths})))
 }
 
-pub async fn file(State(state): State<AppState>, Query(query): Query<HashMap<String,String>>) -> Result<Response, ApiError> {
-    verify_token(query.get("token").ok_or_else(|| ApiError::Unauthorized("请先登录".to_string()))?, &state.jwt_secret).map_err(|_| ApiError::Unauthorized("登录已过期".to_string()))?;
+fn extract_token_from_header_or_query<'a>(headers: &'a HeaderMap, query: &'a HashMap<String, String>) -> Option<&'a str> {
+    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        if let Some(bearer) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
+            let trimmed = bearer.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    query.get("token").map(String::as_str).filter(|t| !t.is_empty())
+}
+
+pub async fn file(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<HashMap<String,String>>) -> Result<Response, ApiError> {
+    let token = extract_token_from_header_or_query(&headers, &query)
+        .ok_or_else(|| ApiError::Unauthorized("请先登录".to_string()))?;
+    verify_token(token, &state.jwt_secret).map_err(|_| ApiError::Unauthorized("登录已过期".to_string()))?;
     let path = query.get("path").ok_or_else(|| ApiError::BadRequest("缺少路径".to_string()))?;
     let file = tokio::fs::File::open(path).await.map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let meta = file.metadata().await.map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -431,8 +445,10 @@ pub async fn file(State(state): State<AppState>, Query(query): Query<HashMap<Str
 /// 鉴权与 `/api/desktop/file` 一致：浏览器直接导航无法带 Authorization 头，
 /// 因此沿用查询串里的 JWT。与文件管理器一致，下载路径不要求目录已登记。
 /// 目录 ZIP 使用与响应同生命周期的临时文件，连接结束即清理。
-pub async fn download(State(state): State<AppState>, Query(query): Query<HashMap<String,String>>) -> Result<Response, ApiError> {
-    verify_token(query.get("token").ok_or_else(|| ApiError::Unauthorized("请先登录".to_string()))?, &state.jwt_secret)
+pub async fn download(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<HashMap<String,String>>) -> Result<Response, ApiError> {
+    let token = extract_token_from_header_or_query(&headers, &query)
+        .ok_or_else(|| ApiError::Unauthorized("请先登录".to_string()))?;
+    verify_token(token, &state.jwt_secret)
         .map_err(|_| ApiError::Unauthorized("登录已过期".to_string()))?;
     let path = query.get("path").ok_or_else(|| ApiError::BadRequest("缺少路径".to_string()))?;
     let source = PathBuf::from(path);

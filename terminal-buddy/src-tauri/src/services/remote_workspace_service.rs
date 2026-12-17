@@ -627,8 +627,16 @@ impl RemoteWorkspaceService {
         let is_capability_preview = path.starts_with("/api/preview/fs/")
             || path.starts_with("/api/preview/port/");
         let base = endpoint(&connection.info.server, path, None)?;
+        let needs_query_token = (path == "/api/desktop/file" || path == "/api/desktop/download")
+            && !connection.token.is_empty();
         let url = match request.uri().query() {
+            Some(query) if needs_query_token && !query.split('&').any(|kv| kv.starts_with("token=")) => {
+                format!("{}?{}&token={}", base, query, urlencoding::encode(&connection.token))
+            }
             Some(query) => format!("{}?{}", base, query),
+            None if needs_query_token => {
+                format!("{}?token={}", base, urlencoding::encode(&connection.token))
+            }
             None => base,
         };
         let (parts, body) = request.into_parts();

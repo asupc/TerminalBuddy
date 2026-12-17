@@ -1,4 +1,6 @@
 import { invoke as tauriInvoke, convertFileSrc as tauriConvertFileSrc } from '@tauri-apps/api/core';
+import { convertFileSrc as browserConvertFileSrc } from '../browser/core';
+import { isTauriRuntime } from '../platform';
 import { isRemoteWorkspace, remoteProxyOrigin } from './config';
 // 仅需拼 URL，不引入代理的 Tauri 依赖链。
 function remoteFileUrl(path: string): string {
@@ -25,9 +27,14 @@ export const routedInvoke = invoke;
  * 调用点要求同步返回，因此代理尚未就绪时直接报错，而不是返回空地址。
  */
 export function convertFileSrc(path: string): string {
+  if (!path) return '';
+  if (/^(?:data:|blob:|https?:\/\/)/i.test(path)) return path;
   if (isRemoteWorkspace()) {
     if (!remoteProxyOrigin()) throw new Error('远程工作区尚未就绪，请稍后重试');
     return remoteFileUrl(path);
+  }
+  if (!isTauriRuntime()) {
+    return browserConvertFileSrc(path);
   }
   return tauriConvertFileSrc(path);
 }
