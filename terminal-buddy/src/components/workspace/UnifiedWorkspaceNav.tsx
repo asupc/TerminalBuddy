@@ -778,6 +778,17 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                             if (isChanges && store.gitChangesTab) store.openGitChangesTab(store.gitChangesTab);
                             else if (!isChanges && store.gitHistoryTab) store.openGitHistoryTab(store.gitHistoryTab);
                           }}
+                          onMouseDown={(e) => {
+                            if (e.button === 1) e.preventDefault();
+                          }}
+                          onAuxClick={(e) => {
+                            if (e.button === 1) {
+                              e.preventDefault();
+                              const store = useAppStore.getState();
+                              if (isChanges) store.closeGitChangesTab();
+                              else store.closeGitHistoryTab();
+                            }
+                          }}
                         >
                           <GitBranch size={13} className="uwn-git-icon" aria-hidden="true" />
                           <span className="uwn-session-title">{label}</span>
@@ -886,6 +897,8 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
               <div
                 className={`uwn-session-row${activeSpecialTab === 'scheduled-tasks' ? ' active' : ''}`}
                 onClick={() => openScheduledTasksPage()}
+                onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
+                onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closeScheduledTasksPage(); } }}
               >
                 <CalendarClock size={13} className="uwn-git-icon" aria-hidden="true" />
                 <span className="uwn-session-title">定时任务</span>
@@ -909,6 +922,8 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                   key={tabKey}
                   className={`uwn-session-row${active ? ' active' : ''}`}
                   onClick={() => openClaudeReplayTab(tab)}
+                  onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
+                  onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closeClaudeReplayTab(tab.sessionId, tab.provider); } }}
                 >
                   <AgentIcon provider={tab.provider ?? 'claude'} className="uwn-agent-icon" />
                   <span className="uwn-session-title">{tab.title || '会话回放'}</span>

@@ -184,6 +184,43 @@ const MARKDOWN_EXTENSIONS = new Set([
   '.md', '.markdown', '.mdown', '.mkdn', '.mkd', '.mdwn',
 ]);
 
+const BINARY_EXTENSIONS = new Set([
+  // Office / Documents
+  '.docx', '.doc', '.docm', '.xlsx', '.xls', '.xlsm', '.xlsb',
+  '.pptx', '.ppt', '.pptm', '.pdf', '.odt', '.ods', '.odp',
+  '.rtf', '.pages', '.numbers', '.key', '.wps', '.et', '.dps',
+  // Images (SVG is text/XML, intentionally excluded)
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.icns',
+  '.tif', '.tiff', '.avif', '.heic', '.heif', '.psd', '.ai', '.eps',
+  // Audio / Video
+  '.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma',
+  '.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm', '.m4v',
+  // Archives / Packages
+  '.zip', '.tar', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.rar',
+  '.iso', '.dmg', '.pkg', '.deb', '.rpm', '.apk', '.ipa',
+  '.jar', '.war', '.ear', '.nupkg', '.whl', '.vsix',
+  // Executables / Libraries / Compiled
+  '.exe', '.dll', '.so', '.dylib', '.bin', '.msi', '.class',
+  '.pyc', '.pyo', '.o', '.obj', '.a', '.lib', '.wasm', '.node',
+  // Fonts
+  '.ttf', '.otf', '.woff', '.woff2', '.eot',
+  // Databases / Binary Data / ML Models
+  '.db', '.sqlite', '.sqlite3', '.mdb', '.accdb',
+  '.parquet', '.feather', '.arrow', '.h5', '.hdf5',
+  '.pkl', '.pickle', '.npy', '.npz', '.pb', '.onnx', '.pt', '.pth', '.safetensors', '.gguf',
+  // Design / 3D / CAD
+  '.fig', '.sketch', '.xd', '.blend', '.fbx', '.stl', '.glb', '.gltf', '.dwg', '.dxf',
+]);
+
+export function isBinaryFile(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, '/');
+  const slash = normalized.lastIndexOf('/');
+  const base = slash >= 0 ? normalized.slice(slash + 1) : normalized;
+  const dotIndex = base.lastIndexOf('.');
+  if (dotIndex <= 0 || dotIndex === base.length - 1) return false;
+  return BINARY_EXTENSIONS.has(base.slice(dotIndex).toLowerCase());
+}
+
 export function isTextFile(filePath: string): boolean {
   const dotIndex = filePath.lastIndexOf('.');
   if (dotIndex === -1) return false;

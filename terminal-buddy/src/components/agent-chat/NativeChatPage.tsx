@@ -67,6 +67,7 @@ import {
   type AgentMessageAlignment,
 } from '../../utils/settings';
 import { openExistingAgentSession } from '../../utils/openAgentChat';
+import { isBinaryFile } from '../../utils/fileExtensions';
 import { loadGitRepositoryStatus } from '../../services/gitStatusCache';
 import './AgentChat.css';
 
@@ -1275,6 +1276,14 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   }, [busy, effectiveWorkDir, messageCount]);
 
   const handleOpenGitDiff = useCallback((filePath: string) => {
+    if (isBinaryFile(filePath)) {
+      const baseDir = sessionGitChanges?.repoRoot || effectiveWorkDir || tab.projectPath;
+      const fullPath = resolveSessionFilePath(filePath, baseDir);
+      if (fullPath && !fullPath.includes('..')) {
+        void openPath(fullPath).catch(reason => setError(`打开文件失败：${String(reason)}`));
+      }
+      return;
+    }
     const openForRepo = (repoRoot: string, branch: string) => {
       const normRoot = repoRoot.replace(/\\/g, '/').replace(/\/+$/, '');
       const normFile = filePath.replace(/\\/g, '/');

@@ -365,6 +365,11 @@ fn git_get_changed_files_impl(path: String) -> Result<Vec<GitChangedFile>, Strin
 
     let mut files = status_entries
         .into_iter()
+        .filter(|entry| {
+            !entry.path.ends_with('/')
+                && !entry.path.ends_with('\\')
+                && !root.join(&entry.path).is_dir()
+        })
         .map(|entry| {
             let GitStatusEntry { x, y, path } = entry;
             let untracked = x == '?' && y == '?';
