@@ -96,16 +96,9 @@ function statusPriority(light: IndicatorLight): number {
   return 3;
 }
 
-function isActiveTerminalOrAgent(leaf: SessionLeaf): boolean {
-  if (leaf.kind === 'agent') return true;
-  if (leaf.kind === 'terminal') return leaf.session.sessionType !== 'editor';
-  return false;
-}
-
-function matchesStatusFilter(leaf: SessionLeaf, light: IndicatorLight, filter: StatusFilter): boolean {
-  if (filter === 'all') return true;
-  if (filter === 'approval') return light === 'attention' || light === 'failed';
-  return isActiveTerminalOrAgent(leaf);
+function matchesStatusFilter(_leaf: SessionLeaf, light: IndicatorLight, filter: StatusFilter): boolean {
+  if (filter === 'all' || filter === 'active') return true;
+  return light === 'attention' || light === 'failed';
 }
 
 function leafKey(leaf: SessionLeaf): string {
@@ -331,19 +324,19 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     searchQuery,
   }), [projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries, searchQuery]);
 
-  // Status counts across all active sessions
+  // Status counts across all opened tabs (terminals, editors, agents, git views, replay, scheduled tasks)
   const statusCounts = useMemo(() => {
-    let active = 0;
+    let active = (scheduledTasksTabOpen ? 1 : 0) + claudeReplayTabs.length;
     let approval = 0;
     for (const group of model.groups) {
       for (const leaf of group.sessions) {
-        if (isActiveTerminalOrAgent(leaf)) active += 1;
+        active += 1;
         const light = getLeafLight(leaf, terminalActivities);
         if (light === 'attention' || light === 'failed') approval += 1;
       }
     }
     return { active, approval };
-  }, [model.groups, terminalActivities]);
+  }, [model.groups, terminalActivities, scheduledTasksTabOpen, claudeReplayTabs.length]);
 
   const projectsByName = useMemo(() => new Map(projects.map(p => [p.name, p])), [projects]);
 
