@@ -493,6 +493,55 @@ fn codex_status(cell: &Cell, state: &CodexOutputState, background: &CodexBackgro
         emit_update(cell);
     }
 }
+fn codex_default_slash_catalog() -> SlashCatalog {
+    SlashCatalog {
+        skills: Vec::new(),
+        slash_commands: ["review", "compact", "clear", "plan", "diff", "status", "init", "model", "mcp"]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        terminal_slash_commands: Vec::new(),
+    }
+}
+
+fn parse_codex_skills_catalog(result: &Value) -> SlashCatalog {
+    let mut catalog = codex_default_slash_catalog();
+    let mut push_skill = |entry: &Value| {
+        if entry["enabled"] == false {
+            return;
+        }
+        let Some(name) = entry["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let normalized = name.trim_start_matches('/').trim_start_matches('$').to_string();
+        if normalized.is_empty() {
+            return;
+        }
+        if !catalog.skills.contains(&normalized) {
+            catalog.skills.push(normalized.clone());
+        }
+        if !catalog.slash_commands.contains(&normalized) {
+            catalog.slash_commands.push(normalized);
+        }
+    };
+
+    if let Some(groups) = result["data"].as_array() {
+        for group in groups {
+            if let Some(skills) = group["skills"].as_array() {
+                for entry in skills {
+                    push_skill(entry);
+                }
+            }
+        }
+    }
+    if let Some(skills) = result["skills"].as_array() {
+        for entry in skills {
+            push_skill(entry);
+        }
+    }
+    catalog
+}
+
 fn run_codex(cell: &Cell, session: &AiSession, prompt: &PendingInput, permissions: &super::ai_permission_service::NativePermissions, stdin: &mut impl Write,
     controls: mpsc::Receiver<Control>, output: mpsc::Receiver<Result<Value>>, errors: Arc<Mutex<String>>, worker_id: u64, signal: &WorkerSignal) -> Result<WorkerExit> {
     let mut checkpoint = Instant::now(); let mut turn = Uuid::new_v4().to_string();
@@ -502,6 +551,7 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: &PendingInput, permission
     let mut background = CodexBackgroundState::default();
     let mut next_id = 2;
     let mut config_request = None;
+    let mut skills_request: Option<u64> = None;
     let mut decision_instructions = approval::codex_decision_instructions(None);
     let mut resume_request = None;
     let mut turn_request = None;
@@ -623,6 +673,15 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: &PendingInput, permission
         };
         idle_since = None;
         if let Some(id) = value["id"].as_u64().filter(|_| value.get("method").is_none()) {
+            if Some(id) == skills_request {
+                skills_request = None;
+                // 旧版 Codex CLI 可能不支持 skills/list：报错时保留默认斜杠命令清单，不中断会话。
+                if value.get("error").is_none() {
+                    let catalog = parse_codex_skills_catalog(&value["result"]);
+                    update(cell, |data| data.slash_catalog = Some(catalog));
+                }
+                continue;
+            }
             if let Some(agent_id) = agent_queries.remove(&id) {
                 if value.get("error").is_none() {
                     background.agent_status(cell, &turn, &agent_id, value["result"]["thread"]["status"]["type"].as_str().unwrap_or(""), "");
@@ -633,6 +692,13 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: &PendingInput, permission
         if value.get("error").is_some() { return Err(value["error"]["message"].as_str().unwrap_or("Codex 请求失败").into()); }
         if value["id"] == 1 && value.get("result").is_some() {
             write_json(stdin, json!({"method":"initialized","params":{}}))?;
+            // 先写入内置斜杠命令清单，再异步查询 Codex 技能清单（兼容不支持 skills/list 的版本）。
+            update(cell, |data| {
+                if data.slash_catalog.is_none() {
+                    data.slash_catalog = Some(codex_default_slash_catalog());
+                }
+            });
+            skills_request = codex_request(stdin, &mut next_id, "skills/list", json!({"cwds":[session.project_path],"forceReload":false})).ok();
             // 先读取按项目目录合并的配置，再追加客户端指引，避免覆盖用户原有指令。
             config_request = Some(codex_request(stdin, &mut next_id, "config/read", json!({"cwd":session.project_path,"includeLayers":false}))?);
         } else if value["id"].as_u64().is_some_and(|id| Some(id) == config_request) && value.get("result").is_some() {

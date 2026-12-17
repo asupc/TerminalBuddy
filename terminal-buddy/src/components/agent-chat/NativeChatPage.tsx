@@ -123,6 +123,12 @@ const SLASH_CATALOG_CACHE_KEY = 'agent-slash-catalog-v2';
 
 const slashCatalogCacheKey = (provider: string, projectPath: string) => `${provider}\u0000${projectPath}`;
 
+const CODEX_DEFAULT_SLASH_CATALOG: SlashCatalog = {
+  skills: [],
+  slashCommands: ['review', 'compact', 'clear', 'plan', 'diff', 'status', 'init', 'model', 'mcp'],
+  terminalSlashCommands: [],
+};
+
 function readCachedCatalog(provider: string, projectPath: string): SlashCatalog | null {
   try {
     const raw = localStorage.getItem(SLASH_CATALOG_CACHE_KEY);
@@ -431,7 +437,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       .catch(() => {});
     return () => { disposed = true; };
   }, [session?.slashCatalog, tab.provider, tab.projectPath, fallbackCatalog]);
-  const slashCatalog = session?.slashCatalog ?? fallbackCatalog;
+  const slashCatalog = session?.slashCatalog ?? fallbackCatalog ?? (tab.provider === 'codex' ? CODEX_DEFAULT_SLASH_CATALOG : null);
 
   // 子代理 chip 与正文 Task 组头共用同一个抽屉：点击同一个已选中的 chip 关闭。
   const openAgent = useCallback((agent: AiAgent) => {
