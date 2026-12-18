@@ -9,10 +9,13 @@ import ts from 'typescript';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
 let state, storedTabs = '', calls = [], failStart = false, nextId = 0;
-const store = {
-  getState: () => state,
-  setState: update => Object.assign(state, typeof update === 'function' ? update(state) : update),
-};
+const store = Object.assign(
+  selector => (typeof selector === 'function' ? selector(state) : state),
+  {
+    getState: () => state,
+    setState: update => Object.assign(state, typeof update === 'function' ? update(state) : update),
+  },
+);
 const tauri = {
   startBlankTerminal: async (...args) => {
     calls.push(args);
@@ -46,7 +49,7 @@ function load(file, mocks = {}) {
     if (name.endsWith('utils/antigravityLaunch')) return antigravityLaunch;
     // 不同文件引用 slice 的相对前缀不同（./slices/… 与 ../stores/slices/…），
     // 统一按后缀兜底；store 的 create 被 mock 后 slice 工厂不会被真正调用。
-    if (/(^|\/)slices\/\w+Slice$/.test(name)) return {};
+    if (/(^|\/)slices\/\w+Slice$/.test(name)) return { flushPendingSaveTabs: async () => {}, flushPendingSaveTabsIfAny: async () => {} };
     // platform 模块会连锁 import Tauri 运行时，node 里只能整包替身；
     // 各文件用相对路径引用它（./platform、../services/platform），统一按后缀兜底。
     if (name.endsWith('services/platform')) return {
@@ -89,9 +92,23 @@ const openTerminal = load('src/utils/openTerminalInDir.ts', {
   './claudeLaunch': claudeLaunch, './codexLaunch': codexLaunch, './antigravityLaunch': antigravityLaunch,
 });
 const { TabContextMenu } = load('src/components/shell/TabContextMenu.tsx', {
-  '../../stores/appStore': { useAppStore: store },
-  '../../utils/projectPath': load('src/utils/projectPath.ts'),
+  react: {
+    useState: v => [typeof v === 'function' ? v() : v, () => {}],
+    useRef: v => ({ current: v }),
+    useEffect: () => {},
+    useLayoutEffect: () => {},
+  },
+  '../../stores/appStore': { useAppStore: store, isTerminalWorking: () => false },
+  '../../stores/taskSummaryStore': { useTaskSummaryStore: selector => selector({ summaries: {}, providers: {} }) },
+  '../../utils/projectPath': load('src/utils/projectPath.ts', { '../services/platform': { serverUsesWindowsPaths: () => false } }),
   '../../utils/openTerminalInDir': openTerminal,
+  '../../utils/commandParams': load('src/utils/commandParams.ts'),
+  '../../utils/contextMenu': { fitContextMenuToViewport: ({ x, y }) => ({ x, y }) },
+  '../../utils/claudeLaunch': claudeLaunch,
+  '../../utils/taskLaunchInfo': { getTaskLaunchInfo: () => undefined },
+  '../../utils/agentCommands': agentCommands,
+  '../shared/ClaudeModelMenuSection': { ClaudeModelMenuSection: () => null },
+  '../claude-history/resumeClaudeSession': { resumeClaudeSession: async () => {} },
   '../../services/tauri': tauri,
   '../../services/platform': { supportsSystemExplorerOpen: () => true },
   '../../services/dialog': { showAlert: async () => {}, showConfirm: async () => true },
@@ -113,7 +130,7 @@ function reset() {
   calls = [];
   failStart = false;
   state = {
-    projects: [], sessions: [], sessionDirectories: {}, claudeSessionIds: {}, agentSessionBindings: {},
+    projects: [], sessions: [], sessionDirectories: {}, claudeSessionIds: {}, agentSessionBindings: {}, terminalActivities: {},
     agentTabs: [], activeAgentTabKey: null, activeSpecialTab: null,
     splitMode: 'off', splitSlots: [], activeSessionId: null, toasts: [],
     addSession: session => state.sessions.push(session),
@@ -170,7 +187,7 @@ await recreate(legacy);
 // 无快照的旧项目会话仍从项目路径重建空白终端。
 assert.deepEqual(calls[0], ['powershell', 0, 0, project.path, legacy.profileName, undefined, project.name]);
 console.log('PASS: 无快照旧项目会话兼容');
-const profile = { id: 'profile', terminalType: 'powershell', startupPath: '', group: project.name };
+const profile = { id: 'profile', terminalType: 'powershell', startupPath: '', startupCommands: [], group: project.name };
 const configured = { ...legacy, profileId: profile.id, extraParams: '--verbose', extraParamMode: 'append' };
 let configuredArgs;
 await recreate(configured, [profile], (...args) => { configuredArgs = args; });
@@ -273,6 +290,7 @@ const { AgentTabContextMenu } = load('src/components/shell/AgentTabContextMenu.t
   '../../utils/agentTabTerminalLaunch': {
     describeAgentLaunchConfig: () => ({ hint: '', exact: true }), launchTerminalFromAgentTab() {},
   },
+  '../agent-chat/ChatExport': { exportChatAsMarkdown: async () => {}, exportChatAsHtml: async () => {} },
   './AgentTabContextMenu.css': {},
 });
 let agentPinToggled = false;

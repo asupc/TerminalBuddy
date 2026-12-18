@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { webcrypto } from 'node:crypto';
 import fs from 'node:fs';
+if (!globalThis.crypto) globalThis.crypto = webcrypto;
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -91,6 +93,7 @@ const projectPath = load('src/utils/projectPath.ts', {
 });
 const claudeLaunch = load('src/utils/claudeLaunch.ts');
 const codexLaunch = load('src/utils/codexLaunch.ts', { './claudeLaunch': claudeLaunch });
+const antigravityLaunch = load('src/utils/antigravityLaunch.ts');
 const commandParams = load('src/utils/commandParams.ts');
 
 let state = {};
@@ -116,7 +119,7 @@ const { createProfilesSlice } = load('src/stores/slices/profilesSlice.ts', {
   '../../utils/tabActivation': tabActivation,
   '../../utils/settings': settingsMock,
 });
-const { createSessionsSlice } = load('src/stores/slices/sessionsSlice.ts', {
+const sessionsSliceModule = load('src/stores/slices/sessionsSlice.ts', {
   '../../utils/projectPath': projectPath,
   '../../services/platform': platformMock,
   '../appStore': appStoreBridge,
@@ -124,6 +127,7 @@ const { createSessionsSlice } = load('src/stores/slices/sessionsSlice.ts', {
   '../../utils/terminalResizeEvent': { TERMINAL_SPLIT_TRANSITION_GUARD_MS: 0 },
   '../../utils/tabActivation': tabActivation,
 });
+const { createSessionsSlice } = sessionsSliceModule;
 const { createAgentChatSlice } = load('src/stores/slices/agentChatSlice.ts', {
   '../appStore': appStoreBridge,
   '../../utils/tabActivation': tabActivation,
@@ -149,11 +153,11 @@ const realAppStore = load('src/stores/appStore.ts', {
 const restoreModule = load('src/services/sessionRestore.ts', {
   './tauri': tauriMock,
   '../stores/appStore': appStoreBridge,
-  '../stores/slices/sessionsSlice': { flushPendingSaveTabsIfAny: async () => {} },
+  '../stores/slices/sessionsSlice': { flushPendingSaveTabsIfAny: async () => {}, flushPendingSaveTabs: async () => {} },
   '../utils/settings': settingsMock,
   '../utils/claudeLaunch': claudeLaunch,
   '../utils/codexLaunch': codexLaunch,
-  '../utils/antigravityLaunch': { isAntigravityLaunchProfile: () => false, isAntigravityLaunchCommand: () => false },
+  '../utils/antigravityLaunch': antigravityLaunch,
   '../utils/agentCommands': { currentCodexCommand: () => 'codex' },
   './dialog': { showAlert: async () => {} },
   '../types': load('src/types/index.ts'),
@@ -384,6 +388,8 @@ assert.equal(state.activeSessionId, 'Q4');
 console.log('PASS: 分屏模式聚焦历史与隐藏会话跳过');
 
 // 7. 持久化往返（桌面端重启恢复 & 浏览器刷新恢复）
+await new Promise(resolve => setImmediate(resolve));
+await sessionsSliceModule.flushPendingSaveTabsIfAny();
 resetStore();
 state.addSession(makeSession('D0'));
 state.addSession(makeSession('D1'));

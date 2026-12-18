@@ -144,8 +144,11 @@ private fun AiHistoryMessageBlock(sessionId: String, message: AiHistoryMessage) 
             color = if (message.role == "user") TbColors.Accent else TbColors.TextMuted)
         if (message.text.isNotBlank()) {
             if (message.role == "assistant") {
-                val animated = remember(sessionId, message.seq, message.text) {
-                    AiAnimatedMessage(AiMessage("history-$sessionId-${message.seq}", "assistant", message.text, message.timestamp ?: 0), animate = false)
+                val animated = remember(sessionId, message.seq, message.text, message.skillName) {
+                    AiAnimatedMessage(
+                        AiMessage("history-$sessionId-${message.seq}", "assistant", message.text, message.timestamp ?: 0, skillName = message.skillName),
+                        animate = false,
+                    )
                 }
                 AiMarkdownContent(animated, MaterialTheme.typography.bodyMedium, Modifier.fillMaxWidth())
             } else SelectionContainer {

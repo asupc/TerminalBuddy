@@ -337,6 +337,20 @@ const viewState = {
 const useViewStore = selector => selector(viewState);
 useViewStore.getState = () => viewState;
 const Noop = () => null;
+const claudeIndicatorMock = {
+  getIndicatorClassName: () => '', getIndicatorColor: () => '#55b988', getIndicatorTitle: () => '',
+  getNativeAgentLight: () => 'idle', getIndicatorLight: () => 'idle',
+};
+const projectTasksLeaves = load('src/components/profile-config/ProjectTasksLeaves.tsx', {
+  react: { useState, useMemo, useRef, useEffect },
+  '../../services/platform': { isDockerClient: () => false },
+  '../../stores/appStore': { useAppStore: useViewStore },
+  '../../utils/claudeIndicator': claudeIndicatorMock,
+  '../../utils/formatDuration': { formatDuration: () => '' },
+  '../../utils/taskLaunchInfo': { getTaskLaunchInfo: () => undefined },
+  '../agent-chat/AgentIcon': { AgentIcon: Noop },
+  '../shell/SessionTaskLabel': { SessionTaskLabel: Noop },
+});
 const { ProjectTasksView } = load('src/components/profile-config/ProjectTasksView.tsx', {
   react: { useState, useMemo, useRef, useEffect },
   'react-dom': { createPortal: children => children },
@@ -358,24 +372,29 @@ const { ProjectTasksView } = load('src/components/profile-config/ProjectTasksVie
   },
   '../../stores/taskSummaryStore': { useTaskSummaryStore: selector => selector({ summaries: taskSummaries, providers: {} }) },
   '../../utils/projectTasksTree': { buildProjectTasksTree, PINNED_GROUP_ID: '__pinned__' },
-  '../../utils/tabActivation': { activateSessionTab: () => {}, activateSpecialTab: () => {} },
-  '../../utils/claudeIndicator': {
-    getIndicatorClassName: () => '', getIndicatorColor: () => '#55b988', getIndicatorTitle: () => '',
-    getNativeAgentLight: () => 'idle', getIndicatorLight: () => 'idle',
+  '../../utils/tabActivation': {
+    agentChatTabKey: key => key,
+    getVisibleActiveTabKey: state => state.activeSpecialTab === 'agent-chat'
+      ? (state.activeAgentTabKey ?? null)
+      : (state.activeSpecialTab ?? state.activeSessionId ?? null),
+    sessionTabKey: id => id,
   },
+  '../../utils/claudeIndicator': claudeIndicatorMock,
   '../../utils/formatDuration': { formatDuration: () => '' },
   '../../utils/taskLaunchInfo': { getTaskLaunchInfo: () => undefined },
   '../agent-chat/AgentIcon': { AgentIcon: Noop },
   '../shell/AgentTabContextMenu': { AgentTabContextMenu: Noop },
   '../shell/SessionTaskLabel': { SessionTaskLabel: Noop },
   '../shell/TabContextMenu': { TabContextMenu: Noop },
+  './ProjectTasksLeaves': projectTasksLeaves,
   '../../utils/visibility': { onPageVisible: () => () => {} },
   '../file-explorer/TreeView.css': {}, '../shell/TabNav.css': {},
 });
 let profileLaunches = 0;
 const closeRequests = [];
 const viewProps = {
-  isActive: true, startupRestoreComplete: false, searchQuery: '', renamingProfileId: null, renamingProfileName: '',
+  isActive: true, showProjectConfigs: true, startupRestoreComplete: false, searchQuery: '', recentAgentLaunches: [], onRecentAgentLaunchesHandled: Noop,
+  renamingProfileId: null, renamingProfileName: '',
   onRenamingProfileChange: Noop, onRenamingProfileSubmit: Noop, onRenamingProfileCancel: Noop,
   onStartTerminal: () => { profileLaunches += 1; }, onProfileContextMenu: Noop, onGroupContextMenu: Noop,
   onCloseSession: id => closeRequests.push(id), onCloseGroup: Noop, onCloseExternalMenus: Noop,
@@ -396,6 +415,14 @@ const nodes = (node, includeCollapsed = false) => {
   if (Array.isArray(node)) return node.flatMap(child => nodes(child, includeCollapsed));
   if (!node || typeof node !== 'object') return [];
   if (node.props?.inert && !includeCollapsed) return [node];
+  if (typeof node.type === 'function') {
+    const rendered = node.type(node.props);
+    if (rendered == null) return [node];
+    if (typeof rendered === 'object' && !Array.isArray(rendered) && node.key != null && rendered.key == null) {
+      return nodes({ ...rendered, key: node.key }, includeCollapsed);
+    }
+    return nodes(rendered, includeCollapsed);
+  }
   return [node, ...nodes(node.props?.children, includeCollapsed)];
 };
 const selectedRows = tree => nodes(tree).filter(node => /\b(tree-item|tab-nav-settings-btn)\b/.test(node.props?.className ?? '')
@@ -429,11 +456,14 @@ clickProject(view, 'Alpha');
 view = renderView();
 assert.equal(selectedRows(view).length, 1);
 const initiallyExpandedProjectList = nodes(view).find(node => node.props?.id === 'project-tasks-project-list');
-const initiallyVisibleProfiles = nodes(initiallyExpandedProjectList)
-  .filter(node => /\bproject-tasks-profile-item\b/.test(node.props?.className ?? '')).map(node => node.key);
-assert.ok(initiallyVisibleProfiles.includes('p1'), '展开项目应直接显示原有配置');
-assert.ok(initiallyVisibleProfiles.includes('pinned-script'), '置顶配置应保留原项目中的入口');
 assert.ok(nodes(initiallyExpandedProjectList).some(node => node.key === 's4'), '文件编辑窗口应归入文件所属项目');
+nodes(initiallyExpandedProjectList).find(node => node.props?.className === 'tree-item project-tasks-config-group').props.onClick();
+view = renderView();
+const expandedConfigProjectList = nodes(view).find(node => node.props?.id === 'project-tasks-project-list');
+const initiallyVisibleProfiles = nodes(expandedConfigProjectList)
+  .filter(node => /\bproject-tasks-profile-item\b/.test(node.props?.className ?? '')).map(node => node.key);
+assert.ok(initiallyVisibleProfiles.includes('p1'), '展开配置分组应显示原有配置');
+assert.ok(initiallyVisibleProfiles.includes('pinned-script'), '置顶配置应保留原项目中的入口');
 clickProject(view, 'Beta');
 view = renderView();
 assert.equal(selectedRows(view).length, 1);
@@ -529,7 +559,7 @@ view = renderView();
 const savedTreeState = structuredClone(persistedViewState);
 assert.deepEqual(savedTreeState, {
   expandedIds: ['Alpha'],
-  collapsedConfigIds: [projectConfigGroupId('Alpha')],
+  expandedConfigIds: [],
   toolsCollapsed: true,
   projectsCollapsed: true,
   recentCollapsed: false,
@@ -581,21 +611,16 @@ assert.equal(isProjectExpanded(view, 'Beta'), false);
 assert.equal(isProjectExpanded(view, '默认'), false);
 viewState.agentTabs = [...viewState.agentTabs, { ...agentTabs[0], key: 'agent:new', sessionId: 'new' }];
 view = renderView();
-assert.equal(isProjectExpanded(view, 'Beta'), true, '启动后新建 Claude 原生会话自动展开所属项目');
+assert.equal(isProjectExpanded(view, 'Beta'), false, '启动后新建 Claude 原生会话保留项目原有折叠状态');
 assert.equal(isProjectExpanded(view, '默认'), false, '新会话不展开无关项目');
 assert.equal(nodes(view).find(node => node.props?.id === 'project-tasks-recent-list').props.inert, true, '新会话不展开最近');
-assert.deepEqual(persistedViewState.collapsedConfigIds, savedTreeState.collapsedConfigIds);
-clickProject(view, 'Beta');
-view = renderView();
+assert.deepEqual(persistedViewState.expandedConfigIds, savedTreeState.expandedConfigIds);
 viewState.sessions = [...viewState.sessions, { ...sessions[0], id: 'terminal:new', groupName: 'Beta' }];
 view = renderView();
-assert.equal(isProjectExpanded(view, 'Beta'), true, '启动后新建终端会话也只展开所属项目');
+assert.equal(isProjectExpanded(view, 'Beta'), false, '启动后新建终端会话保留项目原有折叠状态');
 assert.equal(isProjectExpanded(view, '默认'), false);
 assert.equal(nodes(view).find(node => node.props?.id === 'project-tasks-recent-list').props.inert, true);
-console.log('PASS: 启动后新建原生 AI 或终端会话只展开所属项目，保留最近与配置折叠状态');
-
-clickProject(view, 'Beta');
-view = renderView();
+console.log('PASS: 启动后新建原生 AI 或终端会话保留项目、最近与配置折叠状态');
 const stateBeforeRemount = structuredClone(persistedViewState);
 unmountView();
 assert.equal(renderView(), null);

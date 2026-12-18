@@ -61,6 +61,7 @@ const types = load('src/types/index.ts');
 const projectPath = load('src/utils/projectPath.ts', { '../services/platform': { serverUsesWindowsPaths: () => false } });
 const TreeView = () => null;
 const ClaudeModelMenuSection = () => null;
+const AntigravityAccountMenuSection = () => null;
 const event = { preventDefault() {}, stopPropagation() {}, clientX: 30, clientY: 40,
   currentTarget: { getBoundingClientRect: () => ({ left: 30, bottom: 40 }) } };
 
@@ -90,13 +91,18 @@ function desktopWithProject(project, availability = { claude: true, codex: true,
       openProjectAgentTerminal: async () => {},
       openProjectAntigravityTerminal: async (targetProject) => antigravityLaunches.push(targetProject),
     },
-    '../../utils/openAgentChat': openAgentChat,
+    '../../utils/openAgentChat': {
+      openNewAgentSession: async (targetProject, source, providerId) => {
+        if (source === 'antigravity') antigravityLaunches.push({ project: targetProject, providerId });
+        return openAgentChat.openNewAgentSession();
+      },
+    },
     '../../utils/agentCommands': agentCommands,
     '../../hooks/useAgentAvailability': { useAgentAvailability: () => availability },
     '../../types': types,
     '../agent-chat/AgentIcon': { AgentIcon: () => null },
     './ClaudeModelMenuSection': { ClaudeModelMenuSection },
-    './AntigravityAccountMenuSection': { AntigravityAccountMenuSection: () => null },
+    './AntigravityAccountMenuSection': { AntigravityAccountMenuSection },
   });
   const ProjectContextMenu = load('src/components/shared/ProjectContextMenu.tsx', {
     react,
@@ -116,6 +122,7 @@ function desktopWithProject(project, availability = { claude: true, codex: true,
     '../shared/ClaudeModelMenuSection': { ClaudeModelMenuSection },
     '../shared/ProjectLaunchMenuItems': launchMenu, '../shared/ProjectContextMenu': { ProjectContextMenu },
     '../shared/ProjectEditDialog': {}, '../shared/ProjectDeleteDialog': {},
+    '../shell/NewTerminalMenu': { ConfiguredTerminalMenuItem: () => null },
     './ProjectTasksView': { ProjectTasksView: () => null },
     '../../hooks/useSessionCloseActions': {
       useSessionCloseActions: () => ({
@@ -146,7 +153,7 @@ function desktopWithProject(project, availability = { claude: true, codex: true,
     launchNodes = nodes(profileMenu);
   }
   const sections = launchNodes.filter(node => node.type === ClaudeModelMenuSection);
-  const agyItems = launchNodes.filter(node => node.props?.['data-launch-agent'] === 'antigravity');
+  const agyItems = launchNodes.filter(node => node.type === AntigravityAccountMenuSection);
   if (sections.length) {
     assert.ok(launchNodes.indexOf(sections[0]) > launchNodes.findIndex(node => node.props?.children === '命令行'));
   }
@@ -229,9 +236,9 @@ assert.deepEqual(
 const agyProject = { name: 'Agy项目', path: '/test/agy', enabledAgents: { claude: false, codex: false, antigravity: true } };
 const agyEnabled = desktopWithProject(agyProject)();
 assert.equal(agyEnabled.agyItems.length, 1);
-agyEnabled.agyItems[0].props.onClick();
+agyEnabled.agyItems[0].props.onPickAccount(null);
 await tick();
-assert.deepEqual(agyEnabled.antigravityLaunches, [agyProject]);
+assert.deepEqual(agyEnabled.antigravityLaunches, [{ project: agyProject, providerId: 'default:antigravity' }]);
 
 assert.equal(
   desktopWithProject(agyProject, { claude: true, codex: true, antigravity: false })().agyItems.length,

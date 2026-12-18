@@ -324,7 +324,11 @@ private fun AgentPendingRow(text: String, label: String, color: Color, spinning:
 private fun AgentReplayMessage(session: TerminalAgentSession, message: AiHistoryMessage) {
     val animated = remember(session.terminalId, session.sessionId, session.revision, message) {
         AiAnimatedMessage(
-            AiMessage("agent-${session.terminalId}-${session.sessionId}-${session.revision}-${message.seq}", message.role, message.text, message.timestamp ?: 0),
+            AiMessage(
+                "agent-${session.terminalId}-${session.sessionId}-${session.revision}-${message.seq}",
+                message.role, message.text, message.timestamp ?: 0,
+                skillName = message.skillName,
+            ),
             animate = false,
         )
     }

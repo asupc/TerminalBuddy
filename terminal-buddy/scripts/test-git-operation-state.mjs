@@ -100,7 +100,8 @@ function elements(tree, predicate, results = []) {
   if (Array.isArray(tree)) tree.forEach(child => elements(child, predicate, results));
   else if (tree && typeof tree === 'object') {
     if (predicate(tree)) results.push(tree);
-    elements(tree.props?.children, predicate, results);
+    if (typeof tree.type === 'function') elements(tree.type(tree.props), predicate, results);
+    else elements(tree.props?.children, predicate, results);
   }
   return results;
 }
@@ -141,18 +142,26 @@ function createBar(operations = operationModule(), overrides = {}) {
     loadGitRepositoryStatus: async path => statusAt(path),
     subscribeGitRepositoryStatus: listener => { cacheListeners.add(listener); return () => cacheListeners.delete(listener); },
   };
+  const navbarUtils = {
+    buildStatusTitle: () => '', compactOutput: value => value,
+    parseUpstream: () => ({ remote: 'origin', branch: 'main' }), buildPushCommandPreview: () => 'git push',
+    GitToolbarIcon: 'GitToolbarIcon',
+  };
+  const popoverModule = load('src/components/git/GitNavBarPopover.tsx', {
+    react: runner.react, 'react/jsx-runtime': jsx, 'lucide-react': {},
+    './navbar-utils': navbarUtils,
+  });
   const Component = load('src/components/git/GitNavBar.tsx', {
     react: runner.react, 'react/jsx-runtime': jsx, 'react-dom': { createPortal: node => node }, 'lucide-react': {},
     '../../services/tauri': api, '../../services/gitStatusCache': cache,
     '../../services/gitOperationState': operations,
     '../../stores/appStore': { useAppStore: selector => selector({ openGitHistoryTab() {} }) },
     '../../services/dialog': { showAlert: async (...args) => { alerts.push(args); } },
-    '../../utils/statusbarPopoverBus': { notifyStatusbarPopoverOpen: () => {}, subscribeStatusbarPopoverOpen: () => () => {} },
-    './navbar-utils': {
-      buildStatusTitle: () => '', compactOutput: value => value,
-      parseUpstream: () => ({ remote: 'origin', branch: 'main' }), buildPushCommandPreview: () => 'git push',
-    },
+    '../../utils/statusbarPopoverBus': { notifyStatusBarPopoverOpen: () => {}, subscribeStatusBarPopoverOpen: () => () => {} },
+    './navbar-utils': navbarUtils,
     './GitDialogs': { PullDialog: 'PullDialog', PushDialog: 'PushDialog', CommitDialog: 'CommitDialog' },
+    './GitNavBarPopover': popoverModule,
+    './GitTortoiseDialogs': { GitCreateBranchDialog: 'GitCreateBranchDialog', GitPullOptionsDialog: 'GitPullOptionsDialog', GitStashDialog: 'GitStashDialog' },
   }).GitNavBar;
   runner.mount(() => Component(props, ref));
   return {
@@ -295,6 +304,8 @@ const tests = [
       '../../services/fileDownload': { canDownloadToBrowser: () => false, downloadToBrowser: async () => {} },
       '../../services/gitOperationState': operations, '../../services/gitStatusCache': cache,
       '../git/GitOperationsHost': { GitOperationsHost: fakeHost }, './RemoteFileTree': {}, '../shared/Dialog': {},
+      '../preview/ArtifactPreviewPanel': { ArtifactPreviewPanel: () => null },
+      '../../services/preview': { canPreviewFile: () => false, openFilePreview: async () => {} },
       './ConfiguredFileRoot': { ConfiguredFileRoot: fakeRoot },
       '../../services/platform': { supportsSystemExplorerOpen: () => false, serverPathsCaseInsensitive: () => true },
       './file-utils': load('src/components/file-explorer/file-utils.ts', {
