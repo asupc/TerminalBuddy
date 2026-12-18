@@ -24,6 +24,7 @@ fn run_acp(
     let mut checkpoint = Instant::now();
     let mut last_persisted = session.revision;
     let mut replaying_load = false;
+    let mut load_fallback_new = false;
     let mut desired_model = session.model.clone();
     let mut deferred_config_options: Vec<(String, String)> = Vec::new();
     let mut idle_since: Option<Instant> = None;
@@ -168,6 +169,7 @@ fn run_acp(
                         write_json(stdin, acp::session_load_request(req_id, existing_tid, &session.project_path))?;
                         continue;
                     }
+                    load_fallback_new = true;
                 }
                 let req_id = alloc_id();
                 new_request = Some(req_id);
@@ -179,6 +181,7 @@ fn run_acp(
                 load_request = None;
                 replaying_load = false;
                 if value.get("error").is_some() {
+                    load_fallback_new = true;
                     let req_id = alloc_id();
                     new_request = Some(req_id);
                     write_json(stdin, acp::session_new_request(req_id, &session.project_path))?;
@@ -223,9 +226,17 @@ fn run_acp(
                     }
                 }
                 if let Some(pending) = queued_prompt.take() {
+                    let prompt_text = if load_fallback_new {
+                        load_fallback_new = false;
+                        build_acp_handoff_prompt(cell, &pending)
+                    } else {
+                        pending.text.clone()
+                    };
                     let req_id = alloc_id();
-                    write_json(stdin, acp::session_prompt_request(req_id, &sid, &pending.text, &pending.images)?)?;
+                    write_json(stdin, acp::session_prompt_request(req_id, &sid, &prompt_text, &pending.images)?)?;
                     prompt_request = Some(req_id);
+                } else {
+                    load_fallback_new = false;
                 }
                 continue;
             }
@@ -524,3 +535,75 @@ fn apply_acp_session_ready(cell: &Cell, session_id: &str, options: &[AiConfigOpt
     });
 }
 
+/// 当 ACP 跨账号/跨模型切换导致 `session/load` 失败并回退到 `session/new` 时，
+/// 从本地持久化的会话历史中提取最近对话上下文拼入首条 wire prompt（不改写 UI 展示的用户消息），
+/// 避免新会话丢失上下文直接回复「当前开启的是新会话」。
+fn build_acp_handoff_prompt(cell: &Cell, pending: &PendingInput) -> String {
+    const MAX_TURNS: usize = 24;
+    const MAX_MSG_CHARS: usize = 1600;
+    const MAX_TOTAL_CHARS: usize = 16_000;
+
+    let Ok(data) = cell.data.lock() else {
+        return pending.text.clone();
+    };
+    let mut prior: Vec<(&str, String)> = Vec::new();
+    for msg in &data.messages {
+        if msg.id == pending.request_id {
+            break;
+        }
+        if msg.todo || msg.model_switch.is_some() || msg.system_notice.is_some() || msg.subagent.is_some() {
+            continue;
+        }
+        let label = match msg.role.as_str() {
+            "user" => "用户",
+            "assistant" => "助手",
+            _ => continue,
+        };
+        let trimmed = msg.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let clipped = if trimmed.chars().count() > MAX_MSG_CHARS {
+            let head: String = trimmed.chars().take(MAX_MSG_CHARS).collect();
+            format!("{head}
+…(已截断)")
+        } else {
+            trimmed.to_string()
+        };
+        prior.push((label, clipped));
+    }
+    if prior.is_empty() {
+        return pending.text.clone();
+    }
+    let start = prior.len().saturating_sub(MAX_TURNS);
+    let mut selected: Vec<String> = Vec::new();
+    let mut total_chars = 0usize;
+    for (label, content) in prior[start..].iter().rev() {
+        let entry = format!("[{label}]
+{content}");
+        let entry_chars = entry.chars().count();
+        if !selected.is_empty() && total_chars + entry_chars > MAX_TOTAL_CHARS {
+            break;
+        }
+        total_chars += entry_chars;
+        selected.push(entry);
+    }
+    selected.reverse();
+    if selected.is_empty() {
+        return pending.text.clone();
+    }
+    format!(
+        "以下是本次会话切换账号/模型前的历史对话记录，请直接承接上下文继续执行用户最新指令，不要当作全新会话重新询问：
+
+<conversation_history>
+{}
+</conversation_history>
+
+[用户最新指令]
+{}",
+        selected.join("
+
+"),
+        pending.text
+    )
+}

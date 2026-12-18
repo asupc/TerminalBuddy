@@ -577,18 +577,51 @@ fn merge_conversation_summaries_db(src_db: &Path, dst_db: &Path) {
     }
 }
 
-/// 将本机默认 `~/.gemini/antigravity-cli` 及其他隔离账号目录中的对话历史（`brain/`、`conversations/`、
-/// `annotations/`、`conversation_summaries.db`、`cache/conversation_metadata.json`）增量同步到当前隔离账号目录，
-/// 使右键选择任意 TerminalBuddy 账号启动或切换账号恢复历史时，都能正常加载已有 `agy` 会话，且不触碰任何登录凭据。
+/// 仅同步非凭据的会话历史文件（`brain/`、`conversations/`、`annotations/`、`conversation_summaries.db`、
+/// `cache/conversation_metadata.json`），绝不触碰任何 OAuth token 或登录缓存。
+fn sync_agy_history_roots(source_roots: &[PathBuf], target_dir: &Path) {
+    let _ = fs::create_dir_all(target_dir);
+    for src in source_roots {
+        if src == target_dir || !src.is_dir() {
+            continue;
+        }
+        for sub in ["brain", "conversations", "annotations"] {
+            sync_dir_if_newer(&src.join(sub), &target_dir.join(sub));
+        }
+        copy_file_if_newer(
+            &src.join("cache").join("conversation_metadata.json"),
+            &target_dir.join("cache").join("conversation_metadata.json"),
+        );
+        merge_conversation_summaries_db(
+            &src.join("conversation_summaries.db"),
+            &target_dir.join("conversation_summaries.db"),
+        );
+    }
+}
+
+/// 将本机默认 `~/.gemini/{antigravity-cli,antigravity-acp}` 及其他隔离账号目录中的对话历史
+/// 增量同步到当前隔离账号目录（同时覆盖终端 `antigravity-cli` 与原生会话 `antigravity-acp`），
+/// 使切换账号或恢复历史会话时 `agy` / `agy acp` 均能找到既有上下文，且不触碰任何登录凭据。
 fn sync_agy_history_into_profile(source_gemini_dir: &Path, profile_dir: &Path) {
     let target_cli = profile_dir.join(".gemini").join("antigravity-cli");
-    let _ = fs::create_dir_all(&target_cli);
+    let target_acp = profile_dir.join(".gemini").join("antigravity-acp");
 
-    let mut source_cli_roots: Vec<PathBuf> = Vec::new();
-    let host_cli = source_gemini_dir.join("antigravity-cli");
-    if host_cli.is_dir() && host_cli != target_cli {
-        source_cli_roots.push(host_cli);
+    let mut cli_sources: Vec<PathBuf> = Vec::new();
+    let mut acp_sources: Vec<PathBuf> = Vec::new();
+
+    for app_sub in ["antigravity-cli", "antigravity-acp"] {
+        let host_dir = source_gemini_dir.join(app_sub);
+        if host_dir.is_dir() {
+            if app_sub == "antigravity-cli" {
+                cli_sources.push(host_dir.clone());
+            }
+            acp_sources.push(host_dir);
+        }
     }
+    if target_cli.is_dir() {
+        acp_sources.push(target_cli.clone());
+    }
+
     if let Some(profiles_parent) = profile_dir.parent() {
         if let Ok(entries) = fs::read_dir(profiles_parent) {
             for entry in entries.flatten() {
@@ -601,25 +634,55 @@ fn sync_agy_history_into_profile(source_gemini_dir: &Path, profile_dir: &Path) {
                     continue;
                 }
                 let sibling_cli = sibling_dir.join(".gemini").join("antigravity-cli");
-                if sibling_cli.is_dir() && sibling_cli != target_cli {
-                    source_cli_roots.push(sibling_cli);
+                if sibling_cli.is_dir() {
+                    cli_sources.push(sibling_cli.clone());
+                    acp_sources.push(sibling_cli);
+                }
+                let sibling_acp = sibling_dir.join(".gemini").join("antigravity-acp");
+                if sibling_acp.is_dir() {
+                    acp_sources.push(sibling_acp);
                 }
             }
         }
     }
 
-    for src_cli in source_cli_roots {
-        for sub in ["brain", "conversations", "annotations"] {
-            sync_dir_if_newer(&src_cli.join(sub), &target_cli.join(sub));
+    sync_agy_history_roots(&cli_sources, &target_cli);
+    sync_agy_history_roots(&acp_sources, &target_acp);
+}
+
+/// 切回本机默认 Antigravity 账号时，把所有隔离账号目录中的 `antigravity-acp` / `antigravity-cli`
+/// 历史同步回 `~/.gemini/antigravity-acp`，避免默认账号下 `session/load` 找不到跨账号会话。
+pub fn sync_agy_history_into_host() {
+    let Some(home) = dirs::home_dir() else { return; };
+    let Ok(profiles_dir) = profiles_root() else { return; };
+    if !profiles_dir.is_dir() {
+        return;
+    }
+    let target_acp = home.join(".gemini").join("antigravity-acp");
+    let mut sources: Vec<PathBuf> = Vec::new();
+    let host_cli = home.join(".gemini").join("antigravity-cli");
+    if host_cli.is_dir() {
+        sources.push(host_cli);
+    }
+    if let Ok(entries) = fs::read_dir(&profiles_dir) {
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue; };
+            if !kind.is_dir() {
+                continue;
+            }
+            let sibling_dir = entry.path();
+            for candidate in [
+                sibling_dir.join(".gemini").join("antigravity-acp"),
+                sibling_dir.join(".gemini").join("antigravity-cli"),
+            ] {
+                if candidate.is_dir() {
+                    sources.push(candidate);
+                }
+            }
         }
-        copy_file_if_newer(
-            &src_cli.join("cache").join("conversation_metadata.json"),
-            &target_cli.join("cache").join("conversation_metadata.json"),
-        );
-        merge_conversation_summaries_db(
-            &src_cli.join("conversation_summaries.db"),
-            &target_cli.join("conversation_summaries.db"),
-        );
+    }
+    if !sources.is_empty() {
+        sync_agy_history_roots(&sources, &target_acp);
     }
 }
 

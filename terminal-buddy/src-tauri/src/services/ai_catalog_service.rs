@@ -162,8 +162,14 @@ pub fn prepare(agent: &str, provider_id: Option<&str>, model: Option<&str>, effo
         }
         args
     };
-    let Some(id) = provider_id else { return Ok(NativeLaunch { args: default_agent_args(), env: Vec::new(), context_window: inherited_context_window(agent), settings: None }); };
-    if id == format!("default:{agent}") { return Ok(NativeLaunch { args: default_agent_args(), env: Vec::new(), context_window: inherited_context_window(agent), settings: None }); }
+    let is_default = provider_id.is_none() || provider_id == Some(format!("default:{agent}").as_str());
+    if is_default {
+        if agent == "antigravity" {
+            antigravity_account_service::sync_agy_history_into_host();
+        }
+        return Ok(NativeLaunch { args: default_agent_args(), env: Vec::new(), context_window: inherited_context_window(agent), settings: None });
+    }
+    let id = provider_id.unwrap();
     let (source, id) = id.split_once(':').ok_or("供应商配置无效，请重新选择")?;
     if source == "antigravity" && agent == "antigravity" {
         let (profile_dir, env) = antigravity_account_service::prepare_isolated_env(id)?;
