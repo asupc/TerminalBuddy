@@ -23,6 +23,7 @@ import {
   aiSessionFork,
   gitGetChangedFiles,
   openPath,
+  readClipboardFilePaths,
   searchWorkspaceFiles,
   type GitChangedFile,
   listenTauri,
@@ -68,6 +69,9 @@ import {
 } from '../../utils/settings';
 import { openExistingAgentSession } from '../../utils/openAgentChat';
 import { isBinaryFile } from '../../utils/fileExtensions';
+import { isTauriRuntime } from '../../services/platform';
+import { isRemoteWorkspace } from '../../services/remoteWorkspace/config';
+import { uploadRemoteWorkspaceFiles } from '../../services/remoteWorkspace/native';
 import { loadGitRepositoryStatus } from '../../services/gitStatusCache';
 import './AgentChat.css';
 
@@ -192,6 +196,12 @@ function normalizeRelativePath(filePath: string, projectPath: string): string {
     return normFile.slice(normProj.length + 1);
   }
   return normFile;
+}
+
+function fileBaseName(filePath: string): string {
+  const cleaned = filePath.replace(/[\\/]+$/, '');
+  const parts = cleaned.split(/[\\/]/);
+  return parts[parts.length - 1] || filePath;
 }
 
 function readTextFileAttachment(file: File): Promise<DraftFileAttachment> {
@@ -685,29 +695,29 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     setDraftImages(draftImages.filter(image => image.id !== id));
   }, [draftImages, setDraftImages]);
 
-  const onPaste = useCallback((event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(event.clipboardData?.items ?? [])
-      .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
-      .map(item => item.getAsFile())
-      .filter((file): file is File => file != null);
-    // 只有确实带图片时才拦截，普通文本粘贴保持浏览器默认行为。
-    if (files.length === 0) return;
-    event.preventDefault();
-    void addImages(files);
-  }, [addImages]);
-
-  const userPrompts = useMemo(
-    () => messages.filter(m => m.role === 'user' && !m.skillName && m.text.trim()).map(m => m.text),
-    [messages],
-  );
-
-  const handleReply = useCallback((message: AiMessage) => {
-    const firstLine = message.text.split('\n').find(line => line.trim())?.trim() ?? '';
-    const preview = firstLine.slice(0, 120) || (message.images?.length ? `[${message.images.length} 张图片]` : '');
-    if (!preview) return;
-    setReplyTo({ id: message.id, preview });
-    inputRef.current?.focus();
-  }, []);
+  const addFilePathAttachments = useCallback(async (paths: string[]) => {
+    const uniquePaths = Array.from(new Set(paths.map(p => p.trim()).filter(Boolean)));
+    if (uniquePaths.length === 0) return;
+    setError(null);
+    try {
+      const resolvedPaths = isTauriRuntime() && isRemoteWorkspace()
+        ? await uploadRemoteWorkspaceFiles(uniquePaths)
+        : uniquePaths;
+      const next: DraftFileAttachment[] = resolvedPaths.map(rawPath => ({
+        id: crypto.randomUUID(),
+        name: fileBaseName(rawPath),
+        path: normalizeRelativePath(rawPath, tab.projectPath),
+      }));
+      if (next.length > 0) {
+        setAttachedFiles(prev => {
+          const existing = new Set(prev.map(item => item.path));
+          return [...prev, ...next.filter(item => !existing.has(item.path))];
+        });
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }, [tab.projectPath]);
 
   const addAttachments = useCallback(async (files: File[]) => {
     if (files.length === 0) return;
@@ -722,7 +732,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       for (const file of otherFiles) {
         // Tauri 桌面端拖拽或选择的 File 可能带有 path 属性；若在项目目录内直接转为 @相对路径 引用。
         const nativePath = (file as File & { path?: string }).path;
-        if (nativePath && tab.projectPath) {
+        if (nativePath) {
           const rel = normalizeRelativePath(nativePath, tab.projectPath);
           next.push({ id: crypto.randomUUID(), name: file.name, path: rel });
           continue;
@@ -741,6 +751,81 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       }
     }
   }, [addImages, tab.projectPath]);
+
+  const onPaste = useCallback((event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const clipboardData = event.clipboardData;
+    const itemFiles = Array.from(clipboardData?.items ?? [])
+      .filter(item => item.kind === 'file')
+      .map(item => item.getAsFile())
+      .filter((file): file is File => file != null);
+    const allFiles = itemFiles.length > 0
+      ? itemFiles
+      : Array.from(clipboardData?.files ?? []);
+
+    if (allFiles.length > 0) {
+      event.preventDefault();
+      const imageFiles = allFiles.filter(file => file.type.startsWith('image/'));
+      const otherFiles = allFiles.filter(file => !file.type.startsWith('image/'));
+      if (imageFiles.length > 0) {
+        void addImages(imageFiles);
+      }
+      if (otherFiles.length > 0) {
+        void (async () => {
+          // 桌面端优先读取系统剪贴板真实路径（如资源管理器 Ctrl+C 的 CF_HDROP），
+          // 二进制或大文件直接作为 @路径 引用，不受 256KB 文本读取限制。
+          if (isTauriRuntime()) {
+            try {
+              const osPaths = await readClipboardFilePaths();
+              if (osPaths.length > 0) {
+                const handledImageNames = new Set(imageFiles.map(f => f.name.toLowerCase()));
+                const nonImagePaths = imageFiles.length > 0
+                  ? osPaths.filter(p => !handledImageNames.has(fileBaseName(p).toLowerCase()))
+                  : osPaths;
+                if (nonImagePaths.length > 0) {
+                  await addFilePathAttachments(nonImagePaths);
+                  return;
+                }
+              }
+            } catch {
+              // 剪贴板无系统文件列表或非 Windows 平台时回退到 File 对象读取。
+            }
+          }
+          await addAttachments(otherFiles);
+        })();
+      }
+      return;
+    }
+
+    // 普通文本粘贴保持浏览器默认行为，不拦截。
+    const plainText = clipboardData?.getData('text/plain') ?? '';
+    if (plainText) return;
+
+    // Windows WebView2 从资源管理器 Ctrl+C 复制文件/文件夹时，
+    // clipboardData.items 和 text/plain 可能同时为空，兜底读取系统剪贴板 CF_HDROP 路径。
+    if (isTauriRuntime()) {
+      void readClipboardFilePaths()
+        .then(async paths => {
+          if (paths.length === 0) return;
+          await addFilePathAttachments(paths);
+        })
+        .catch(() => {
+          // 剪贴板无文件时静默忽略。
+        });
+    }
+  }, [addImages, addAttachments, addFilePathAttachments]);
+
+  const userPrompts = useMemo(
+    () => messages.filter(m => m.role === 'user' && !m.skillName && m.text.trim()).map(m => m.text),
+    [messages],
+  );
+
+  const handleReply = useCallback((message: AiMessage) => {
+    const firstLine = message.text.split('\n').find(line => line.trim())?.trim() ?? '';
+    const preview = firstLine.slice(0, 120) || (message.images?.length ? `[${message.images.length} 张图片]` : '');
+    if (!preview) return;
+    setReplyTo({ id: message.id, preview });
+    inputRef.current?.focus();
+  }, []);
 
   const removeAttachedFile = useCallback((id: string) => {
     setAttachedFiles(prev => prev.filter(item => item.id !== id));
