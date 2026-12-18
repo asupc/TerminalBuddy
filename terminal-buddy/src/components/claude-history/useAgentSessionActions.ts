@@ -8,9 +8,11 @@ import { resumeAntigravitySession } from './resumeAntigravitySession';
 import type { ClaudeVendorRef } from './resumeClaudeSession';
 import type { SessionHistoryProvider } from '../../types';
 
+export type SessionActionItem = ClaudeSessionItem & { provider?: SessionHistoryProvider };
+
 export interface UseAgentSessionActionsOptions {
   provider: SessionHistoryProvider;
-  isLiveSession: (sessionId: string) => boolean;
+  isLiveSession: (sessionId: string, provider?: SessionHistoryProvider) => boolean;
   onRefresh: () => Promise<void>;
   onAfterResume?: () => void;
 }
@@ -33,17 +35,17 @@ export function useAgentSessionActions({
   onRefresh,
   onAfterResume,
 }: UseAgentSessionActionsOptions) {
-  const history = sessionHistory(provider);
-
-  const resume = useCallback(async (item: ClaudeSessionItem, vendorRef?: ClaudeVendorRef) => {
+  const resume = useCallback(async (item: SessionActionItem, vendorRef?: ClaudeVendorRef) => {
+    const itemProvider = item.provider ?? provider;
+    const itemHistory = sessionHistory(itemProvider);
     const title = sessionTitle(item);
     await runWithToast(async () => {
-      if (!isLiveSession(item.sessionId) && getAppSettings().nativeChatSessions) {
-        const providerId = provider === 'antigravity'
+      if (!isLiveSession(item.sessionId, itemProvider) && getAppSettings().nativeChatSessions) {
+        const providerId = itemProvider === 'antigravity'
           ? (vendorRef?.providerId || detectAntigravityProviderId(item.filePath))
           : (vendorRef?.providerId || null);
         const session = await aiSessionResumeHistory(
-          provider,
+          itemProvider,
           item.sessionId,
           providerId,
           vendorRef?.modelId || null,
@@ -51,7 +53,7 @@ export function useAgentSessionActions({
         );
         openExistingAgentSession(session);
       } else {
-        await history.resume(
+        await itemHistory.resume(
           {
             sessionId: item.sessionId,
             title,
@@ -63,14 +65,14 @@ export function useAgentSessionActions({
       }
       onAfterResume?.();
     }, { errorPrefix: '恢复会话失败' });
-  }, [history, isLiveSession, onAfterResume, provider]);
+  }, [isLiveSession, onAfterResume, provider]);
 
   const resumeAntigravityWithAccount = useCallback(async (
     item: ClaudeSessionItem,
     accountId: string | null,
   ) => {
     await runWithToast(async () => {
-      if (!isLiveSession(item.sessionId) && getAppSettings().nativeChatSessions) {
+      if (!isLiveSession(item.sessionId, 'antigravity') && getAppSettings().nativeChatSessions) {
         const session = await aiSessionResumeHistory(
           'antigravity',
           item.sessionId,
@@ -89,28 +91,39 @@ export function useAgentSessionActions({
   }, [isLiveSession, onAfterResume]);
 
   const toggleFlag = useCallback(async (
-    item: ClaudeSessionItem,
+    item: SessionActionItem,
     flags: { starred?: boolean; archived?: boolean },
   ) => {
+    const itemHistory = sessionHistory(item.provider ?? provider);
     await runWithToast(async () => {
-      await history.setFlags(item.sessionId, flags);
+      await itemHistory.setFlags(item.sessionId, flags);
       await onRefresh();
     }, { errorPrefix: '操作失败' });
-  }, [history, onRefresh]);
+  }, [onRefresh, provider]);
 
-  const rename = useCallback(async (item: ClaudeSessionItem, nextTitle: string) => {
+  const rename = useCallback(async (item: SessionActionItem, nextTitle: string) => {
     const trimmed = nextTitle.trim();
     if (!trimmed || trimmed === sessionTitle(item)) return;
+    const itemHistory = sessionHistory(item.provider ?? provider);
     await runWithToast(async () => {
-      await history.rename(item.sessionId, trimmed);
+      await itemHistory.rename(item.sessionId, trimmed);
       await onRefresh();
     }, { errorPrefix: '重命名失败' });
-  }, [history, onRefresh]);
+  }, [onRefresh, provider]);
 
-  const deleteMany = useCallback(async (targets: ClaudeSessionItem[]): Promise<boolean> => {
+  const deleteMany = useCallback(async (targets: SessionActionItem[]): Promise<boolean> => {
     if (targets.length === 0) return false;
+    const byProvider = new Map<SessionHistoryProvider, string[]>();
+    for (const item of targets) {
+      const p = item.provider ?? provider;
+      const list = byProvider.get(p) ?? [];
+      list.push(item.sessionId);
+      byProvider.set(p, list);
+    }
     const result = await runWithToast(async () => {
-      await history.deleteMany(targets.map(item => item.sessionId));
+      await Promise.all(
+        [...byProvider.entries()].map(([p, ids]) => sessionHistory(p).deleteMany(ids)),
+      );
       return true;
     }, {
       success: `已删除 ${targets.length} 条记录`,
@@ -121,7 +134,7 @@ export function useAgentSessionActions({
       return true;
     }
     return false;
-  }, [history, onRefresh]);
+  }, [onRefresh, provider]);
 
   return {
     resume,

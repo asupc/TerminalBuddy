@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { AlignLeft, AlignRight, Bell, BellOff, Bot, Command, Compass, Download, Eraser, GitBranch, Minimize2, MoveHorizontal , Globe } from 'lucide-react';
+import { AlignLeft, AlignRight, Bell, BellOff, Bot, Command, Compass, Download, Eraser, GitBranch, Minimize2, MoveHorizontal, Globe, PanelRightClose, PanelRightOpen } from 'lucide-react';
 import { convertFileSrc } from '../../services/remoteWorkspace/core';
 import { AgentIcon } from './AgentIcon';
 import { ChatNodeRail, type ChatNode } from './ChatNodeRail';
@@ -432,6 +432,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const [chatWidth, setChatWidth] = useState<AgentChatWidth>(
     () => clampAgentChatWidth(getAppSettings().agentChatWidth),
   );
+  const [rightHistoryPinned, setRightHistoryPinned] = useState(
+    () => getAppSettings().agentRightHistoryPinned,
+  );
   const [widthPopoverOpen, setWidthPopoverOpen] = useState(false);
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const widthPopoverRef = useRef<HTMLDivElement>(null);
@@ -442,6 +445,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       setMessageQuickJump(next.messageQuickJump);
       setMessageAlignment(next.agentMessageAlignment);
       setChatWidth(next.agentChatWidth);
+      setRightHistoryPinned(next.agentRightHistoryPinned);
     };
     window.addEventListener('app-settings-changed', sync);
     return () => window.removeEventListener('app-settings-changed', sync);
@@ -459,6 +463,12 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     if (current.agentChatWidth !== nextWidth) {
       saveAppSettings({ ...current, agentChatWidth: nextWidth });
     }
+  }, []);
+  const toggleRightHistory = useCallback(() => {
+    const current = getAppSettings();
+    const nextPinned = !current.agentRightHistoryPinned;
+    setRightHistoryPinned(nextPinned);
+    saveAppSettings({ ...current, agentRightHistoryPinned: nextPinned });
   }, []);
 
   useEffect(() => {
@@ -1971,6 +1981,16 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
             onClick={() => setPaletteOpen(true)}
           >
             <Command aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className={`agent-btn small${rightHistoryPinned ? ' active' : ''}`}
+            title={rightHistoryPinned ? '隐藏右侧会话历史' : '显示右侧会话历史'}
+            aria-label={rightHistoryPinned ? '隐藏右侧会话历史' : '显示右侧会话历史'}
+            aria-pressed={rightHistoryPinned}
+            onClick={toggleRightHistory}
+          >
+            {rightHistoryPinned ? <PanelRightClose aria-hidden="true" /> : <PanelRightOpen aria-hidden="true" />}
           </button>
         </div>
       </header>

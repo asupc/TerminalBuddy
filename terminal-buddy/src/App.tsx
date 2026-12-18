@@ -935,6 +935,12 @@ function App() {
                 isActive={true}
                 dockSide="right"
                 preferredProvider={activeAgentProvider}
+                onClose={() => {
+                  const current = getAppSettings();
+                  if (current.agentRightHistoryPinned) {
+                    saveAppSettings({ ...current, agentRightHistoryPinned: false });
+                  }
+                }}
               />
             </Suspense>
           );

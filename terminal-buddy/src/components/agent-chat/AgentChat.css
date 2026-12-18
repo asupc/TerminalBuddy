@@ -129,7 +129,8 @@
   flex-shrink: 0;
   margin-left: auto;
 }
-.agent-btn.active-plan {
+.agent-btn.active-plan,
+.agent-btn.active {
   background: color-mix(in srgb, var(--accent, #3b82f6) 18%, transparent);
   border-color: var(--accent, #3b82f6);
   color: var(--accent, #3b82f6);

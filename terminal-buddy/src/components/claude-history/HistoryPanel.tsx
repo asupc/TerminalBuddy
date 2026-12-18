@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
+  PanelRightClose,
   Star,
   StarOff,
   Trash2,
@@ -27,6 +28,7 @@ import { useResizablePanel } from '../../hooks/useResizablePanel';
 import { notifyTerminalPanelResize } from '../../utils/terminalResizeEvent';
 import { fitContextMenuToViewport } from '../../utils/contextMenu';
 import { ConfirmDialog } from '../shared/Dialog';
+import { AgentIcon } from '../agent-chat/AgentIcon';
 import { ClaudeExportDialog } from './ClaudeExportDialog';
 import { SessionContextMenuItems, SessionContextMenuRow } from './SessionContextMenuItems';
 import { useAgentSessionActions } from './useAgentSessionActions';
@@ -37,10 +39,15 @@ import { resumedAntigravitySessionId } from '../../utils/antigravityLaunch';
 import { resumedCodexSessionId } from '../../utils/codexLaunch';
 import './HistoryPanel.css';
 
+type UnifiedSessionItem = ClaudeSessionItem & { provider: SessionHistoryProvider };
+type UnifiedSearchHit = ClaudeSearchHit & { provider: SessionHistoryProvider };
+
+const sessionRowKey = (provider: SessionHistoryProvider, sessionId: string) => `${provider}:${sessionId}`;
+
 interface ContextMenuState {
   x: number;
   y: number;
-  item: ClaudeSessionItem;
+  item: UnifiedSessionItem;
 }
 
 interface HistoryPanelProps {
@@ -51,6 +58,8 @@ interface HistoryPanelProps {
   dockSide?: 'left' | 'right';
   /** 外部指定的默认 Agent 来源（例如右侧常驻历史随当前激活的 Agent 会话自动切换）。 */
   preferredProvider?: SessionHistoryProvider;
+  /** 点击面板标题栏隐藏按钮时的回调（右侧常驻面板使用）。 */
+  onClose?: () => void;
 }
 
 function formatTime(millis: number | null): string {
@@ -140,9 +149,10 @@ export const HistoryPanel: FC<HistoryPanelProps> = props => {
   useEffect(() => {
     if (environmentChecked && !providers.includes(provider)) setProvider('claude');
   }, [providers, provider, environmentChecked]);
+  const isRightUnified = props.dockSide === 'right';
   return (
     <HistoryPanelContent
-      key={provider}
+      key={isRightUnified ? 'right-unified' : provider}
       {...props}
       provider={provider}
       providers={providers}
@@ -157,7 +167,12 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   providers: SessionHistoryProvider[];
   onProviderChange: (provider: SessionHistoryProvider) => void;
   focusToken: number;
-}> = ({ isSidebarMode = false, isActive = true, dockSide = 'left', provider, providers, onProviderChange, focusToken }) => {
+}> = ({ isSidebarMode = false, isActive = true, dockSide = 'left', onClose, provider, providers, onProviderChange, focusToken }) => {
+  const isRightUnified = dockSide === 'right';
+  const activeProviders = useMemo<SessionHistoryProvider[]>(
+    () => (isRightUnified ? providers : [provider]),
+    [isRightUnified, providers, provider],
+  );
   const history = sessionHistory(provider);
   const showToast = useAppStore(s => s.showToast);
   const refreshClaudeLaunchTargets = useAppStore(s => s.refreshClaudeLaunchTargets);
@@ -172,16 +187,16 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const activeSpecialTab = useAppStore(s => s.activeSpecialTab);
   const claudeReplayTab = useAppStore(s => s.claudeReplayTab);
-  // 过滤条件可被手动 ×掉看全部目录
+  // 过滤条件可被手动 ×掉看全部目录（右侧面板固定查看当前项目）
   const [scopeDismissed, setScopeDismissed] = useState(false);
-  const activeScope = scopeDismissed ? undefined : scopeDir;
+  const activeScope = isRightUnified ? scopeDir : (scopeDismissed ? undefined : scopeDir);
 
-  const [items, setItems] = useState<ClaudeSessionItem[]>([]);
+  const [items, setItems] = useState<UnifiedSessionItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [query, setQuery] = useState('');
-  const [fulltextHits, setFulltextHits] = useState<ClaudeSearchHit[] | null>(null);
+  const [fulltextHits, setFulltextHits] = useState<UnifiedSearchHit[] | null>(null);
   const [fulltextQuery, setFulltextQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [includeArchived, setIncludeArchived] = useState(false);
@@ -191,8 +206,8 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
-  const [exportTarget, setExportTarget] = useState<ClaudeSessionItem | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<ClaudeSessionItem[]>([]);
+  const [exportTarget, setExportTarget] = useState<UnifiedSessionItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<UnifiedSessionItem[]>([]);
   // 分组手动翻转过的目录（默认态随过滤状态翻转，见 isGroupExpanded）
   const [toggledDirs, setToggledDirs] = useState<Set<string>>(() => new Set());
   const menuRef = useRef<HTMLDivElement>(null);
@@ -202,7 +217,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   const initialLoadRef = useRef(false);
   const activeRef = useRef(isActive);
   activeRef.current = isActive;
-  const scanPromiseRef = useRef<Promise<ClaudeHistoryScanResult> | null>(null);
+  const scanPromisesRef = useRef<Partial<Record<SessionHistoryProvider, Promise<ClaudeHistoryScanResult>>>>({});
   const loadRequestRef = useRef(0);
   const searchRequestRef = useRef(0);
 
@@ -218,9 +233,9 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   // 模型菜单数据源：面板可见时加载，右键打开时用缓存。
   useEffect(() => {
     if (!isActive) return;
-    if (provider === 'claude') void refreshClaudeLaunchTargets();
-    else if (provider === 'codex') void refreshCodexLaunchTargets();
-  }, [provider, refreshClaudeLaunchTargets, refreshCodexLaunchTargets, isActive]);
+    if (activeProviders.includes('claude')) void refreshClaudeLaunchTargets();
+    if (activeProviders.includes('codex')) void refreshCodexLaunchTargets();
+  }, [activeProviders, refreshClaudeLaunchTargets, refreshCodexLaunchTargets, isActive]);
 
   useEffect(() => {
     searchRequestRef.current += 1;
@@ -290,27 +305,55 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     const request = ++loadRequestRef.current;
     setLoading(true);
     try {
-      if (withRescan && !scanPromiseRef.current) scanPromiseRef.current = history.rescan();
-      const scanPromise = scanPromiseRef.current;
-      if (scanPromise) {
-        try {
-          const scan = await scanPromise;
-          if (request === loadRequestRef.current) setPendingCount(scan.pending);
-        } finally {
-          if (scanPromiseRef.current === scanPromise) scanPromiseRef.current = null;
+      if (withRescan) {
+        const scanTasks = activeProviders.map(async source => {
+          let promise = scanPromisesRef.current[source];
+          if (!promise) {
+            promise = sessionHistory(source).rescan();
+            scanPromisesRef.current[source] = promise;
+          }
+          try {
+            return await promise;
+          } finally {
+            if (scanPromisesRef.current[source] === promise) delete scanPromisesRef.current[source];
+          }
+        });
+        const scanResults = await Promise.allSettled(scanTasks);
+        if (request === loadRequestRef.current) {
+          const totalPending = scanResults.reduce(
+            (sum, result) => sum + (result.status === 'fulfilled' ? result.value.pending : 0),
+            0,
+          );
+          setPendingCount(totalPending);
         }
       }
       if (!activeRef.current || request !== loadRequestRef.current) return;
-      const nextItems = await history.list(includeArchived, activeScope);
+      const listResults = await Promise.allSettled(
+        activeProviders.map(async source => {
+          const rows = await sessionHistory(source).list(includeArchived, activeScope);
+          return rows.map<UnifiedSessionItem>(row => ({ ...row, provider: source }));
+        }),
+      );
       if (request !== loadRequestRef.current) return;
-      setItems(nextItems);
-      setLoaded(true);
+      const merged: UnifiedSessionItem[] = [];
+      const errors: string[] = [];
+      for (const result of listResults) {
+        if (result.status === 'fulfilled') merged.push(...result.value);
+        else errors.push(String(result.reason));
+      }
+      if (merged.length === 0 && errors.length === activeProviders.length) {
+        showToast(`加载${isRightUnified ? '' : ` ${history.label}`}会话失败: ${errors[0]}`, 'error');
+      } else {
+        merged.sort((a, b) => (b.updatedAt ?? b.startedAt ?? 0) - (a.updatedAt ?? a.startedAt ?? 0));
+        setItems(merged);
+        setLoaded(true);
+      }
     } catch (error) {
-      if (request === loadRequestRef.current) showToast(`加载 ${history.label} 会话失败: ${String(error)}`, 'error');
+      if (request === loadRequestRef.current) showToast(`加载${isRightUnified ? '' : ` ${history.label}`}会话失败: ${String(error)}`, 'error');
     } finally {
       if (request === loadRequestRef.current) setLoading(false);
     }
-  }, [history, includeArchived, activeScope, showToast]);
+  }, [activeProviders, history.label, includeArchived, activeScope, isRightUnified, showToast]);
 
   // 首次可见才扫描；隐藏期间不读取历史，再次展开只刷新列表。
   useEffect(() => {
@@ -324,14 +367,16 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   // 这里跟着重取列表即可，绝不能再触发 rescan（否则补齐任务层层叠加）。
   useEffect(() => {
     if (!isActive) return;
-    const unlisten = listen<ClaudeHistoryScanResult>(history.indexedEvent, event => {
-      setPendingCount(event.payload.pending);
-      void load(false);
-    });
+    const unlisteners = activeProviders.map(source =>
+      listen<ClaudeHistoryScanResult>(sessionHistory(source).indexedEvent, event => {
+        setPendingCount(event.payload.pending);
+        void load(false);
+      }),
+    );
     return () => {
-      void unlisten.then(fn => fn());
+      unlisteners.forEach(promise => { void promise.then(fn => fn()); });
     };
-  }, [history, load, isActive]);
+  }, [activeProviders, load, isActive]);
 
   // 服务端自动归档完成后重取列表：两个 Agent 的会话都可能被归档，与当前面板无关。
   useEffect(() => {
@@ -369,26 +414,30 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     return () => document.removeEventListener('mousedown', track, true);
   }, []);
 
-  // 会话 → 运行中终端映射（terminalId → 会话 ID 反查）
+  // 会话 → 运行中终端映射（provider:sessionId → terminalId）
   const liveTerminalBySession = useMemo(() => {
     const map = new Map<string, string>();
-    if (provider === 'claude') {
-      for (const [terminalId, claudeId] of Object.entries(claudeSessionIds)) map.set(claudeId, terminalId);
-    } else if (provider === 'codex') {
+    if (activeProviders.includes('claude')) {
+      for (const [terminalId, claudeId] of Object.entries(claudeSessionIds)) {
+        map.set(sessionRowKey('claude', claudeId), terminalId);
+      }
+    }
+    if (activeProviders.includes('codex')) {
       for (const session of sessions) {
         if (session.extraParamMode !== 'independent') continue;
         const id = resumedCodexSessionId(session.extraParams);
-        if (id) map.set(id, session.id);
+        if (id) map.set(sessionRowKey('codex', id), session.id);
       }
-    } else {
+    }
+    if (activeProviders.includes('antigravity')) {
       for (const session of sessions) {
         if (session.extraParamMode !== 'independent') continue;
         const id = resumedAntigravitySessionId(session.extraParams);
-        if (id) map.set(id, session.id);
+        if (id) map.set(sessionRowKey('antigravity', id), session.id);
       }
     }
     return map;
-  }, [provider, sessions, claudeSessionIds]);
+  }, [activeProviders, sessions, claudeSessionIds]);
 
   const filteredItems = useMemo(() => {
     const keyword = query.trim().toLowerCase();
@@ -400,7 +449,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   }, [items, projects, query]);
 
   const groups = useMemo(() => {
-    const map = new Map<string, ClaudeSessionItem[]>();
+    const map = new Map<string, UnifiedSessionItem[]>();
     for (const item of filteredItems) {
       const key = groupKeyOf(item, projects);
       const list = map.get(key) ?? [];
@@ -412,13 +461,14 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
 
   const hitGroups = useMemo(() => {
     if (!fulltextHits) return null;
-    const map = new Map<string, ClaudeSearchHit[]>();
+    const map = new Map<string, UnifiedSearchHit[]>();
     for (const hit of fulltextHits) {
-      const list = map.get(hit.sessionId) ?? [];
+      const key = sessionRowKey(hit.provider, hit.sessionId);
+      const list = map.get(key) ?? [];
       list.push(hit);
-      map.set(hit.sessionId, list);
+      map.set(key, list);
     }
-    return [...map.entries()];
+    return [...map.entries()].sort((a, b) => (b[1][0]?.timestamp ?? 0) - (a[1][0]?.timestamp ?? 0));
   }, [fulltextHits]);
 
   const runFulltextSearch = useCallback(async () => {
@@ -428,14 +478,31 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     setSearching(true);
     setFulltextQuery(keyword);
     try {
-      const hits = await history.search(keyword, activeScope);
-      if (request === searchRequestRef.current) setFulltextHits(hits);
+      const results = await Promise.allSettled(
+        activeProviders.map(async source => {
+          const hits = await sessionHistory(source).search(keyword, activeScope);
+          return hits.map<UnifiedSearchHit>(hit => ({ ...hit, provider: source }));
+        }),
+      );
+      if (request !== searchRequestRef.current) return;
+      const merged: UnifiedSearchHit[] = [];
+      const errors: string[] = [];
+      for (const result of results) {
+        if (result.status === 'fulfilled') merged.push(...result.value);
+        else errors.push(String(result.reason));
+      }
+      if (merged.length === 0 && errors.length === activeProviders.length) {
+        showToast(`全文检索失败: ${errors[0]}`, 'error');
+      } else {
+        merged.sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
+        setFulltextHits(merged);
+      }
     } catch (error) {
       if (request === searchRequestRef.current) showToast(`全文检索失败: ${String(error)}`, 'error');
     } finally {
       if (request === searchRequestRef.current) setSearching(false);
     }
-  }, [history, query, activeScope, showToast]);
+  }, [activeProviders, query, activeScope, showToast]);
 
   const exitFulltext = useCallback(() => {
     searchRequestRef.current += 1;
@@ -444,7 +511,11 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     setFulltextQuery('');
   }, []);
 
-  const isLiveSession = useCallback((sessionId: string) => liveTerminalBySession.has(sessionId), [liveTerminalBySession]);
+  const isLiveSession = useCallback(
+    (sessionId: string, itemProvider?: SessionHistoryProvider) =>
+      liveTerminalBySession.has(sessionRowKey(itemProvider ?? provider, sessionId)),
+    [liveTerminalBySession, provider],
+  );
   const refreshSilent = useCallback(() => load(false), [load]);
   const {
     resume: handleResume,
@@ -454,30 +525,37 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     deleteMany: deleteSessions,
   } = useAgentSessionActions({ provider, isLiveSession, onRefresh: refreshSilent });
 
-  const handleReplay = useCallback((sessionId: string, title: string, projectDir: string, focusSeq?: number) => {
-    openClaudeReplayTab({ sessionId, title, projectDir, focusSeq, provider });
-  }, [openClaudeReplayTab, provider]);
+  const handleReplay = useCallback((
+    sessionId: string,
+    title: string,
+    projectDir: string,
+    itemProvider: SessionHistoryProvider,
+    focusSeq?: number,
+  ) => {
+    openClaudeReplayTab({ sessionId, title, projectDir, focusSeq, provider: itemProvider });
+  }, [openClaudeReplayTab]);
 
-  const openContextMenu = useCallback((e: React.MouseEvent, item: ClaudeSessionItem) => {
+  const openContextMenu = useCallback((e: React.MouseEvent, item: UnifiedSessionItem) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!selectedIds.has(item.sessionId)) {
-      setSelectedIds(new Set([item.sessionId]));
-      selectionAnchor.current = item.sessionId;
+    const key = sessionRowKey(item.provider, item.sessionId);
+    if (!selectedIds.has(key)) {
+      setSelectedIds(new Set([key]));
+      selectionAnchor.current = key;
     }
-    setSelectedId(item.sessionId);
+    setSelectedId(key);
     const MENU_W = 210;
     const MENU_H = 320;
     const pos = fitContextMenuToViewport(e.clientX, e.clientY, MENU_W, MENU_H);
     setContextMenu({ x: pos.x, y: pos.y, item });
   }, [selectedIds]);
 
-  const handleRenameSubmit = useCallback(async (item: ClaudeSessionItem) => {
+  const handleRenameSubmit = useCallback(async (item: UnifiedSessionItem) => {
     setRenamingId(null);
     await renameSession(item, renameValue);
   }, [renameSession, renameValue]);
 
-  const handleDelete = useCallback(async (targets: ClaudeSessionItem[]) => {
+  const handleDelete = useCallback(async (targets: UnifiedSessionItem[]) => {
     if (await deleteSessions(targets)) {
       setDeleteTarget([]);
       setSelectedIds(new Set());
@@ -485,46 +563,55 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     }
   }, [deleteSessions]);
 
-  const handleBulkFlag = useCallback(async (targets: ClaudeSessionItem[], options: { starred?: boolean; archived?: boolean }) => {
-    const results = await Promise.allSettled(targets.map(item => history.setFlags(item.sessionId, options)));
+  const handleBulkFlag = useCallback(async (targets: UnifiedSessionItem[], options: { starred?: boolean; archived?: boolean }) => {
+    const results = await Promise.allSettled(
+      targets.map(item => sessionHistory(item.provider).setFlags(item.sessionId, options)),
+    );
     const failures = results.filter(result => result.status === 'rejected');
     if (failures.length) showToast(`${failures.length} 条操作失败`, 'error');
     await load(false);
-  }, [history, load, showToast]);
+  }, [load, showToast]);
 
-  const visibleSessionIds = useMemo(() => groups.flatMap(([dir, list]) =>
-    isGroupExpanded(toggledDirs, dir, Boolean(activeScope)) || query.trim() ? list.map(item => item.sessionId) : []
-  ), [groups, toggledDirs, activeScope, query]);
+  const visibleSessionIds = useMemo(() => {
+    if (isRightUnified) {
+      return filteredItems.map(item => sessionRowKey(item.provider, item.sessionId));
+    }
+    return groups.flatMap(([dir, list]) =>
+      isGroupExpanded(toggledDirs, dir, Boolean(activeScope)) || query.trim()
+        ? list.map(item => sessionRowKey(item.provider, item.sessionId))
+        : [],
+    );
+  }, [isRightUnified, filteredItems, groups, toggledDirs, activeScope, query]);
 
-  const selectRow = (event: React.MouseEvent, id: string) => {
+  const selectRow = (event: React.MouseEvent, key: string) => {
     if (event.shiftKey && selectionAnchor.current) {
       const start = visibleSessionIds.indexOf(selectionAnchor.current);
-      const end = visibleSessionIds.indexOf(id);
-      setSelectedIds(start < 0 || end < 0 ? new Set([id]) :
+      const end = visibleSessionIds.indexOf(key);
+      setSelectedIds(start < 0 || end < 0 ? new Set([key]) :
         new Set(visibleSessionIds.slice(Math.min(start, end), Math.max(start, end) + 1)));
     } else if (event.ctrlKey || event.metaKey) {
       setSelectedIds(previous => {
         const next = new Set(previous);
-        if (next.has(id)) next.delete(id); else next.add(id);
+        if (next.has(key)) next.delete(key); else next.add(key);
         return next;
       });
-      selectionAnchor.current = id;
+      selectionAnchor.current = key;
     } else {
-      setSelectedIds(new Set([id]));
-      selectionAnchor.current = id;
+      setSelectedIds(new Set([key]));
+      selectionAnchor.current = key;
     }
-    setSelectedId(id);
+    setSelectedId(key);
   };
 
   const selectedItems = useMemo(
-    () => items.filter(item => selectedIds.has(item.sessionId)),
+    () => items.filter(item => selectedIds.has(sessionRowKey(item.provider, item.sessionId))),
     [items, selectedIds],
   );
 
   // 右键菜单在打开后可能被后台索引刷新替换掉旧对象；操作时始终取列表里的最新条目，
   // 否则「收藏/归档」会按打开菜单时的旧状态反向切换。
   const contextMenuItem = contextMenu
-    ? items.find(item => item.sessionId === contextMenu.item.sessionId) ?? contextMenu.item
+    ? items.find(item => item.provider === contextMenu.item.provider && item.sessionId === contextMenu.item.sessionId) ?? contextMenu.item
     : null;
 
   const itemTitle = (item: ClaudeSessionItem) => item.customTitle || item.title;
@@ -537,36 +624,39 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
       // 搜索框与重命名框里打字时不劫持按键
       if (e.target instanceof HTMLElement && e.target.closest('input, textarea')) return;
       if (renamingId || deleteTarget.length || exportTarget) return;
-      const item = items.find(i => i.sessionId === selectedId);
+      const item = items.find(i => sessionRowKey(i.provider, i.sessionId) === selectedId);
       if (!item && selectedItems.length === 0) return;
       e.preventDefault();
       if (e.key === 'F2' && selectedItems.length <= 1 && item) {
         // 折叠中的分组先展开，否则重命名输入框看不见
-        const key = groupKeyOf(item, projects);
-        setToggledDirs(prev => setGroupExpanded(prev, key, Boolean(activeScope), true));
+        if (!isRightUnified) {
+          const key = groupKeyOf(item, projects);
+          setToggledDirs(prev => setGroupExpanded(prev, key, Boolean(activeScope), true));
+        }
         setRenameValue(item.customTitle || item.title);
-        setRenamingId(item.sessionId);
+        setRenamingId(sessionRowKey(item.provider, item.sessionId));
       } else if (e.key === 'Delete') {
         setDeleteTarget(selectedItems.length ? selectedItems : item ? [item] : []);
       }
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [isActive, items, selectedId, selectedItems, renamingId, deleteTarget, exportTarget, activeScope, projects]);
+  }, [isActive, isRightUnified, items, selectedId, selectedItems, renamingId, deleteTarget, exportTarget, activeScope, projects]);
 
-  const renderSessionRow = (item: ClaudeSessionItem) => {
-    const live = liveTerminalBySession.get(item.sessionId);
-    const selected = selectedIds.has(item.sessionId);
+  const renderSessionRow = (item: UnifiedSessionItem) => {
+    const rowKey = sessionRowKey(item.provider, item.sessionId);
+    const live = liveTerminalBySession.get(rowKey);
+    const selected = selectedIds.has(rowKey);
     return (
       <div
-        key={item.sessionId}
+        key={rowKey}
         className={`claude-hist-item${selected ? ' selected' : ''}`}
-        onClick={e => selectRow(e, item.sessionId)}
+        onClick={e => selectRow(e, rowKey)}
         onDoubleClick={() => handleResume(item)}
         onContextMenu={e => openContextMenu(e, item)}
         title="单击选中 · Shift 连选 · Ctrl 多选 · Del 批量删除"
       >
-        {renamingId === item.sessionId ? (
+        {renamingId === rowKey ? (
           <input
             className="claude-hist-rename-input"
             value={renameValue}
@@ -582,6 +672,14 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
           />
         ) : (
           <div className="claude-hist-item-title">
+            {isRightUnified && (
+              <span
+                title={sessionHistory(item.provider).label}
+                style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
+              >
+                <AgentIcon provider={item.provider} className="claude-hist-agent-logo" />
+              </span>
+            )}
             {item.starred && <span className="claude-hist-star">★</span>}
             <span className="claude-hist-item-name">{itemTitle(item)}</span>
             {item.archived && <span className="claude-hist-badge archived">归档</span>}
@@ -606,33 +704,46 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
       <div className="panel-titlebar">
         <span className="panel-title">会话历史</span>
         <span className="panel-title-count">{items.length}</span>
-      </div>
-      <div className="session-history-tabs" role="tablist" aria-label="会话来源">
-        {providers.map((source, index) => (
+        {onClose && (
           <button
-            key={source}
-            id={`session-history-tab-${source}`}
             type="button"
-            role="tab"
-            aria-selected={provider === source}
-            aria-controls="session-history-list"
-            tabIndex={provider === source ? 0 : -1}
-            className={`session-history-tab${provider === source ? ' active' : ''}`}
-            onClick={() => onProviderChange(source)}
-            onKeyDown={event => {
-              if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-                event.preventDefault();
-                const direction = event.key === 'ArrowLeft' ? -1 : 1;
-                const next = providers[(index + direction + providers.length) % providers.length];
-                onProviderChange(next);
-                requestAnimationFrame(() => document.getElementById(`session-history-tab-${next}`)?.focus());
-              }
-            }}
+            className="claude-hist-titlebar-btn"
+            title="隐藏会话历史"
+            aria-label="隐藏会话历史"
+            onClick={onClose}
           >
-            {sessionHistory(source).label}
+            <PanelRightClose size={14} />
           </button>
-        ))}
+        )}
       </div>
+      {!isRightUnified && (
+        <div className="session-history-tabs" role="tablist" aria-label="会话来源">
+          {providers.map((source, index) => (
+            <button
+              key={source}
+              id={`session-history-tab-${source}`}
+              type="button"
+              role="tab"
+              aria-selected={provider === source}
+              aria-controls="session-history-list"
+              tabIndex={provider === source ? 0 : -1}
+              className={`session-history-tab${provider === source ? ' active' : ''}`}
+              onClick={() => onProviderChange(source)}
+              onKeyDown={event => {
+                if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                  event.preventDefault();
+                  const direction = event.key === 'ArrowLeft' ? -1 : 1;
+                  const next = providers[(index + direction + providers.length) % providers.length];
+                  onProviderChange(next);
+                  requestAnimationFrame(() => document.getElementById(`session-history-tab-${next}`)?.focus());
+                }
+              }}
+            >
+              {sessionHistory(source).label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="claude-hist-toolbar">
         <input
           className="claude-hist-search"
@@ -651,7 +762,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
             }
           }}
         />
-        {scopeDir && (activeScope ? (
+        {!isRightUnified && scopeDir && (activeScope ? (
           <div className="claude-hist-filter" title={`仅显示该项目的会话：${scopeDir}`}>
             <Folder size={12} />
             <span className="claude-hist-filter-path">{projectForDirectory(projects, scopeDir)?.name ?? scopeDir}</span>
@@ -718,8 +829,17 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
         <button type="button" className="danger" onClick={() => setDeleteTarget(selectedItems)}>删除所选</button>
         <button type="button" onClick={() => { setSelectedIds(new Set()); setSelectedId(null); }}>取消选择</button>
       </div>}
-      <div id="session-history-list" className="claude-hist-list" role="tabpanel" aria-labelledby={`session-history-tab-${provider}`}>
-        {!loaded && loading && <div className="claude-hist-empty">正在扫描 {history.home} 会话记录…</div>}
+      <div
+        id="session-history-list"
+        className="claude-hist-list"
+        role={isRightUnified ? 'region' : 'tabpanel'}
+        aria-labelledby={isRightUnified ? undefined : `session-history-tab-${provider}`}
+      >
+        {!loaded && loading && (
+          <div className="claude-hist-empty">
+            {isRightUnified ? '正在扫描会话记录…' : `正在扫描 ${history.home} 会话记录…`}
+          </div>
+        )}
         {loaded && !loading && items.length === 0 && (
           <div className="claude-hist-empty">暂无历史会话记录</div>
         )}
@@ -731,25 +851,35 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
               <button type="button" className="claude-hist-tool-btn" onClick={exitFulltext}>返回列表</button>
             </div>
             {hitGroups.length === 0 && <div className="claude-hist-empty">没有命中任何会话内容</div>}
-            {hitGroups.map(([sessionId, hits]) => {
-              const item = items.find(i => i.sessionId === sessionId);
+            {hitGroups.map(([hitKey, hits]) => {
+              const hitProvider = hits[0].provider;
+              const hitSessionId = hits[0].sessionId;
+              const item = items.find(i => i.provider === hitProvider && i.sessionId === hitSessionId);
               const title = item ? itemTitle(item) : hits[0].title;
               return (
-                <div key={sessionId} className="claude-hist-group">
+                <div key={hitKey} className="claude-hist-group">
                   <div
                     className="claude-hist-hit-session"
-                    onClick={() => setSelectedId(sessionId)}
+                    onClick={() => setSelectedId(hitKey)}
                     onDoubleClick={() => item && handleResume(item)}
                     onContextMenu={e => item && openContextMenu(e, item)}
                   >
+                    {isRightUnified && (
+                      <span
+                        title={sessionHistory(hitProvider).label}
+                        style={{ display: 'inline-flex', alignItems: 'center', marginRight: 5, verticalAlign: 'middle' }}
+                      >
+                        <AgentIcon provider={hitProvider} className="claude-hist-agent-logo" />
+                      </span>
+                    )}
                     {item?.starred && <span className="claude-hist-star">★</span>}
                     {title}
                   </div>
                   {hits.slice(0, 4).map(hit => (
                     <div
-                      key={`${hit.sessionId}-${hit.seq}`}
+                      key={`${hit.provider}-${hit.sessionId}-${hit.seq}`}
                       className="claude-hist-hit"
-                      onClick={() => handleReplay(sessionId, title, hit.projectDir, hit.seq)}
+                      onClick={() => handleReplay(hitSessionId, title, hit.projectDir, hitProvider, hit.seq)}
                       title="点击跳转回放定位"
                     >
                       <div className="claude-hist-hit-snippet">{hit.snippet}</div>
@@ -767,7 +897,13 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
           </>
         )}
 
-        {!hitGroups && groups.map(([dir, list]) => {
+        {!hitGroups && isRightUnified && (
+          <div className="claude-hist-flat-list">
+            {filteredItems.map(renderSessionRow)}
+          </div>
+        )}
+
+        {!hitGroups && !isRightUnified && groups.map(([dir, list]) => {
           // 有过滤词时强制展开，否则命中的会话会被收起的分组藏住
           const expanded = isGroupExpanded(toggledDirs, dir, Boolean(activeScope))
             || Boolean(query.trim());
@@ -820,20 +956,20 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
             <SessionContextMenuRow icon={Trash2} label="批量删除…" danger onClick={() => { setDeleteTarget(selectedItems); setContextMenu(null); }} />
           </> : <>
           <SessionContextMenuItems
-            provider={provider}
+            provider={contextMenuItem.provider}
             item={contextMenuItem}
             onCloseMenu={() => setContextMenu(null)}
-            onResume={item => { void handleResume(item); }}
-            onResumeWithModel={(item, vendor) => { void handleResume(item, vendor); }}
-            onResumeAntigravityWithAccount={handleResumeAntigravityWithAccount}
-            onReplay={item => handleReplay(item.sessionId, itemTitle(item), item.projectDir)}
-            onExport={setExportTarget}
-            onStartRename={item => {
-              setRenameValue(itemTitle(item));
-              setRenamingId(item.sessionId);
+            onResume={() => { void handleResume(contextMenuItem); }}
+            onResumeWithModel={(_item, vendor) => { void handleResume(contextMenuItem, vendor); }}
+            onResumeAntigravityWithAccount={(_item, accountId) => handleResumeAntigravityWithAccount(contextMenuItem, accountId)}
+            onReplay={() => handleReplay(contextMenuItem.sessionId, itemTitle(contextMenuItem), contextMenuItem.projectDir, contextMenuItem.provider)}
+            onExport={() => setExportTarget(contextMenuItem)}
+            onStartRename={() => {
+              setRenameValue(itemTitle(contextMenuItem));
+              setRenamingId(sessionRowKey(contextMenuItem.provider, contextMenuItem.sessionId));
             }}
-            onToggleFlag={(item, flags) => { void handleToggleFlag(item, flags); }}
-            onDelete={item => setDeleteTarget([item])}
+            onToggleFlag={(_item, flags) => { void handleToggleFlag(contextMenuItem, flags); }}
+            onDelete={() => setDeleteTarget([contextMenuItem])}
           />
           </>}
         </div>
@@ -841,7 +977,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
 
       {exportTarget && (
         <ClaudeExportDialog
-          provider={provider}
+          provider={exportTarget.provider}
           sessionId={exportTarget.sessionId}
           title={itemTitle(exportTarget)}
           onClose={() => setExportTarget(null)}
