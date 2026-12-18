@@ -545,12 +545,24 @@ fn reply_text_rules_reject_controls_and_commands_but_allow_unicode() {
 }
 
 #[test]
-fn reply_payload_defers_submit_to_separate_write() {
-    // 文本载荷不再携带回车：提交键由调用方停顿后单独写入，
-    // 否则长文本与 "\r" 同批到达会被 TUI 当成粘贴吞掉回车。
-    assert_eq!(reply_payload("正常回复"), "正常回复");
-    assert_eq!(reply_payload("第一行\n第二行"), "\x1b[200~第一行\n第二行\x1b[201~");
-    assert!(!reply_payload("第一行\n第二行").contains('\r'));
+fn reply_payload_frames_single_and_multiline_text_without_a_submit_key() {
+    assert_eq!(reply_payload("正常回复", "claude", true), "\x1b[200~正常回复\x1b[201~");
+    assert_eq!(reply_payload("继续🙂", "codex", false), "\x1b[200~继续🙂\x1b[201~");
+    // CR 位于粘贴帧内，只换行；帧外没有提交回车。
+    assert_eq!(
+        reply_payload("第一行\n\n第二行", "claude", true),
+        "\x1b[200~第一行\r\r第二行\x1b[201~"
+    );
+}
+
+#[test]
+fn reply_payload_preserves_unframed_single_line_compatibility() {
+    assert_eq!(reply_payload("继续", "codex", true), "继续");
+    assert_eq!(reply_payload("继续", "antigravity", false), "继续");
+    assert_eq!(
+        reply_payload("第一行\n第二行", "codex", true),
+        "\x1b[200~第一行\n第二行\x1b[201~"
+    );
 }
 
 // ── 阶段身份：旧 sessionId 的延迟事件不污染新会话；ended 不被审批完成覆盖 ──
@@ -558,6 +570,27 @@ fn reply_payload_defers_submit_to_separate_write() {
 /// record_agent_session 只对已 tracked 的终端生效：先经 prepare_launch 建条目。
 fn seed_tracked(terminal_id: &str) {
     super::super::terminal_task_service::prepare_launch(terminal_id, "cmd", None, &[], Vec::new());
+}
+
+#[test]
+fn reply_submit_rechecks_binding_and_attention() {
+    use super::super::terminal_task_service::{forget_terminal, record_agent_session};
+
+    let terminal_id = format!("relay-enter-{}", uuid::Uuid::new_v4());
+    let binding = ("claude".to_string(), "01900000-0000-7000-8000-0000000000aa".to_string());
+    let next = (binding.0.clone(), "01900000-0000-7000-8000-0000000000bb".to_string());
+    seed_tracked(&terminal_id);
+    record_agent_session(&terminal_id, &binding.0, &binding.1, None, true);
+    assert!(reply_target_can_submit(&terminal_id, Some(&binding)));
+
+    record_agent_session(&terminal_id, &next.0, &next.1, None, true);
+    assert!(!reply_target_can_submit(&terminal_id, Some(&binding)));
+    assert!(reply_target_can_submit(&terminal_id, Some(&next)));
+
+    note_phase(&terminal_id, &next.0, &next.1, "attention", now_ms());
+    assert!(!reply_target_can_submit(&terminal_id, Some(&next)));
+    forget_terminal(&terminal_id);
+    on_terminal_closed(None, &terminal_id);
 }
 
 #[test]

@@ -64,10 +64,9 @@ const MAX_APPEND_MESSAGES: usize = 200;
 const REPLY_MAX_CHARS: usize = 2000;
 /// 同终端两次成功回复的最小间隔。
 const REPLY_COOLDOWN: Duration = Duration::from_secs(3);
-/// 文本与提交回车之间的停顿：让 TUI 结束「粘贴 / 批量输入」判定窗口。
-/// 文本与 "\r" 同一次到达时（尤其长文本），Claude Code 的输入框会把整块
-/// 当作粘贴批量插入，回车被并入粘贴内容，消息停在输入框里不提交。
-const REPLY_SUBMIT_DELAY: Duration = Duration::from_millis(150);
+/// 正文写入 PTY 不等于 TUI 已处理完粘贴。给输入缓冲留出余量，尤其是
+/// 必须用普通文本写入的兼容路径；过早的回车会被当成粘贴中的换行。
+const REPLY_SUBMIT_DELAY: Duration = Duration::from_millis(500);
 /// 写入失败（结果未知）标记的保留时间，用于诊断与防重复试探。
 const REPLY_FAILURE_TTL: Duration = Duration::from_secs(30);
 /// requestId 幂等记录 TTL。
@@ -445,20 +444,24 @@ pub(crate) fn validate_reply_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 构造写往 PTY 的文本载荷（**不含**提交回车）：
-/// - 单行直接写原文；
-/// - 多行用括号粘贴（`ESC[200~ … ESC[201~`）作为一个整体插入输入框，
-///   避免换行被 TUI 当成逐行回车。
-///
-/// 提交回车必须由调用方在 `REPLY_SUBMIT_DELAY` 停顿后**单独**写入。
-/// PTY 一次写入的长文本会被 Ink 输入框判定为粘贴批量输入，紧随其后的
-/// `"\r"` 会被并入粘贴内容，表现为「文字进了输入框但没有发送」。
-pub(crate) fn reply_payload(text: &str) -> String {
-    if text.contains('\n') {
-        format!("\x1b[200~{text}\x1b[201~")
-    } else {
-        text.to_string()
+fn bracketed_paste(text: &str) -> String {
+    format!("\x1b[200~{text}\x1b[201~")
+}
+
+/// 只构造正文；实际的提交键必须在正文成功写入并停顿后单独发送。
+fn reply_payload(text: &str, provider: &str, windows: bool) -> String {
+    // Claude 和非 Windows 的 Codex 连单行也显式粘贴，不让 TUI 根据输入速度猜测。
+    // 旧版 Windows Codex 的 Win32 输入不保证能识别括号粘贴，保留原有兼容格式。
+    let windows_codex = windows && provider == "codex";
+    let paste_single_line = provider == "claude" || (provider == "codex" && !windows);
+    if !paste_single_line && !text.contains('\n') {
+        return text.to_string();
     }
+    if windows_codex {
+        return bracketed_paste(text);
+    }
+    // 与 xterm 的粘贴行为一致：粘贴帧内换行用 CR，避免 ConPTY 将 LF 解释成 Ctrl+Enter。
+    bracketed_paste(&text.replace('\n', "\r"))
 }
 
 /// requestId 必须是 8–64 位 ASCII 字母 / 数字 / `-` / `_`。

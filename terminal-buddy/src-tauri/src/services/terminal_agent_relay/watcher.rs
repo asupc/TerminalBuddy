@@ -87,7 +87,8 @@ pub(crate) async fn submit_task_prompt(
     // 先只写文本；回车在停顿后单独提交，避免被 Ink 输入框当成粘贴内容吞掉。
     let app_write = app.clone();
     let tid_write = terminal_id.to_string();
-    let payload = reply_payload(&text);
+    // 定时任务可能以斜杠命令开头，保留单行直接键入的行为。
+    let payload = if text.contains('\n') { bracketed_paste(&text) } else { text };
     crate::runtime::async_runtime::spawn_blocking(move || {
         app_write
             .state::<TerminalService>()

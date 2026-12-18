@@ -520,6 +520,20 @@ enum ReplyDecision {
     TextWritten { phase: String },
 }
 
+/// 等待正文入框期间若切到了另一会话或确认框，不再补按 Enter。
+fn reply_target_can_submit(terminal_id: &str, binding: Option<&(String, String)>) -> bool {
+    let Some((provider, session_id)) = binding else { return false; };
+    if terminal_task_service::current_binding(terminal_id).as_ref() != binding
+        || !pending_decision_ids(terminal_id).is_empty()
+    {
+        return false;
+    }
+    lock_state()
+        .phases
+        .current(terminal_id, provider, session_id)
+        .is_none_or(|(phase, at)| phase_allows_reply(&phase, Some(at), now_ms()).is_ok())
+}
+
 /// 受限回复。校验链顺序固定，任何一步失败都不写 PTY；
 /// writer 失败标记 write_outcome_unknown，不自动重试。
 pub async fn reply(
@@ -632,7 +646,8 @@ pub async fn reply(
         (Some(phase), None) => {
             let app_write = app.clone();
             let tid_write = terminal_id.to_string();
-            let payload = reply_payload(text);
+            let provider = binding.as_ref().map(|(provider, _)| provider.as_str()).unwrap_or_default();
+            let payload = reply_payload(text, provider, cfg!(windows));
             match crate::runtime::async_runtime::spawn_blocking(move || {
                 app_write
                     .state::<TerminalService>()
@@ -654,13 +669,15 @@ pub async fn reply(
             let app_write = app.clone();
             let tid_write = terminal_id.to_string();
             match crate::runtime::async_runtime::spawn_blocking(move || {
-                app_write
-                    .state::<TerminalService>()
-                    .write_to_terminal(&tid_write, "\r", actor)
+                reply_target_can_submit(&tid_write, binding.as_ref())
+                    && app_write
+                        .state::<TerminalService>()
+                        .write_to_terminal(&tid_write, "\r", actor)
+                        .is_ok()
             })
             .await
             {
-                Ok(Ok(())) => ReplyDecision::Accepted { duplicated: false, phase },
+                Ok(true) => ReplyDecision::Accepted { duplicated: false, phase },
                 _ => ReplyDecision::WriteFailed,
             }
         }
