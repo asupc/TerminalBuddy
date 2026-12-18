@@ -278,7 +278,7 @@ export const createSessionsSlice = (
 				tabActivationHistory,
 			};
 		});
-		void saveTabsToStorage(normalized, activeSessionId);
+		if (!get()._skipSaveTabs) void flushPendingSaveTabs();
 	},
 	setActiveSession: (id) =>
 		set((state) => {
@@ -344,8 +344,7 @@ export const createSessionsSlice = (
 				tabActivationHistory: recordTabActivation(state.tabActivationHistory, sessionTabKey(id)),
 			};
 		});
-		const { sessions, activeSessionId } = get();
-		void saveTabsToStorage(sessions, activeSessionId);
+		if (!get()._skipSaveTabs) void flushPendingSaveTabs();
 	},
 	closeEditorSession: (id) => {
 		set((state) => {
@@ -355,8 +354,7 @@ export const createSessionsSlice = (
 			const currentDirectory = resolveClosedCurrentDirectory(state, sessions, state.sessionDirectories, closeUpdate);
 			return { sessions, ...closeUpdate, currentDirectory };
 		});
-		const { sessions, activeSessionId } = get();
-		void saveTabsToStorage(sessions, activeSessionId);
+		if (!get()._skipSaveTabs) void flushPendingSaveTabs();
 	},
 	openDraftSession: async () => {
 		if (get().splitMode !== "off") {
@@ -380,8 +378,7 @@ export const createSessionsSlice = (
 			groups: withEditorGroup(state.groups),
 			tabActivationHistory: recordTabActivation(state.tabActivationHistory, sessionTabKey(id)),
 		}));
-		const { sessions, activeSessionId } = get();
-		void saveTabsToStorage(sessions, activeSessionId);
+		if (!get()._skipSaveTabs) void flushPendingSaveTabs();
 	},
 	removeDraftFile: async (draftPath: string) => {
 		try {
@@ -415,8 +412,7 @@ export const createSessionsSlice = (
 			}
 		} finally {
 			set({ _skipSaveTabs: false });
-			const { sessions, activeSessionId } = get();
-			saveTabsToStorage(sessions, activeSessionId);
+			void flushPendingSaveTabs();
 		}
 	},
 	sessionDirectories: {},

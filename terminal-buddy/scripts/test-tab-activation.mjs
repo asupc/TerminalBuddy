@@ -143,6 +143,7 @@ const realAppStore = load('src/stores/appStore.ts', {
   './slices/windowSlice': { createWindowSlice: () => ({ terminalLayoutVersion: 0 }) },
   './slices/claudeLaunchSlice': { createClaudeLaunchSlice: () => ({}) },
   './slices/agentChatSlice': { createAgentChatSlice },
+  '../services/platform': platformMock,
 });
 
 const restoreModule = load('src/services/sessionRestore.ts', {
@@ -152,6 +153,7 @@ const restoreModule = load('src/services/sessionRestore.ts', {
   '../utils/settings': settingsMock,
   '../utils/claudeLaunch': claudeLaunch,
   '../utils/codexLaunch': codexLaunch,
+  '../utils/antigravityLaunch': { isAntigravityLaunchProfile: () => false, isAntigravityLaunchCommand: () => false },
   '../utils/agentCommands': { currentCodexCommand: () => 'codex' },
   './dialog': { showAlert: async () => {} },
   '../types': load('src/types/index.ts'),

@@ -79,21 +79,37 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
         }
         "ai_session_command" => {
             let (owner, id, command) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<String>(&args, "command")?);
-            run(move || crate::services::ai_chat_service::run_command(&id, &owner, &command)).await
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                crate::web::handlers::ensure_project_scope(&session.project_path)?;
+                crate::services::ai_chat_service::run_command(&id, &owner, &command).map_err(ApiError::BadRequest)
+            }).await
         }
         "ai_session_rewind" => {
             let (owner, id, message_id) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<String>(&args, "messageId")?);
             let revert_files = args.get("revertFiles").and_then(Value::as_bool).unwrap_or(false);
-            run(move || crate::services::ai_chat_service::rewind(&id, &owner, &message_id, revert_files)).await
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                crate::web::handlers::ensure_project_scope(&session.project_path)?;
+                crate::services::ai_chat_service::rewind(&id, &owner, &message_id, revert_files).map_err(ApiError::BadRequest)
+            }).await
         }
         "ai_session_fork" => {
             let (owner, id, up_to_message_id) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<String>(&args, "upToMessageId")?);
-            run(move || crate::services::ai_chat_service::fork(&id, &owner, &up_to_message_id)).await
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                crate::web::handlers::ensure_project_scope(&session.project_path)?;
+                crate::services::ai_chat_service::fork(&id, &owner, &up_to_message_id).map_err(ApiError::BadRequest)
+            }).await
         }
         "ai_session_answer" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
             let input: crate::models::ai_chat::AnswerAiApproval = argument(&args, "input")?;
-            run(move || crate::services::ai_chat_service::answer(&id, &owner, input)).await
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                crate::web::handlers::ensure_project_scope(&session.project_path)?;
+                crate::services::ai_chat_service::answer(&id, &owner, input).map_err(ApiError::BadRequest)
+            }).await
         }
         "ai_session_delete" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
@@ -210,6 +226,7 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
         "save_llm_provider" => result(crate::commands::llm_provider::save_llm_provider(argument(&args, "input")?).await),
         "delete_llm_provider" => result(crate::commands::llm_provider::delete_llm_provider(argument(&args, "id")?).await),
         "set_default_llm_provider" => result(crate::commands::llm_provider::set_default_llm_provider(argument(&args, "id")?).await),
+        "clear_default_llm_provider" => result(crate::commands::llm_provider::clear_default_llm_provider().await),
         "update_llm_provider_order" => result(crate::commands::llm_provider::update_llm_provider_order(argument(&args, "ids")?).await),
         "fetch_llm_provider_models" => result(crate::commands::llm_provider::fetch_llm_provider_models(argument(&args, "baseUrl")?, argument(&args, "apiKey")?, argument(&args, "modelsUrl")?, argument(&args, "providerId")?).await),
         "list_claude_launch_targets" => result(crate::commands::llm_provider::list_claude_launch_targets().await),

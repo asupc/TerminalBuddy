@@ -71,6 +71,9 @@ export function ArtifactPreviewPanel({
   // 抽屉拖拽调宽
   const [drawerWidth, setDrawerWidth] = useState<number>(560);
   const draggingRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const requestIdRef = useRef<number>(0);
+  const imageStageRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   // 关闭预览或切换目标时主动清空 iframe，帮助 WebView2 尽快回收沙箱渲染进程。
@@ -94,6 +97,7 @@ export function ArtifactPreviewPanel({
   }, [target]);
 
   const loadPreview = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
     setLoading(true);
     setError('');
     setViewMode('render');
@@ -106,21 +110,26 @@ export function ArtifactPreviewPanel({
         setDisplayTitle(target.title || (target.format === 'svg' ? 'SVG 实时预览' : 'HTML 实时预览'));
       } else if (target.kind === 'port') {
         const resolved = await resolvePortPreview(target.port, target.path || '/');
+        if (requestIdRef.current !== requestId) return;
         setFileKind(null);
         setPreviewUrl(resolved.previewUrl);
         setTextContent('');
         setDisplayTitle(target.title || `远程端口 :${resolved.port}`);
       } else {
         const resolved = await resolveFilePreview(target.path, target.rootDir);
+        if (requestIdRef.current !== requestId) return;
         setFileKind(resolved.fileKind);
         setPreviewUrl(resolved.previewUrl ?? '');
         setTextContent(resolved.textContent ?? '');
         setDisplayTitle(target.title || resolved.fileName || getFileBaseName(target.path));
       }
     } catch (err) {
+      if (requestIdRef.current !== requestId) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (requestIdRef.current === requestId) {
+        setLoading(false);
+      }
     }
   }, [target]);
 
@@ -141,6 +150,7 @@ export function ArtifactPreviewPanel({
   const handleResizePointerDown = (event: React.MouseEvent<HTMLDivElement>) => {
     if (mode !== 'drawer') return;
     event.preventDefault();
+    resizeCleanupRef.current?.();
     draggingRef.current = { startX: event.clientX, startWidth: drawerWidth };
     const onMove = (moveEvent: MouseEvent) => {
       if (!draggingRef.current) return;
@@ -148,14 +158,39 @@ export function ArtifactPreviewPanel({
       const maxW = Math.max(420, Math.floor(window.innerWidth * 0.78));
       setDrawerWidth(Math.min(maxW, Math.max(360, draggingRef.current.startWidth + delta)));
     };
-    const onUp = () => {
+    const cleanup = () => {
       draggingRef.current = null;
       window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('mouseup', cleanup);
+      window.removeEventListener('blur', cleanup);
+      if (resizeCleanupRef.current === cleanup) {
+        resizeCleanupRef.current = null;
+      }
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('mouseup', cleanup);
+    window.addEventListener('blur', cleanup);
   };
+
+  useEffect(() => () => {
+    resizeCleanupRef.current?.();
+  }, []);
+
+  useEffect(() => {
+    const stage = imageStageRef.current;
+    if (!stage) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      setZoom(z => {
+        const next = z + (e.deltaY < 0 ? 0.15 : -0.15);
+        return Math.min(4, Math.max(0.2, Number(next.toFixed(2))));
+      });
+    };
+    stage.addEventListener('wheel', onWheel, { passive: false });
+    return () => stage.removeEventListener('wheel', onWheel);
+  }, [loading, error, viewMode, fileKind]);
 
   const handlePortSubmit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -425,15 +460,8 @@ export function ArtifactPreviewPanel({
 
         {!loading && !error && viewMode === 'render' && fileKind === 'image' && (
           <div
+            ref={imageStageRef}
             className={`artifact-preview-image-stage${checkerboard ? ' is-checkerboard' : ''}`}
-            onWheel={e => {
-              if (!e.ctrlKey && !e.metaKey) return;
-              e.preventDefault();
-              setZoom(z => {
-                const next = z + (e.deltaY < 0 ? 0.15 : -0.15);
-                return Math.min(4, Math.max(0.2, Number(next.toFixed(2))));
-              });
-            }}
           >
             <img
               src={iframeSrc || previewUrl}
@@ -461,7 +489,7 @@ export function ArtifactPreviewPanel({
                 key={`svg-${reloadSeq}`}
                 title={displayTitle}
                 className="artifact-preview-svg-frame"
-                sandbox="allow-scripts"
+                sandbox=""
                 srcDoc={`<!doctype html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:transparent;">${textContent}</body></html>`}
                 style={{ transform: `scale(${zoom})` }}
               />

@@ -219,8 +219,12 @@ export const TextEditor: FC<TextEditorProps> = memo(({
     const path = filePathRef.current;
     if (!isDraftRef.current || current === null || current === lastLoadedContentRef.current) return;
     writeFileContent(path, current).then(() => {
+      if (filePathRef.current !== path) return;
       lastLoadedContentRef.current = current;
-      getFileMeta(path).then(meta => { diskMetaRef.current = meta; }).catch(() => {});
+      getFileMeta(path).then(meta => {
+        if (filePathRef.current !== path) return;
+        diskMetaRef.current = meta;
+      }).catch(() => {});
     }).catch(console.error);
   };
 
@@ -277,8 +281,10 @@ export const TextEditor: FC<TextEditorProps> = memo(({
   // 磁盘变化检查：未修改时静默重载；有未保存修改时提示冲突。
   // 同一磁盘版本只提示一次，用户关闭提示后不再重弹，直到磁盘出现新变化。
   const checkDiskChange = useCallback(async () => {
+    const path = filePath;
     try {
-      const meta = await getFileMeta(filePath);
+      const meta = await getFileMeta(path);
+      if (filePathRef.current !== path) return;
       if (meta.lastModified === diskMetaRef.current.lastModified && meta.size === diskMetaRef.current.size) return;
 
       if (!isDirtyRef.current) {
@@ -290,7 +296,10 @@ export const TextEditor: FC<TextEditorProps> = memo(({
         setConflictNotice(true);
         // 对比视图打开期间磁盘又变了，刷新左侧的磁盘版本
         if (diffDiskContentRef.current !== null) {
-          readFileContent(filePath).then(setDiffDiskContent).catch(() => {});
+          readFileContent(path).then(text => {
+            if (filePathRef.current !== path) return;
+            setDiffDiskContent(text);
+          }).catch(() => {});
         }
       }
     } catch {}
@@ -611,13 +620,14 @@ export const TextEditor: FC<TextEditorProps> = memo(({
         if (meta) diskMetaRef.current = meta;
         // 与保存动作一致：以上传发起前的实时内容复核，避免等待窗口内的输入被误标已保存
         reportDirty((editorRef.current?.getValue() ?? value) !== value);
+        setConflictNotice(false);
+        setDiffDiskContent(null);
+        notifiedModTimeRef.current = 0;
       } catch (err) {
         console.error('Failed to save file:', err);
+        useAppStore.getState().showToast(`保存失败：${String(err)}`, 'error');
       }
     }
-    setConflictNotice(false);
-    setDiffDiskContent(null);
-    notifiedModTimeRef.current = 0;
   }, [filePath, content, reportDirty]);
 
   const handleDiscard = useCallback(async () => {

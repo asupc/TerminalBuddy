@@ -1,5 +1,5 @@
 use crate::services::PathService;
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
@@ -10,6 +10,11 @@ use std::time::Duration;
 fn migrated_dbs() -> &'static Mutex<HashSet<PathBuf>> {
     static MIGRATED_DBS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
     MIGRATED_DBS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn migration_lock() -> &'static Mutex<()> {
+    static MIGRATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    MIGRATION_LOCK.get_or_init(|| Mutex::new(()))
 }
 
 pub struct DatabaseService;
@@ -40,7 +45,26 @@ impl DatabaseService {
         connection
             .busy_timeout(Duration::from_secs(5))
             .map_err(|error| format!("设置 SQLite 超时失败: {}", error))?;
-        let already_migrated = existed_before_open
+        let fast_migrated = existed_before_open
+            && migrated_dbs()
+                .lock()
+                .map(|set| set.contains(&db_path))
+                .unwrap_or(false);
+        if fast_migrated {
+            connection
+                .execute_batch(
+                    "PRAGMA foreign_keys = ON;
+                     PRAGMA synchronous = NORMAL;
+                     PRAGMA temp_store = MEMORY;
+                     PRAGMA cache_size = -4000;",
+                )
+                .map_err(|error| format!("配置 SQLite 连接失败: {}", error))?;
+            return Ok(connection);
+        }
+        let _migration_guard = migration_lock()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let already_migrated = db_path.exists()
             && migrated_dbs()
                 .lock()
                 .map(|set| set.contains(&db_path))
@@ -103,31 +127,53 @@ impl DatabaseService {
         Ok(())
     }
 
-    fn run_migrations(connection: &mut Connection) -> Result<(), String> {
-        if !Self::has_migration(connection, "claude-providers-v1")? {
-            let transaction = connection.transaction().map_err(|e| format!("开始模型配置迁移失败: {e}"))?;
-            transaction.execute_batch(
-                "CREATE TABLE IF NOT EXISTS claude_providers (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    encrypted_config TEXT NOT NULL,
-                    created_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL
-                 );
-                 CREATE TABLE IF NOT EXISTS claude_provider_state (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    active_provider_id TEXT REFERENCES claude_providers(id),
-                    encrypted_baseline TEXT
-                 );
-                 INSERT OR IGNORE INTO claude_provider_state (id) VALUES (1);"
-            ).map_err(|e| format!("创建模型配置表失败: {e}"))?;
-            Self::complete_migration(&transaction, "claude-providers-v1")?;
-            transaction.commit().map_err(|e| format!("提交模型配置迁移失败: {e}"))?;
+    fn run_migration<F>(
+        connection: &mut Connection,
+        name: &str,
+        label: &str,
+        f: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(&Transaction<'_>) -> Result<(), String>,
+    {
+        if Self::has_migration(connection, name)? {
+            return Ok(());
         }
-        if !Self::has_migration(connection, "legacy-command-history-v1")? {
-            let transaction = connection
-                .transaction()
-                .map_err(|error| format!("开始命令历史迁移失败: {}", error))?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| format!("开始{label}失败: {error}"))?;
+        if Self::has_migration(&transaction, name)? {
+            return Ok(());
+        }
+        f(&transaction)?;
+        Self::complete_migration(&transaction, name)?;
+        transaction
+            .commit()
+            .map_err(|error| format!("提交{label}失败: {error}"))?;
+        Ok(())
+    }
+
+    fn run_migrations(connection: &mut Connection) -> Result<(), String> {
+        Self::run_migration(connection, "claude-providers-v1", "模型配置迁移", |transaction| {
+            transaction
+                .execute_batch(
+                    "CREATE TABLE IF NOT EXISTS claude_providers (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        encrypted_config TEXT NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                     );
+                     CREATE TABLE IF NOT EXISTS claude_provider_state (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        active_provider_id TEXT REFERENCES claude_providers(id),
+                        encrypted_baseline TEXT
+                     );
+                     INSERT OR IGNORE INTO claude_provider_state (id) VALUES (1);",
+                )
+                .map_err(|e| format!("创建模型配置表失败: {e}"))
+        })?;
+        Self::run_migration(connection, "legacy-command-history-v1", "命令历史迁移", |transaction| {
             // 读迁移：目录不可用时跳过这条迁移内容，不影响数据库本身打开
             let data_dir = PathService::require_data_dir().unwrap_or_default();
             let client_data = data_dir.join("ClientData").join("command_history.json");
@@ -145,67 +191,33 @@ impl DatabaseService {
                     )
                     .map_err(|error| format!("迁移命令历史失败: {}", error))?;
             }
-            Self::complete_migration(&transaction, "legacy-command-history-v1")?;
-            transaction
-                .commit()
-                .map_err(|error| format!("提交命令历史迁移失败: {}", error))?;
-        }
-
-        if !Self::has_migration(connection, "claude-history-v1")? {
-            let transaction = connection
-                .transaction()
-                .map_err(|error| format!("开始 Claude 历史索引迁移失败: {}", error))?;
-            crate::services::claude_history_service::init_claude_schema(&transaction)?;
-            Self::complete_migration(&transaction, "claude-history-v1")?;
-            transaction
-                .commit()
-                .map_err(|error| format!("提交 Claude 历史索引迁移失败: {}", error))?;
-        }
-
+            Ok(())
+        })?;
+        Self::run_migration(connection, "claude-history-v1", " Claude 历史索引迁移", |transaction| {
+            crate::services::claude_history_service::init_claude_schema(transaction)
+        })?;
         // 建表只在 v1 跑过一次，后续往 init_claude_schema 里加表必须再来一档，
         // 否则老库永远拿不到新表（init_claude_schema 全部是 IF NOT EXISTS，可重复执行）。
-        if !Self::has_migration(connection, "claude-history-v2")? {
-            let transaction = connection
-                .transaction()
-                .map_err(|error| format!("开始 Claude 索引状态表迁移失败: {}", error))?;
-            crate::services::claude_history_service::init_claude_schema(&transaction)?;
-            Self::complete_migration(&transaction, "claude-history-v2")?;
-            transaction
-                .commit()
-                .map_err(|error| format!("提交 Claude 索引状态表迁移失败: {}", error))?;
-        }
-        if !Self::has_migration(connection, "codex-history-v1")? {
-            let transaction = connection.transaction().map_err(|error| format!("开始 Codex 历史迁移失败: {error}"))?;
-            crate::services::codex_history_service::init_codex_schema(&transaction)?;
-            Self::complete_migration(&transaction, "codex-history-v1")?;
-            transaction.commit().map_err(|error| format!("提交 Codex 历史迁移失败: {error}"))?;
-        }
+        Self::run_migration(connection, "claude-history-v2", " Claude 索引状态表迁移", |transaction| {
+            crate::services::claude_history_service::init_claude_schema(transaction)
+        })?;
+        Self::run_migration(connection, "codex-history-v1", " Codex 历史迁移", |transaction| {
+            crate::services::codex_history_service::init_codex_schema(transaction)
+        })?;
         // 自动归档需要记录「上次自动归档时的会话版本」：老库用 ALTER 补列，
         // 新库在建表语句里已包含该列，这里只做幂等检查。
-        if !Self::has_migration(connection, "claude-history-v3")? {
-            let transaction = connection.transaction().map_err(|error| format!("开始 Claude 自动归档列迁移失败: {error}"))?;
-            crate::services::session_auto_archive_service::ensure_auto_archive_column(&transaction, "claude_session_meta")?;
-            Self::complete_migration(&transaction, "claude-history-v3")?;
-            transaction.commit().map_err(|error| format!("提交 Claude 自动归档列迁移失败: {error}"))?;
-        }
-        if !Self::has_migration(connection, "codex-history-v2")? {
-            let transaction = connection.transaction().map_err(|error| format!("开始 Codex 自动归档列迁移失败: {error}"))?;
-            crate::services::session_auto_archive_service::ensure_auto_archive_column(&transaction, "codex_session_meta")?;
-            Self::complete_migration(&transaction, "codex-history-v2")?;
-            transaction.commit().map_err(|error| format!("提交 Codex 自动归档列迁移失败: {error}"))?;
-        }
-        if !Self::has_migration(connection, "antigravity-history-v1")? {
-            let transaction = connection.transaction().map_err(|error| format!("开始 Antigravity 历史迁移失败: {error}"))?;
-            crate::services::antigravity_history_service::init_antigravity_schema(&transaction)?;
-            Self::complete_migration(&transaction, "antigravity-history-v1")?;
-            transaction.commit().map_err(|error| format!("提交 Antigravity 历史迁移失败: {error}"))?;
-        }
-        if !Self::has_migration(connection, "claude-history-v4")? {
-            let transaction = connection.transaction().map_err(|error| format!("开始 Claude 会话索引迁移失败: {error}"))?;
-            crate::services::claude_history_service::init_claude_schema(&transaction)?;
-            Self::complete_migration(&transaction, "claude-history-v4")?;
-            transaction.commit().map_err(|error| format!("提交 Claude 会话索引迁移失败: {error}"))?;
-        }
+        Self::run_migration(connection, "claude-history-v3", " Claude 自动归档列迁移", |transaction| {
+            crate::services::session_auto_archive_service::ensure_auto_archive_column(transaction, "claude_session_meta")
+        })?;
+        Self::run_migration(connection, "codex-history-v2", " Codex 自动归档列迁移", |transaction| {
+            crate::services::session_auto_archive_service::ensure_auto_archive_column(transaction, "codex_session_meta")
+        })?;
+        Self::run_migration(connection, "antigravity-history-v1", " Antigravity 历史迁移", |transaction| {
+            crate::services::antigravity_history_service::init_antigravity_schema(transaction)
+        })?;
+        Self::run_migration(connection, "claude-history-v4", " Claude 会话索引迁移", |transaction| {
+            crate::services::claude_history_service::init_claude_schema(transaction)
+        })?;
 
         Ok(())
     }

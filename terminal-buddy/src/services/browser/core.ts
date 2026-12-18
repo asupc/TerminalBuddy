@@ -34,7 +34,7 @@ export async function subscribeTerminal(id: string, callback: (output: string) =
   return () => {
     current.callbacks.delete(callback);
     if (current.callbacks.size) return;
-    current.closed = true; clearTimeout(current.retry); current.socket.close(); terminals.delete(id);
+    current.closed = true; clearTimeout(current.retry); current.socket.close(); if (terminals.get(id) === current) terminals.delete(id);
   };
 }
 
@@ -136,7 +136,7 @@ export async function invoke<T>(command: string, args: Record<string, unknown> =
   }
   if (command === 'get_default_terminal_status') return { enabled: false, state: 'notConfigured', description: '浏览器不支持 Windows 默认终端接管', comRegistered: false, localServerRegistered: false } as T;
   if (command === 'sync_launch_at_login') return false as T;
-  if (command === 'start_blank_terminal' && serverPlatform !== 'windows' && ['powershell', 'cmd'].includes(String(args.terminalType))) {
+  if (command === 'start_blank_terminal' && serverPlatform !== 'windows' && ['powershell', 'pwsh', 'cmd'].includes(String(args.terminalType))) {
     args = { ...args, terminalType: 'bash' };
   }
   const response = await request<T | { $jobId: string }>(`/api/desktop/invoke/${encodeURIComponent(command)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args) });

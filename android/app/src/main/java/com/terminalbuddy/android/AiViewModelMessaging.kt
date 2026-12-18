@@ -25,10 +25,10 @@ internal fun AiViewModel.addImagesImpl(uris: List<Uri>) {
     val sessionId = mutable.value.selected?.id
     val room = (AiViewModel.MAX_ATTACHMENTS - mutable.value.attachments.size).coerceAtLeast(0)
     if (room == 0) {
-        mutable.update { it.copy(error = "一次最多发送 $AiViewModel.MAX_ATTACHMENTS 张图片") }
+        mutable.update { it.copy(error = "一次最多发送 ${AiViewModel.MAX_ATTACHMENTS} 张图片") }
         return
     }
-    if (uris.size > room) mutable.update { it.copy(error = "一次最多发送 $AiViewModel.MAX_ATTACHMENTS 张图片") }
+    if (uris.size > room) mutable.update { it.copy(error = "一次最多发送 ${AiViewModel.MAX_ATTACHMENTS} 张图片") }
     val selected = uris.take(room)
     viewModelScope.launch {
         val images = withContext(Dispatchers.IO) {

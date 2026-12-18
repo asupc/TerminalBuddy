@@ -29,7 +29,7 @@ pub async fn read(
     let view = tokio::task::spawn_blocking(claude_settings_service::read_settings)
         .await
         .map_err(|error| ApiError::Internal(format!("读取任务执行失败: {}", error)))?
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::BadRequest)?;
     no_store_json(&view)
 }
 
@@ -41,7 +41,7 @@ pub async fn write(
     let result = tokio::task::spawn_blocking(move || claude_settings_service::write_settings(&content))
         .await
         .map_err(|error| ApiError::Internal(format!("写入任务执行失败: {}", error)))?
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::BadRequest)?;
     no_store_json(&result)
 }
 
@@ -52,7 +52,7 @@ pub async fn list_backups(
     let backups = tokio::task::spawn_blocking(claude_settings_service::list_backups)
         .await
         .map_err(|error| ApiError::Internal(format!("查询任务执行失败: {}", error)))?
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::BadRequest)?;
     no_store_json(&backups)
 }
 
@@ -65,6 +65,6 @@ pub async fn restore_backup(
         tokio::task::spawn_blocking(move || claude_settings_service::restore_backup(&id))
             .await
             .map_err(|error| ApiError::Internal(format!("恢复任务执行失败: {}", error)))?
-            .map_err(ApiError::Internal)?;
+            .map_err(ApiError::BadRequest)?;
     no_store_json(&result)
 }

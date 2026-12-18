@@ -67,7 +67,13 @@ fn replace_existing(path: &Path, temp: &Path) -> io::Result<()> {
             {
                 std::thread::sleep(std::time::Duration::from_millis(5 * attempts));
             }
-            Err(e) => return Err(io::Error::other(e)),
+            Err(e) => {
+                let code = e.code().0 as u32;
+                if (code >> 16) == 0x8007 {
+                    return Err(io::Error::from_raw_os_error((code & 0xFFFF) as i32));
+                }
+                return Err(io::Error::other(e));
+            }
         }
     }
 }
@@ -209,7 +215,7 @@ fn atomic_write_impl(path: &Path, content: &[u8], private: bool) -> io::Result<(
 /// 属性语义（有意为之）：`ReplaceFileW` 保留**原文件**的属性/ACL（替换语义），
 /// 全新文件继承目录默认属性。本应用的配置类 JSON 不依赖可执行位等元数据，
 /// 两种结果的差异可以接受。
-fn replace_target(path: &Path, temp: &Path) -> io::Result<()> {
+pub(crate) fn replace_target(path: &Path, temp: &Path) -> io::Result<()> {
     if path.exists() {
         match replace_existing(path, temp) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(temp, path),

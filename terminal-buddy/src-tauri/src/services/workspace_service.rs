@@ -78,17 +78,30 @@ impl WorkspaceService {
 
     pub fn update_workspace(workspace: &Workspace) -> Result<(), String> {
         let dir = Self::require_workspaces_dir()?;
-        if let Ok(old) = Self::get_workspace(&workspace.id) {
-            if old.name != workspace.name {
-                let old_path = dir.join(format!("{}.json", sanitize_filename(&old.name)));
-                fs::remove_file(&old_path).ok();
-            }
-        }
-
         let path = dir.join(format!("{}.json", sanitize_filename(&workspace.name)));
+        let old_path = match Self::get_workspace(&workspace.id) {
+            Ok(old) if old.name != workspace.name => {
+                let old_path = dir.join(format!("{}.json", sanitize_filename(&old.name)));
+                if old_path != path {
+                    if path.exists() {
+                        return Err(format!("工作区 '{}' 已存在", workspace.name));
+                    }
+                    Some(old_path)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+
         let content = serde_json::to_string_pretty(workspace)
             .map_err(|e| format!("Failed to serialize: {}", e))?;
-        super::atomic_file::atomic_write(&path, content.as_bytes()).map_err(|e| format!("Failed to write file: {}", e))
+        super::atomic_file::atomic_write(&path, content.as_bytes())
+            .map_err(|e| format!("Failed to write file: {}", e))?;
+        if let Some(old_path) = old_path {
+            fs::remove_file(&old_path).ok();
+        }
+        Ok(())
     }
 
     pub fn delete_workspace(id: &str) -> Result<(), String> {

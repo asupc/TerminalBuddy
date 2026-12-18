@@ -358,6 +358,7 @@ const { ProjectTasksView } = load('src/components/profile-config/ProjectTasksVie
   },
   '../../stores/taskSummaryStore': { useTaskSummaryStore: selector => selector({ summaries: taskSummaries, providers: {} }) },
   '../../utils/projectTasksTree': { buildProjectTasksTree, PINNED_GROUP_ID: '__pinned__' },
+  '../../utils/tabActivation': { activateSessionTab: () => {}, activateSpecialTab: () => {} },
   '../../utils/claudeIndicator': {
     getIndicatorClassName: () => '', getIndicatorColor: () => '#55b988', getIndicatorTitle: () => '',
     getNativeAgentLight: () => 'idle', getIndicatorLight: () => 'idle',

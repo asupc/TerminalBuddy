@@ -105,8 +105,8 @@ function elements(tree, predicate, results = []) {
   return results;
 }
 const find = (tree, predicate) => elements(tree, predicate)[0];
-const root = 'C:\projects\repo';
-const otherRoot = 'C:\projects\other';
+const root = 'C:\\projects\\repo';
+const otherRoot = 'C:\\projects\\other';
 const repository = repoRoot => ({
   repoRoot, branch: 'main', hasRemote: true, upstream: 'origin/main', ahead: 1, behind: 1,
   changedCount: 1, stagedCount: 0, unstagedCount: 1, untrackedCount: 0,
@@ -147,6 +147,7 @@ function createBar(operations = operationModule(), overrides = {}) {
     '../../services/gitOperationState': operations,
     '../../stores/appStore': { useAppStore: selector => selector({ openGitHistoryTab() {} }) },
     '../../services/dialog': { showAlert: async (...args) => { alerts.push(args); } },
+    '../../utils/statusbarPopoverBus': { notifyStatusbarPopoverOpen: () => {}, subscribeStatusbarPopoverOpen: () => () => {} },
     './navbar-utils': {
       buildStatusTitle: () => '', compactOutput: value => value,
       parseUpstream: () => ({ remote: 'origin', branch: 'main' }), buildPushCommandPreview: () => 'git push',

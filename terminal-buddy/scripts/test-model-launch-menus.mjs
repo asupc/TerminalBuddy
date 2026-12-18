@@ -96,6 +96,7 @@ function desktopWithProject(project, availability = { claude: true, codex: true,
     '../../types': types,
     '../agent-chat/AgentIcon': { AgentIcon: () => null },
     './ClaudeModelMenuSection': { ClaudeModelMenuSection },
+    './AntigravityAccountMenuSection': { AntigravityAccountMenuSection: () => null },
   });
   const ProjectContextMenu = load('src/components/shared/ProjectContextMenu.tsx', {
     react,

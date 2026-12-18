@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { save as saveDialog } from '@tauri-apps/plugin-dialog';
+import { save as saveRemoteDialog } from '../services/browser/dialog';
+import { isRemoteWorkspace } from '../services/platform';
 import { closeTerminal as closeTerminalCmd, readFileContent, writeFileContent } from '../services/tauri';
 import { isTerminalWorking, useAppStore } from '../stores/appStore';
 import type { TerminalSession } from '../types';
@@ -115,10 +117,13 @@ export function useSessionCloseActions() {
     }
     try {
       const content = await readFileContent(draftCloseDialog.filePath);
-      const savedPath = await saveDialog({
+      const saveOptions = {
         defaultPath: session.profileName + '.txt',
         filters: [{ name: '文本文件', extensions: ['txt'] }, { name: '所有文件', extensions: ['*'] }],
-      });
+      };
+      const savedPath = isRemoteWorkspace()
+        ? await saveRemoteDialog(saveOptions)
+        : await saveDialog(saveOptions);
       if (savedPath) {
         await writeFileContent(savedPath, content);
         await useAppStore.getState().removeDraftFile(draftCloseDialog.filePath);

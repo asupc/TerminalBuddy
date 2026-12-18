@@ -4,7 +4,8 @@ import { getRemoteWorkspaceQuickAccessUrl } from './native';
 import { remoteRequest, remoteRequestUrl, remoteSocketUrl } from './http';
 import {
   getDefaultTerminalStatus, getWindowsBuildNumber, openLocalUrl, readClipboardFilePaths,
-  readClipboardImageAsFile, saveClipboardImageToClaudeCache, showDesktopNotification, syncLaunchAtLogin,
+  readClipboardImageAsFile, saveClipboardImageToClaudeCache, saveLaunchAtLogin,
+  setDefaultTerminalEnabled, showDesktopNotification, syncLaunchAtLogin,
 } from './localHost';
 
 export { remoteRequest, remoteRequestUrl, remoteSocketUrl };
@@ -44,7 +45,7 @@ export async function subscribeRemoteTerminal(id: string, callback: (output: str
     current.closed = true;
     clearTimeout(current.retry);
     current.socket.close();
-    terminals.delete(id);
+    if (terminals.get(id) === current) terminals.delete(id);
   };
 }
 
@@ -152,7 +153,9 @@ export async function remoteInvoke<T>(command: string, args: Record<string, unkn
     }
   }
   if (command === 'get_default_terminal_status') return await getDefaultTerminalStatus() as T;
+  if (command === 'set_default_terminal_enabled') return await setDefaultTerminalEnabled(Boolean(args.enabled)) as T;
   if (command === 'sync_launch_at_login') return await syncLaunchAtLogin() as T;
+  if (command === 'save_launch_at_login') return await saveLaunchAtLogin(Boolean(args.enabled)) as T;
   if (command === 'show_claude_code_notification') return await showDesktopNotification(args) as T;
   if (command === 'get_vscode_terminal_support') return {
     available: false, reason: '远程工作区使用服务端终端，不启用本机 VS Code 终端加载模式',

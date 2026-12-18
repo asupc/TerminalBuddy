@@ -9,7 +9,11 @@ const MIGRATION_KEYS: Record<string, string> = {
 };
 
 export async function migrateLocalStorageToBackend(): Promise<void> {
-  if (localStorage.getItem(MIGRATION_SENTINEL)) return;
+  try {
+    if (localStorage.getItem(MIGRATION_SENTINEL)) return;
+  } catch {
+    return;
+  }
 
   for (const [backendKey, lsKey] of Object.entries(MIGRATION_KEYS)) {
     if (backendKey === 'saved_tabs') continue; // handled separately below
@@ -36,5 +40,9 @@ export async function migrateLocalStorageToBackend(): Promise<void> {
     console.error('Migration failed for saved_tabs:', e);
   }
 
-  localStorage.setItem(MIGRATION_SENTINEL, '1');
+  try {
+    localStorage.setItem(MIGRATION_SENTINEL, '1');
+  } catch {
+    // 忽略隐私模式或配额不足导致的 localStorage 写入失败
+  }
 }

@@ -1,5 +1,5 @@
 import { convertFileSrc } from './runtimeBridge/core';
-import { getToken } from './browser/connection';
+import { request } from './browser/connection';
 import { isBrowserClient, isRemoteWorkspace, isWebBackend } from './platform';
 import { remoteRequest, remoteRequestUrl } from './remoteWorkspace/http';
 import { readFileContent } from './tauri/fs';
@@ -93,30 +93,15 @@ interface PortMountApiResponse {
 }
 
 async function postWebPreviewApi<T>(endpoint: string, payload: unknown): Promise<T> {
-  if (isRemoteWorkspace()) {
-    return remoteRequest<T>(endpoint, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-  }
-  const token = getToken();
-  const response = await fetch(endpoint, {
+  const init: RequestInit = {
     method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-    },
+    headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
-  });
-  if (!response.ok) {
-    const type = response.headers.get('content-type') ?? '';
-    const msg = type.includes('application/json')
-      ? (await response.json().catch(() => null) as { message?: string } | null)?.message
-      : await response.text().catch(() => '');
-    throw new Error(msg || `创建预览失败（HTTP ${response.status}）`);
+  };
+  if (isRemoteWorkspace()) {
+    return remoteRequest<T>(endpoint, init);
   }
-  return response.json() as Promise<T>;
+  return request<T>(endpoint, init);
 }
 
 function toClientPreviewUrl(serverRelativeUrl: string): string {

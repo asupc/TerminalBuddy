@@ -1,4 +1,4 @@
-import { FC } from 'react';
+import { FC, MouseEvent } from 'react';
 import DOMPurify from 'dompurify';
 import MarkdownIt from 'markdown-it';
 import { Check, Download, RefreshCw, X } from 'lucide-react';
@@ -47,6 +47,22 @@ export const UpdatePopover: FC<UpdatePopoverProps> = ({
     onIgnore();
   };
 
+  const handleChangelogClick = (event: MouseEvent<HTMLDivElement>) => {
+    const anchor = (event.target as HTMLElement | null)?.closest('a[href]') as HTMLAnchorElement | null;
+    if (!anchor) return;
+    const href = anchor.getAttribute('href')?.trim();
+    if (!href) return;
+    event.preventDefault();
+    try {
+      const parsed = new URL(href);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        void openUrl(parsed.href);
+      }
+    } catch {
+      // Ignore invalid URLs
+    }
+  };
+
   return (
     <div className="update-popover" role="dialog" aria-label="更新检查">
       <div className="update-popover-header">
@@ -62,7 +78,7 @@ export const UpdatePopover: FC<UpdatePopoverProps> = ({
         </button>
       </div>
 
-      {renderBody(status, info, html, lastCheckedAt, currentVersion)}
+      {renderBody(status, info, html, lastCheckedAt, currentVersion, handleChangelogClick)}
 
       <div className="update-popover-actions">
         {renderActions(status, onCheckNow, onDismiss, handleDownload, handleIgnore)}
@@ -99,6 +115,7 @@ function renderBody(
   html: string,
   lastCheckedAt: number | null,
   currentVersion: string,
+  onChangelogClick: (event: MouseEvent<HTMLDivElement>) => void,
 ) {
   switch (status) {
     case 'idle':
@@ -134,6 +151,7 @@ function renderBody(
           <div className="update-popover-meta">发布于 {info?.releaseDate}</div>
           <div
             className="update-popover-changelog"
+            onClick={onChangelogClick}
             // eslint-disable-next-line react/no-danger
             dangerouslySetInnerHTML={{ __html: html }}
           />

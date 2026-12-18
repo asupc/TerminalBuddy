@@ -11,8 +11,24 @@ export interface GitOperationToken {
 const operations = new Map<string, GitOperationToken>();
 const listeners = new Set<() => void>();
 
+let isCaseInsensitiveServer: (() => boolean) | null = null;
+void import('./platform')
+  .then((mod) => {
+    isCaseInsensitiveServer = mod.serverPathsCaseInsensitive;
+  })
+  .catch(() => {});
+
+function shouldFoldCase(path: string): boolean {
+  if (isCaseInsensitiveServer) return isCaseInsensitiveServer();
+  return /^[a-zA-Z]:/.test(path) || path.startsWith('\\\\') || path.startsWith('//');
+}
+
 export function gitRepositoryKey(repoRoot: string): string {
-  return repoRoot.trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  const trimmed = repoRoot.trim();
+  if (!trimmed) return '';
+  const normalized = trimmed.replace(/\//g, '\\');
+  const stripped = normalized.replace(/\\+$/, '') || (normalized.startsWith('\\') ? '/' : '');
+  return shouldFoldCase(trimmed) ? stripped.toLowerCase() : stripped;
 }
 
 export function getGitOperation(repoRoot: string): GitOperationToken | null {

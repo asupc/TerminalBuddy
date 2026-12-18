@@ -29,15 +29,18 @@ export const useTaskSummaryStore = create<TaskSummaryState>(() => ({
 }));
 
 let settingsRevision = 0;
+let fetchRevision = 0;
 
 export async function refreshTaskSummaries(terminalIds: string[]): Promise<void> {
   const revision = settingsRevision;
+  const myFetchRevision = ++fetchRevision;
   const result = await invoke<
     Pick<TaskSummaryState, 'enabled' | 'summaries'> & {
       activities?: Record<string, ClaudeHookTerminalEvent>;
       providers?: Record<string, TaskSummaryProvider>;
     }
   >('get_terminal_task_summaries', { terminalIds });
+  if (myFetchRevision !== fetchRevision) return;
   // 状态恢复独立于摘要设置；快照只恢复灯态，不重发历史完成通知。
   for (const event of Object.values(result.activities ?? {})) {
     if (terminalIds.includes(event.terminalId)) applyTerminalEvent(event, false);

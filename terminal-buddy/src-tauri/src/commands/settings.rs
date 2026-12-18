@@ -395,7 +395,8 @@ fn read_json_files(dir: &PathBuf) -> Result<HashMap<String, Value>, String> {
         let entry = entry.map_err(|e| format!("读取条目失败: {}", e))?;
         let path = entry.path();
         if path.extension().map(|e| e == "json").unwrap_or(false) {
-            let name = path.file_stem().unwrap().to_string_lossy().to_string();
+            let Some(stem) = path.file_stem() else { continue; };
+            let name = stem.to_string_lossy().to_string();
             let content = fs::read_to_string(&path).map_err(|e| format!("读取文件失败: {}", e))?;
             let value: Value =
                 serde_json::from_str(&content).map_err(|e| format!("解析JSON失败: {}", e))?;

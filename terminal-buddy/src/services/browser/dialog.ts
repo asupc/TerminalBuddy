@@ -30,10 +30,10 @@ function withinRoot(path: string, root: string): boolean {
 /** 上一级目录；到达文件系统根（POSIX `/`、Windows 盘根、UNC 共享根）时返回 null。 */
 function parentOf(path: string): string | null {
   const key = pathKey(path);
-  if (key === '/' || /^[a-z]:\/$/.test(key) || /^\/\/[^/]+\/[^/]+$/.test(key)) return null;
+  if (key === '/' || /^[a-z]:\/?$/i.test(key) || /^\/\/[^/]+\/[^/]+$/.test(key)) return null;
   const parent = key.replace(/\/[^/]+$/, '');
   if (!parent) return '/';
-  return /^[a-z]:$/.test(parent) ? `${parent}/` : parent;
+  return /^[a-z]:$/i.test(parent) ? `${parent}/` : parent;
 }
 
 async function choose(options: Options, saving: boolean): Promise<string | string[] | null> {

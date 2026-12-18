@@ -102,6 +102,7 @@ export const PasteImageDialog: FC<PasteImageDialogProps> = ({ onClose, onInsert 
               placeholder="例如：这是报错截图"
               onChange={e => setNote(e.target.value)}
               onKeyDown={e => {
+                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   insert(true);

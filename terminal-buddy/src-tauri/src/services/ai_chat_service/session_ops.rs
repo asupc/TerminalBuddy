@@ -1184,15 +1184,22 @@ fn ensure_worktree_clean_and_remove(wt: &AiWorktreeInfo) -> Result<()> {
         .args(["-C", &wt.path, "status", "--porcelain"])
         .output()
         .map_err(|e| format!("检查 Worktree 状态失败：{e}"))?;
-    if status.status.success() {
-        let dirty = String::from_utf8_lossy(&status.stdout);
-        if !dirty.trim().is_empty() {
-            return Err("该会话的 Git Worktree 仍有未提交修改，请先提交或清理后再删除会话".into());
-        }
+    if !status.status.success() {
+        let stderr = String::from_utf8_lossy(&status.stderr).trim().to_string();
+        return Err(format!("检查 Worktree 状态失败：{stderr}"));
     }
-    let _ = git_command()
+    let dirty = String::from_utf8_lossy(&status.stdout);
+    if !dirty.trim().is_empty() {
+        return Err("该会话的 Git Worktree 仍有未提交修改，请先提交或清理后再删除会话".into());
+    }
+    let remove = git_command()
         .args(["-C", &wt.origin_repo, "worktree", "remove", &wt.path])
-        .output();
+        .output()
+        .map_err(|e| format!("移除 Git Worktree 失败：{e}"))?;
+    if !remove.status.success() {
+        let stderr = String::from_utf8_lossy(&remove.stderr).trim().to_string();
+        return Err(format!("移除 Git Worktree 失败：{stderr}"));
+    }
     Ok(())
 }
 

@@ -101,9 +101,9 @@ export const ReplayPage: FC<ClaudeReplayTabProps> = ({ tab, onClose }) => {
   // 自动填充未占满的可视区域；滚动接近底部时继续加载下一页。
   const loadIfNearBottom = useCallback(() => {
     const body = bodyRef.current;
-    if (!body || loadingRef.current || messages.length >= total || !messages.length) return;
+    if (!body || loadingRef.current || error || messages.length >= total || !messages.length) return;
     if (body.scrollHeight - body.scrollTop - body.clientHeight < 240) void loadPage(messages.length);
-  }, [messages.length, total, loadPage]);
+  }, [error, messages.length, total, loadPage]);
 
   useEffect(() => { loadIfNearBottom(); }, [loadIfNearBottom, loading]);
 

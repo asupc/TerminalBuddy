@@ -224,11 +224,18 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
   const pageBodyRef = useRef<HTMLDivElement>(null);
   const tableBodyRef = useRef<HTMLDivElement>(null);
   const lowerPaneRef = useRef<HTMLDivElement>(null);
+  const filesByKeyRef = useRef(filesByKey);
+  filesByKeyRef.current = filesByKey;
   const historyLoadRequestRef = useRef(0);
+  const rangeRequestRef = useRef(0);
+  const lastAutoSelectedRangeKeyRef = useRef<string | null>(null);
   const historyDiffRequestRef = useRef('');
 
   const loadHistory = useCallback(async () => {
     const requestId = ++historyLoadRequestRef.current;
+    rangeRequestRef.current += 1;
+    lastAutoSelectedRangeKeyRef.current = null;
+    filesByKeyRef.current = {};
     setHistoryLoading(true);
     setHistoryError('');
     setFilesByKey({});
@@ -434,30 +441,10 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
     }
   }, [repoRoot]);
 
-  // 选中提交或跨版本区间变化时，自动拉取变更文件列表并默认预览第一个文件
-  useEffect(() => {
-    if (!activeRange) {
-      setSelectedFile(null);
-      setHistoryDiff(null);
-      setHistoryDiffError('');
-      return;
-    }
-
-    const existing = filesByKey[activeRange.key];
-    if (existing && !existing.loading && !existing.error) {
-      const first = existing.files[0] ?? null;
-      if (first) {
-        void loadFileDiff(activeRange, first);
-      } else {
-        setSelectedFile(null);
-        setHistoryDiff(null);
-      }
-      return;
-    }
-    if (existing?.loading) return;
-
+  const fetchRangeFiles = useCallback((targetRange: HistoryRange, isCancelled?: () => boolean) => {
     const requestId = historyLoadRequestRef.current;
-    const targetRange = activeRange;
+    const rangeRequestId = ++rangeRequestRef.current;
+    lastAutoSelectedRangeKeyRef.current = targetRange.key;
     setSelectedFile(null);
     setHistoryDiff(null);
     setHistoryDiffError('');
@@ -473,6 +460,7 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
           ...current,
           [targetRange.key]: { loading: false, error: '', files },
         }));
+        if (isCancelled?.() || rangeRequestRef.current !== rangeRequestId) return;
         if (files.length > 0) {
           void loadFileDiff(targetRange, files[0]);
         }
@@ -484,7 +472,51 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
           [targetRange.key]: { loading: false, error: String(err), files: [] },
         }));
       });
-  }, [activeRange, filesByKey, loadFileDiff, repoRoot]);
+  }, [loadFileDiff, repoRoot]);
+
+  // 选中提交或跨版本区间变化时，自动拉取变更文件列表并默认预览第一个文件
+  useEffect(() => {
+    if (!activeRange) {
+      lastAutoSelectedRangeKeyRef.current = null;
+      setSelectedFile(null);
+      setHistoryDiff(null);
+      setHistoryDiffError('');
+      return;
+    }
+
+    const rangeChanged = lastAutoSelectedRangeKeyRef.current !== activeRange.key;
+    const existing = filesByKeyRef.current[activeRange.key];
+    if (existing?.loading) return;
+    if (existing?.error) {
+      if (rangeChanged) {
+        lastAutoSelectedRangeKeyRef.current = activeRange.key;
+        setSelectedFile(null);
+        setHistoryDiff(null);
+        setHistoryDiffError('');
+      }
+      return;
+    }
+    if (existing && !existing.loading && !existing.error) {
+      if (rangeChanged) {
+        lastAutoSelectedRangeKeyRef.current = activeRange.key;
+        const first = existing.files[0] ?? null;
+        if (first) {
+          void loadFileDiff(activeRange, first);
+        } else {
+          setSelectedFile(null);
+          setHistoryDiff(null);
+          setHistoryDiffError('');
+        }
+      }
+      return;
+    }
+
+    let cancelled = false;
+    fetchRangeFiles(activeRange, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRange, fetchRangeFiles, loadFileDiff]);
 
   // 分割条拖拽逻辑
   useEffect(() => {
@@ -790,7 +822,20 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
 
             <div className="git-log-files-list">
               {activeFileState?.loading && <div className="git-log-files-empty">加载文件列表…</div>}
-              {activeFileState?.error && <div className="git-log-files-empty error">{activeFileState.error}</div>}
+              {activeFileState?.error && (
+                <div className="git-log-files-empty error">
+                  <div>{activeFileState.error}</div>
+                  {activeRange && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => fetchRangeFiles(activeRange)}
+                    >
+                      重试
+                    </button>
+                  )}
+                </div>
+              )}
               {activeFileState && !activeFileState.loading && !activeFileState.error && activeFileState.files.length === 0 && (
                 <div className="git-log-files-empty">此提交没有文件变更</div>
               )}

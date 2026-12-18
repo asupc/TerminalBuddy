@@ -106,6 +106,7 @@ export const ResourceTrendPopover: FC<ResourceTrendPopoverProps> = ({ anchor, an
     const svg = svgRef.current;
     if (!svg || points.length === 0) return;
     const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0) return;
     const viewX = ((event.clientX - rect.left) / rect.width) * VIEW_W;
     let nearest = points[0];
     let nearestDistance = Infinity;

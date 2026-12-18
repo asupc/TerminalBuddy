@@ -11,7 +11,9 @@ pub async fn list(
     State(_state): State<AppState>,
     _claims: ClaimsFromRequest,
 ) -> Result<Json<Vec<Profile>>, ApiError> {
-    ProfileService::get_all_profiles()
+    tokio::task::spawn_blocking(ProfileService::get_all_profiles)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
         .map(Json)
         .map_err(ApiError::Internal)
 }
@@ -22,5 +24,9 @@ pub async fn list_projects(
     State(_state): State<AppState>,
     _claims: ClaimsFromRequest,
 ) -> Result<Json<Vec<Project>>, ApiError> {
-    get_projects().map(Json).map_err(ApiError::Internal)
+    tokio::task::spawn_blocking(get_projects)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map(Json)
+        .map_err(ApiError::Internal)
 }

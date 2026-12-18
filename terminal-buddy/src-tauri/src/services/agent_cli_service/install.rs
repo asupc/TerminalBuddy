@@ -289,7 +289,7 @@ pub(super) fn compute_file_sha512(path: &Path) -> Result<String, String> {
     }
     #[cfg(not(windows))]
     {
-        let mut command = if cfg!(target_os = "macos") {
+        let command = if cfg!(target_os = "macos") {
             let mut cmd = Command::new("shasum");
             cmd.args(["-a", "512"]).arg(path);
             cmd

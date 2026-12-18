@@ -181,7 +181,7 @@ fn crate_day(day: u32) -> u32 {
     }
 }
 
-fn expand_day_segment(segment: &str) -> Option<Vec<u32>> {
+fn expand_day_segment(segment: &str, has_step: bool) -> Option<Vec<u32>> {
     if segment == "*" || segment == "?" {
         return Some((0..=6).collect());
     }
@@ -193,31 +193,45 @@ fn expand_day_segment(segment: &str) -> Option<Vec<u32>> {
             (start..=6).chain(0..=end).collect()
         });
     }
-    Some(vec![standard_day(segment)?])
+    let day = standard_day(segment)?;
+    if has_step {
+        Some((day..=7).collect())
+    } else {
+        Some(vec![day])
+    }
 }
 
-fn translate_day_of_week(field: &str) -> Option<String> {
+fn translate_day_of_week(field: &str) -> Result<Option<String>, String> {
     let trimmed = field.trim();
     if trimmed == "*" || trimmed == "?" {
-        return Some("*".to_string());
+        return Ok(Some("*".to_string()));
     }
     let mut days = Vec::new();
     for part in trimmed.split(',') {
-        let (segment, step) = match part.split_once('/') {
-            Some((segment, step)) => (segment, step.parse::<usize>().ok()?),
-            None => (part, 1),
+        let (segment, step, has_step) = match part.split_once('/') {
+            Some((segment, step)) => {
+                let Ok(step) = step.parse::<usize>() else {
+                    return Ok(None);
+                };
+                if step == 0 {
+                    return Err("Cron 表达式无效：步长必须大于 0".into());
+                }
+                (segment, step, true)
+            }
+            None => (part, 1, false),
         };
-        let step = step.max(1);
-        let values = expand_day_segment(segment)?;
+        let Some(values) = expand_day_segment(segment, has_step) else {
+            return Ok(None);
+        };
         days.extend(values.into_iter().step_by(step).map(crate_day));
     }
     days.sort_unstable();
     days.dedup();
-    Some(if days.len() == 7 {
+    Ok(Some(if days.len() == 7 {
         "*".to_string()
     } else {
         days.into_iter().map(|day| day.to_string()).collect::<Vec<_>>().join(",")
-    })
+    }))
 }
 
 /// 把用户习惯的 5 段 Cron（分 时 日 月 周）补成 `cron` crate 需要的 6 段
@@ -230,8 +244,9 @@ pub(crate) fn normalize_cron(expression: &str) -> Result<String, String> {
         _ => return Err("Cron 表达式无效，请检查 5 段格式（分 时 日 月 周）".into()),
     };
     // 无法识别（如带 L / # 的扩展写法）时保留原值，交给 cron crate 报错。
-    fields[day_index] = translate_day_of_week(&fields[day_index])
-        .unwrap_or_else(|| fields[day_index].clone());
+    if let Some(translated) = translate_day_of_week(&fields[day_index])? {
+        fields[day_index] = translated;
+    }
     if fields.len() == 5 {
         fields.insert(0, "0".to_string());
     }
@@ -342,9 +357,18 @@ fn validate_target(target: &TaskTarget, projects: &[Project], profiles: &[Profil
 
 /// 保存前统一校验并归一化字段。任务数量上限由存储层按当前列表检查。
 pub fn validate_input(
+    input: ScheduledTaskInput,
+    projects: &[Project],
+    profiles: &[Profile],
+) -> Result<ScheduledTask, String> {
+    validate_input_with_options(input, projects, profiles, false)
+}
+
+pub(crate) fn validate_input_with_options(
     mut input: ScheduledTaskInput,
     projects: &[Project],
     profiles: &[Profile],
+    allow_past_once: bool,
 ) -> Result<ScheduledTask, String> {
     let name = validate_name(&input.name)?;
     // Antigravity 不使用供应商 / 模型配置，保存时统一归一化为 None，
@@ -372,7 +396,7 @@ pub fn validate_input(
                 .earliest()
                 .map(|value| value.with_timezone(&Utc))
                 .ok_or_else(|| "该时间在所选时区不存在（夏令时跳变），请换一个时间".to_string())?;
-            if utc < now - Duration::minutes(1) {
+            if !allow_past_once && input.enabled && utc < now - Duration::minutes(1) {
                 return Err("执行时间不能早于当前时间".into());
             }
         }

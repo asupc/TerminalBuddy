@@ -42,6 +42,11 @@ export const TreeNode: FC<TreeNodeProps> = memo(({ node, depth, parentPath, sort
   const itemRef = useRef<HTMLDivElement>(null);
   const pinToTopAfterLoadRef = useRef(false);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+  }, []);
   const exclusionPatterns = useAppStore(s => s.exclusionPatterns);
   const setDragPaths = useAppStore(s => s.setDragPaths);
 
@@ -179,6 +184,7 @@ export const TreeNode: FC<TreeNodeProps> = memo(({ node, depth, parentPath, sort
         tabIndex={-1}
         onMouseDown={(e) => {
           if (e.button !== 0) return;
+          dragCleanupRef.current?.();
           const startX = e.clientX;
           const startY = e.clientY;
           let dragging = false;
@@ -197,14 +203,25 @@ export const TreeNode: FC<TreeNodeProps> = memo(({ node, depth, parentPath, sort
               ghost.style.top = `${ev.clientY + 12}px`;
             }
           };
-          const onUp = () => {
-            if (ghost) ghost.remove();
-            if (!dragging) setDragPaths(null);
+          const teardown = (clearDragPaths: boolean) => {
+            if (ghost) {
+              ghost.remove();
+              ghost = null;
+            }
+            if (!dragging || clearDragPaths) setDragPaths(null);
             document.removeEventListener('mousemove', onMove);
             document.removeEventListener('mouseup', onUp);
+            window.removeEventListener('blur', onAbort);
+            if (dragCleanupRef.current === onAbort) {
+              dragCleanupRef.current = null;
+            }
           };
+          const onUp = () => teardown(false);
+          const onAbort = () => teardown(true);
+          dragCleanupRef.current = onAbort;
           document.addEventListener('mousemove', onMove);
           document.addEventListener('mouseup', onUp);
+          window.addEventListener('blur', onAbort);
         }}
         onClick={handleClick}
         onDoubleClick={handleDoubleClick}
@@ -232,6 +249,7 @@ export const TreeNode: FC<TreeNodeProps> = memo(({ node, depth, parentPath, sort
             onChange={(e) => setRenameValue(e.target.value)}
             onBlur={finishRename}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
               if (e.key === 'Enter') { e.preventDefault(); finishRename(); }
               if (e.key === 'Escape') { e.preventDefault(); cancelRename(); }
             }}

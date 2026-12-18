@@ -9,8 +9,16 @@ export function getDefaultTerminalStatus(): Promise<unknown> {
   return nativeInvoke('get_default_terminal_status');
 }
 
+export function setDefaultTerminalEnabled(enabled: boolean): Promise<unknown> {
+  return nativeInvoke('set_default_terminal_enabled', { enabled });
+}
+
 export function syncLaunchAtLogin(): Promise<boolean> {
   return nativeInvoke('sync_launch_at_login');
+}
+
+export function saveLaunchAtLogin(enabled: boolean): Promise<void> {
+  return nativeInvoke('save_launch_at_login', { enabled });
 }
 
 export function showDesktopNotification(args: Record<string, unknown>): Promise<void> {

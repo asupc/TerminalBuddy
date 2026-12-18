@@ -248,7 +248,9 @@ pub fn clear_default_provider() -> Result<Vec<LlmProviderView>, String> {
 pub fn update_provider_order(ids: &[String]) -> Result<Vec<LlmProviderView>, String> {
     let _guard = providers_lock().lock().map_err(|_| lock_error())?;
     let mut file = read_providers_file()?;
+    let unique_ids: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
     if ids.len() != file.providers.len()
+        || unique_ids.len() != ids.len()
         || !ids.iter().all(|id| file.providers.iter().any(|provider| &provider.id == id))
     {
         return Err("排序列表与现有供应商不一致，请刷新后重试".to_string());

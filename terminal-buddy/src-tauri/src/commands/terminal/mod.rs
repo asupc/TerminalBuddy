@@ -67,6 +67,7 @@ fn local_shell_command(shell: &str) -> String {
     if cfg!(windows) { shell.to_string() } else { format!("exec {}", shell) }
 }
 
+#[allow(dead_code)]
 fn target_shell() -> &'static str {
     if cfg!(windows) { "cmd.exe" } else { "sh" }
 }

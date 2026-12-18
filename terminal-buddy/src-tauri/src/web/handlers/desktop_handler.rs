@@ -33,7 +33,7 @@ pub async fn runtime_info() -> Json<Value> {
         "agentCommands": {"claude": agent_commands.claude, "codex": agent_commands.codex, "antigravity": agent_commands.antigravity}}))
 }
 
-fn scoped_file(path: &str) -> Result<(), ApiError> {
+pub(super) fn scoped_file(path: &str) -> Result<(), ApiError> {
     let cache = PathService::require_data_dir().map_err(ApiError::Internal)?.join("ClientData");
     let file = super::canonical_scope_key(path)?;
     let root = super::canonical_scope_key(&cache.to_string_lossy())?;
@@ -315,17 +315,17 @@ async fn execute(command: &str, args: Value, client_kind: TerminalClientKind, ap
     let value = match command {
         "start_terminal" | "start_blank_terminal" => {
             let request: TerminalRequest = serde_json::from_value(args).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-            if request.startup_path.as_ref().is_some_and(|path| !path.trim().is_empty() && !std::path::Path::new(path).is_dir()) {
-                return Err(ApiError::BadRequest("终端启动目录不存在或不是目录".to_string()));
-            }
             let blank = command == "start_blank_terminal";
-            if !blank {
-                let profile = crate::services::ProfileService::get_profile(&request.profile_id).map_err(ApiError::BadRequest)?;
-                if let Some(path) = crate::services::ProfileService::effective_startup_path(&profile) { scoped_file(&path)?; }
-            }
             // 创建端设备按请求 UA 记录（手机端创建的会话手机端才能关）
             let creator = match client_kind { TerminalClientKind::Mobile => TerminalCreator::Mobile, TerminalClientKind::Desktop => TerminalCreator::Desktop };
             crate::runtime::async_runtime::spawn_blocking(move || {
+                if request.startup_path.as_ref().is_some_and(|path| !path.trim().is_empty() && !std::path::Path::new(path).is_dir()) {
+                    return Err(ApiError::BadRequest("终端启动目录不存在或不是目录".to_string()));
+                }
+                if !blank {
+                    let profile = crate::services::ProfileService::get_profile(&request.profile_id).map_err(ApiError::BadRequest)?;
+                    if let Some(path) = crate::services::ProfileService::effective_startup_path(&profile) { scoped_file(&path)?; }
+                }
                 let service = app.state::<TerminalService>();
                 let id = if blank { service.create_blank_terminal(
                     if request.terminal_type.is_empty() { crate::commands::terminal::default_terminal_type() } else { &request.terminal_type },
@@ -466,9 +466,14 @@ pub async fn download(State(state): State<AppState>, headers: HeaderMap, Query(q
         let source_for_zip = source.clone();
         let target = temp_path.clone();
         let root_name = name.clone();
-        tokio::task::spawn_blocking(move || build_directory_zip(&source_for_zip, &target, &root_name))
-            .await.map_err(|e| ApiError::Internal(e.to_string()))?
-            .map_err(|e| ApiError::Internal(format!("打包文件夹失败：{}", e)))?;
+        let zip_result = tokio::task::spawn_blocking(move || build_directory_zip(&source_for_zip, &target, &root_name))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))
+            .and_then(|res| res.map_err(|e| ApiError::Internal(format!("打包文件夹失败：{}", e))));
+        if let Err(err) = zip_result {
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            return Err(err);
+        }
         return respond_with_file(temp_path.clone(), format!("{}.zip", name), "application/zip", Some(temp_path)).await;
     }
     if !metadata.is_file() {

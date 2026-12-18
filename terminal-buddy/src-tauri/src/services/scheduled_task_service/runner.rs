@@ -328,7 +328,18 @@ async fn run_agent_native(app: AppHandle, task: &ScheduledTask, run: &ScheduledR
         let get_session = session_id.clone();
         let snapshot = match blocking(move || ai_chat_service::get(&get_session, &get_owner)).await {
             Ok(snapshot) => snapshot,
-            Err(error) => return failed(format!("读取会话状态失败：{error}")),
+            Err(error) => {
+                let _ = release_session(&session_id, &owner).await;
+                return RunOutcome {
+                    status: "failed".into(),
+                    message: Some(format!("读取会话状态失败：{error}")),
+                    session_id: Some(session_id),
+                    agent: Some(agent),
+                    provider_name,
+                    model,
+                    ..Default::default()
+                };
+            }
         };
 
         // 权限询问可能先出现在 approvals 里、状态随后才切到 approval：

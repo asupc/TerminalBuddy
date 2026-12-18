@@ -61,7 +61,7 @@ pub async fn rescan(
     let result = tokio::task::spawn_blocking(move || claude_history_service::scan_and_index(&app))
         .await
         .map_err(|error| ApiError::Internal(format!("索引任务执行失败: {}", error)))?
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::BadRequest)?;
     Ok(Json(result))
 }
 
@@ -75,7 +75,7 @@ pub async fn list(
     })
     .await
     .map_err(|error| ApiError::Internal(format!("查询任务执行失败: {}", error)))?
-    .map_err(ApiError::Internal)?;
+    .map_err(ApiError::BadRequest)?;
     Ok(Json(items))
 }
 
@@ -89,7 +89,7 @@ pub async fn search(
     })
     .await
     .map_err(|error| ApiError::Internal(format!("检索任务执行失败: {}", error)))?
-    .map_err(ApiError::Internal)?;
+    .map_err(ApiError::BadRequest)?;
     Ok(Json(hits))
 }
 
@@ -104,7 +104,7 @@ pub async fn replay(
     })
     .await
     .map_err(|error| ApiError::Internal(format!("回放任务执行失败: {}", error)))?
-    .map_err(ApiError::Internal)?;
+    .map_err(ApiError::BadRequest)?;
     Ok(Json(page))
 }
 
@@ -119,7 +119,7 @@ pub async fn rename(
     })
     .await
     .map_err(|error| ApiError::Internal(format!("重命名任务执行失败: {}", error)))?
-    .map_err(ApiError::Internal)?;
+    .map_err(ApiError::BadRequest)?;
     Ok(Json(serde_json::json!({ "renamed": true })))
 }
 
@@ -134,7 +134,7 @@ pub async fn set_flags(
     })
     .await
     .map_err(|error| ApiError::Internal(format!("更新状态任务执行失败: {}", error)))?
-    .map_err(ApiError::Internal)?;
+    .map_err(ApiError::BadRequest)?;
     Ok(Json(serde_json::json!({ "updated": true })))
 }
 
@@ -146,7 +146,7 @@ pub async fn delete(
     tokio::task::spawn_blocking(move || claude_history_service::delete_session(&session_id))
         .await
         .map_err(|error| ApiError::Internal(format!("删除任务执行失败: {}", error)))?
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::BadRequest)?;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
@@ -161,7 +161,7 @@ pub async fn delete_batch(
     })
     .await
     .map_err(|error| ApiError::Internal(format!("批量删除任务执行失败: {}", error)))?
-    .map_err(ApiError::Internal)?;
+    .map_err(ApiError::BadRequest)?;
     Ok(Json(serde_json::json!({ "deleted": count })))
 }
 
@@ -177,5 +177,5 @@ pub async fn export(
     })
     .await
     .map_err(|error| ApiError::Internal(format!("导出任务执行失败: {}", error)))?
-    .map_err(ApiError::Internal)
+    .map_err(ApiError::BadRequest)
 }

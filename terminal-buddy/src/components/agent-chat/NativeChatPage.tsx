@@ -685,7 +685,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     const taskId = restoreFocus.current;
     restoreFocus.current = null;
     requestAnimationFrame(() => {
-      const chip = document.querySelector<HTMLButtonElement>(`.agent-chip[data-task-id="${taskId}"]`);
+      const chip = document.querySelector<HTMLButtonElement>(`.agent-chip[data-task-id="${CSS.escape(taskId)}"]`);
       chip?.focus();
     });
   }, [selected]);
@@ -1647,6 +1647,20 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     return () => { cancelled = true; };
   }, [busy, effectiveWorkDir, hasAssistantActivity, messageCount]);
 
+  const handleOpenFileLink = useCallback((relPath: string, line?: number) => {
+    const fullPath = resolveSessionFilePath(relPath, effectiveWorkDir || tab.projectPath);
+    if (!fullPath || fullPath.includes('..')) return;
+    if (!line && isPreviewableFilePath(fullPath)) {
+      setPreviewTarget({
+        kind: 'file',
+        path: fullPath,
+        rootDir: effectiveWorkDir || tab.projectPath,
+      });
+      return;
+    }
+    void openPath(fullPath).catch(reason => setError(`打开文件失败：${String(reason)}`));
+  }, [effectiveWorkDir, tab.projectPath]);
+
   const handleOpenGitDiff = useCallback((filePath: string) => {
     if (isBinaryFile(filePath)) {
       const baseDir = sessionGitChanges?.repoRoot || effectiveWorkDir || tab.projectPath;
@@ -1686,7 +1700,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         }
       })
       .catch(() => { handleOpenFileLink(filePath); });
-  }, [effectiveWorkDir, sessionGitChanges]);
+  }, [effectiveWorkDir, handleOpenFileLink, sessionGitChanges, tab.projectPath]);
 
   const handlePreviewFile = useCallback((rawPath: string) => {
     const fullPath = resolveSessionFilePath(rawPath, effectiveWorkDir || tab.projectPath);
@@ -1715,20 +1729,6 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       title: `远程端口 :${port}`,
     });
   }, []);
-
-  const handleOpenFileLink = useCallback((relPath: string, line?: number) => {
-    const fullPath = resolveSessionFilePath(relPath, effectiveWorkDir || tab.projectPath);
-    if (!fullPath || fullPath.includes('..')) return;
-    if (!line && isPreviewableFilePath(fullPath)) {
-      setPreviewTarget({
-        kind: 'file',
-        path: fullPath,
-        rootDir: effectiveWorkDir || tab.projectPath,
-      });
-      return;
-    }
-    void openPath(fullPath).catch(reason => setError(`打开文件失败：${String(reason)}`));
-  }, [effectiveWorkDir, tab.projectPath]);
 
 
   // 全局 Ctrl+K / F1 打开命令面板

@@ -1,9 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
+import { isTauriRuntime } from '../platform';
 import * as workspace from '../remoteWorkspace/core';
 
 /** 写入客户端的剪贴板，远程工作区也直接调用本机 Tauri。 */
 export async function writeDesktopClipboardText(text: string): Promise<void> {
-  if (import.meta.env.MODE === 'browser-demo' || !/\bWindows\b/.test(navigator.userAgent)) {
+  if (import.meta.env.MODE === 'browser-demo' || !isTauriRuntime() || !/\bWindows\b/.test(navigator.userAgent)) {
     await navigator.clipboard.writeText(text);
     return;
   }

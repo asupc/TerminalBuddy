@@ -188,7 +188,6 @@ pub async fn status(
     _claims: ClaimsFromRequest,
     Query(q): Query<GitRepoQuery>,
 ) -> Result<Json<Option<GitRepositoryStatus>>, ApiError> {
-    ensure_project_scope(&q.repo)?;
     let path = q.repo;
     // require_repo_root 会同步跑 git rev-parse；Git 页面会轮询此接口，必须放进
     // spawn_blocking，否则卡住的网络盘仓库能占满 tokio worker（复核 #7）。
@@ -207,7 +206,6 @@ pub async fn branches(
     _claims: ClaimsFromRequest,
     Query(q): Query<GitRepoQuery>,
 ) -> Result<Json<Vec<GitBranch>>, ApiError> {
-    ensure_project_scope(&q.repo)?;
     let path = q.repo;
     // 同 status：把可能阻塞的 git rev-parse 移出 async worker。
     let list = tokio::task::spawn_blocking(move || {

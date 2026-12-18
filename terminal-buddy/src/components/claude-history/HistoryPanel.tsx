@@ -574,6 +574,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
             onChange={e => setRenameValue(e.target.value)}
             onBlur={() => void handleRenameSubmit(item)}
             onKeyDown={e => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
               if (e.key === 'Enter') void handleRenameSubmit(item);
               if (e.key === 'Escape') setRenamingId(null);
             }}
@@ -642,6 +643,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
             exitFulltext();
           }}
           onKeyDown={e => {
+            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
             if (e.key === 'Enter') void runFulltextSearch();
             if (e.key === 'Escape') {
               setQuery('');

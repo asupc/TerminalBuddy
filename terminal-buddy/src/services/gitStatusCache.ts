@@ -23,13 +23,30 @@ const statusCache = new Map<string, CachedGitRepositoryStatus>();
 const pendingRequests = new Map<string, Promise<GitRepositoryStatus | null>>();
 const statusListeners = new Set<() => void>();
 
+let isCaseInsensitiveServer: (() => boolean) | null = null;
+void import('./platform')
+  .then((mod) => {
+    isCaseInsensitiveServer = mod.serverPathsCaseInsensitive;
+  })
+  .catch(() => {});
+
+function shouldFoldCase(path: string): boolean {
+  if (isCaseInsensitiveServer) return isCaseInsensitiveServer();
+  return /^[a-zA-Z]:/.test(path) || path.startsWith('\\\\') || path.startsWith('//');
+}
+
 function normalizePath(path: string): string {
-  const normalized = path.trim().replace(/\//g, '\\');
-  return normalized.replace(/\\+$/, '').toLowerCase();
+  const trimmed = path.trim();
+  if (!trimmed) return '';
+  const normalized = trimmed.replace(/\//g, '\\');
+  const stripped = normalized.replace(/\\+$/, '') || (normalized.startsWith('\\') ? '/' : '');
+  return shouldFoldCase(trimmed) ? stripped.toLowerCase() : stripped;
 }
 
 function isPathInside(path: string, root: string): boolean {
-  return path === root || path.startsWith(`${root}\\`);
+  if (path === root) return true;
+  if (root === '/') return path.startsWith('\\');
+  return path.startsWith(`${root}\\`);
 }
 
 function areStatusesEqual(

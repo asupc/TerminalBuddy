@@ -35,6 +35,8 @@ const LOG_COOLDOWN_MS = 60_000;
 const RELOAD_COOLDOWN_MS = 5 * 60_000;
 const RELOAD_MARKER_KEY = 'terminalbuddy.rendererReloadAt';
 
+let installed = false;
+
 const megabytes = (bytes: number): number => Math.round(bytes / (1024 * 1024));
 
 function memorySnapshot(): ChromiumPerformanceMemory | null {
@@ -62,7 +64,8 @@ function markReload(): void {
 }
 
 export function installRendererMemoryGuard(): void {
-  if (typeof window === 'undefined' || typeof setInterval !== 'function') return;
+  if (installed || typeof window === 'undefined' || typeof setInterval !== 'function') return;
+  installed = true;
   let pressure = false;
   let lastLogAt = 0;
   let reloadScheduled = false;
@@ -95,7 +98,7 @@ export function installRendererMemoryGuard(): void {
     if (used >= RELOAD_BYTES && !reloadScheduled) {
       const sinceReload = Date.now() - lastReloadAt();
       if (sinceReload < RELOAD_COOLDOWN_MS) {
-        log(`JS 堆 ${megabytes(used)}MB，但 ${Math.round(sinceReload / 1000)}s 前刚刷新过，暂不重复刷新`, true);
+        log(`JS 堆 ${megabytes(used)}MB，但 ${Math.round(sinceReload / 1000)}s 前刚刷新过，暂不重复刷新`, false);
         return;
       }
       reloadScheduled = true;

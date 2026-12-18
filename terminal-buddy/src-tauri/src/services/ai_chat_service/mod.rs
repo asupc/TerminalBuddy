@@ -33,7 +33,7 @@ fn session_change_registry() -> &'static Mutex<HashMap<String, watch::Sender<u64
 
 /// 订阅一个会话的变化；注册表由会话服务持有，因此 receiver 的生命周期独立于单次 WS 请求。
 pub fn subscribe_session_changes(id: &str) -> watch::Receiver<u64> {
-    let mut changes = session_change_registry().lock().expect("AI 会话变化锁不可用");
+    let mut changes = session_change_registry().lock().unwrap_or_else(|e| e.into_inner());
     if changes.len() >= 64 {
         changes.retain(|key, sender| key == id || sender.receiver_count() > 0);
     }
@@ -42,7 +42,7 @@ pub fn subscribe_session_changes(id: &str) -> watch::Receiver<u64> {
 }
 
 fn notify_session_change(id: &str, revision: u64) {
-    let changes = session_change_registry().lock().expect("AI 会话变化锁不可用");
+    let changes = session_change_registry().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(sender) = changes.get(id) {
         sender.send_if_modified(|current| {
             if *current != revision {

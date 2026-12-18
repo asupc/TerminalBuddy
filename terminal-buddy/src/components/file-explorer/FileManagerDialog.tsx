@@ -612,26 +612,41 @@ export function FileManagerDialog({ open, initialPath, onClose }: FileManagerDia
   }, [open, showPreview, focusedEntry]);
 
   // 左边缘拖拽调整抽屉宽度
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => {
+    resizeCleanupRef.current?.();
+  }, []);
+
   const startResizeDrawer = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     event.preventDefault();
+    resizeCleanupRef.current?.();
     setResizingDrawer(true);
     const startX = event.clientX;
     const startWidth = drawerWidth;
+    let latestWidth = startWidth;
     const handleMove = (ev: MouseEvent) => {
       const maxWidth = Math.floor(window.innerWidth * 0.92);
       const next = Math.max(MIN_DRAWER_WIDTH, Math.min(maxWidth, startWidth + (startX - ev.clientX)));
+      latestWidth = next;
       setDrawerWidth(next);
     };
-    const handleUp = () => {
+    const cleanup = () => {
       setResizingDrawer(false);
       document.removeEventListener('mousemove', handleMove);
-      document.removeEventListener('mouseup', handleUp);
+      document.removeEventListener('mouseup', cleanup);
+      window.removeEventListener('blur', cleanup);
+      if (resizeCleanupRef.current === cleanup) {
+        resizeCleanupRef.current = null;
+      }
       try {
-        localStorage.setItem(DRAWER_WIDTH_STORAGE_KEY, String(drawerWidth));
+        localStorage.setItem(DRAWER_WIDTH_STORAGE_KEY, String(latestWidth));
       } catch { /* ignore */ }
     };
+    resizeCleanupRef.current = cleanup;
     document.addEventListener('mousemove', handleMove);
-    document.addEventListener('mouseup', handleUp);
+    document.addEventListener('mouseup', cleanup);
+    window.addEventListener('blur', cleanup);
   }, [drawerWidth]);
 
   useEffect(() => {
@@ -1359,6 +1374,7 @@ export function FileManagerDialog({ open, initialPath, onClose }: FileManagerDia
                         onBlur={() => void submitCreate()}
                         onKeyDown={event => {
                           event.stopPropagation();
+                          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
                           if (event.key === 'Enter') {
                             event.preventDefault();
                             void submitCreate();
@@ -1420,6 +1436,7 @@ export function FileManagerDialog({ open, initialPath, onClose }: FileManagerDia
                                 onBlur={() => void submitRename()}
                                 onKeyDown={event => {
                                   event.stopPropagation();
+                                  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
                                   if (event.key === 'Enter') {
                                     event.preventDefault();
                                     void submitRename();

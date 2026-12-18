@@ -28,9 +28,11 @@ internal class ServerTerminalRepository {
         ServerTerminalCatalog(projects.await(), profiles.await(), activeTerminals.await())
     }
 
+    suspend fun allTerminals(connection: AiConnection): List<ServerTerminal> =
+        ApiJson.decodeFromJsonElement(request(connection, "GET", listOf("terminals")))
+
     suspend fun terminals(connection: AiConnection): List<ServerTerminal> =
-        ApiJson.decodeFromJsonElement<List<ServerTerminal>>(request(connection, "GET", listOf("terminals")))
-            .filter { it.owner == "web" }
+        allTerminals(connection).filter { it.owner == "web" }
 
     suspend fun start(connection: AiConnection, profileId: String): ServerTerminal =
         ApiJson.decodeFromJsonElement(request(connection, "POST", listOf("terminals"), jsonBody {

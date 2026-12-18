@@ -190,18 +190,15 @@ impl ProfileService {
             }
         }
 
-        // Delete old name-based file if it exists (migration from name-based naming)
-        if let Ok(old_profile) = Self::get_profile(&profile.id) {
+        let old_name_path = Self::get_profile(&profile.id).ok().and_then(|old_profile| {
             if old_profile.name != profile.name {
-                if let Ok(old_name_path) = Self::get_profiles_dir()
+                Self::get_profiles_dir()
+                    .ok()
                     .map(|dir| dir.join(format!("{}.json", sanitize_filename(&old_profile.name))))
-                {
-                    if old_name_path.exists() {
-                        fs::remove_file(&old_name_path).ok();
-                    }
-                }
+            } else {
+                None
             }
-        }
+        });
 
         // Encrypt sensitive fields before writing to disk
         let mut to_save = profile.clone();
@@ -210,7 +207,14 @@ impl ProfileService {
         let path = Self::get_profiles_dir()?.join(format!("{}.json", to_save.id));
         let content = serde_json::to_string_pretty(&to_save)
             .map_err(|e| format!("Failed to serialize: {}", e))?;
-        super::atomic_file::atomic_write(&path, content.as_bytes()).map_err(|e| format!("Failed to write file: {}", e))?;
+        super::atomic_file::atomic_write(&path, content.as_bytes())
+            .map_err(|e| format!("Failed to write file: {}", e))?;
+        // Delete old name-based file only after the new file is safely written
+        if let Some(old_name_path) = old_name_path {
+            if old_name_path != path && old_name_path.exists() {
+                fs::remove_file(&old_name_path).ok();
+            }
+        }
         Self::invalidate_cache();
         Ok(())
     }

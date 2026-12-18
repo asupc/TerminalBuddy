@@ -549,7 +549,14 @@ impl RemoteWorkspaceService {
             }
             tokio::io::AsyncWriteExt::flush(&mut file).await.map_err(|error| error.to_string())?;
             drop(file);
-            tokio::fs::rename(&temporary, &destination).await.map_err(|error| format!("保存下载文件失败：{}", error))?;
+            let target = destination.clone();
+            let temp_for_replace = temporary.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::services::atomic_file::replace_target(&target, &temp_for_replace)
+            })
+            .await
+            .map_err(|error| format!("保存下载文件失败：{}", error))?
+            .map_err(|error| format!("保存下载文件失败：{}", error))?;
             Ok::<(), String>(())
         }.await;
         if result.is_err() {

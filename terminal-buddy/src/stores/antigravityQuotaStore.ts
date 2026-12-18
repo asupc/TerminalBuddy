@@ -61,6 +61,7 @@ function persistEntries(entries: Record<string, AntigravityQuotaEntry>): void {
 }
 
 const inFlight = new Map<string, Promise<AntigravityQuotaSummary | undefined>>();
+const latestRequestIds = new Map<string, number>();
 
 export const useAntigravityQuotaStore = create<AntigravityQuotaStoreState>((set, get) => ({
   entries: loadPersistedEntries(),
@@ -81,6 +82,9 @@ export const useAntigravityQuotaStore = create<AntigravityQuotaStoreState>((set,
       return running;
     }
 
+    const requestId = (latestRequestIds.get(key) ?? 0) + 1;
+    latestRequestIds.set(key, requestId);
+
     set(state => ({
       entries: {
         ...state.entries,
@@ -90,6 +94,9 @@ export const useAntigravityQuotaStore = create<AntigravityQuotaStoreState>((set,
 
     const task = getAntigravityAccountQuota(accountId ?? null, forceRefresh)
       .then(data => {
+        if (latestRequestIds.get(key) !== requestId) {
+          return get().entries[key]?.data;
+        }
         const now = Date.now();
         set(state => {
           const nextEntries = {
@@ -113,6 +120,9 @@ export const useAntigravityQuotaStore = create<AntigravityQuotaStoreState>((set,
         return data;
       })
       .catch(err => {
+        if (latestRequestIds.get(key) !== requestId) {
+          return undefined;
+        }
         const message = err instanceof Error ? err.message : String(err);
         set(state => ({
           entries: {

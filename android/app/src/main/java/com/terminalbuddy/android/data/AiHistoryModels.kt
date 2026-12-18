@@ -20,6 +20,7 @@ data class AiHistoryTool(val name: String, val summary: String = "")
 data class AiHistoryMessage(
     val seq: Long, val role: String, val text: String = "", val timestamp: Long? = null,
     val tools: List<AiHistoryTool> = emptyList(), val toolName: String? = null,
+    val skillName: String? = null,
 )
 
 @Serializable

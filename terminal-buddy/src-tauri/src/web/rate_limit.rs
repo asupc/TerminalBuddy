@@ -145,6 +145,18 @@ impl LoginThrottle {
         if entries.len() >= MAX_TRACKED_IPS {
             entries.retain(|_, record| !record.is_expired(now));
         }
+        if entries.len() >= MAX_TRACKED_IPS && !entries.contains_key(&ip) {
+            if let Some(evict_ip) = entries
+                .iter()
+                .min_by_key(|(_, record)| (
+                    record.banned_until.filter(|&until| until > now),
+                    record.last_failure,
+                ))
+                .map(|(k, _)| *k)
+            {
+                entries.remove(&evict_ip);
+            }
+        }
         let record = entries.entry(ip).or_insert_with(|| IpRecord::new(now));
         if record.is_expired(now) {
             *record = IpRecord::new(now);

@@ -102,6 +102,10 @@ export function RelayChatPage({ tab }: { tab: RelayAgentTab }) {
         void terminalAgentUnsubscribe(terminalId, outcome.subscriptionId).catch(() => {});
         return;
       }
+      const previousLease = subscriptionRef.current;
+      if (previousLease && previousLease !== outcome.subscriptionId) {
+        void terminalAgentUnsubscribe(terminalId, previousLease).catch(() => {});
+      }
       subscriptionRef.current = outcome.subscriptionId;
       applyFrame(outcome.initialFrame);
       setError(null);
@@ -144,17 +148,27 @@ export function RelayChatPage({ tab }: { tab: RelayAgentTab }) {
 
   // 事件租约 30 秒过期：每 15 秒续租，失效则重新订阅拿首帧。
   useEffect(() => {
+    let cancelled = false;
+    let inFlight = false;
     const timer = setInterval(async () => {
+      if (cancelled || inFlight) return;
       const lease = subscriptionRef.current;
       if (!lease) return;
+      inFlight = true;
       try {
         const { alive } = await terminalAgentHeartbeat([{ terminalId, subscriptionId: lease }]);
+        if (cancelled || subscriptionRef.current !== lease) return;
         if (!alive.some(item => item.subscriptionId === lease)) await subscribe();
       } catch {
         // 心跳失败不打扰用户，下一轮重试。
+      } finally {
+        inFlight = false;
       }
     }, 15000);
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [subscribe, terminalId]);
 
   useEffect(() => {

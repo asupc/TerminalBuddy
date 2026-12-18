@@ -562,23 +562,35 @@ fn ensure_repo_relative_path(file_path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 读取工作区当前文件；已删除或非普通文件返回空内容。
+/// 读取工作区当前文件；已删除、符号链接或非普通文件返回空内容。
 fn read_worktree_text(root: &Path, relative_path: &str) -> Result<(String, bool), String> {
     let full_path = root.join(relative_path);
-    let metadata = match fs::metadata(&full_path) {
+    let metadata = match fs::symlink_metadata(&full_path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok((String::new(), false))
         }
         Err(error) => return Err(format!("读取文件信息失败：{error}")),
     };
-    if !metadata.is_file() {
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Ok((String::new(), false));
+    }
+    let canonical_root = fs::canonicalize(root)
+        .map_err(|error| format!("解析仓库目录失败：{error}"))?;
+    let canonical_full = match fs::canonicalize(&full_path) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((String::new(), false))
+        }
+        Err(error) => return Err(format!("解析文件路径失败：{error}")),
+    };
+    if !canonical_full.starts_with(&canonical_root) {
+        return Err("文件路径必须位于仓库内".to_string());
     }
     if metadata.len() > MAX_WORKTREE_DIFF_BYTES {
         return Ok((String::new(), true));
     }
-    let bytes = fs::read(&full_path).map_err(|error| format!("读取文件失败：{error}"))?;
+    let bytes = fs::read(&canonical_full).map_err(|error| format!("读取文件失败：{error}"))?;
     if looks_binary(&bytes) {
         return Ok((String::new(), true));
     }

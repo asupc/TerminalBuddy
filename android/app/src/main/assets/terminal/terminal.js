@@ -128,9 +128,16 @@
       },
       selection() { return terminal.getSelection(); },
       scrollToBottom() { terminal.scrollToBottom(); },
-      dispose() { disposed = true; removeMouseGuard(); terminal.dispose(); },
+      dispose() {
+        disposed = true;
+        resizeObserver?.disconnect();
+        window.removeEventListener('resize', measure);
+        removeMouseGuard();
+        terminal.dispose();
+      },
     };
-    if (typeof ResizeObserver === 'function') new ResizeObserver(measure).observe(container);
+    const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    if (resizeObserver) resizeObserver.observe(container);
     window.addEventListener('resize', measure);
     // WebView 的首次脚本执行可能早于 AndroidView 布局；下一帧重新测量。
     requestAnimationFrame(measure);

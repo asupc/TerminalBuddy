@@ -12,6 +12,7 @@ package com.terminalbuddy.android.data
 internal object AgentLaunchCommand {
     const val DEFAULT_CLAUDE = "claude --dangerously-skip-permissions"
     const val DEFAULT_CODEX = "codex --dangerously-bypass-approvals-and-sandbox"
+    const val DEFAULT_ANTIGRAVITY = "agy"
 
     private const val CLAUDE_REF_PREFIX = "__TB_CLAUDE_REF__:"
     private const val CODEX_REF_PREFIX = "__TB_CODEX_REF__:"
@@ -49,9 +50,14 @@ internal object AgentLaunchCommand {
      */
     fun build(agent: String, providerId: String, modelId: String, configuredBase: String?): String {
         val base = configuredBase?.trim()?.takeIf(String::isNotBlank)
-            ?: if (agent == "codex") DEFAULT_CODEX else DEFAULT_CLAUDE
+            ?: when (agent) {
+                "codex" -> DEFAULT_CODEX
+                "antigravity" -> DEFAULT_ANTIGRAVITY
+                else -> DEFAULT_CLAUDE
+            }
         return when (agent) {
             "codex" -> buildCodex(providerId, modelId, base)
+            "antigravity" -> base
             else -> buildClaude(providerId, modelId, base)
         }
     }
@@ -92,12 +98,18 @@ internal object AgentLaunchCommand {
 internal data class AgentRuntimeInfo(
     val agentCommands: AgentCommandPair = AgentCommandPair(),
     val defaultTerminalType: String = "",
+    val nativeChatSessions: Boolean = true,
 )
 
 @kotlinx.serialization.Serializable
 internal data class AgentCommandPair(
     val claude: String = "",
     val codex: String = "",
+    val antigravity: String = "",
 ) {
-    fun of(agent: String): String = if (agent == "codex") codex else claude
+    fun of(agent: String): String = when (agent) {
+        "codex" -> codex
+        "antigravity" -> antigravity
+        else -> claude
+    }
 }

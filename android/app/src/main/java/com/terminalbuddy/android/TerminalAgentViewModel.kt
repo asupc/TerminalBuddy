@@ -135,7 +135,8 @@ internal class TerminalAgentViewModel(application: Application) : AndroidViewMod
         notifyJob = viewModelScope.launch {
             taskNotifications.terminalListChanged.collect { accountId ->
                 if (epoch != generation) return@collect
-                if (aiRepository.accounts.connection(accountId) == connection) {
+                val matched = aiRepository.accounts.connection(accountId)
+                if (matched != null && matched.server == connection.server && matched.username == connection.username && matched.token == connection.token) {
                     refresh()
                     terminalListChangedFlow.tryEmit(Unit)
                 }
@@ -156,6 +157,7 @@ internal class TerminalAgentViewModel(application: Application) : AndroidViewMod
         confirmJob?.cancel(); confirmJob = null
         closeJob?.cancel(); closeJob = null
         notifyJob?.cancel(); notifyJob = null
+        slashCatalogJob?.cancel(); slashCatalogJob = null
         disconnect()
         visible = false
         refreshAgain = false
@@ -198,12 +200,15 @@ internal class TerminalAgentViewModel(application: Application) : AndroidViewMod
                     }
                 }
             } finally {
-                if (listJob === coroutineContext.job && epoch == generation) {
-                    mutable.update { it.copy(listLoading = false) }
-                    // 在途期间又来过刷新请求（列表变化事件）：补刷一次拿到最终状态。
-                    if (refreshAgain) {
-                        refreshAgain = false
-                        refresh()
+                if (listJob === coroutineContext.job) {
+                    listJob = null
+                    if (epoch == generation) {
+                        mutable.update { it.copy(listLoading = false) }
+                        // 在途期间又来过刷新请求（列表变化事件）：补刷一次拿到最终状态。
+                        if (refreshAgain) {
+                            refreshAgain = false
+                            refresh()
+                        }
                     }
                 }
             }
@@ -322,8 +327,10 @@ internal class TerminalAgentViewModel(application: Application) : AndroidViewMod
         val cached = aiRepository.cachedSlashCatalog(provider)
         mutable.update { it.copy(slashCatalog = cached) }
         slashCatalogJob?.cancel()
+        val epoch = generation
         slashCatalogJob = viewModelScope.launch {
             val fetched = aiRepository.fetchServerSlashCatalog(provider, directory) ?: return@launch
+            if (epoch != generation) return@launch
             mutable.update { current ->
                 if (current.selected?.provider.equals(provider, ignoreCase = true)) {
                     current.copy(slashCatalog = fetched)
@@ -422,6 +429,7 @@ internal class TerminalAgentViewModel(application: Application) : AndroidViewMod
         captureInflightReply()
         replyJob?.cancel(); replyJob = null
         confirmJob?.cancel(); confirmJob = null
+        slashCatalogJob?.cancel(); slashCatalogJob = null
         disconnect()
         val current = mutable.value
         val pendingQueue = current.queuedReplies
@@ -643,13 +651,15 @@ internal class TerminalAgentViewModel(application: Application) : AndroidViewMod
                 attempts = 0
                 mutable.update { it.copy(connected = true, reconnecting = false) }
             }
-            override fun onMessage(webSocket: WebSocket, text: String) = dispatch {
+            override fun onMessage(webSocket: WebSocket, text: String) {
                 val frame = runCatching {
                     TerminalAgentFrame.parse(ApiJson.parseToJsonElement(text).asObject())
                 }.getOrNull()
-                if (frame == null) {
-                    mutable.update { it.copy(messagesError = "镜像消息格式不正确，请更新服务端") }
-                } else receive(frame)
+                dispatch {
+                    if (frame == null) {
+                        mutable.update { it.copy(messagesError = "镜像消息格式不正确，请更新服务端") }
+                    } else receive(frame)
+                }
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 response?.close()
@@ -704,8 +714,10 @@ internal class TerminalAgentViewModel(application: Application) : AndroidViewMod
                 }
                 matchPendingReply()
             }
-            is TerminalAgentFrame.Status ->
+            is TerminalAgentFrame.Status -> {
                 mutable.update { it.copy(selected = frame.session) }
+                drainQueue()
+            }
             is TerminalAgentFrame.Unavailable ->
                 // 降级：清空旧气泡，只保留元数据与原因。
                 mutable.update {
@@ -760,7 +772,7 @@ internal class TerminalAgentViewModel(application: Application) : AndroidViewMod
 
     override fun onCleared() {
         listJob?.cancel(); listRetryJob?.cancel(); pageJob?.cancel(); replyJob?.cancel(); confirmJob?.cancel()
-        closeJob?.cancel(); notifyJob?.cancel()
+        closeJob?.cancel(); notifyJob?.cancel(); slashCatalogJob?.cancel()
         disconnect()
     }
 

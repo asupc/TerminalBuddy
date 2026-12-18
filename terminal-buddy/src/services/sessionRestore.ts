@@ -11,8 +11,8 @@ import {
   aiSessionList,
   type BackendTerminalInfo,
 } from './tauri';
-import { loadSavedTabs, saveTabsToStorage, useAppStore, type NativeAgentTab, type SavedNativeAgentTab } from '../stores/appStore';
-import { flushPendingSaveTabsIfAny } from '../stores/slices/sessionsSlice';
+import { loadSavedTabs, useAppStore, type NativeAgentTab, type SavedNativeAgentTab } from '../stores/appStore';
+import { flushPendingSaveTabs, flushPendingSaveTabsIfAny } from '../stores/slices/sessionsSlice';
 import { getAppSettings, isAppSettingsInitialized } from '../utils/settings';
 import { containsClaudeRef, isClaudeCommand } from '../utils/claudeLaunch';
 import { buildCodexResumeCommand } from '../utils/codexLaunch';
@@ -48,6 +48,13 @@ function estimateTerminalSize(): { rows: number; cols: number } {
 
 function isLocalShellTerminal(terminalType: string): boolean {
   return ['powershell', 'pwsh', 'cmd', 'bash', 'sh', 'zsh'].includes(terminalType);
+}
+
+function quoteCdDirectory(dir: string): string {
+  if (/^[a-zA-Z]:[\\/]/.test(dir) || dir.startsWith('\\\\')) {
+    return `"${dir.replace(/["`$&|;<>^%!]/g, '')}"`;
+  }
+  return `'${dir.replace(/'/g, "'\\''")}'`;
 }
 
 function waitForNextFrame(): Promise<void> {
@@ -196,7 +203,10 @@ async function restoreTerminalTab(tab: SavedTab): Promise<string | undefined> {
   if (tab.directory) {
     store.setSessionDirectory(terminalId, tab.directory);
     if (!startupPath) {
-      writeToTerminal(terminalId, `cd "${tab.directory}"\r`).catch(() => {});
+      const sanitizedDir = tab.directory.replace(/[\r\n\0]/g, '');
+      if (sanitizedDir) {
+        writeToTerminal(terminalId, `cd ${quoteCdDirectory(sanitizedDir)}\r`).catch(() => {});
+      }
     }
   }
   return terminalId;
@@ -368,8 +378,7 @@ async function restoreSavedTabs(
     store.setActiveSession(restoredActiveId);
     seedRestoredTabHistory(options.recentTabs ?? [], index => restoredSessionIds[index]);
     useAppStore.setState({ _skipSaveTabs: false });
-    const { sessions, activeSessionId } = useAppStore.getState();
-    saveTabsToStorage(sessions, activeSessionId);
+    void flushPendingSaveTabs();
   }
   return restoredSessionIds.filter((id): id is string => id !== undefined);
 }
@@ -618,8 +627,7 @@ export async function restoreTabs() {
     const store = useAppStore.getState();
     if (store.agentTabs.some(tab => tab.key === activeAgentTabKey)) {
       store.setActiveAgentTab(activeAgentTabKey);
-      const state = useAppStore.getState();
-      void saveTabsToStorage(state.sessions, state.activeSessionId);
+      void flushPendingSaveTabs();
     }
   }
 }

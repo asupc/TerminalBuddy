@@ -19,8 +19,8 @@ fn start_http_server(app: AppHandle) -> Result<(), String> {
     let jwt_secret = load_or_create_jwt_secret()
         .map_err(|error| format!("JWT 密钥初始化失败：{}", error))?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    *SHUTDOWN_TX.lock().unwrap() = Some(shutdown_tx);
-    *JWT_SECRET.lock().unwrap() = Some(jwt_secret.clone());
+    *SHUTDOWN_TX.lock().unwrap_or_else(|e| e.into_inner()) = Some(shutdown_tx);
+    *JWT_SECRET.lock().unwrap_or_else(|e| e.into_inner()) = Some(jwt_secret.clone());
     crate::runtime::async_runtime::spawn(crate::web::server::run_server(
         settings.web_api_port,
         jwt_secret,
@@ -31,15 +31,15 @@ fn start_http_server(app: AppHandle) -> Result<(), String> {
 }
 
 pub fn sync_http_server(app: AppHandle) -> Result<(), String> {
-    let running = SHUTDOWN_TX.lock().unwrap().is_some();
+    let running = SHUTDOWN_TX.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     let should_run = should_run_http_server();
     if should_run && !running {
         start_http_server(app)?;
     } else if !should_run && running {
-        if let Some(tx) = SHUTDOWN_TX.lock().unwrap().take() {
+        if let Some(tx) = SHUTDOWN_TX.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = tx.send(true);
         }
-        *JWT_SECRET.lock().unwrap() = None;
+        *JWT_SECRET.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     Ok(())
 }
@@ -49,10 +49,10 @@ pub async fn restart_web_server(app: AppHandle) -> Result<String, String> {
     let settings = SettingsService::get_settings();
 
     // Stop existing server
-    if let Some(tx) = SHUTDOWN_TX.lock().unwrap().take() {
+    if let Some(tx) = SHUTDOWN_TX.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = tx.send(true);
     }
-    *JWT_SECRET.lock().unwrap() = None;
+    *JWT_SECRET.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
     if !should_run_http_server() {
         return Ok("HTTP 服务已停止".into());
@@ -83,7 +83,7 @@ pub fn get_web_quick_access_url() -> Result<String, String> {
     }
     let jwt_secret = JWT_SECRET
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .clone()
         .ok_or_else(|| "Web 服务未启动".to_string())?;
     let token = crate::web::auth::generate_jwt(&settings.web_api_username, &jwt_secret)?;

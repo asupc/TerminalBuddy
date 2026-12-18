@@ -178,8 +178,15 @@ export const AgentDrawer = memo(function AgentDrawer({
   }, []);
 
   // 宽屏左缘拖拽调宽。
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => {
+    resizeCleanupRef.current?.();
+  }, []);
+
   const startResize = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
+    resizeCleanupRef.current?.();
     const startX = event.clientX;
     const startWidth = width;
     setResizing(true);
@@ -188,13 +195,19 @@ export const AgentDrawer = memo(function AgentDrawer({
       const maxAllowed = Math.min(MAX_WIDTH, Math.round(window.innerWidth * 0.92));
       setCustomWidth(Math.min(maxAllowed, Math.max(minWidth, startWidth + delta)));
     };
-    const onUp = () => {
+    const cleanup = () => {
       setResizing(false);
       window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('mouseup', cleanup);
+      window.removeEventListener('blur', cleanup);
+      if (resizeCleanupRef.current === cleanup) {
+        resizeCleanupRef.current = null;
+      }
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('mouseup', cleanup);
+    window.addEventListener('blur', cleanup);
   }, [minWidth, width]);
 
   // Esc 关闭。监听挂在 document 上：焦点可能落在抽屉内的任意元素。

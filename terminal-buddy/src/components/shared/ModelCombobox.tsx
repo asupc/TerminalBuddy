@@ -99,6 +99,7 @@ export function ModelCombobox({
   const visibleResults = results.slice(0, 60);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === 'Escape' && open) {
       // 先关闭列表，避免外层弹窗同时处理 Escape 而丢失编辑内容。
       event.preventDefault();

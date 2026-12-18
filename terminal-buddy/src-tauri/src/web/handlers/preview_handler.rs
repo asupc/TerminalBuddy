@@ -216,37 +216,42 @@ pub async fn create_fs_mount(
     _claims: ClaimsFromRequest,
     Json(req): Json<CreateFsMountRequest>,
 ) -> Result<Json<CreateFsMountResponse>, ApiError> {
-    let raw_path = req.path.trim();
+    let raw_path = req.path.trim().to_string();
     if raw_path.is_empty() {
         return Err(ApiError::BadRequest("文件路径不能为空".to_string()));
     }
-    let target = std::fs::canonicalize(raw_path)
-        .map_err(|_| ApiError::NotFound(format!("文件或目录不存在：{}", raw_path)))?;
+    let req_root_dir = req.root_dir.clone();
+    let (canonical_root, canonical_entry) = tokio::task::spawn_blocking(move || {
+        let target = std::fs::canonicalize(&raw_path)
+            .map_err(|_| ApiError::NotFound(format!("文件或目录不存在：{}", raw_path)))?;
 
-    let (canonical_root, canonical_entry) = if target.is_dir() {
-        let index = target.join("index.html");
-        let entry = if index.is_file() {
-            std::fs::canonicalize(&index).unwrap_or(index)
+        if target.is_dir() {
+            let index = target.join("index.html");
+            let entry = if index.is_file() {
+                std::fs::canonicalize(&index).unwrap_or(index)
+            } else {
+                return Err(ApiError::BadRequest("目录中未找到 index.html".to_string()));
+            };
+            Ok((target, entry))
+        } else if target.is_file() {
+            let default_root = target
+                .parent()
+                .map(PathBuf::from)
+                .ok_or_else(|| ApiError::BadRequest("无法确定文件所在目录".to_string()))?;
+            let chosen_root = match req_root_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(dir) => match std::fs::canonicalize(dir) {
+                    Ok(root) if root.is_dir() && target.starts_with(&root) => root,
+                    _ => default_root,
+                },
+                None => default_root,
+            };
+            Ok((chosen_root, target))
         } else {
-            return Err(ApiError::BadRequest("目录中未找到 index.html".to_string()));
-        };
-        (target, entry)
-    } else if target.is_file() {
-        let default_root = target
-            .parent()
-            .map(PathBuf::from)
-            .ok_or_else(|| ApiError::BadRequest("无法确定文件所在目录".to_string()))?;
-        let chosen_root = match req.root_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(dir) => match std::fs::canonicalize(dir) {
-                Ok(root) if root.is_dir() && target.starts_with(&root) => root,
-                _ => default_root,
-            },
-            None => default_root,
-        };
-        (chosen_root, target)
-    } else {
-        return Err(ApiError::BadRequest("仅支持预览普通文件或目录".to_string()));
-    };
+            Err(ApiError::BadRequest("仅支持预览普通文件或目录".to_string()))
+        }
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))??;
 
     let rel_path = canonical_entry
         .strip_prefix(&canonical_root)
@@ -288,8 +293,13 @@ pub async fn create_port_mount(
     _claims: ClaimsFromRequest,
     Json(req): Json<CreatePortMountRequest>,
 ) -> Result<Json<CreatePortMountResponse>, ApiError> {
-    if req.port == 0 {
-        return Err(ApiError::BadRequest("端口号必须在 1 到 65535 之间".to_string()));
+    if req.port < 1024 {
+        return Err(ApiError::BadRequest("端口号必须在 1024 到 65535 之间".to_string()));
+    }
+    let web_api_port = crate::services::SettingsService::get_settings().web_api_port;
+    let hook_port = crate::services::ClaudeHookService::server_port();
+    if req.port == web_api_port || (hook_port != 0 && req.port == hook_port) {
+        return Err(ApiError::Forbidden("禁止代理 TerminalBuddy 内部服务端口".to_string()));
     }
     let now = Instant::now();
     let mount_id = insert_mount(PreviewMount::Port {
@@ -386,7 +396,10 @@ async fn serve_fs_inner(mount_id: &str, rel_path: &str, headers: &HeaderMap) -> 
             return Err(ApiError::BadRequest("挂载类型不匹配".to_string()));
         }
     };
-    let file_path = resolve_safe_mount_file(&root_dir, rel_path)?;
+    let rel_owned = rel_path.to_string();
+    let file_path = tokio::task::spawn_blocking(move || resolve_safe_mount_file(&root_dir, &rel_owned))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))??;
     let mut file = tokio::fs::File::open(&file_path)
         .await
         .map_err(|e| ApiError::NotFound(format!("读取预览文件失败：{}", e)))?;
@@ -396,6 +409,10 @@ async fn serve_fs_inner(mount_id: &str, rel_path: &str, headers: &HeaderMap) -> 
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let total_len = meta.len();
     let mime = mime_for_path(&file_path);
+    let needs_sandbox_csp = mime.starts_with("text/html")
+        || mime.starts_with("image/svg+xml")
+        || mime.starts_with("application/xhtml+xml")
+        || mime.starts_with("application/xml");
 
     if let Some(range_header) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
         if let Some((start, end)) = parse_byte_range(range_header, total_len) {
@@ -420,6 +437,9 @@ async fn serve_fs_inner(mount_id: &str, rel_path: &str, headers: &HeaderMap) -> 
                 HeaderName::from_static("x-content-type-options"),
                 HeaderValue::from_static("nosniff"),
             );
+            if needs_sandbox_csp {
+                h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+            }
             return Ok(resp);
         }
     }
@@ -434,6 +454,9 @@ async fn serve_fs_inner(mount_id: &str, rel_path: &str, headers: &HeaderMap) -> 
         HeaderName::from_static("x-content-type-options"),
         HeaderValue::from_static("nosniff"),
     );
+    if needs_sandbox_csp {
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+    }
     Ok(resp)
 }
 
@@ -490,7 +513,15 @@ pub fn rewrite_port_proxy_html(html: &str, prefix: &str) -> String {
     out
 }
 
-async fn forward_port_ws(socket: WebSocket, port: u16, rel_path: String, query: Option<String>) {
+async fn forward_port_ws(
+    socket: WebSocket,
+    port: u16,
+    rel_path: String,
+    query: Option<String>,
+    expires_at: Instant,
+    slot: crate::web::ws::WsConnectionSlot,
+) {
+    let _slot = slot;
     let path_part = rel_path.trim_start_matches('/');
     let url = match query.filter(|q| !q.is_empty()) {
         Some(q) => format!("ws://127.0.0.1:{}/{}?{}", port, path_part, q),
@@ -506,8 +537,15 @@ async fn forward_port_ws(socket: WebSocket, port: u16, rel_path: String, query: 
     };
     let (mut local_tx, mut local_rx) = socket.split();
     let (mut remote_tx, mut remote_rx) = remote.split();
+    let expiry = tokio::time::sleep_until(tokio::time::Instant::from_std(expires_at));
+    tokio::pin!(expiry);
     loop {
         tokio::select! {
+            _ = &mut expiry => {
+                let _ = local_tx.send(AxumWsMessage::Close(None)).await;
+                let _ = remote_tx.send(tokio_tungstenite::tungstenite::Message::Close(None)).await;
+                break;
+            }
             msg = local_rx.next() => {
                 match msg {
                     Some(Ok(AxumWsMessage::Text(text))) => {
@@ -553,16 +591,20 @@ async fn proxy_port_inner(
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let port = match lookup_mount(&mount_id)? {
-        PreviewMount::Port { port, .. } => port,
+    let (port, expires_at) = match lookup_mount(&mount_id)? {
+        PreviewMount::Port { port, expires_at, .. } => (port, expires_at),
         PreviewMount::Fs { .. } => {
             return Err(ApiError::BadRequest("挂载类型不匹配".to_string()));
         }
     };
     let query = request.uri().query().map(str::to_string);
     if let Ok(upgrade) = ws {
+        let slot = crate::web::ws::WsConnectionSlot::acquire().ok_or_else(|| ApiError::TooManyRequests {
+            message: "连接数已达上限，请稍后重试".to_string(),
+            retry_after_secs: 5,
+        })?;
         return Ok(upgrade
-            .on_upgrade(move |socket| forward_port_ws(socket, port, rel_path, query))
+            .on_upgrade(move |socket| forward_port_ws(socket, port, rel_path, query, expires_at, slot))
             .into_response());
     }
 
@@ -657,14 +699,34 @@ async fn proxy_port_inner(
 
     let should_rewrite_html = content_type.contains("text/html")
         && content_encoding.is_empty()
-        && upstream.content_length().unwrap_or(0) <= MAX_HTML_REWRITE_BYTES as u64;
+        && upstream
+            .content_length()
+            .map_or(true, |len| len <= MAX_HTML_REWRITE_BYTES as u64);
 
     if should_rewrite_html {
-        let raw_bytes = upstream
-            .bytes()
-            .await
-            .map_err(|e| ApiError::Internal(format!("读取上游 HTML 失败：{}", e)))?;
-        let text = String::from_utf8_lossy(&raw_bytes);
+        let mut stream = upstream.bytes_stream();
+        let mut buffered = Vec::new();
+        let mut overflow_chunk: Option<Bytes> = None;
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res
+                .map_err(|e| ApiError::Internal(format!("读取上游 HTML 失败：{}", e)))?;
+            if buffered.len().saturating_add(chunk.len()) > MAX_HTML_REWRITE_BYTES {
+                overflow_chunk = Some(chunk);
+                break;
+            }
+            buffered.extend_from_slice(&chunk);
+        }
+        if let Some(chunk) = overflow_chunk {
+            let prefix = futures_util::stream::iter([Ok(Bytes::from(buffered)), Ok(chunk)]);
+            let passthrough = prefix.chain(stream);
+            if let Some(len) = upstream_headers.get(header::CONTENT_LENGTH) {
+                builder = builder.header(header::CONTENT_LENGTH, len);
+            }
+            return builder
+                .body(Body::from_stream(passthrough))
+                .map_err(|e| ApiError::Internal(e.to_string()));
+        }
+        let text = String::from_utf8_lossy(&buffered);
         let rewritten = rewrite_port_proxy_html(&text, &proxy_prefix);
         let out_bytes = Bytes::from(rewritten.into_bytes());
         builder = builder.header(header::CONTENT_LENGTH, HeaderValue::from(out_bytes.len()));

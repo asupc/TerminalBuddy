@@ -557,7 +557,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
       }
     };
 
-    void Promise.all([
+    void Promise.allSettled([
       listen<WebTerminalResizePayload>('terminal-web-resize', (event) => {
         const payload = event.payload;
         if (payload.terminalId !== terminalId || disposed) return;
@@ -602,27 +602,33 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
             void resyncTerminalOutput();
           })]
         : []),
-    ]).then((unlisteners) => {
-      if (disposed) {
-        unlisteners.forEach((unlisten) => unlisten());
-        return;
+    ]).then((results) => {
+      for (const result of results) {
+        if (result.status === 'fulfilled') {
+          if (disposed) {
+            result.value();
+          } else {
+            cleanupFns.push(result.value);
+          }
+        } else {
+          console.error(`Failed to register terminal listener[${terminalId}]:`, result.reason);
+        }
       }
-      cleanupFns.push(...unlisteners);
     });
 
     // Register the listener before attaching, but hold live events until the
     // startup snapshot has been written. The backend handshake guarantees that
     // snapshot output is never also emitted as a live event.
     (async () => {
-      const tListener = performance.now();
-      void bootLog(`initTerminal[${terminalId}]: registering onTerminalOutput listener`);
-      const unlisten = await onTerminalOutput(terminalId, pipeline.handleLiveOutput);
-      if (disposed) { unlisten(); return; }
-      cleanupFns.push(unlisten);
-      void bootLog(`initTerminal[${terminalId}]: onTerminalOutput registered in ${(performance.now() - tListener).toFixed(0)}ms`);
-
-      // Atomically attach and fetch everything produced before live delivery starts.
       try {
+        const tListener = performance.now();
+        void bootLog(`initTerminal[${terminalId}]: registering onTerminalOutput listener`);
+        const unlisten = await onTerminalOutput(terminalId, pipeline.handleLiveOutput);
+        if (disposed) { unlisten(); return; }
+        cleanupFns.push(unlisten);
+        void bootLog(`initTerminal[${terminalId}]: onTerminalOutput registered in ${(performance.now() - tListener).toFixed(0)}ms`);
+
+        // Atomically attach and fetch everything produced before live delivery starts.
         const tDrain = performance.now();
         const drained = await drainTerminalOutput(terminalId);
         if (drained && !disposed) {
@@ -633,7 +639,7 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         }
         void bootLog(`initTerminal[${terminalId}]: drainTerminalOutput took ${(performance.now() - tDrain).toFixed(0)}ms, len=${drained?.length ?? 0}`);
       } catch (err) {
-        console.error('Failed to drain terminal output:', err);
+        console.error('Failed to attach/drain terminal output:', err);
         if (!disposed) {
           pipeline.flushPendingLiveOutput();
         }

@@ -285,11 +285,12 @@ internal class ServerTerminalViewModel(application: Application) : AndroidViewMo
         val epoch = generation
         actionJob = viewModelScope.launch {
             try {
-                val terminals = repository.terminals(connection)
+                val allTerminals = repository.allTerminals(connection)
                 if (epoch != generation || mutable.value.selected?.id != selected.id) return@launch
-                val exists = terminals.any { it.id == selected.id }
+                val exists = allTerminals.any { it.id == selected.id }
+                val webTerminals = allTerminals.filter { it.owner == "web" }
                 mutable.update { it.copy(
-                    terminals = terminals, ended = !exists,
+                    terminals = webTerminals, ended = !exists,
                     status = if (exists) "等待连接" else "原终端已不存在",
                     terminalError = if (exists) null else "服务已恢复，原终端已结束或因服务重启被移除。升级结果请查看服务或脚本日志。",
                 ) }

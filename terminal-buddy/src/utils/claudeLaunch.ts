@@ -2,8 +2,6 @@ import type { Profile } from '../types';
 
 export const DEFAULT_CLAUDE_COMMAND = 'claude --dangerously-skip-permissions';
 
-const LOCAL_SHELL_TYPES: string[] = ['powershell', 'pwsh', 'cmd'];
-
 /** 引用可注入的本地 shell 类型全集（后端 ssh/docker/k8s 分支丢弃引用，不在此列）。 */
 const REF_LOCAL_SHELL_TYPES: string[] = ['powershell', 'pwsh', 'cmd', 'bash', 'sh', 'zsh'];
 
@@ -41,7 +39,7 @@ export function isClaudeCommand(command: string): boolean {
  * 远程连接不算——恢复会话要在本地目录里起 claude。
  */
 export function isClaudeLaunchProfile(profile: Profile): boolean {
-  if (!LOCAL_SHELL_TYPES.includes(profile.terminalType)) return false;
+  if (!REF_LOCAL_SHELL_TYPES.includes(profile.terminalType)) return false;
   return profile.startupCommands.some(isClaudeCommand);
 }
 

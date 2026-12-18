@@ -94,6 +94,7 @@ const { TabContextMenu } = load('src/components/shell/TabContextMenu.tsx', {
   '../../utils/openTerminalInDir': openTerminal,
   '../../services/tauri': tauri,
   '../../services/platform': { supportsSystemExplorerOpen: () => true },
+  '../../services/dialog': { showAlert: async () => {}, showConfirm: async () => true },
 });
 const sliceMocks = Object.fromEntries(
   ['profiles', 'fileTree', 'sessions', 'tabs', 'transfers', 'window', 'claudeLaunch'].map(name => ['./slices/' + name + 'Slice', {}]),

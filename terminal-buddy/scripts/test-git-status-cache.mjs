@@ -131,7 +131,7 @@ const tests = [
     assert.equal(cache.calls.length, 2);
   }],
   ['pending parent refreshes do not replace a nested-directory lookup', async () => {
-    const nested = `${root}\nested`;
+    const nested = `${root}\\nested`;
     const pending = deferred();
     let refreshPending = false;
     const cache = createCache(path => path === nested

@@ -175,16 +175,32 @@ pub async fn set_plan_mode(claims: ClaimsFromRequest, Path(id): Path<String>, Js
     blocking(move || service::set_plan_mode(&id, &claims.0.sub, input.enabled)).await
 }
 pub async fn run_command(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<AiSessionCommand>) -> Result<Json<AiSession>, ApiError> {
-    blocking(move || service::run_command(&id, &claims.0.sub, &input.command)).await
+    tokio::task::spawn_blocking(move || {
+        let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
+        super::ensure_project_scope(&session.project_path)?;
+        service::run_command(&id, &claims.0.sub, &input.command).map(Json).map_err(service_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
 }
 pub async fn rewind(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<RewindAiSession>) -> Result<Json<AiSession>, ApiError> {
-    blocking(move || service::rewind(&id, &claims.0.sub, &input.message_id, input.revert_files)).await
+    tokio::task::spawn_blocking(move || {
+        let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
+        super::ensure_project_scope(&session.project_path)?;
+        service::rewind(&id, &claims.0.sub, &input.message_id, input.revert_files).map(Json).map_err(service_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
 }
 pub async fn fork(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<ForkAiSession>) -> Result<Json<AiSession>, ApiError> {
-    blocking(move || service::fork(&id, &claims.0.sub, &input.up_to_message_id)).await
+    tokio::task::spawn_blocking(move || {
+        let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
+        super::ensure_project_scope(&session.project_path)?;
+        service::fork(&id, &claims.0.sub, &input.up_to_message_id).map(Json).map_err(service_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
 }
 pub async fn answer(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<AnswerAiApproval>) -> Result<Json<()>, ApiError> {
-    blocking(move || service::answer(&id, &claims.0.sub, input)).await
+    tokio::task::spawn_blocking(move || {
+        let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
+        super::ensure_project_scope(&session.project_path)?;
+        service::answer(&id, &claims.0.sub, input).map(Json).map_err(service_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
 }
 pub async fn delete(claims: ClaimsFromRequest, Path(id): Path<String>) -> Result<Json<()>, ApiError> {
     blocking(move || service::delete(&id, &claims.0.sub)).await
@@ -193,9 +209,14 @@ pub async fn socket(ws: WebSocketUpgrade, State(state): State<AppState>, Path(id
     let token = params.get("token").cloned().ok_or_else(|| ApiError::Unauthorized("请先登录".into()))?;
     let claims = verify_token(&token, &state.jwt_secret).map_err(|_| ApiError::Unauthorized("登录已过期，请重新登录".into()))?;
     let owner = claims.sub;
+    let slot = crate::web::ws::WsConnectionSlot::acquire().ok_or_else(|| ApiError::TooManyRequests {
+        message: "连接数已达上限，请稍后重试".to_string(),
+        retry_after_secs: 5,
+    })?;
     let initial = { let id = id.clone(); let owner = owner.clone(); blocking(move || service::get(&id, &owner)).await?.0 };
     let mut session_changes = service::subscribe_session_changes(&id);
     Ok(ws.max_message_size(AI_WS_MAX_MESSAGE_SIZE).max_frame_size(AI_WS_MAX_MESSAGE_SIZE).on_upgrade(move |socket| async move {
+        let _slot = slot;
         let (mut sender, mut receiver) = socket.split();
         let send_updates = async {
             let mut revision = initial.revision;
@@ -295,8 +316,13 @@ pub async fn notifications_socket(ws: WebSocketUpgrade, State(state): State<AppS
     let token = params.get("token").cloned().ok_or_else(|| ApiError::Unauthorized("请先登录".into()))?;
     let claims = verify_token(&token, &state.jwt_secret).map_err(|_| ApiError::Unauthorized("登录已过期，请重新登录".into()))?;
     let owner = claims.sub;
+    let slot = crate::web::ws::WsConnectionSlot::acquire().ok_or_else(|| ApiError::TooManyRequests {
+        message: "连接数已达上限，请稍后重试".to_string(),
+        retry_after_secs: 5,
+    })?;
     let initial = { let owner = owner.clone(); blocking(move || service::list(&owner)).await?.0 };
     Ok(ws.max_message_size(AI_WS_MAX_MESSAGE_SIZE).max_frame_size(AI_WS_MAX_MESSAGE_SIZE).on_upgrade(move |socket| async move {
+        let _slot = slot;
         let (mut sender, mut receiver) = socket.split();
         let send_updates = async {
             let mut previous: Vec<_> = initial.iter().map(|s| (s.id.clone(), s.revision, s.desktop_open)).collect();

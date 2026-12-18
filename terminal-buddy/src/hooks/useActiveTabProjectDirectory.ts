@@ -6,6 +6,7 @@ import { effectiveProfilePath, projectForDirectory } from '../utils/projectPath'
 export function useActiveTabProjectDirectory(): string | undefined {
   const activeSpecialTab = useAppStore(state => state.activeSpecialTab);
   const gitHistoryTab = useAppStore(state => state.gitHistoryTab);
+  const gitChangesTab = useAppStore(state => state.gitChangesTab);
   const claudeReplayTab = useAppStore(state => state.claudeReplayTab);
   const activeAgentTabKey = useAppStore(state => state.activeAgentTabKey);
   const agentTabs = useAppStore(state => state.agentTabs);
@@ -28,11 +29,13 @@ export function useActiveTabProjectDirectory(): string | undefined {
       : undefined;
     const directory = activeSpecialTab === 'git-history'
       ? gitHistoryTab?.repoRoot
-      : activeSpecialTab === 'claude-replay'
-        ? claudeReplayTab?.projectDir
-        : activeSpecialTab === 'agent-chat'
-          ? agentDirectory
-          : undefined;
+      : activeSpecialTab === 'git-changes'
+        ? gitChangesTab?.repoRoot
+        : activeSpecialTab === 'claude-replay'
+          ? claudeReplayTab?.projectDir
+          : activeSpecialTab === 'agent-chat'
+            ? agentDirectory
+            : undefined;
     if (activeSpecialTab) {
       return directory ? projectForDirectory(projects, directory)?.path ?? directory : undefined;
     }
@@ -48,5 +51,5 @@ export function useActiveTabProjectDirectory(): string | undefined {
     if (assignedProject?.path.trim()) return assignedProject.path;
     const path = sessionDirectories[session.id] || (profile && effectiveProfilePath(profile, projects));
     return path ? projectForDirectory(projects, path)?.path ?? path : undefined;
-  }, [activeSpecialTab, gitHistoryTab, claudeReplayTab, activeAgentTabKey, agentTabs, activeSessionId, sessions, profiles, projects, sessionDirectories]);
+  }, [activeSpecialTab, gitHistoryTab, gitChangesTab, claudeReplayTab, activeAgentTabKey, agentTabs, activeSessionId, sessions, profiles, projects, sessionDirectories]);
 }

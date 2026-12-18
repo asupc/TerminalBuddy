@@ -12,7 +12,10 @@ pub async fn list(
     State(_state): State<AppState>,
     _claims: ClaimsFromRequest,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let raw = ClientDataService::read(HISTORY_KEY).map_err(ApiError::Internal)?;
+    let raw = tokio::task::spawn_blocking(|| ClientDataService::read(HISTORY_KEY))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(ApiError::Internal)?;
     let value: serde_json::Value = match raw {
         Some(content) => {
             serde_json::from_str(&content).unwrap_or_else(|_| serde_json::Value::Array(vec![]))
@@ -33,6 +36,9 @@ pub async fn replace(
     }
     let serialized =
         serde_json::to_string(&value).map_err(|e| ApiError::Internal(e.to_string()))?;
-    ClientDataService::write(HISTORY_KEY, &serialized).map_err(ApiError::Internal)?;
+    tokio::task::spawn_blocking(move || ClientDataService::write(HISTORY_KEY, &serialized))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(ApiError::Internal)?;
     Ok(Json(value))
 }

@@ -52,7 +52,7 @@ pub async fn list(
     let providers = tokio::task::spawn_blocking(llm_provider_service::list_providers)
         .await
         .map_err(|error| ApiError::Internal(format!("查询任务执行失败: {}", error)))?
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::BadRequest)?;
     no_store_json(&providers)
 }
 
@@ -67,7 +67,7 @@ pub async fn create(
     let view = tokio::task::spawn_blocking(move || llm_provider_service::save_provider(input))
         .await
         .map_err(|error| ApiError::Internal(format!("保存任务执行失败: {}", error)))?
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::BadRequest)?;
     no_store_json(&view)
 }
 
@@ -81,7 +81,7 @@ pub async fn update(
     let view = tokio::task::spawn_blocking(move || llm_provider_service::save_provider(input))
         .await
         .map_err(|error| ApiError::Internal(format!("保存任务执行失败: {}", error)))?
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::BadRequest)?;
     no_store_json(&view)
 }
 
@@ -93,7 +93,7 @@ pub async fn remove(
     let providers = tokio::task::spawn_blocking(move || llm_provider_service::delete_provider(&id))
         .await
         .map_err(|error| ApiError::Internal(format!("删除任务执行失败: {}", error)))?
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::BadRequest)?;
     no_store_json(&providers)
 }
 
@@ -106,7 +106,7 @@ pub async fn set_default(
         tokio::task::spawn_blocking(move || llm_provider_service::set_default_provider(&id))
             .await
             .map_err(|error| ApiError::Internal(format!("保存任务执行失败: {}", error)))?
-            .map_err(ApiError::Internal)?;
+            .map_err(ApiError::BadRequest)?;
     no_store_json(&providers)
 }
 
@@ -119,7 +119,7 @@ pub async fn clear_default(
         tokio::task::spawn_blocking(llm_provider_service::clear_default_provider)
             .await
             .map_err(|error| ApiError::Internal(format!("保存任务执行失败: {}", error)))?
-            .map_err(ApiError::Internal)?;
+            .map_err(ApiError::BadRequest)?;
     no_store_json(&providers)
 }
 
@@ -132,7 +132,7 @@ pub async fn update_order(
         tokio::task::spawn_blocking(move || llm_provider_service::update_provider_order(&req.ids))
             .await
             .map_err(|error| ApiError::Internal(format!("保存任务执行失败: {}", error)))?
-            .map_err(ApiError::Internal)?;
+            .map_err(ApiError::BadRequest)?;
     no_store_json(&providers)
 }
 
@@ -149,7 +149,7 @@ pub async fn fetch_models(
         req.provider_id.as_deref(),
     )
     .await
-    .map_err(ApiError::Internal)?;
+    .map_err(ApiError::BadRequest)?;
     no_store_json(&models)
 }
 
@@ -160,6 +160,6 @@ pub async fn launch_targets(
     let targets = tokio::task::spawn_blocking(llm_provider_service::list_launch_targets)
         .await
         .map_err(|error| ApiError::Internal(format!("查询任务执行失败: {}", error)))?
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::BadRequest)?;
     Ok(Json(targets))
 }

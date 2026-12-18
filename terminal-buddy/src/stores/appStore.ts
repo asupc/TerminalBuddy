@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { Profile, TerminalSession, TabGroup, RemoteFileEntry, ServerStats, TransferItem, SessionHistoryProvider, AgentSessionBinding } from "../types";
 import { readClientData, writeClientData } from "../services/tauri";
+import { serverPathsCaseInsensitive } from "../services/platform";
 import { serializeRecentTabs } from "../utils/tabActivation";
 import { createProfilesSlice } from "./slices/profilesSlice";
 import { createFileTreeSlice } from "./slices/fileTreeSlice";
@@ -340,7 +341,8 @@ export async function initFileTreeNav() {
 				useAppStore.setState({ fileSortDir: data.sortDir });
 			}
 			if (Array.isArray(data?.roots)) {
-				const fileRoots = data.roots.filter((path: unknown): path is string => typeof path === "string" && path.trim().length > 0).filter((path: string, index: number, paths: string[]) => paths.findIndex((candidate) => candidate.toLowerCase() === path.toLowerCase()) === index);
+				const rootKey = (path: string) => (serverPathsCaseInsensitive() ? path.toLowerCase() : path);
+				const fileRoots = data.roots.filter((path: unknown): path is string => typeof path === "string" && path.trim().length > 0).filter((path: string, index: number, paths: string[]) => paths.findIndex((candidate) => rootKey(candidate) === rootKey(path)) === index);
 				useAppStore.setState({ fileRoots });
 			}
 		}

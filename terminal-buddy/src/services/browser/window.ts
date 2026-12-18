@@ -17,7 +17,7 @@ const browserWindow = {
     if (!enabled && document.fullscreenElement) await document.exitFullscreen();
   },
   maximize: () => invoke<void>('window_toggle_maximize'),
-  unmaximize: () => document.exitFullscreen(),
+  unmaximize: async () => { if (document.fullscreenElement) await document.exitFullscreen(); },
   minimize: () => invoke<void>('window_minimize'),
   close: () => invoke<void>('window_close'),
   setTitle: async (title: string) => { document.title = title; },

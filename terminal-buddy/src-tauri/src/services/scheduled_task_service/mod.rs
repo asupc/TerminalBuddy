@@ -452,6 +452,20 @@ fn schedule_key(schedule: &TaskSchedule) -> String {
     }
 }
 
+fn initial_once_anchor(task: &ScheduledTask, now_ms: i64) -> i64 {
+    if let TaskSchedule::Once { run_at } = &task.schedule {
+        if let Ok(tz) = parse_timezone(&task.timezone) {
+            if let Some(at) = once_as_utc(run_at, tz) {
+                let at_ms = at.timestamp_millis();
+                if at_ms <= now_ms {
+                    return at_ms - 1;
+                }
+            }
+        }
+    }
+    now_ms
+}
+
 /// 在已校验输入上执行存储层的「读-改-写」。调用方负责传入当前项目 / Profile 列表。
 fn persist_save(
     input: ScheduledTaskInput,
@@ -459,14 +473,25 @@ fn persist_save(
     profiles: &[crate::models::Profile],
     now_ms: i64,
 ) -> Result<(ScheduledTask, bool)> {
-    let mut task = validate_input(input, projects, profiles)?;
     let _guard = store_lock().lock().unwrap_or_else(|error| error.into_inner());
     let mut tasks = load_defs()?;
-    let existing_index = if task.id.is_empty() {
-        None
-    } else {
-        tasks.iter().position(|existing| existing.id == task.id)
-    };
+    let existing_index = input
+        .id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .and_then(|id| tasks.iter().position(|existing| existing.id == id));
+    let allow_past_once = !input.enabled
+        || existing_index.is_some_and(|index| {
+            let old = &tasks[index];
+            schedule_key(&input.schedule) == schedule_key(&old.schedule)
+                && input.timezone.trim() == old.timezone
+        });
+    let mut task = crate::models::scheduled_task::validate_input_with_options(
+        input,
+        projects,
+        profiles,
+        allow_past_once,
+    )?;
     let created = existing_index.is_none();
     match existing_index {
         Some(index) => {
@@ -476,7 +501,11 @@ fn persist_save(
             // 只有调度方式 / 时区变化才重置锚点：改名、改 Prompt 不应导致立刻触发。
             let schedule_changed =
                 schedule_key(&task.schedule) != schedule_key(&old.schedule) || task.timezone != old.timezone;
-            task.last_scheduled_at = if schedule_changed { Some(now_ms) } else { old.last_scheduled_at };
+            task.last_scheduled_at = if schedule_changed {
+                Some(initial_once_anchor(&task, now_ms))
+            } else {
+                old.last_scheduled_at
+            };
             task.updated_at = now_ms;
             tasks[index] = task.clone();
         }
@@ -490,8 +519,9 @@ fn persist_save(
             task.id = Uuid::new_v4().to_string();
             task.created_at = now_ms;
             task.updated_at = now_ms;
-            // 保存后不应立刻补跑创建之前的计划时刻。
-            task.last_scheduled_at = Some(now_ms);
+            // 保存后不应立刻补跑创建之前的计划时刻；但「仅一次」落在当前分钟宽限窗口内时，
+            // 将锚点置为 at - 1，确保下一次 tick 正常触发。
+            task.last_scheduled_at = Some(initial_once_anchor(&task, now_ms));
             tasks.push(task.clone());
         }
     }
@@ -512,10 +542,10 @@ pub fn save(app: &AppHandle, input: ScheduledTaskInput) -> Result<ScheduledTaskV
 }
 
 pub fn delete(app: &AppHandle, id: &str) -> Result<()> {
+    let _guard = store_lock().lock().unwrap_or_else(|error| error.into_inner());
     if active_run_id(id).is_some() {
         return Err("定时任务正在执行中，请先停止后再删除".into());
     }
-    let _guard = store_lock().lock().unwrap_or_else(|error| error.into_inner());
     let mut tasks = load_defs()?;
     let Some(index) = tasks.iter().position(|task| task.id == id) else {
         return Err("定时任务不存在，可能已被删除".into());

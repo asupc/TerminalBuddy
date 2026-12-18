@@ -91,28 +91,54 @@ pub fn get_account_quota(
         .map_err(|e| format!("启动 agy 查询用量失败：{e}"))?;
     #[cfg(all(feature = "desktop", windows))]
     _handoff_guard.track_pid(child.id());
+    let mut tree = crate::services::process_tree::ProcessTree::attach(&child);
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_handle = thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_handle = thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
     let deadline = Instant::now() + Duration::from_secs(25);
     loop {
-        if child
-            .try_wait()
-            .map_err(|e| format!("等待 agy 用量查询失败：{e}"))?
-            .is_some()
-        {
-            break;
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(80));
+            }
+            Ok(None) => {
+                tree.terminate(&mut child);
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err("查询 Antigravity 额度超时".into());
+            }
+            Err(e) => {
+                tree.terminate(&mut child);
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("等待 agy 用量查询失败：{e}"));
+            }
         }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("查询 Antigravity 额度超时".into());
-        }
-        thread::sleep(Duration::from_millis(80));
     }
 
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("读取 agy 用量输出失败：{e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let _ = child.wait();
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout_bytes).to_string();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).to_string();
 
     let mut summary = if !stdout.trim().is_empty() {
         parse_gemini_quota_output(normalized_id.clone(), &stdout)

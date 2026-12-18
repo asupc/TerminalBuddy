@@ -18,7 +18,8 @@ fn run_acp(
     let mut new_request: Option<u64> = None;
     let mut prompt_request: Option<u64> = None;
     let mut session_id: Option<String> = None;
-    let mut queued_prompt: Option<PendingInput> = Some(prompt.clone());
+    let mut queued_prompts: std::collections::VecDeque<PendingInput> =
+        std::collections::VecDeque::from([prompt.clone()]);
     let mut turn = Uuid::new_v4().to_string();
     let mut pending_approvals: HashMap<String, AcpPermissionRequest> = HashMap::new();
     let mut checkpoint = Instant::now();
@@ -74,7 +75,7 @@ fn run_acp(
                     }
                 }
                 Control::Message { text, request_id, images } => {
-                    if session_id.is_some() && prompt_request.is_none() {
+                    if session_id.is_some() && prompt_request.is_none() && queued_prompts.is_empty() {
                         turn = Uuid::new_v4().to_string();
                         if let Ok(mut data) = cell.data.lock() {
                             usage::begin_turn(&mut data);
@@ -86,7 +87,7 @@ fn run_acp(
                         idle_since = None;
                         turn_progress = Instant::now();
                     } else {
-                        queued_prompt = Some(PendingInput { text, request_id, images });
+                        queued_prompts.push_back(PendingInput { text, request_id, images });
                     }
                 }
                 Control::Approval(answer) => {
@@ -116,7 +117,17 @@ fn run_acp(
                     }
                 }
             }
-            if let Some(next) = take_pending_if_idle(cell)? {
+            let next_prompt = match queued_prompts.pop_front() {
+                Some(pending) => {
+                    update(cell, |data| {
+                        data.status = "running".into();
+                        usage::begin_turn(data);
+                    });
+                    Some(pending)
+                }
+                None => take_pending_if_idle(cell)?,
+            };
+            if let Some(next) = next_prompt {
                 turn = Uuid::new_v4().to_string();
                 let sid = session_id.as_deref().unwrap_or_default();
                 let req_id = alloc_id();
@@ -142,11 +153,20 @@ fn run_acp(
             let idle_ready = session_id.is_some()
                 && load_request.is_none()
                 && new_request.is_none()
-                && prompt_request.is_none();
+                && prompt_request.is_none()
+                && queued_prompts.is_empty();
+            if !idle_ready
+                && pending_approvals.is_empty()
+                && turn_progress.elapsed() > AGENT_STALL_TIMEOUT
+            {
+                return Err(format!(
+                    "Antigravity 已超过 {} 分钟没有任何主回合进展，任务可能已停止；聊天记录已保留，可重新发送消息继续",
+                    AGENT_STALL_TIMEOUT.as_secs() / 60
+                ));
+            }
             if retire_idle_process(cell, worker_id, &mut idle_since, idle_ready)? {
                 return Ok(WorkerExit::Retired);
             }
-            let _ = turn_progress;
             continue;
         };
         turn_progress = Instant::now();
@@ -197,10 +217,12 @@ fn run_acp(
                         let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, "model", model));
                     }
                 }
-                if let Some(pending) = queued_prompt.take() {
+                if let Some(pending) = queued_prompts.pop_front() {
                     let req_id = alloc_id();
                     write_json(stdin, acp::session_prompt_request(req_id, &sid, &pending.text, &pending.images)?)?;
                     prompt_request = Some(req_id);
+                    idle_since = None;
+                    turn_progress = Instant::now();
                 }
                 continue;
             }
@@ -225,7 +247,7 @@ fn run_acp(
                         let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, "model", model));
                     }
                 }
-                if let Some(pending) = queued_prompt.take() {
+                if let Some(pending) = queued_prompts.pop_front() {
                     let prompt_text = if load_fallback_new {
                         load_fallback_new = false;
                         build_acp_handoff_prompt(cell, &pending)
@@ -235,6 +257,8 @@ fn run_acp(
                     let req_id = alloc_id();
                     write_json(stdin, acp::session_prompt_request(req_id, &sid, &prompt_text, &pending.images)?)?;
                     prompt_request = Some(req_id);
+                    idle_since = None;
+                    turn_progress = Instant::now();
                 } else {
                     load_fallback_new = false;
                 }

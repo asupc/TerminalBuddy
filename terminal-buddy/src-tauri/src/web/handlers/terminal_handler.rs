@@ -41,9 +41,18 @@ pub async fn start(
             crate::models::TerminalClientKind::Mobile => TerminalCreator::Mobile,
             crate::models::TerminalClientKind::Desktop => TerminalCreator::Desktop,
         };
+        if let Some(path) = req.startup_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            if !std::path::Path::new(path).is_dir() {
+                return Err(ApiError::BadRequest("终端启动目录不存在或不是目录".to_string()));
+            }
+            super::desktop_handler::scoped_file(path)?;
+        }
         if !req.profile_id.trim().is_empty() {
-            crate::services::ProfileService::get_profile(&req.profile_id)
+            let profile = crate::services::ProfileService::get_profile(&req.profile_id)
                 .map_err(|_| ApiError::BadRequest("该配置已删除或不存在，请刷新项目配置后重试".to_string()))?;
+            if let Some(path) = crate::services::ProfileService::effective_startup_path(&profile) {
+                super::desktop_handler::scoped_file(&path)?;
+            }
         }
         let terminal_id = if req.profile_id.trim().is_empty() {
             ts.create_blank_terminal(
