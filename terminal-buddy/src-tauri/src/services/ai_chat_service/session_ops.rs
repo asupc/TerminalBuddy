@@ -1109,10 +1109,23 @@ fn change_pending_input_with_response(cell: &Cell, request_id: &str, text: Optio
 }
 
 
+/// 构造后台静默执行的 git 命令：Windows 下附加 CREATE_NO_WINDOW，防止 GUI 进程弹出控制台导致整窗闪烁。
+fn git_command() -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// 捕获当前项目目录的轻量 Git tree 哈希（非 Git 仓库或失败时静默返回 None）。
 fn capture_git_tree_checkpoint(project_path: &str) -> Option<String> {
     if project_path.trim().is_empty() { return None; }
-    let output = Command::new("git")
+    let output = git_command()
         .args(["-C", project_path, "write-tree"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1125,7 +1138,7 @@ fn capture_git_tree_checkpoint(project_path: &str) -> Option<String> {
 
 /// 为单会话创建独立 Git Worktree（隔离在 `<repo>/.terminal-buddy/worktrees/<short-id>`）。
 fn create_session_worktree(project_path: &str, session_id: &str, requested_branch: Option<&str>) -> Result<AiWorktreeInfo> {
-    let top = Command::new("git")
+    let top = git_command()
         .args(["-C", project_path, "rev-parse", "--show-toplevel"])
         .output()
         .map_err(|e| format!("无法执行 git：{e}"))?;
@@ -1147,7 +1160,7 @@ fn create_session_worktree(project_path: &str, session_id: &str, requested_branc
     fs::create_dir_all(&wt_root).map_err(|e| format!("创建 worktree 目录失败：{e}"))?;
     let wt_path = wt_root.join(&short_id);
     let wt_path_str = PathService::normalize_child_process_path_str(&wt_path.to_string_lossy());
-    let output = Command::new("git")
+    let output = git_command()
         .args(["-C", &origin_repo, "worktree", "add", "-b", &branch, &wt_path_str])
         .output()
         .map_err(|e| format!("创建 Git Worktree 失败：{e}"))?;
@@ -1167,7 +1180,7 @@ fn ensure_worktree_clean_and_remove(wt: &AiWorktreeInfo) -> Result<()> {
     if !Path::new(&wt.path).exists() {
         return Ok(());
     }
-    let status = Command::new("git")
+    let status = git_command()
         .args(["-C", &wt.path, "status", "--porcelain"])
         .output()
         .map_err(|e| format!("检查 Worktree 状态失败：{e}"))?;
@@ -1177,7 +1190,7 @@ fn ensure_worktree_clean_and_remove(wt: &AiWorktreeInfo) -> Result<()> {
             return Err("该会话的 Git Worktree 仍有未提交修改，请先提交或清理后再删除会话".into());
         }
     }
-    let _ = Command::new("git")
+    let _ = git_command()
         .args(["-C", &wt.origin_repo, "worktree", "remove", &wt.path])
         .output();
     Ok(())
@@ -1312,12 +1325,12 @@ pub fn rewind(id: &str, owner: &str, message_id: &str, revert_files: bool) -> Re
     let mut files_reverted = false;
     if revert_files {
         if let Some(tree_hash) = data.turn_checkpoints.get(message_id).cloned() {
-            let read_ok = Command::new("git")
+            let read_ok = git_command()
                 .args(["-C", &data.project_path, "read-tree", &tree_hash])
                 .output()
                 .is_ok_and(|o| o.status.success());
             if read_ok {
-                let checkout_ok = Command::new("git")
+                let checkout_ok = git_command()
                     .args(["-C", &data.project_path, "checkout-index", "-a", "-f"])
                     .output()
                     .is_ok_and(|o| o.status.success());
