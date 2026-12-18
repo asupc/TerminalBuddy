@@ -220,6 +220,11 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   const scanPromisesRef = useRef<Partial<Record<SessionHistoryProvider, Promise<ClaudeHistoryScanResult>>>>({});
   const loadRequestRef = useRef(0);
   const searchRequestRef = useRef(0);
+  const scopeCacheRef = useRef<Map<string, UnifiedSessionItem[]>>(new Map());
+  const scopeCacheKey = useMemo(
+    () => `${activeProviders.join(',')}|${includeArchived ? 1 : 0}|${activeScope ?? '*'}`,
+    [activeProviders, includeArchived, activeScope],
+  );
 
   useEffect(() => {
     setScopeDismissed(false);
@@ -345,6 +350,14 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
         showToast(`加载${isRightUnified ? '' : ` ${history.label}`}会话失败: ${errors[0]}`, 'error');
       } else {
         merged.sort((a, b) => (b.updatedAt ?? b.startedAt ?? 0) - (a.updatedAt ?? a.startedAt ?? 0));
+        const cache = scopeCacheRef.current;
+        if (withRescan) cache.clear();
+        cache.delete(scopeCacheKey);
+        cache.set(scopeCacheKey, merged);
+        if (cache.size > 24) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
         setItems(merged);
         setLoaded(true);
       }
@@ -353,35 +366,60 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     } finally {
       if (request === loadRequestRef.current) setLoading(false);
     }
-  }, [activeProviders, history.label, includeArchived, activeScope, isRightUnified, showToast]);
+  }, [activeProviders, history.label, includeArchived, activeScope, isRightUnified, scopeCacheKey, showToast]);
 
-  // 首次可见才扫描；隐藏期间不读取历史，再次展开只刷新列表。
+  // 首次可见才扫描；隐藏期间不读取历史，切换项目时先命中内存缓存再防抖刷新，避免快速点选引发 IPC 风暴。
   useEffect(() => {
     if (!isActive) return;
-    void load(!initialLoadRef.current);
-    initialLoadRef.current = true;
-    return () => { loadRequestRef.current += 1; };
-  }, [load, isActive]);
+    if (!initialLoadRef.current) {
+      initialLoadRef.current = true;
+      void load(true);
+      return () => { loadRequestRef.current += 1; };
+    }
+    const cached = scopeCacheRef.current.get(scopeCacheKey);
+    if (cached) {
+      setItems(cached);
+      setLoaded(true);
+    }
+    const timer = window.setTimeout(() => {
+      void load(false);
+    }, 100);
+    return () => {
+      window.clearTimeout(timer);
+      loadRequestRef.current += 1;
+    };
+  }, [load, isActive, scopeCacheKey]);
 
   // 扫描只处理最近一批，剩余由后台补齐任务分批索引；每批完成广播一次，
-  // 这里跟着重取列表即可，绝不能再触发 rescan（否则补齐任务层层叠加）。
+  // 合并短时间内的多 Agent 广播后重取列表，绝不能再触发 rescan（否则补齐任务层层叠加）。
   useEffect(() => {
     if (!isActive) return;
+    let refreshTimer: number | null = null;
+    const scheduleRefresh = () => {
+      scopeCacheRef.current.clear();
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        void load(false);
+      }, 150);
+    };
     const unlisteners = activeProviders.map(source =>
       listen<ClaudeHistoryScanResult>(sessionHistory(source).indexedEvent, event => {
         setPendingCount(event.payload.pending);
-        void load(false);
+        scheduleRefresh();
       }),
     );
     return () => {
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
       unlisteners.forEach(promise => { void promise.then(fn => fn()); });
     };
   }, [activeProviders, load, isActive]);
 
-  // 服务端自动归档完成后重取列表：两个 Agent 的会话都可能被归档，与当前面板无关。
+  // 服务端自动归档完成后重取列表：各 Agent 的会话都可能被归档，与当前面板无关。
   useEffect(() => {
     if (!isActive) return;
     const unlisten = listen(AGENT_HISTORY_AUTO_ARCHIVED_EVENT, () => {
+      scopeCacheRef.current.clear();
       void load(false);
     });
     return () => {
@@ -401,6 +439,10 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   // lastClickRegion 落进终端区不会改写，那样终端里敲 Delete 会被当成删除会话记录。
   // 面板内点击时同步写 lastClickRegion='history'，让 TabNav/ConfigNav 的 F2 不再抢走按键。
   useEffect(() => {
+    if (!isActive) {
+      pointerInPanelRef.current = false;
+      return;
+    }
     const track = (e: MouseEvent) => {
       const root = rootRef.current;
       pointerInPanelRef.current = Boolean(
@@ -412,11 +454,12 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     };
     document.addEventListener('mousedown', track, true);
     return () => document.removeEventListener('mousedown', track, true);
-  }, []);
+  }, [isActive]);
 
   // 会话 → 运行中终端映射（provider:sessionId → terminalId）
   const liveTerminalBySession = useMemo(() => {
     const map = new Map<string, string>();
+    if (!isActive) return map;
     if (activeProviders.includes('claude')) {
       for (const [terminalId, claudeId] of Object.entries(claudeSessionIds)) {
         map.set(sessionRowKey('claude', claudeId), terminalId);
@@ -437,7 +480,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
       }
     }
     return map;
-  }, [activeProviders, sessions, claudeSessionIds]);
+  }, [isActive, activeProviders, sessions, claudeSessionIds]);
 
   const filteredItems = useMemo(() => {
     const keyword = query.trim().toLowerCase();
@@ -699,7 +742,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     <div
       ref={rootRef}
       className={`claude-hist${isSidebarMode ? ' sidebar-mode' : ''}${dockSide === 'right' ? ' dock-right' : (historyPanelVisible ? '' : ' collapsed')}`}
-      style={{ width }}
+      style={dockSide === 'right' && !isActive ? { display: 'none' } : { width }}
     >
       <div className="panel-titlebar">
         <span className="panel-title">会话历史</span>

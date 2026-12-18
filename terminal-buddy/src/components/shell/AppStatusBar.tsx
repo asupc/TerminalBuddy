@@ -334,7 +334,7 @@ export const AppStatusBar = memo(function AppStatusBar() {
   // 「项目与命令」面板获得焦点时，状态栏切换到选中项目 / 命令的上下文；
   // 点击终端或会话标签后焦点离开面板，状态栏恢复跟随活动会话。
   const selection = useMemo<SidebarSelection | null>(() => {
-    if (!configPanelVisible || lastClickRegion !== 'config' || !selectedProfileId) return null;
+    if (!configPanelVisible || (lastClickRegion !== 'config' && lastClickRegion !== 'history') || !selectedProfileId) return null;
 
     // 项目节点：面板里用项目名作为树节点 id。
     const selectedProject = projects.find(item => item.name === selectedProfileId);

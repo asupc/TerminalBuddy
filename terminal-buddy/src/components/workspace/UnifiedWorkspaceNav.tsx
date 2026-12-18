@@ -137,6 +137,8 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
   const terminalActivities = useAppStore(s => s.terminalActivities);
   const selectedProfileId = useAppStore(s => s.selectedProfileId);
   const selectProfile = useAppStore(s => s.selectProfile);
+  const lastClickRegion = useAppStore(s => s.lastClickRegion);
+  const isNavSelectionActive = lastClickRegion === 'config' || lastClickRegion === 'history';
   const setProfiles = useAppStore(s => s.setProfiles);
   const removeProfile = useAppStore(s => s.removeProfile);
   const setActiveAgentTab = useAppStore(s => s.setActiveAgentTab);
@@ -576,24 +578,45 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
             const project = projectsByName.get(group.id);
             const isExpanded = isSearching || !collapsedProjects.has(group.id);
             const cmdExpanded = (isSearching && group.profiles.length > 0) || expandedCmdGroups.has(group.id);
+            const isProjectSelected = isNavSelectionActive && selectedProfileId === group.id;
             return (
-              <div key={group.id} className="uwn-project-block" role="treeitem" aria-expanded={isExpanded}>
+              <div key={group.id} className="uwn-project-block" role="treeitem" aria-expanded={isExpanded} aria-selected={isProjectSelected}>
                 {/* Project Header */}
                 <div
-                  className="uwn-project-row"
-                  onClick={() => toggleProject(group.id)}
+                  className={`uwn-project-row${isProjectSelected ? ' selected' : ''}`}
+                  onClick={() => {
+                    const store = useAppStore.getState();
+                    const wasSelected = (store.lastClickRegion === 'config' || store.lastClickRegion === 'history')
+                      && store.selectedProfileId === group.id;
+                    store.setLastClickRegion('config');
+                    selectProfile(group.id);
+                    if (wasSelected) toggleProject(group.id);
+                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    useAppStore.getState().setLastClickRegion('config');
+                    selectProfile(group.id);
                     closeAllMenus();
                     setGroupContextMenu({ x: e.clientX, y: e.clientY, group: group.id });
                   }}
                 >
-                  <ChevronRight
-                    size={13}
-                    className={`uwn-chevron${isExpanded ? ' expanded' : ''}`}
-                    aria-hidden="true"
-                  />
+                  <button
+                    type="button"
+                    className="uwn-chevron-btn"
+                    title={isExpanded ? '折叠项目' : '展开项目'}
+                    aria-label={isExpanded ? `折叠 ${group.label}` : `展开 ${group.label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleProject(group.id);
+                    }}
+                  >
+                    <ChevronRight
+                      size={13}
+                      className={`uwn-chevron${isExpanded ? ' expanded' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
                   {isExpanded ? (
                     <FolderOpen size={14} className="uwn-folder-icon" aria-hidden="true" />
                   ) : (
@@ -657,7 +680,9 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                             className={`uwn-session-row${active ? ' active' : ''}`}
                             title={tab.title}
                             onClick={() => {
-                              useAppStore.getState().setLastClickRegion('tab');
+                              const store = useAppStore.getState();
+                              store.setLastClickRegion('tab');
+                              store.selectProfile(null);
                               setActiveAgentTab(tab.key);
                             }}
                             onAuxClick={(e) => {
@@ -775,6 +800,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                           onClick={() => {
                             const store = useAppStore.getState();
                             store.setLastClickRegion('tab');
+                            store.selectProfile(null);
                             if (isChanges && store.gitChangesTab) store.openGitChangesTab(store.gitChangesTab);
                             else if (!isChanges && store.gitHistoryTab) store.openGitHistoryTab(store.gitHistoryTab);
                           }}
@@ -843,7 +869,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                               return (
                                 <div
                                   key={profile.id}
-                                  className={`uwn-cmd-row${selectedProfileId === profile.id ? ' selected' : ''}`}
+                                  className={`uwn-cmd-row${isNavSelectionActive && selectedProfileId === profile.id ? ' selected' : ''}`}
                                   title={firstCmd ? `${profile.name}（双击运行）\n${firstCmd}` : `${profile.name}（双击运行）`}
                                   onClick={() => {
                                     useAppStore.getState().setLastClickRegion('config');

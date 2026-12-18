@@ -15,6 +15,8 @@ import {
   Moon,
   Palette,
   PanelLeft,
+  PanelRightClose,
+  PanelRightOpen,
   RefreshCw,
   Settings,
   Sparkles,
@@ -70,6 +72,8 @@ interface TitleBarProps {
   onToggleConfigPanel: () => void;
   onToggleFileTree: () => void;
   onToggleHistoryPanel: () => void;
+  rightHistoryPinned?: boolean;
+  onToggleRightHistory?: () => void;
   updateInfo: UpdateInfo | null;
   onUpdateDismiss: () => void;
   onPromoteToUpdate: (info: UpdateInfo) => void;
@@ -103,6 +107,8 @@ export const TitleBar: FC<TitleBarProps> = ({
   onToggleConfigPanel,
   onToggleFileTree,
   onToggleHistoryPanel,
+  rightHistoryPinned = false,
+  onToggleRightHistory,
   updateInfo,
   onUpdateDismiss,
   onPromoteToUpdate,
@@ -431,6 +437,18 @@ export const TitleBar: FC<TitleBarProps> = ({
           >
             {splitMode === '2x2' ? <Grid2X2 /> : <Columns2 />}
           </button>
+          {onToggleRightHistory && (
+            <button
+              type="button"
+              className={`titlebar-btn titlebar-action-btn ${rightHistoryPinned ? 'active' : ''}`}
+              onClick={onToggleRightHistory}
+              title={rightHistoryPinned ? '隐藏 Agent 会话历史' : '显示 Agent 会话历史'}
+              aria-label={rightHistoryPinned ? '隐藏 Agent 会话历史' : '显示 Agent 会话历史'}
+              aria-pressed={rightHistoryPinned}
+            >
+              {rightHistoryPinned ? <PanelRightClose aria-hidden="true" /> : <PanelRightOpen aria-hidden="true" />}
+            </button>
+          )}
           <div className="theme-skin-trigger" ref={themePickerRef}>
             <button
               ref={themeButtonRef}

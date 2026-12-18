@@ -2,8 +2,11 @@ import { useMemo } from 'react';
 import { useAppStore } from '../stores/appStore';
 import { effectiveProfilePath, projectForDirectory } from '../utils/projectPath';
 
-/** The project root associated with the selected workspace tab. */
+/** The project root associated with the selected project/profile in navigation, or the active workspace tab. */
 export function useActiveTabProjectDirectory(): string | undefined {
+  const configPanelVisible = useAppStore(state => state.configPanelVisible);
+  const lastClickRegion = useAppStore(state => state.lastClickRegion);
+  const selectedProfileId = useAppStore(state => state.selectedProfileId);
   const activeSpecialTab = useAppStore(state => state.activeSpecialTab);
   const gitHistoryTab = useAppStore(state => state.gitHistoryTab);
   const gitChangesTab = useAppStore(state => state.gitChangesTab);
@@ -17,6 +20,25 @@ export function useActiveTabProjectDirectory(): string | undefined {
   const sessionDirectories = useAppStore(state => state.sessionDirectories);
 
   return useMemo(() => {
+    // 项目导航选中项目或命令时优先跟随选中项（点击右侧历史面板期间保持选中上下文）。
+    if (
+      configPanelVisible
+      && (lastClickRegion === 'config' || lastClickRegion === 'history')
+      && selectedProfileId
+    ) {
+      const selectedProject = projects.find(item => item.name === selectedProfileId);
+      if (selectedProject) {
+        return selectedProject.path.trim() || undefined;
+      }
+      const selectedProfile = profiles.find(item => item.id === selectedProfileId);
+      if (selectedProfile) {
+        const assignedProject = projects.find(item => item.name === selectedProfile.group);
+        if (assignedProject?.path.trim()) return assignedProject.path;
+        const path = effectiveProfilePath(selectedProfile, projects);
+        return path ? projectForDirectory(projects, path)?.path ?? path : undefined;
+      }
+    }
+
     const activeAgentTab = activeSpecialTab === 'agent-chat'
       ? agentTabs.find(tab => tab.key === activeAgentTabKey)
       : undefined;
@@ -51,5 +73,20 @@ export function useActiveTabProjectDirectory(): string | undefined {
     if (assignedProject?.path.trim()) return assignedProject.path;
     const path = sessionDirectories[session.id] || (profile && effectiveProfilePath(profile, projects));
     return path ? projectForDirectory(projects, path)?.path ?? path : undefined;
-  }, [activeSpecialTab, gitHistoryTab, gitChangesTab, claudeReplayTab, activeAgentTabKey, agentTabs, activeSessionId, sessions, profiles, projects, sessionDirectories]);
+  }, [
+    configPanelVisible,
+    lastClickRegion,
+    selectedProfileId,
+    activeSpecialTab,
+    gitHistoryTab,
+    gitChangesTab,
+    claudeReplayTab,
+    activeAgentTabKey,
+    agentTabs,
+    activeSessionId,
+    sessions,
+    profiles,
+    projects,
+    sessionDirectories,
+  ]);
 }

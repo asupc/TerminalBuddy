@@ -28,7 +28,7 @@ import { getAllProfiles, getProjects, startTerminal, startBlankTerminal, updateP
 import { compareVersions } from './utils/version';
 import { APP_VERSION } from './version';
 import { migrateLocalStorageToBackend } from './utils/migration';
-import { TERMINAL_RESIZE_EVENT, type TerminalResizeDetail } from './utils/terminalResizeEvent';
+import { notifyTerminalPanelResize, TERMINAL_RESIZE_EVENT, type TerminalResizeDetail } from './utils/terminalResizeEvent';
 import { initializeClaudeNotificationActions } from './services/claudeNotification';
 import { initAppHotkeys, registerHotkeyAction } from './services/hotkeys';
 import { restoreTabs, launchTerminalSession, reconcileBackendSessions, markStartupRestoreComplete, scheduleBrowserResync, restoreAgentChatTabs } from './services/sessionRestore';
@@ -102,28 +102,47 @@ function App() {
   const effectiveUiStyle = isUnifiedLayout ? 'default' : uiStyle;
   const [showStatusBar, setShowStatusBar] = useState(() => getAppSettings().showStatusBar);
   const [agentRightHistoryPinned, setAgentRightHistoryPinned] = useState(() => getAppSettings().agentRightHistoryPinned);
-  const activeSpecialTab = useAppStore(s => s.activeSpecialTab);
-  const activeAgentTabKey = useAppStore(s => s.activeAgentTabKey);
-  const agentTabs = useAppStore(s => s.agentTabs);
-  const activeSessionId = useAppStore(s => s.activeSessionId);
-  const sessions = useAppStore(s => s.sessions);
-  const claudeSessionIds = useAppStore(s => s.claudeSessionIds);
   const [sidebarPanel, setSidebarPanel] = useState<SidebarPanel | null>(() => getAppSettings().sidebarPanel);
   // 文件与历史面板首次可见才挂载，之后保留组件状态，隐藏时暂停目录读取与历史刷新。
-  const [everOpened, setEverOpened] = useState({ files: false, history: false });
+  const [everOpened, setEverOpened] = useState({ files: false, history: false, rightHistory: false });
   const filePanelActive = !isUnifiedLayout && panelSettingsReady && windowMode !== 'panels-hidden'
     && (effectiveUiStyle === 'sidebar' ? sidebarPanel === 'files' : fileTreeVisible);
   const historyPanelActive = !isUnifiedLayout && panelSettingsReady && windowMode !== 'panels-hidden'
     && (effectiveUiStyle === 'sidebar' ? sidebarPanel === 'history' : historyPanelVisible);
+  const rightHistoryActive = panelSettingsReady && agentRightHistoryPinned && windowMode !== 'panels-hidden' && !historyPanelActive;
 
   useEffect(() => {
-    if (!filePanelActive && !historyPanelActive) return;
+    if (!filePanelActive && !historyPanelActive && !rightHistoryActive) return;
     setEverOpened(prev => {
       const files = prev.files || filePanelActive;
       const history = prev.history || historyPanelActive;
-      return files === prev.files && history === prev.history ? prev : { files, history };
+      const rightHistory = prev.rightHistory || rightHistoryActive;
+      return files === prev.files && history === prev.history && rightHistory === prev.rightHistory
+        ? prev
+        : { files, history, rightHistory };
     });
-  }, [filePanelActive, historyPanelActive]);
+  }, [filePanelActive, historyPanelActive, rightHistoryActive]);
+
+  const rightHistoryResizeInitRef = useRef(false);
+  useEffect(() => {
+    if (!rightHistoryResizeInitRef.current) {
+      rightHistoryResizeInitRef.current = true;
+      return;
+    }
+    notifyTerminalPanelResize();
+  }, [rightHistoryActive]);
+
+  const handleToggleRightHistory = useCallback(() => {
+    const current = getAppSettings();
+    saveAppSettings({ ...current, agentRightHistoryPinned: !current.agentRightHistoryPinned });
+  }, []);
+
+  const handleCloseRightHistory = useCallback(() => {
+    const current = getAppSettings();
+    if (current.agentRightHistoryPinned) {
+      saveAppSettings({ ...current, agentRightHistoryPinned: false });
+    }
+  }, []);
 
   useEffect(() => {
     if (!panelSettingsReady) return;
@@ -826,6 +845,8 @@ function App() {
         onToggleConfigPanel={toggleConfigPanel}
         onToggleFileTree={toggleFileTree}
         onToggleHistoryPanel={toggleHistoryPanel}
+        rightHistoryPinned={agentRightHistoryPinned}
+        onToggleRightHistory={handleToggleRightHistory}
         updateInfo={updateInfo}
         onUpdateDismiss={() => setUpdateInfo(null)}
         onPromoteToUpdate={handlePromoteToUpdate}
@@ -910,41 +931,16 @@ function App() {
             />
           ) : undefined}
         />
-        {(() => {
-          if (!agentRightHistoryPinned || windowMode === 'panels-hidden' || historyPanelActive) return null;
-          let activeAgentProvider: 'claude' | 'codex' | 'antigravity' | null = null;
-          if (activeSpecialTab === 'agent-chat') {
-            const tab = agentTabs.find(t => t.key === activeAgentTabKey);
-            if (tab?.provider) activeAgentProvider = tab.provider;
-          } else if (!activeSpecialTab && activeSessionId) {
-            if (claudeSessionIds[activeSessionId]) {
-              activeAgentProvider = 'claude';
-            } else {
-              const sess = sessions.find(s => s.id === activeSessionId);
-              const cmd = `${sess?.profileName || ''} ${sess?.extraParams || ''}`.toLowerCase();
-              if (/\bantigravity\b|\bagy\b/.test(cmd)) activeAgentProvider = 'antigravity';
-              else if (/\bcodex\b/.test(cmd)) activeAgentProvider = 'codex';
-              else if (/\bclaude\b/.test(cmd)) activeAgentProvider = 'claude';
-            }
-          }
-          if (!activeAgentProvider) return null;
-          return (
-            <Suspense fallback={null}>
-              <HistoryPanel
-                isSidebarMode={true}
-                isActive={true}
-                dockSide="right"
-                preferredProvider={activeAgentProvider}
-                onClose={() => {
-                  const current = getAppSettings();
-                  if (current.agentRightHistoryPinned) {
-                    saveAppSettings({ ...current, agentRightHistoryPinned: false });
-                  }
-                }}
-              />
-            </Suspense>
-          );
-        })()}
+        {(rightHistoryActive || everOpened.rightHistory) && (
+          <Suspense fallback={null}>
+            <HistoryPanel
+              isSidebarMode={true}
+              isActive={rightHistoryActive}
+              dockSide="right"
+              onClose={handleCloseRightHistory}
+            />
+          </Suspense>
+        )}
       </div>
       {showStatusBar && windowMode !== 'panels-hidden' && <AppStatusBar />}
       <div className="cartoon-anime1-overlay" aria-hidden="true">
