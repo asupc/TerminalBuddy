@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Clock3,
   Cpu,
   Folder,
   FolderTree,
@@ -27,7 +26,6 @@ import { getWebApiStatus, openInExplorer } from '../../services/tauri';
 import { isBrowserClient, supportsSystemExplorerOpen } from '../../services/platform';
 import { openTerminalInDir } from '../../utils/openTerminalInDir';
 import { fitContextMenuToViewport } from '../../utils/contextMenu';
-import { getAppSettings } from '../../utils/settings';
 import { notifyStatusBarPopoverOpen, subscribeStatusBarPopoverOpen } from '../../utils/statusbarPopoverBus';
 import { isClaudeLaunchProfile } from '../../utils/claudeLaunch';
 import { antigravityAccountIdFromCommand } from '../../utils/antigravityLaunch';
@@ -125,29 +123,6 @@ function useWebApiBarStatus(): WebApiBarStatus | null {
 
   return status;
 }
-
-function pad(value: number): string {
-  return String(value).padStart(2, '0');
-}
-
-/** 时钟独立刷新，避免每分钟重渲染整条状态栏。 */
-const StatusBarClock = memo(function StatusBarClock() {
-  const [now, setNow] = useState(() => new Date());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
-  const date = `${now.getFullYear()} 年 ${now.getMonth() + 1} 月 ${now.getDate()} 日`;
-  return (
-    <span className="app-statusbar-item" title={`本地时间 · ${date}`}>
-      <Clock3 className="app-statusbar-icon" aria-hidden="true" />
-      <span className="app-statusbar-mono">{time}</span>
-    </span>
-  );
-});
 
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 GB';
@@ -302,7 +277,6 @@ export const AppStatusBar = memo(function AppStatusBar() {
   const openSettingsDialog = useAppStore(s => s.openSettingsDialog);
   const showToast = useAppStore(s => s.showToast);
   const [fileManagerOpen, setFileManagerOpen] = useState(false);
-  const [showClock, setShowClock] = useState(() => getAppSettings().showStatusBarClock !== false);
   const [dirMenu, setDirMenu] = useState<{ x: number; y: number; path: string; canBrowseLocal: boolean } | null>(null);
   const dirMenuRef = useRef<HTMLDivElement>(null);
   // 合并后的历史入口：记住当前在浮层中选中的 Agent。
@@ -310,12 +284,6 @@ export const AppStatusBar = memo(function AppStatusBar() {
   const [agentHistoryAnchor, setAgentHistoryAnchor] = useState<{ left: number; bottom: number } | null>(null);
   // 触发浮层的按钮，供浮层判断「点的是入口本身」而不是外部点击。
   const agentHistoryRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    const syncSettings = () => setShowClock(getAppSettings().showStatusBarClock !== false);
-    window.addEventListener('app-settings-changed', syncSettings);
-    return () => window.removeEventListener('app-settings-changed', syncSettings);
-  }, []);
 
   useEffect(() => subscribeStatusBarPopoverOpen('agent-history', () => setAgentHistoryOpen(null)), []);
   useEffect(() => subscribeStatusBarPopoverOpen('dir-menu', () => setDirMenu(null)), []);
@@ -762,8 +730,6 @@ export const AppStatusBar = memo(function AppStatusBar() {
         <ScheduledTasksStatusEntry />
 
         <StatusBarResources />
-
-        {showClock && <StatusBarClock />}
       </span>
 
       {contextDirectory && fileManagerOpen && (
