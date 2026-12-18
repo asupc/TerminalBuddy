@@ -27,7 +27,6 @@ import { getAgentCliEnvironment, type AgentCliEnvironment } from './services/age
 import { getAllProfiles, getProjects, startTerminal, startBlankTerminal, updateProfileLastUsed, createProfile, updateProfile, windowExitApp, startMstsc, getBackendAppSettings, getClaudeSessionsForTerminals, getAgentSessionsForTerminals, checkAppUpdate, readClientData, type UpdateInfo } from './services/tauri';
 import { compareVersions } from './utils/version';
 import { APP_VERSION } from './version';
-import { initPersistedTemplates, initCmdOverrides, initCustomCommands } from './data/commandTemplates';
 import { migrateLocalStorageToBackend } from './utils/migration';
 import { TERMINAL_RESIZE_EVENT, type TerminalResizeDetail } from './utils/terminalResizeEvent';
 import { initializeClaudeNotificationActions } from './services/claudeNotification';
@@ -296,8 +295,6 @@ function App() {
       setPanelSettingsReady(true);
 
       await initFileTreeNav();
-      await initCmdOverrides();
-      await initCustomCommands();
 
       // 文件排除规则回读（审查 H-9）：持久化在 ClientData/exclusion_patterns，
       // 读取失败或无记录时保持默认规则。直接 setState，避免触发 action 里的写回。
@@ -338,7 +335,6 @@ function App() {
         setEnableTabNav(getAppSettings().enableTabNavigation);
       }
 
-      initPersistedTemplates();
       await loadProfiles();
 
       // dev（Vite 开发服务器）下不自动恢复：改代码重启频繁，恢复会连带拉起一堆

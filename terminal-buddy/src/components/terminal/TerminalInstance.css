@@ -170,8 +170,6 @@ html.tb-ctrl-pressed .terminal-instance .xterm-hyperlink,
   color: var(--text-primary, #ccc);
 }
 
-/* Autocomplete popup */
-
 /* ===== 统一「快速回到底部」悬浮按钮 ===== */
 .terminal-scroll-bottom-btn {
   position: absolute;

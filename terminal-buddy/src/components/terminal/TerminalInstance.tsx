@@ -385,7 +385,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         // 返回 false 让这些键冒泡到 document，不被 xterm 消费
         if (e.type === 'keydown' && (e.key === 'F11' || e.key === 'F2')) return false;
         // 应用内快捷键（导航开关/设置/新建/关闭标签）放行到 window 分发器,不被 xterm 消费;
-        // autocomplete 不在此列,由 capture 阶段 handleKeyDown 本地拦截
         if (isAppHotkeyEvent(e)) return false;
         return true;
       });

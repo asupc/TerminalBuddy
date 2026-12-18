@@ -329,7 +329,7 @@ export const saveAppSettings = (settings: AppSettings) => {
   window.dispatchEvent(new CustomEvent('app-settings-changed'));
 };
 
-// --- 补全面板快捷键 ---
+// --- 快捷键格式化与匹配 ---
 
 // 统一按键显示名：空格显示为 Space，单个字母大写，其余按键原样（如 /、F2）
 const normalizeHotkeyKey = (key: string): string => {

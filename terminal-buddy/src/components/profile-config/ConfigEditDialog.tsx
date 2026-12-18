@@ -6,7 +6,6 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { createProfile, updateProfile, deleteProfile } from '../../services/tauri';
 import { showAlert } from '../../services/dialog';
 import { PRESET_THEMES, TAB_COLORS, type Profile } from '../../types';
-import { COMMAND_TEMPLATES } from '../../data/commandTemplates';
 import { useAppStore } from '../../stores/appStore';
 import { ConfirmDialog, Dialog } from '../shared/Dialog';
 import { ProjectPicker } from './ProjectPicker';
@@ -51,11 +50,6 @@ export const ConfigEditDialog: FC<ConfigEditDialogProps> = ({
     profile?.startupCommands?.length ? profile.startupCommands : ['']
   );
   const [dragIndex, setDragIndex] = useState<number | null>(null);
-  const [activeCmdIndex, setActiveCmdIndex] = useState<number | null>(null);
-  const [cmdSuggestions, setCmdSuggestions] = useState<{ name: string; command: string }[]>([]);
-  const [cmdSelectedIndex, setCmdSelectedIndex] = useState(-1);
-  const cmdSuggestionsRef = useRef<HTMLDivElement>(null);
-  const blurTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const dragStateRef = useRef<{ startIndex: number; startY: number } | null>(null);
   const [envVars, setEnvVars] = useState<{ key: string; value: string }[]>(
     profile?.environmentVariables
@@ -73,14 +67,12 @@ export const ConfigEditDialog: FC<ConfigEditDialogProps> = ({
   const dragCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     return () => {
-      if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
       dragCleanupRef.current?.();
     };
   }, []);
 
   const addCommand = () => {
     setStartupCommands([...startupCommands, '']);
-    setActiveCmdIndex(startupCommands.length);
   };
 
   const removeCommand = (index: number) => {
@@ -91,43 +83,6 @@ export const ConfigEditDialog: FC<ConfigEditDialogProps> = ({
     const next = [...startupCommands];
     next[index] = value;
     setStartupCommands(next);
-  };
-
-  const handleCmdInputChange = (index: number, value: string) => {
-    updateCommand(index, value);
-    if (value.trim() === '') {
-      setCmdSuggestions([]);
-      return;
-    }
-    const query = value.toLowerCase();
-    const queryChars = [...query];
-
-    // Fuzzy match: substring first, then character sequence
-    const fuzzyMatch = (text: string): boolean => {
-      const lower = text.toLowerCase();
-      if (lower.includes(query)) return true;
-      let idx = 0;
-      for (const ch of lower) {
-        if (ch === queryChars[idx]) idx++;
-        if (idx === queryChars.length) return true;
-      }
-      return false;
-    };
-
-    const allCommands = COMMAND_TEMPLATES.flatMap(cat => cat.commands);
-    const builtIn = allCommands.filter(cmd =>
-      fuzzyMatch(cmd.command) || fuzzyMatch(cmd.desc)
-    );
-
-    setCmdSuggestions(builtIn);
-    setActiveCmdIndex(index);
-    setCmdSelectedIndex(-1);
-  };
-
-  const selectCmdSuggestion = (cmd: { name: string; command: string }, index: number) => {
-    updateCommand(index, cmd.command);
-    setCmdSuggestions([]);
-    setCmdSelectedIndex(-1);
   };
 
   const handleDragHandleMouseDown = (e: React.MouseEvent, index: number) => {
@@ -320,31 +275,10 @@ export const ConfigEditDialog: FC<ConfigEditDialogProps> = ({
                   <div className="cmd-input-wrapper">
                     <input
                       value={cmd}
-                      onChange={(e) => handleCmdInputChange(index, e.target.value)}
-                      onFocus={() => {
-                        if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
-                        setActiveCmdIndex(index);
-                      }}
-                      onBlur={() => {
-                        blurTimerRef.current = setTimeout(() => setCmdSuggestions([]), 200);
-                      }}
+                      onChange={(e) => updateCommand(index, e.target.value)}
                       placeholder="输入命令..."
                       style={{ fontFamily: 'monospace' }}
                     />
-                    {activeCmdIndex === index && cmdSuggestions.length > 0 && (
-                      <div className="command-suggestions" ref={cmdSuggestionsRef}>
-                        {cmdSuggestions.map((s, si) => (
-                          <div
-                            key={s.command}
-                            className={`suggestion-item ${si === cmdSelectedIndex ? 'selected' : ''}`}
-                            onMouseDown={() => selectCmdSuggestion(s, index)}
-                          >
-                            <span className="suggestion-name">{s.name}</span>
-                            <span className="suggestion-command">{s.command}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
                   </div>
                   {startupCommands.length > 1 && (
                     <button

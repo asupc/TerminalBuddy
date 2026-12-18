@@ -15,7 +15,6 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
-  SquareTerminal,
   type LucideIcon,
 } from 'lucide-react';
 import {
@@ -35,7 +34,6 @@ const AppearanceSettings = lazy(() => import('./AppearanceSettings').then(module
 const HotkeySettings = lazy(() => import('./HotkeySettings').then(module => ({ default: module.HotkeySettings })));
 const DataSettings = lazy(() => import('./DataSettings').then(module => ({ default: module.DataSettings })));
 const ProfilesSettings = lazy(() => import('./ProfilesSettings').then(module => ({ default: module.ProfilesSettings })));
-const CommandsSettings = lazy(() => import('./CommandsSettings').then(module => ({ default: module.CommandsSettings })));
 const ExclusionSettings = lazy(() => import('./ExclusionSettings').then(module => ({ default: module.ExclusionSettings })));
 const AiUsageSettings = lazy(() => import('./AiUsageSettings').then(module => ({ default: module.AiUsageSettings })));
 const WebManageSettings = lazy(() => import('../shared/WebManageDialog').then(module => ({ default: module.WebManageSettings })));
@@ -84,7 +82,6 @@ type SettingsSectionId =
   | 'hotkeys'
   | 'data'
   | 'profiles'
-  | 'commands'
   | 'exclusions'
   | 'ai-usage'
   | 'web-auth'
@@ -123,7 +120,6 @@ const SECTION_GROUPS: ReadonlyArray<SettingsGroup> = [
     label: '终端与连接',
     sections: [
       { id: 'profiles', label: '项目与连接', icon: Plug, description: '按项目与分组集中管理本地终端、命令脚本及远程桌面连接', keywords: ['profile', 'powershell', 'cmd', 'bash', 'mstsc', 'rdp', '项目与命令', '连接'] },
-      { id: 'commands', label: '命令模板', icon: SquareTerminal, description: '常用终端命令模板库与自定义命令', keywords: ['template', 'cmd', 'snippet'] },
       // Docker 网页版专属：非 Docker 环境在 visibleGroups 中过滤掉
       { id: 'web-auth', label: '网页认证', icon: ShieldCheck, description: 'Docker 网页登录管理员密码与主页标题', keywords: ['web', 'docker', 'password', 'title', 'login', 'auth', '认证', '标题'] },
     ],
@@ -316,8 +312,6 @@ export const SettingsPage: FC<SettingsPageProps> = ({ onClose }) => {
         return <DataSettings dataPath={dataPath} askConfirm={askConfirm} setConfirmDialog={setConfirmDialog} onDataPathChanged={setDataPath} />;
       case 'profiles':
         return <ProfilesSettings askConfirm={askConfirm} dismissConfirm={() => setConfirmDialog(null)} />;
-      case 'commands':
-        return <CommandsSettings askConfirm={askConfirm} dismissConfirm={() => setConfirmDialog(null)} />;
       case 'exclusions':
         return <ExclusionSettings askConfirm={askConfirm} setConfirmDialog={setConfirmDialog} />;
       case 'ai-usage':

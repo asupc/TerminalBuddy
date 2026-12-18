@@ -20,7 +20,6 @@ export * from './profiles';
 export * from './scheduledTasks';
 export * from './settings';
 export * from './system';
-export * from './templates';
 export * from './terminal';
 export * from './update';
 export * from './web';

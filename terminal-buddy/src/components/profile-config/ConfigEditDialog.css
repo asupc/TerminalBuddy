@@ -184,46 +184,6 @@
   border-color: var(--accent);
 }
 
-.command-suggestions {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  margin-top: 4px;
-  max-height: 180px;
-  overflow-y: auto;
-  z-index: 10;
-  animation: fadeIn 0.1s ease-out;
-  box-shadow: var(--shadow-menu);
-}
-
-.suggestion-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 8px 12px;
-  cursor: pointer;
-  transition: background-color 0.1s ease;
-}
-
-.suggestion-item:hover,
-.suggestion-item.selected {
-  background: var(--bg-primary);
-}
-
-.suggestion-name {
-  font-size: 13px;
-  color: var(--text-primary);
-}
-
-.suggestion-command {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
 /* Tab color picker */
 .tab-color-options {
   display: flex;

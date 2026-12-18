@@ -656,8 +656,6 @@ pub fn run(context: tauri::Context) {
             save_file_nav_width,
             save_enable_tab_navigation,
             save_single_instance,
-            get_command_templates,
-            init_command_templates,
             // 以下三个命令桌面端有真实调用（DataSettings 导入/导出全部数据）
             export_all_data,
             ensure_dir,

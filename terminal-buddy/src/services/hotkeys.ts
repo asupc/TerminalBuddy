@@ -108,7 +108,7 @@ registerHotkeyAction('closeTab', () => {
   }
 });
 
-// 判断按键事件是否命中任一应用内快捷键（不含 autocomplete 本地拦截与 showWindow 全局动作）
+// 判断按键事件是否命中任一应用内快捷键（不含 showWindow 全局动作）
 export const isAppHotkeyEvent = (e: KeyboardEvent): boolean => {
   if (e.type !== 'keydown') return false;
   for (const action of HOTKEY_ACTIONS) {

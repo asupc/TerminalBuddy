@@ -6,8 +6,6 @@ const MIGRATION_KEYS: Record<string, string> = {
   'saved_tabs': 'terminalbuddy_saved_tabs',
   'settings': 'terminalbuddy_settings',
   'theme': 'terminalbuddy_theme',
-  'cmd_overrides': 'terminalbuddy_cmd_overrides',
-  'cmd_custom': 'terminalbuddy_cmd_custom',
 };
 
 export async function migrateLocalStorageToBackend(): Promise<void> {

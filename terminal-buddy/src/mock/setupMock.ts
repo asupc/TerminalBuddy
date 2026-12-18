@@ -304,14 +304,7 @@ if (import.meta.env.MODE === 'browser-demo' && typeof window !== 'undefined' && 
       case 'save_app_settings':
         return null;
 
-      // ===== Templates & History =====
-      case 'get_command_templates':
-      case 'init_command_templates':
-        return [];
-      case 'get_custom_commands':
-        return [];
-      case 'get_cmd_overrides':
-        return {};
+      // ===== History =====
       case 'get_command_history':
         return [
           { command: 'pnpm run dev', note: '启动商城后台前端' },

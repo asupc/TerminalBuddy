@@ -262,7 +262,7 @@ pub fn set_data_path(new_path: String) -> Result<(), String> {
 
     // 迁移整个数据目录根（审查 H-5）：此前只复制 4 个硬编码子目录，
     // terminal_buddy.db（历史索引+命令历史）、AiSessions/、projects.json、
-    // command_templates.json、providers*.json、jwt.key、server.key、ClaudeAssets/
+    // providers*.json、jwt.key、server.key、ClaudeAssets/
     // 等十余项全部留在旧目录，迁移后表现为「数据丢失」。
     // 任一条目复制失败立即中止，不写 settings.json，当前数据目录保持原样。
     {
@@ -439,19 +439,6 @@ pub fn export_all_data(file_path: String) -> Result<(), String> {
         }
     }
 
-    // Collect single-file data
-    for filename in &["command_templates.json"] {
-        let path = data_dir.join(filename);
-        let stem = filename.trim_end_matches(".json");
-        match read_json_file(&path) {
-            Ok(Some(value)) => {
-                export[stem] = value;
-            }
-            Ok(None) => {}
-            Err(e) => return Err(e),
-        }
-    }
-
     // 命令历史的权威存储已迁 SQLite（app_documents 表，legacy-command-history-v1
     // 迁移是一次性的）：从这里导出，否则读旧 data 目录里多半已不存在的
     // command_history.json，导出恒为空（审查 H-6）。
@@ -522,7 +509,7 @@ pub fn import_all_data(file_path: String) -> Result<(), String> {
     }
 
     // 验证可识别的 key
-    // Themes is accepted for backward compatibility with older backups, but is no longer restored.
+    // Themes and command_templates are accepted for backward compatibility with older backups, but are no longer restored.
     let valid_keys: &[&str] = &[
         "version",
         "exportTime",
@@ -579,17 +566,6 @@ pub fn import_all_data(file_path: String) -> Result<(), String> {
                 map.insert(key.clone(), value.clone());
             }
             write_json_files(&data_dir.join(subdir), &map)?;
-        }
-    }
-
-    // Restore single-file data
-    for filename in &["command_templates"] {
-        if let Some(value) = data.get(filename) {
-            let path = data_dir.join(format!("{}.json", filename));
-            let content = serde_json::to_string_pretty(value)
-                .map_err(|e| format!("序列化JSON失败: {}", e))?;
-            crate::services::atomic_file::atomic_write(&path, content.as_bytes())
-                .map_err(|e| format!("写入文件失败: {}", e))?;
         }
     }
 
