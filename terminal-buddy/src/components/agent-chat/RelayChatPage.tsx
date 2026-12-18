@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MessageSquare, PanelRightClose, PanelRightOpen, Send, SquareTerminal, TriangleAlert } from 'lucide-react';
+import { MessageSquare, Send, SquareTerminal, TriangleAlert } from 'lucide-react';
 import {
   AGENT_UPDATE_EVENT,
   listenTauri,
@@ -15,7 +15,6 @@ import {
 import { useAppStore, type RelayAgentTab } from '../../stores/appStore';
 import { ChatMarkdown } from './ChatMarkdown';
 import { SkillEntry } from './SkillEntry';
-import { getAppSettings, saveAppSettings } from '../../utils/settings';
 import './AgentChat.css';
 
 const REPLY_LIMIT = 2000;
@@ -38,20 +37,6 @@ export function RelayChatPage({ tab }: { tab: RelayAgentTab }) {
   const updateAgentTab = useAppStore(state => state.updateAgentTab);
   const closeAgentTab = useAppStore(state => state.closeAgentTab);
   const [view, setView] = useState<'chat' | 'terminal'>('chat');
-  const [rightHistoryPinned, setRightHistoryPinned] = useState(
-    () => getAppSettings().agentRightHistoryPinned,
-  );
-  useEffect(() => {
-    const sync = () => setRightHistoryPinned(getAppSettings().agentRightHistoryPinned);
-    window.addEventListener('app-settings-changed', sync);
-    return () => window.removeEventListener('app-settings-changed', sync);
-  }, []);
-  const toggleRightHistory = useCallback(() => {
-    const current = getAppSettings();
-    const nextPinned = !current.agentRightHistoryPinned;
-    setRightHistoryPinned(nextPinned);
-    saveAppSettings({ ...current, agentRightHistoryPinned: nextPinned });
-  }, []);
   const [session, setSession] = useState<TerminalAgentSession | null>(null);
   const [messages, setMessages] = useState<RelayReplayMessage[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -276,16 +261,6 @@ export function RelayChatPage({ tab }: { tab: RelayAgentTab }) {
               <SquareTerminal aria-hidden="true" />终端
             </button>
           </div>
-          <button
-            type="button"
-            className={`agent-btn small${rightHistoryPinned ? ' active' : ''}`}
-            title={rightHistoryPinned ? '隐藏右侧会话历史' : '显示右侧会话历史'}
-            aria-label={rightHistoryPinned ? '隐藏右侧会话历史' : '显示右侧会话历史'}
-            aria-pressed={rightHistoryPinned}
-            onClick={toggleRightHistory}
-          >
-            {rightHistoryPinned ? <PanelRightClose aria-hidden="true" /> : <PanelRightOpen aria-hidden="true" />}
-          </button>
         </div>
       </header>
 

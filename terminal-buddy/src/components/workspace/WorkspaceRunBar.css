@@ -146,6 +146,12 @@
   border-color: var(--border-subtle, var(--border));
 }
 
+.wrb-icon-btn.active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
 .wrb-dropdown {
   position: fixed;
   z-index: 2200;

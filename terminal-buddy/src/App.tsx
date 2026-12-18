@@ -928,6 +928,8 @@ function App() {
             <WorkspaceRunBar
               onStartTerminal={handleStartTerminal}
               onAddProfile={handleAddProfile}
+              rightHistoryPinned={agentRightHistoryPinned}
+              onToggleRightHistory={handleToggleRightHistory}
             />
           ) : undefined}
         />

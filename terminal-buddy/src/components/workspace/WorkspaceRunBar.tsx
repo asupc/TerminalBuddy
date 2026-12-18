@@ -1,6 +1,6 @@
 import { FC, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Folder, Play, Plus, Terminal } from 'lucide-react';
+import { ChevronDown, Folder, PanelRightClose, PanelRightOpen, Play, Plus, Terminal } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { terminalDisplayTitle, useTaskSummaryStore } from '../../stores/taskSummaryStore';
 import { projectForDirectory } from '../../utils/projectPath';
@@ -17,11 +17,15 @@ import './WorkspaceRunBar.css';
 interface WorkspaceRunBarProps {
   onStartTerminal: (profile: Profile, extraParams?: string, tabName?: string, extraParamMode?: ExtraParamMode) => void;
   onAddProfile: (defaultGroup?: string) => void;
+  rightHistoryPinned?: boolean;
+  onToggleRightHistory?: () => void;
 }
 
 export const WorkspaceRunBar: FC<WorkspaceRunBarProps> = ({
   onStartTerminal,
   onAddProfile,
+  rightHistoryPinned = false,
+  onToggleRightHistory,
 }) => {
   const projects = useAppStore(s => s.projects);
   const profiles = useAppStore(s => s.profiles);
@@ -259,6 +263,19 @@ export const WorkspaceRunBar: FC<WorkspaceRunBarProps> = ({
         >
           <Plus size={14} />
         </button>
+
+        {onToggleRightHistory && (
+          <button
+            type="button"
+            className={`wrb-icon-btn${rightHistoryPinned ? ' active' : ''}`}
+            title={rightHistoryPinned ? '隐藏 Agent 会话历史' : '显示 Agent 会话历史'}
+            aria-label={rightHistoryPinned ? '隐藏 Agent 会话历史' : '显示 Agent 会话历史'}
+            aria-pressed={rightHistoryPinned}
+            onClick={onToggleRightHistory}
+          >
+            {rightHistoryPinned ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+          </button>
+        )}
       </div>
 
       {dropdownOpen && dropdownPos && createPortal(
