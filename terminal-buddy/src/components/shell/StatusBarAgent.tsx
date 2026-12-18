@@ -149,7 +149,7 @@ export function StatusBarAgent({ view }: { view: AgentStatusView }) {
             <span className="app-statusbar-mono">{geminiQuotaText}</span>
           </span>
         )}
-        {!isAntigravity && effortLabel && (
+        {effortLabel && (
           <span className="app-statusbar-agent-effort">思考 {effortLabel}</span>
         )}
         {contextText && (
@@ -159,7 +159,7 @@ export function StatusBarAgent({ view }: { view: AgentStatusView }) {
             <span className="app-statusbar-mono">{contextText}</span>
           </span>
         )}
-        {!isAntigravity && tokenText && (
+        {tokenText && (
           <span className="app-statusbar-agent-metric app-statusbar-optional">
             <Coins className="app-statusbar-icon" aria-hidden="true" />
             <span className="app-statusbar-mono">{tokenText}</span>

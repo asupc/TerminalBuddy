@@ -384,7 +384,38 @@ export const AppStatusBar = memo(function AppStatusBar() {
   // 选中原生会话时展示模型 / 思考强度 / 上下文 / Token / 缓存命中率。
   const agentStats = useActiveAgentStats(activeNativeAgentTab?.sessionId ?? null);
   const agentModel = agentStats?.model ?? activeNativeAgentTab?.model ?? null;
-  const agentEffort = useAgentEffort(agentStats?.providerId, agentModel);
+  const catalogEffort = useAgentEffort(agentStats?.providerId, agentModel);
+  const agentEffort = useMemo(() => {
+    const opt = agentStats?.configOptions?.find(item =>
+      item.category === 'thought_level'
+      || item.id.toLowerCase().includes('effort')
+      || item.id.toLowerCase().includes('reason'));
+    if (opt && opt.currentValue && opt.currentValue !== 'default') {
+      return opt.options.find(choice => choice.value === opt.currentValue)?.name ?? opt.currentValue;
+    }
+    return agentStats?.reasoningEffort || catalogEffort;
+  }, [agentStats?.configOptions, agentStats?.reasoningEffort, catalogEffort]);
+  const nativeTelemetry = useMemo(() => {
+    if (!agentStats) return null;
+    const turn = agentStats.usage?.lastTurn;
+    const durationSec = turn?.startedAt && turn?.endedAt && turn.endedAt > turn.startedAt
+      ? (turn.endedAt - turn.startedAt) / 1000
+      : null;
+    const latestTps = durationSec && turn?.outputTokens != null && turn.outputTokens > 0
+      ? turn.outputTokens / durationSec
+      : null;
+    if (latestTps == null && agentStats.compactions <= 0) return null;
+    return {
+      latestTps,
+      avgTps: null,
+      avgTtftMs: null,
+      requestCount: 0,
+      compactionCount: agentStats.compactions,
+      estimatedCostUsd: null,
+      cacheSavedUsd: null,
+      compactedPending: false,
+    };
+  }, [agentStats]);
   const terminalLaunch = session && isTerminal
     ? getTaskLaunchInfo(session.extraParams, profile?.startupCommands, session.extraParamMode)
     : undefined;
@@ -442,6 +473,7 @@ export const AppStatusBar = memo(function AppStatusBar() {
     updatedAt: null,
     accountId: activeNativeAgentTab.provider === 'antigravity' ? activeAntigravityAccountId : undefined,
     accountAlias: activeNativeAgentTab.provider === 'antigravity' ? activeAntigravityAlias : undefined,
+    telemetry: nativeTelemetry,
   } : terminalUsage ? {
     provider: terminalUsage.provider,
     providerLabel: agentProviderLabel(terminalUsage.provider),

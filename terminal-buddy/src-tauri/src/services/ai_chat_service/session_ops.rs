@@ -81,11 +81,17 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
     let messages = prefill_history_messages(provider, resume_id, first.total.max(0) as usize)?;
     // 历史预填里可能带 TodoWrite 摘要：据此还原底部清单（agents 不回填，历史子代理已结束）。
     let todos = todos_from_messages(&messages);
+    let mut initial_usage = usage::initial();
+    if first.input_tokens > 0 || first.output_tokens > 0 {
+        initial_usage.session_total.tokens.input_tokens = Some(first.input_tokens.max(0) as u64);
+        initial_usage.session_total.tokens.output_tokens = Some(first.output_tokens.max(0) as u64);
+    }
+    let effective_model = model.or_else(|| first.model.clone().filter(|m| !m.trim().is_empty()));
     let mut data = AiSession { id: id.clone(), title, provider: provider.to_string(),
         provider_id, provider_name: selection.map(|(_, name)| name),
-        project_path: PathService::normalize_child_process_path_str(&first.project_dir), model, reasoning_effort: input.reasoning_effort.clone(),
+        project_path: PathService::normalize_child_process_path_str(&first.project_dir), model: effective_model, reasoning_effort: input.reasoning_effort.clone(),
         status: "idle".into(), messages, approvals: Vec::new(), error: None,
-        usage: Some(usage::initial()), usage_checkpoint: None,
+        usage: Some(initial_usage), usage_checkpoint: None,
         created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
         owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), pending_inputs: Vec::new(),
         slash_catalog: None, todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: match provider { "antigravity" => cached_acp_config_options(), "codex" => vec![codex_reasoning_config_option(input.reasoning_effort.as_deref())], "claude" => vec![claude_reasoning_config_option(input.reasoning_effort.as_deref())], _ => Vec::new() }, queue_paused: false,

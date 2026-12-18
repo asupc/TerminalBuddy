@@ -5,6 +5,7 @@ import {
   aiSessionGet,
   getTerminalAgentUsage,
   listenTauri,
+  type AiConfigOption,
   type AiSession,
   type AiSessionUpdateFrame,
   type AiUsage,
@@ -16,8 +17,21 @@ export interface ActiveAgentStats {
   providerId: string | null;
   providerName: string | null;
   model: string | null;
+  reasoningEffort: string | null;
+  configOptions: AiConfigOption[];
+  compactions: number;
   status: string;
   usage: AiUsage | null;
+}
+
+const nativeStatsCache = new Map<string, ActiveAgentStats>();
+
+function rememberNativeStats(sessionId: string, stats: ActiveAgentStats): void {
+  if (!nativeStatsCache.has(sessionId) && nativeStatsCache.size >= 32) {
+    const oldest = nativeStatsCache.keys().next().value;
+    if (oldest !== undefined) nativeStatsCache.delete(oldest);
+  }
+  nativeStatsCache.set(sessionId, stats);
 }
 
 function pickStats(session: AiSession): ActiveAgentStats {
@@ -25,6 +39,9 @@ function pickStats(session: AiSession): ActiveAgentStats {
     providerId: session.providerId ?? null,
     providerName: session.providerName ?? null,
     model: session.model ?? null,
+    reasoningEffort: session.reasoningEffort ?? null,
+    configOptions: session.configOptions ?? [],
+    compactions: session.compactions ?? 0,
     status: session.status,
     usage: session.usage ?? null,
   };
@@ -48,11 +65,22 @@ function sameUsage(a: AiUsage | null, b: AiUsage | null): boolean {
     && a.lastTurn?.cacheCreationInputTokens === b.lastTurn?.cacheCreationInputTokens;
 }
 
+function sameConfigOptions(a: AiConfigOption[], b: AiConfigOption[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].id !== b[i].id || a[i].currentValue !== b[i].currentValue) return false;
+  }
+  return true;
+}
+
 function sameStats(a: ActiveAgentStats, b: ActiveAgentStats): boolean {
   return a.providerId === b.providerId
     && a.providerName === b.providerName
     && a.model === b.model
+    && a.reasoningEffort === b.reasoningEffort
+    && a.compactions === b.compactions
     && a.status === b.status
+    && sameConfigOptions(a.configOptions, b.configOptions)
     && sameUsage(a.usage, b.usage);
 }
 
@@ -61,27 +89,29 @@ function sameStats(a: ActiveAgentStats, b: ActiveAgentStats): boolean {
  * 状态栏必须自己订阅 `ai-session-update`，并先取一次快照兜底。
  */
 export function useActiveAgentStats(sessionId: string | null): ActiveAgentStats | null {
-  const [stats, setStats] = useState<ActiveAgentStats | null>(null);
+  const [stats, setStats] = useState<ActiveAgentStats | null>(
+    () => (sessionId ? nativeStatsCache.get(sessionId) ?? null : null),
+  );
 
   useEffect(() => {
-    setStats(null);
+    setStats(sessionId ? nativeStatsCache.get(sessionId) ?? null : null);
     if (!sessionId) return;
     let cancelled = false;
-    // 快照请求与事件订阅之间的空档里如果收到更新，快照可能是旧值，不能再覆盖它。
-    let sawUpdate = false;
+    let latestRevision = -1;
     let unlisten: (() => void) | null = null;
     const apply = (session: AiSession) => {
       if (cancelled || session.id !== sessionId) return;
+      const rev = typeof session.revision === 'number' ? session.revision : 0;
+      if (rev < latestRevision) return;
+      latestRevision = rev;
       const next = pickStats(session);
+      rememberNativeStats(sessionId, next);
       setStats(previous => (previous && sameStats(previous, next) ? previous : next));
     };
     void (async () => {
-      // 必须先完成订阅再取快照：反过来会让两步之间的更新彻底丢失，
-      // 状态栏在会话没有新消息时会一直空着。
       try {
         unlisten = await listenTauri<AiSessionUpdateFrame>(AI_SESSION_UPDATE_EVENT, frame => {
-          if (frame?.session) {
-            sawUpdate = true;
+          if (frame?.session?.id === sessionId) {
             apply(frame.session);
           }
         });
@@ -94,7 +124,7 @@ export function useActiveAgentStats(sessionId: string | null): ActiveAgentStats 
       }
       try {
         const snapshot = await aiSessionGet(sessionId);
-        if (!sawUpdate) apply(snapshot);
+        apply(snapshot);
       } catch {
         // 后端暂不可用时等下一次事件。
       }

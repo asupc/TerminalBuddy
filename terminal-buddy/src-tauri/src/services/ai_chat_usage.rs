@@ -17,7 +17,7 @@ fn maximum(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) { (Some(a), Some(b)) => Some(a.max(b)), _ => a.or(b) }
 }
 impl AiTokenUsage {
-    fn plus(&self, other: &Self) -> Self {
+    pub(super) fn plus(&self, other: &Self) -> Self {
         Self {
             input_tokens: add(self.input_tokens, other.input_tokens),
             output_tokens: add(self.output_tokens, other.output_tokens),

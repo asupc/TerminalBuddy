@@ -248,7 +248,19 @@ fn run_acp(
                 } else {
                     let stop_reason = value["result"]["stopReason"].as_str().unwrap_or("end_turn");
                     let next_status = if stop_reason == "cancelled" { "interrupted" } else { "idle" };
+                    let prompt_usage = parse_acp_turn_tokens(&value["result"]["usage"]);
                     update(cell, |data| {
+                        if let Some(tokens) = prompt_usage {
+                            let u = data.usage.get_or_insert_with(usage::initial);
+                            u.session_total.tokens = u.session_total.tokens.plus(&tokens);
+                            let started_at = u.last_turn.as_ref().and_then(|t| t.started_at);
+                            u.last_turn = Some(AiTurnUsage {
+                                tokens,
+                                state: "final".into(),
+                                started_at,
+                                ended_at: Some(chrono::Utc::now().timestamp_millis()),
+                            });
+                        }
                         usage::finish_turn(data);
                         data.approvals.clear();
                         data.status = next_status.into();
@@ -394,6 +406,28 @@ fn run_acp(
             }
         }
     }
+}
+
+fn parse_acp_turn_tokens(usage_val: &Value) -> Option<AiTokenUsage> {
+    let obj = usage_val.as_object()?;
+    let pick = |keys: &[&str]| -> Option<u64> {
+        keys.iter().find_map(|k| obj.get(*k).and_then(|v| v.as_u64()))
+    };
+    let input_tokens = pick(&["inputTokens", "input_tokens", "promptTokens", "prompt_tokens"]);
+    let output_tokens = pick(&["outputTokens", "output_tokens", "completionTokens", "completion_tokens"]);
+    let cache_read_input_tokens = pick(&["cachedReadTokens", "cacheReadInputTokens", "cached_read_tokens", "cache_read_input_tokens"]);
+    let cache_creation_input_tokens = pick(&["cachedWriteTokens", "cacheCreationInputTokens", "cached_write_tokens", "cache_creation_input_tokens"]);
+    let reasoning_output_tokens = pick(&["thoughtTokens", "reasoningOutputTokens", "thought_tokens", "reasoning_output_tokens"]);
+    if input_tokens.is_none() && output_tokens.is_none() && cache_read_input_tokens.is_none() && cache_creation_input_tokens.is_none() {
+        return None;
+    }
+    Some(AiTokenUsage {
+        input_tokens,
+        output_tokens,
+        cache_read_input_tokens,
+        cache_creation_input_tokens,
+        reasoning_output_tokens,
+    })
 }
 
 fn last_acp_config_options() -> &'static Mutex<Vec<AiConfigOption>> {

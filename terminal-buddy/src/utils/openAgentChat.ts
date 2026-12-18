@@ -42,6 +42,7 @@ function openAgentTabForSession(session: AiSession, focusInput = false): string 
     openedAt: Date.now(),
   });
   store.setActiveAgentTab(key);
+  store.setLastClickRegion('tab');
   return key;
 }
 
