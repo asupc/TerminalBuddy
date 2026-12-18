@@ -396,6 +396,23 @@ pub fn read_file_content(path: String) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| format!("Failed to read file: {}", e))
 }
 
+const MAX_READ_BASE64_FILE_SIZE: u64 = 15 * 1024 * 1024; // 15MB
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn read_file_base64(path: String) -> Result<String, String> {
+    use base64::Engine as _;
+    let metadata =
+        fs::metadata(&path).map_err(|e| format!("Failed to read file metadata: {}", e))?;
+    if metadata.len() > MAX_READ_BASE64_FILE_SIZE {
+        return Err(format!(
+            "文件过大 ({}MB)，最大支持 15MB",
+            metadata.len() / 1024 / 1024
+        ));
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("Failed to read file: {}", e))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn write_file_content(path: String, content: String) -> Result<bool, String> {
     // 原子写：临时文件 + flush + sync + 替换。直接 fs::write 会在崩溃或磁盘满时

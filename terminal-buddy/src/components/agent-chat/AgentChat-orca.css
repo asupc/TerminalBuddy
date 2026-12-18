@@ -252,7 +252,8 @@
   box-shadow: 0 4px 22px rgba(0, 0, 0, 0.18), 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
-.agent-composer-card .agent-reply-strip {
+.agent-composer-card .agent-reply-strip,
+.agent-composer-card .agent-edit-strip {
   margin: 8px 10px 0;
 }
 

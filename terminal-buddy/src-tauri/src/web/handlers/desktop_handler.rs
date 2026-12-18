@@ -130,7 +130,7 @@ fn check_arguments(command: &str, args: &Value, app: &crate::runtime::AppHandle)
     // 项目范围只约束依赖项目登记的功能（Git 操作、AI 会话等）。
     let file_manager_command = matches!(
         command,
-        "list_directory" | "get_file_size" | "get_file_meta" | "read_file_content"
+        "list_directory" | "get_file_size" | "get_file_meta" | "read_file_content" | "read_file_base64"
             | "write_file_content" | "write_file_bytes" | "delete_path" | "rename_path" | "open_path" | "open_in_explorer"
     );
     // SSH 路径属于远端主机，不能拿服务器文件范围来比较。

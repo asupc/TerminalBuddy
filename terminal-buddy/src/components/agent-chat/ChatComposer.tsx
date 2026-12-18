@@ -8,6 +8,7 @@ import {
   FileText,
   Layers,
   Paperclip,
+  Pencil,
   Play,
   Reply,
   Send,
@@ -67,6 +68,9 @@ interface ChatComposerProps {
   replyTo: { id: string; preview: string } | null;
   onJumpToReply: (id: string) => void;
   onClearReply: () => void;
+  editingMessage?: { id: string; preview: string } | null;
+  onJumpToEditing?: (id: string) => void;
+  onCancelEdit?: () => void;
   slashItems: SlashCommandItem[];
   slashIndex: number;
   onPickSlash: (command: string) => void;
@@ -164,6 +168,9 @@ export function ChatComposer({
   replyTo,
   onJumpToReply,
   onClearReply,
+  editingMessage,
+  onJumpToEditing,
+  onCancelEdit,
   slashItems,
   slashIndex,
   onPickSlash,
@@ -304,6 +311,31 @@ export function ChatComposer({
               activeIndex={mentionIndex}
               onPick={onPickMention}
             />
+          )}
+
+          {editingMessage && (
+            <div className="agent-edit-strip" role="status" aria-live="polite">
+              <button
+                type="button"
+                className="agent-reply-jump"
+                onClick={() => onJumpToEditing?.(editingMessage.id)}
+                title={`点击跳转到原消息：${editingMessage.preview}`}
+              >
+                <Pencil aria-hidden="true" />
+                <span className="agent-reply-preview">
+                  正在编辑已发送消息：{editingMessage.preview}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="agent-edit-cancel"
+                title="取消编辑并恢复原草稿 (Esc)"
+                aria-label="取消编辑"
+                onClick={onCancelEdit}
+              >
+                取消
+              </button>
+            </div>
           )}
 
           {replyTo && (

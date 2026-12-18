@@ -38,6 +38,7 @@ export async function renamePath(path: string, newName: string): Promise<void> {
 }
 
 export const readFileContent = (path: string) => invoke<string>('read_file_content', { path });
+export const readFileBase64 = (path: string) => invoke<string>('read_file_base64', { path });
 export const writeFileContent = (path: string, content: string) => invoke<boolean>('write_file_content', { path, content });
 export const writeFileBytes = (path: string, base64Data: string) => invoke<boolean>('write_file_bytes', { path, base64Data });
 export const getFileSize = (path: string) => invoke<number>('get_file_size', { path });

@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Bot, Check, ChevronDown, ChevronRight, ChevronUp, Copy, GitBranch, Reply, RotateCcw, X } from 'lucide-react';
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Bot, Check, ChevronDown, ChevronRight, ChevronUp, Copy, GitBranch, Pencil, Reply, RotateCcw, X } from 'lucide-react';
 import { convertFileSrc } from './../../services/remoteWorkspace/core';
 import { AgentIcon } from './AgentIcon';
 import { ChatMarkdown } from './ChatMarkdown';
@@ -81,6 +81,8 @@ interface Props {
   onOpenTask?: (toolUseId: string) => void;
   /** 点击用户消息或助手消息的「引用回复」按钮。 */
   onReply?: (message: AiMessage) => void;
+  /** 点击用户消息的「编辑」按钮（回填文本及图片/文件附件到输入框，由用户确认发送）。 */
+  onEdit?: (message: AiMessage) => void;
   /** 点击空态快捷建议芯片时填入输入框。 */
   onPickSuggestion?: (text: string) => void;
   /** 点击用户消息的「回溯到此轮」按钮。 */
@@ -227,7 +229,10 @@ const UserBubble = memo(function UserBubble({
   message,
   hasResponse,
   collapsed,
+  textExpanded,
   onToggleCollapse,
+  onToggleTextExpand,
+  onEdit,
   onReply,
   onRewind,
   onPreview,
@@ -235,15 +240,43 @@ const UserBubble = memo(function UserBubble({
   message: AiMessage;
   hasResponse: boolean;
   collapsed: boolean;
+  textExpanded: boolean;
   onToggleCollapse: (turnId: string) => void;
+  onToggleTextExpand: (messageId: string) => void;
+  onEdit?: (message: AiMessage) => void;
   onReply?: (message: AiMessage) => void;
   onRewind?: (message: AiMessage) => void;
   /** 点击缩略图：交给上层打开预览弹窗（不再新开浏览器标签页）。 */
   onPreview?: (images: AiChatImage[], index: number) => void;
 }) {
   const [copied, setCopied] = useState(false);
-  if (message.skillName) return <SkillEntry name={message.skillName} text={message.text} />;
+  const [overflows, setOverflows] = useState(false);
+  const textRef = useRef<HTMLDivElement>(null);
   const { text, images } = message;
+
+  useLayoutEffect(() => {
+    const el = textRef.current;
+    if (!el || !text) {
+      setOverflows(false);
+      return;
+    }
+    const measure = () => {
+      if (!textExpanded) {
+        setOverflows(el.scrollHeight > el.clientHeight + 2);
+      } else {
+        const lh = parseFloat(window.getComputedStyle(el).lineHeight) || 21;
+        setOverflows(el.scrollHeight > lh * 3.4);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [text, textExpanded]);
+
+  if (message.skillName) return <SkillEntry name={message.skillName} text={message.text} />;
+  const hasContent = Boolean(text || (images && images.length > 0));
   const copyText = () => {
     if (!text) return;
     void navigator.clipboard?.writeText(text).then(() => {
@@ -260,7 +293,12 @@ const UserBubble = memo(function UserBubble({
               {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
             </button>
           )}
-          {onReply && (text || (images && images.length > 0)) && (
+          {onEdit && hasContent && (
+            <button type="button" className="agent-bubble-action" onClick={() => onEdit(message)} title="编辑消息（回填到输入框，确认后再发送）" aria-label="编辑消息">
+              <Pencil aria-hidden="true" />
+            </button>
+          )}
+          {onReply && hasContent && (
             <button type="button" className="agent-bubble-action" onClick={() => onReply(message)} title="引用回复" aria-label="引用回复">
               <Reply aria-hidden="true" />
             </button>
@@ -299,7 +337,34 @@ const UserBubble = memo(function UserBubble({
               ))}
             </div>
           )}
-          {text && <div className="agent-bubble-text">{text}</div>}
+          {text && (
+            <div
+              ref={textRef}
+              className={textExpanded ? 'agent-bubble-text' : 'agent-bubble-text clamped'}
+            >
+              {text}
+            </div>
+          )}
+          {overflows && (
+            <button
+              type="button"
+              className="agent-bubble-expand-btn"
+              onClick={() => onToggleTextExpand(message.id)}
+              aria-expanded={textExpanded}
+            >
+              {textExpanded ? (
+                <>
+                  <ChevronUp aria-hidden="true" />
+                  <span>收起</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDown aria-hidden="true" />
+                  <span>展开全部</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -477,6 +542,7 @@ export const AgentMessageList = memo(function AgentMessageList({
   onAtBottomChange,
   onOpenTask,
   onReply,
+  onEdit,
   onPickSuggestion,
   onRewind,
   onFork,
@@ -505,6 +571,15 @@ export const AgentMessageList = memo(function AgentMessageList({
   const [highlight, setHighlight] = useState<string | null>(null);
   const [collapsedTurns, setCollapsedTurns] = useState<Set<string>>(() => new Set());
   const [expandedWorkTurns, setExpandedWorkTurns] = useState<Set<string>>(() => new Set());
+  const [expandedUserMessages, setExpandedUserMessages] = useState<Set<string>>(() => new Set());
+  const toggleUserMessageExpand = useCallback((messageId: string) => {
+    setExpandedUserMessages(prev => {
+      const next = new Set(prev);
+      if (next.has(messageId)) next.delete(messageId);
+      else next.add(messageId);
+      return next;
+    });
+  }, []);
   const toggleWorkSteps = useCallback((turnId: string) => {
     setExpandedWorkTurns(prev => {
       const next = new Set(prev);
@@ -515,6 +590,7 @@ export const AgentMessageList = memo(function AgentMessageList({
   }, []);
   useEffect(() => {
     setCollapsedTurns(new Set());
+    setExpandedUserMessages(new Set());
   }, [sessionId]);
   const toggleTurnCollapse = useCallback((turnId: string) => {
     setCollapsedTurns(prev => {
@@ -995,7 +1071,10 @@ export const AgentMessageList = memo(function AgentMessageList({
                             message={message}
                             hasResponse={turnHasResponse.has(message.id)}
                             collapsed={collapsedTurns.has(message.id)}
+                            textExpanded={expandedUserMessages.has(message.id)}
                             onToggleCollapse={toggleTurnCollapse}
+                            onToggleTextExpand={toggleUserMessageExpand}
+                            onEdit={onEdit}
                             onReply={onReply}
                             onRewind={!busy ? onRewind : undefined}
                             onPreview={openPreview}

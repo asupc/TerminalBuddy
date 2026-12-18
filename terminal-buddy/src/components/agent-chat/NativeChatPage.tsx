@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { AlignLeft, AlignRight, Bell, BellOff, Bot, Command, Compass, Download, Eraser, GitBranch, Minimize2, MoveHorizontal , Globe } from 'lucide-react';
+import { convertFileSrc } from '../../services/remoteWorkspace/core';
 import { AgentIcon } from './AgentIcon';
 import { ChatNodeRail, type ChatNode } from './ChatNodeRail';
 import {
@@ -24,11 +25,13 @@ import {
   gitGetChangedFiles,
   openPath,
   readClipboardFilePaths,
+  readFileBase64,
   searchWorkspaceFiles,
   type GitChangedFile,
   listenTauri,
   type WorkspaceFileMatch,
   type AiAgent,
+  type AiChatImage,
   type AiMessage,
   type AiSession,
   type AiSessionUpdateFrame,
@@ -205,6 +208,125 @@ function fileBaseName(filePath: string): string {
   return parts[parts.length - 1] || filePath;
 }
 
+/**
+ * 将已发送消息中的序列化正文反向解析回草稿文本与文件附件芯片，
+ * 与 send() 的序列化格式对称：
+ *   - `[附件: <name>]\n```\n<inlineText>\n```` -> inlineText 文件附件
+ *   - 独立的 `@path1 @path2` 段落 -> 工作区路径引用附件
+ *   - 其余段落保留为草稿正文
+ */
+function parseSentMessageForEdit(rawText: string): { draftText: string; files: DraftFileAttachment[] } {
+  const files: DraftFileAttachment[] = [];
+  const inlineRegex = /\[附件:\s*([^\]]+)\]\r?\n```\r?\n([\s\S]*?)\r?\n```/g;
+  const withoutInline = rawText.replace(inlineRegex, (_match, rawName: string, content: string) => {
+    const name = rawName.trim();
+    if (name) {
+      files.push({
+        id: crypto.randomUUID(),
+        name,
+        path: name,
+        inlineText: content,
+      });
+    }
+    return '';
+  });
+
+  const paragraphs = withoutInline
+    .split(/\r?\n\r?\n/)
+    .map(part => part.trim())
+    .filter(Boolean);
+
+  const keptParagraphs: string[] = [];
+  const seenPaths = new Set<string>();
+  for (const para of paragraphs) {
+    // 仅识别整段都由 `@path` token 组成的附件行，保留正文里穿插的 `@path` 文本。
+    if (/^(?:@\S+)(?:\s+@\S+)*$/.test(para)) {
+      const tokens = para.split(/\s+/);
+      for (const token of tokens) {
+        const path = token.slice(1);
+        if (!path || seenPaths.has(path)) continue;
+        seenPaths.add(path);
+        files.push({
+          id: crypto.randomUUID(),
+          name: fileBaseName(path),
+          path,
+        });
+      }
+      continue;
+    }
+    keptParagraphs.push(para);
+  }
+
+  return {
+    draftText: keptParagraphs.join('\n\n'),
+    files,
+  };
+}
+
+/** 将已发送消息持久化的图片路径重新读取为输入框可用的 AgentDraftImage。 */
+async function restoreAiImagesToDraft(
+  images: AiChatImage[],
+): Promise<{ restored: AgentDraftImage[]; failedNames: string[] }> {
+  const restored: AgentDraftImage[] = [];
+  const failedNames: string[] = [];
+
+  const readViaFetch = async (url: string): Promise<string> => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const blob = await response.blob();
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const comma = result.indexOf(',');
+        if (comma < 0) reject(new Error('invalid data url'));
+        else resolve(result.slice(comma + 1));
+      };
+      reader.onerror = () => reject(reader.error ?? new Error('read failed'));
+      reader.readAsDataURL(blob);
+    });
+  };
+
+  for (let i = 0; i < images.length; i++) {
+    const img = images[i];
+    const mediaType = img.mediaType || 'image/png';
+    const name = img.name || fileBaseName(img.path) || `图片 ${i + 1}`;
+    try {
+      if (img.path.startsWith('data:')) {
+        const comma = img.path.indexOf(',');
+        if (comma > 0) {
+          restored.push({
+            id: crypto.randomUUID(),
+            dataUrl: img.path,
+            data: img.path.slice(comma + 1),
+            mediaType,
+            name,
+          });
+          continue;
+        }
+      }
+      let base64 = '';
+      try {
+        base64 = await readFileBase64(img.path);
+      } catch {
+        base64 = await readViaFetch(convertFileSrc(img.path));
+      }
+      if (!base64) throw new Error('empty image');
+      restored.push({
+        id: crypto.randomUUID(),
+        dataUrl: `data:${mediaType};base64,${base64}`,
+        data: base64,
+        mediaType,
+        name,
+      });
+    } catch {
+      failedNames.push(name);
+    }
+  }
+
+  return { restored, failedNames };
+}
+
 function readTextFileAttachment(file: File): Promise<DraftFileAttachment> {
   return new Promise((resolve, reject) => {
     if (file.size > MAX_DRAFT_FILE_BYTES) {
@@ -271,6 +393,13 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const setDraft = useCallback((text: string) => setAgentDraft(tab.key, text), [setAgentDraft, tab.key]);
   const [sending, setSending] = useState(false);
   const [replyTo, setReplyTo] = useState<{ id: string; preview: string } | null>(null);
+  const [editingMessage, setEditingMessage] = useState<{ id: string; preview: string } | null>(null);
+  const previousComposerRef = useRef<{
+    draft: string;
+    attachedFiles: DraftFileAttachment[];
+    draftImages: AgentDraftImage[];
+    replyTo: { id: string; preview: string } | null;
+  } | null>(null);
   const [attachedFiles, setAttachedFiles] = useState<DraftFileAttachment[]>([]);
   const [activeMention, setActiveMention] = useState<ActiveMention | null>(null);
   const [mentionItems, setMentionItems] = useState<WorkspaceFileMatch[]>([]);
@@ -828,6 +957,71 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     inputRef.current?.focus();
   }, []);
 
+  const restoreMessageToComposer = useCallback(async (message: AiMessage) => {
+    const parsed = parseSentMessageForEdit(message.text || '');
+    setDraft(parsed.draftText);
+    setAttachedFiles(parsed.files);
+    setActiveMention(null);
+    setMentionItems([]);
+    setReplyTo(null);
+    setEditingMessage(null);
+    previousComposerRef.current = null;
+    historyIndexRef.current = -1;
+
+    if (message.images && message.images.length > 0) {
+      const { restored, failedNames } = await restoreAiImagesToDraft(message.images);
+      setDraftImages(restored);
+      if (failedNames.length > 0) {
+        setError(`部分原图片已无法读取，未能回填：${failedNames.join('、')}`);
+      } else {
+        setError(null);
+      }
+    } else {
+      setDraftImages([]);
+      setError(null);
+    }
+
+    window.requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        const end = el.value.length;
+        el.setSelectionRange(end, end);
+      }
+    });
+  }, [setDraft, setDraftImages]);
+
+  const handleEditMessage = useCallback(async (message: AiMessage) => {
+    // 仅在首次进入编辑态时备份原未发送草稿，避免连续点击多条消息编辑时覆盖最初草稿。
+    if (!editingMessage) {
+      previousComposerRef.current = {
+        draft,
+        attachedFiles,
+        draftImages,
+        replyTo,
+      };
+    }
+    const raw = (message.text || '').replace(/\s+/g, ' ').trim();
+    const preview = raw
+      ? (raw.length > 80 ? `${raw.slice(0, 80)}…` : raw)
+      : (message.images && message.images.length > 0 ? `[${message.images.length} 张图片]` : '[附件消息]');
+    setEditingMessage({ id: message.id, preview });
+    await restoreMessageToComposer(message);
+  }, [attachedFiles, draft, draftImages, editingMessage, replyTo, restoreMessageToComposer]);
+
+  const cancelEditMessage = useCallback(() => {
+    setEditingMessage(null);
+    const saved = previousComposerRef.current;
+    previousComposerRef.current = null;
+    if (saved) {
+      setDraft(saved.draft);
+      setAttachedFiles(saved.attachedFiles);
+      setDraftImages(saved.draftImages);
+      setReplyTo(saved.replyTo);
+    }
+    window.requestAnimationFrame(() => inputRef.current?.focus());
+  }, [setDraft, setDraftImages]);
+
   const removeAttachedFile = useCallback((id: string) => {
     setAttachedFiles(prev => prev.filter(item => item.id !== id));
   }, []);
@@ -933,6 +1127,8 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     const files = attachedFiles;
     if ((!rawText && images.length === 0 && files.length === 0) || sending) return;
     const activeReply = replyTo;
+    const activeEditing = editingMessage;
+    const savedPrevComposer = previousComposerRef.current;
     const parts: string[] = [];
     if (activeReply) parts.push(`> ${activeReply.preview}`);
     const refPaths = files.filter(f => !f.inlineText).map(f => `@${f.path}`);
@@ -967,10 +1163,12 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       setDraftImages(images);
       setAttachedFiles(files);
       setReplyTo(activeReply);
+      setEditingMessage(activeEditing);
+      previousComposerRef.current = savedPrevComposer;
     } finally {
       setSending(false);
     }
-  }, [draft, draftImages, attachedFiles, replyTo, sending, tab.sessionId, setDraft, setDraftImages, stripAnswered]);
+  }, [draft, draftImages, attachedFiles, replyTo, editingMessage, sending, tab.sessionId, setDraft, setDraftImages, stripAnswered]);
 
   const flushAll = useCallback(() => {
     void aiSessionFlushAll(tab.sessionId)
@@ -1077,6 +1275,11 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         return;
       }
     }
+    if (event.key === 'Escape' && editingMessage) {
+      event.preventDefault();
+      cancelEditMessage();
+      return;
+    }
     if (event.key === 'Escape' && replyTo) {
       event.preventDefault();
       setReplyTo(null);
@@ -1100,7 +1303,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     // Ctrl+Enter / Cmd+Enter：原生插话（有草稿时插话发送，空草稿且有排队时插话队首）。
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
-      if (draft.trim() || draftImages.length > 0) {
+      if (draft.trim() || draftImages.length > 0 || attachedFiles.length > 0) {
         void send(true);
       } else {
         const firstPending = sessionRef.current?.pendingInputs?.[0];
@@ -1114,7 +1317,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       event.preventDefault();
       void send(false);
     }
-  }, [activeMention, draft, draftImages.length, mentionIndex, mentionItems, pickMention, pickSlash, replyTo, send, setDraft, slashIndex, slashItems, tab.sessionId, userPrompts]);
+  }, [activeMention, attachedFiles.length, cancelEditMessage, draft, draftImages.length, editingMessage, mentionIndex, mentionItems, pickMention, pickSlash, replyTo, send, setDraft, slashIndex, slashItems, tab.sessionId, userPrompts]);
 
   const pending = session?.pendingInputs ?? [];
   // 发送中或 Agent 正在执行且不在等用户确认：显示「AI 正在思考中」，长时间无正文时也能看出进程仍在跑。
@@ -1312,14 +1515,13 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     try {
       const updated = await aiSessionRewind(tab.sessionId, message.id, revertFiles);
       setSession(stripAnswered(updated));
-      if (message.text) {
-        setDraft(message.text);
-        window.setTimeout(() => inputRef.current?.focus(), 0);
-      }
+      setEditingMessage(null);
+      previousComposerRef.current = null;
+      await restoreMessageToComposer(message);
     } catch (reason) {
       setError(String(reason));
     }
-  }, [busy, setDraft, stripAnswered, tab.sessionId]);
+  }, [busy, restoreMessageToComposer, stripAnswered, tab.sessionId]);
 
   const handleFork = useCallback(async (message: AiMessage) => {
     try {
@@ -1731,6 +1933,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           onAtBottomChange={setAtBottom}
           onOpenTask={openAgentByToolUseId}
           onReply={handleReply}
+          onEdit={message => { void handleEditMessage(message); }}
           onPickSuggestion={applyPromptSuggestion}
           onRewind={handleRewind}
           onFork={handleFork}
@@ -1802,6 +2005,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         replyTo={replyTo}
         onJumpToReply={jumpToNode}
         onClearReply={() => setReplyTo(null)}
+        editingMessage={editingMessage}
+        onJumpToEditing={jumpToNode}
+        onCancelEdit={cancelEditMessage}
         slashItems={slashItems}
         slashIndex={slashIndex}
         onPickSlash={pickSlash}
