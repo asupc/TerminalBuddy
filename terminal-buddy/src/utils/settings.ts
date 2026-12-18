@@ -89,6 +89,7 @@ export interface AppSettings {
   /** 侧栏风格下上次选中的面板，null 表示全部收起。 */
   sidebarPanel: 'config' | 'files' | 'tabs' | 'history' | null;
   showStatusBar: boolean;
+  showStatusBarClock: boolean;
   restoreTabsOnStartup: boolean;
   configPanelAutoExpand: boolean;
   fileTreeAutoExpand: boolean;
@@ -154,6 +155,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   uiStyle: 'default',
   sidebarPanel: 'config',
   showStatusBar: true,
+  showStatusBarClock: true,
   restoreTabsOnStartup: true,
   configPanelAutoExpand: true,
   fileTreeAutoExpand: false,

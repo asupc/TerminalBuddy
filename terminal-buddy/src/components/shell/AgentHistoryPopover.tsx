@@ -30,6 +30,9 @@ import './AgentHistoryPopover.css';
 
 interface AgentHistoryPopoverProps {
   provider: SessionHistoryProvider;
+  /** 可切换的 Agent 列表（多于 1 个时在浮层顶部展示切换 Tab）。 */
+  providers?: readonly SessionHistoryProvider[];
+  onChangeProvider?: (provider: SessionHistoryProvider) => void;
   /** 只展示该目录（项目根或会话当前目录）下的历史会话；null 表示不限项目。 */
   projectDir: string | null;
   /** 相对视口的定位：距左边缘、距底部（状态栏上沿之上）。 */
@@ -82,6 +85,8 @@ const RECENT_LIMIT = 20;
  */
 export function AgentHistoryPopover({
   provider,
+  providers,
+  onChangeProvider,
   projectDir,
   anchor,
   anchorRef,
@@ -402,6 +407,28 @@ export function AgentHistoryPopover({
           <X aria-hidden="true" />
         </button>
       </div>
+
+      {providers && providers.length > 1 && onChangeProvider && (
+        <div className="agent-history-tabs" role="tablist" aria-label="切换 Agent 历史">
+          {providers.map(kind => {
+            const label = kind === 'codex' ? 'Codex' : kind === 'antigravity' ? 'Antigravity' : 'Claude';
+            const active = kind === provider;
+            return (
+              <button
+                key={kind}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`agent-history-tab${active ? ' active' : ''}`}
+                onClick={() => onChangeProvider(kind)}
+              >
+                <AgentIcon provider={kind} className={`agent-history-tab-logo provider-${kind}`} />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <input
         className="agent-history-search"

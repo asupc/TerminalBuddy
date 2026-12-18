@@ -131,7 +131,7 @@ fn check_arguments(command: &str, args: &Value, app: &crate::runtime::AppHandle)
     let file_manager_command = matches!(
         command,
         "list_directory" | "get_file_size" | "get_file_meta" | "read_file_content"
-            | "write_file_content" | "delete_path" | "rename_path" | "open_path" | "open_in_explorer"
+            | "write_file_content" | "write_file_bytes" | "delete_path" | "rename_path" | "open_path" | "open_in_explorer"
     );
     // SSH 路径属于远端主机，不能拿服务器文件范围来比较。
     let is_git_command = command == "get_git_repository_status" || command.starts_with("git_");

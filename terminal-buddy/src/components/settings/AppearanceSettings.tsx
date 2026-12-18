@@ -226,6 +226,25 @@ export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, upda
           </div>
         </div>
 
+        {settings.showStatusBar && (
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <div className="settings-row-title">状态栏显示时钟</div>
+            <p className="settings-row-desc">在底部状态栏最右侧显示当前本地时间；若系统任务栏已有时钟，可关闭以精简状态栏。</p>
+          </div>
+          <div className="settings-row-ctrl">
+            <label className="settings-toggle">
+              <input
+                type="checkbox"
+                aria-label="状态栏显示时钟"
+                checked={settings.showStatusBarClock !== false}
+                onChange={event => updateSetting('showStatusBarClock', event.target.checked)}
+              />
+            </label>
+          </div>
+        </div>
+        )}
+
         {settings.workspaceLayoutMode === 'classic' && (
         <div className="settings-row">
           <div className="settings-row-info">

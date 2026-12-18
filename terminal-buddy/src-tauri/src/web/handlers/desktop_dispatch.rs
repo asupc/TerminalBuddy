@@ -285,6 +285,7 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
         "rename_path" => crate::runtime::async_runtime::spawn_blocking(move || result(crate::commands::fs::rename_path(argument(&args, "path")?, argument(&args, "newName")?))).await.map_err(|e| ApiError::Internal(e.to_string()))?,
         "read_file_content" => crate::runtime::async_runtime::spawn_blocking(move || result(crate::commands::fs::read_file_content(argument(&args, "path")?))).await.map_err(|e| ApiError::Internal(e.to_string()))?,
         "write_file_content" => crate::runtime::async_runtime::spawn_blocking(move || result(crate::commands::fs::write_file_content(argument(&args, "path")?, argument(&args, "content")?))).await.map_err(|e| ApiError::Internal(e.to_string()))?,
+        "write_file_bytes" => crate::runtime::async_runtime::spawn_blocking(move || result(crate::commands::fs::write_file_bytes(argument(&args, "path")?, argument(&args, "base64Data")?))).await.map_err(|e| ApiError::Internal(e.to_string()))?,
         "get_file_size" => crate::runtime::async_runtime::spawn_blocking(move || result(crate::commands::fs::get_file_size(argument(&args, "path")?))).await.map_err(|e| ApiError::Internal(e.to_string()))?,
         "get_file_meta" => crate::runtime::async_runtime::spawn_blocking(move || result(crate::commands::fs::get_file_meta(argument(&args, "path")?))).await.map_err(|e| ApiError::Internal(e.to_string()))?,
         "get_git_repository_status" => result(crate::commands::git::get_git_repository_status(argument(&args, "path")?).await),

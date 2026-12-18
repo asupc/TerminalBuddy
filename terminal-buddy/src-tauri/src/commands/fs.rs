@@ -406,6 +406,21 @@ pub fn write_file_content(path: String, content: String) -> Result<bool, String>
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
+pub fn write_file_bytes(path: String, base64_data: String) -> Result<bool, String> {
+    use base64::Engine as _;
+    const MAX_BYTES: usize = 50 * 1024 * 1024;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64_data.as_bytes())
+        .map_err(|e| format!("文件数据解码失败: {}", e))?;
+    if bytes.len() > MAX_BYTES {
+        return Err("单个文件不能超过 50MB".to_string());
+    }
+    crate::services::atomic_write(std::path::Path::new(&path), &bytes)
+        .map_err(|e| format!("写入文件失败: {}", e))?;
+    Ok(true)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn get_file_size(path: String) -> Result<u64, String> {
     let meta = fs::metadata(&path).map_err(|e| format!("Failed to get file size: {}", e))?;
     Ok(meta.len())

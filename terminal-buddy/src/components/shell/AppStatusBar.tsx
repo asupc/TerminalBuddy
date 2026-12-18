@@ -10,7 +10,7 @@ import {
   SquareTerminal,
 } from 'lucide-react';
 import type { Profile, SessionHistoryProvider, TerminalType } from '../../types';
-import { useAppStore } from '../../stores/appStore';
+import { useAppStore, type NativeAgentTab } from '../../stores/appStore';
 import { useTaskSummaryStore } from '../../stores/taskSummaryStore';
 import { useActiveAgentStats, useAgentEffort, useTerminalAgentUsage } from '../../hooks/useActiveAgentStats';
 import { useAgentAvailability } from '../../hooks/useAgentAvailability';
@@ -23,8 +23,12 @@ import { ResourceTrendPopover } from './ResourceTrendPopover';
 import { ScheduledTasksStatusEntry } from './ScheduledTasksStatusEntry';
 import { StatusBarAgent } from './StatusBarAgent';
 import type { AgentStatusView } from './agentStatusView';
-import { getWebApiStatus } from '../../services/tauri';
-import { isBrowserClient } from '../../services/platform';
+import { getWebApiStatus, openInExplorer } from '../../services/tauri';
+import { isBrowserClient, supportsSystemExplorerOpen } from '../../services/platform';
+import { openTerminalInDir } from '../../utils/openTerminalInDir';
+import { fitContextMenuToViewport } from '../../utils/contextMenu';
+import { getAppSettings } from '../../utils/settings';
+import { notifyStatusBarPopoverOpen, subscribeStatusBarPopoverOpen } from '../../utils/statusbarPopoverBus';
 import { isClaudeLaunchProfile } from '../../utils/claudeLaunch';
 import { antigravityAccountIdFromCommand } from '../../utils/antigravityLaunch';
 import { getTaskLaunchInfo } from '../../utils/taskLaunchInfo';
@@ -169,6 +173,7 @@ const StatusBarResources = memo(function StatusBarResources() {
   const openTrend = useCallback(() => {
     const rect = groupRef.current?.getBoundingClientRect();
     if (!rect) return;
+    notifyStatusBarPopoverOpen('resources');
     setAnchor({
       right: window.innerWidth - rect.right,
       bottom: window.innerHeight - rect.top + 6,
@@ -176,6 +181,7 @@ const StatusBarResources = memo(function StatusBarResources() {
     setOpen(true);
   }, []);
   const closeTrend = useCallback(() => setOpen(false), []);
+  useEffect(() => subscribeStatusBarPopoverOpen('resources', () => setOpen(false)), []);
   const toggleTrend = useCallback(() => {
     if (open) setOpen(false);
     else openTrend();
@@ -214,10 +220,67 @@ const StatusBarResources = memo(function StatusBarResources() {
   );
 });
 
+/** 后台原生 Agent 聚合提示：存在等待审批或运行中的非当前会话时，一键跳转定位。 */
+const StatusBarAgentActivity = memo(function StatusBarAgentActivity() {
+  const agentTabs = useAppStore(s => s.agentTabs);
+  const activeSpecialTab = useAppStore(s => s.activeSpecialTab);
+  const activeAgentTabKey = useAppStore(s => s.activeAgentTabKey);
+  const setActiveAgentTab = useAppStore(s => s.setActiveAgentTab);
+
+  const backgroundNative = useMemo(() => {
+    const isViewingAgent = activeSpecialTab === 'agent-chat';
+    return agentTabs.filter((tab): tab is NativeAgentTab => (
+      tab.shape === 'native' && (!isViewingAgent || tab.key !== activeAgentTabKey)
+    ));
+  }, [agentTabs, activeSpecialTab, activeAgentTabKey]);
+
+  const waiting = backgroundNative.filter(tab => tab.status === 'waiting_approval');
+  const running = backgroundNative.filter(tab => tab.status === 'running');
+  if (waiting.length === 0 && running.length === 0) return null;
+
+  const target = waiting[0] ?? running[0];
+  const isWaiting = waiting.length > 0;
+  const label = isWaiting ? `${waiting.length} 待审批` : `${running.length} 运行中`;
+  const tooltip = isWaiting
+    ? `${waiting.length} 个后台 AI 会话等待审批（${waiting.map(t => t.title).join('、')}）· 点击跳转`
+    : `${running.length} 个后台 AI 会话运行中（${running.map(t => t.title).join('、')}）· 点击跳转`;
+
+  return (
+    <button
+      type="button"
+      className={`app-statusbar-item app-statusbar-clickable app-statusbar-agent-alert${isWaiting ? ' waiting' : ' running'}`}
+      title={tooltip}
+      onClick={() => setActiveAgentTab(target.key)}
+    >
+      <span className={`app-statusbar-dot ${isWaiting ? 'waiting' : 'running'}`} aria-hidden="true" />
+      <span>{label}</span>
+    </button>
+  );
+});
+
+/** 独立订阅终端活动时间戳，避免终端每次回车触发整条 AppStatusBar 重渲染。 */
+const StatusBarGitEntry = memo(function StatusBarGitEntry({
+  directory,
+  sessionId,
+}: {
+  directory: string;
+  sessionId: string | null;
+}) {
+  const terminalActivityAt = useAppStore(s => (sessionId ? s.terminalActivities[sessionId]?.updatedAt : undefined));
+  return (
+    <GitNavBar
+      variant="statusbar"
+      currentDirectory={directory}
+      terminalActivityAt={terminalActivityAt}
+    />
+  );
+});
+
 /**
  * 窗口底部状态栏：当前会话身份、工作目录、Git 与 Web 服务状态。
  * 所有数据来自现有 store 与缓存；取不到的条目直接不渲染，不占位。
- */export const AppStatusBar = memo(function AppStatusBar() {
+ */
+export const AppStatusBar = memo(function AppStatusBar() {
   const sessions = useAppStore(s => s.sessions);
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const sessionDirectories = useAppStore(s => s.sessionDirectories);
@@ -239,11 +302,36 @@ const StatusBarResources = memo(function StatusBarResources() {
   const openSettingsDialog = useAppStore(s => s.openSettingsDialog);
   const showToast = useAppStore(s => s.showToast);
   const [fileManagerOpen, setFileManagerOpen] = useState(false);
-  // 可能同时列出多个 Agent 的历史入口，记住当前展开的是哪一个。
+  const [showClock, setShowClock] = useState(() => getAppSettings().showStatusBarClock !== false);
+  const [dirMenu, setDirMenu] = useState<{ x: number; y: number; path: string; canBrowseLocal: boolean } | null>(null);
+  const dirMenuRef = useRef<HTMLDivElement>(null);
+  // 合并后的历史入口：记住当前在浮层中选中的 Agent。
   const [agentHistoryOpen, setAgentHistoryOpen] = useState<SessionHistoryProvider | null>(null);
   const [agentHistoryAnchor, setAgentHistoryAnchor] = useState<{ left: number; bottom: number } | null>(null);
   // 触发浮层的按钮，供浮层判断「点的是入口本身」而不是外部点击。
   const agentHistoryRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const syncSettings = () => setShowClock(getAppSettings().showStatusBarClock !== false);
+    window.addEventListener('app-settings-changed', syncSettings);
+    return () => window.removeEventListener('app-settings-changed', syncSettings);
+  }, []);
+
+  useEffect(() => subscribeStatusBarPopoverOpen('agent-history', () => setAgentHistoryOpen(null)), []);
+  useEffect(() => subscribeStatusBarPopoverOpen('dir-menu', () => setDirMenu(null)), []);
+
+  useEffect(() => {
+    if (!dirMenu) return;
+    const close = () => setDirMenu(null);
+    document.addEventListener('click', close);
+    document.addEventListener('wheel', close);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('click', close);
+      document.removeEventListener('wheel', close);
+      window.removeEventListener('resize', close);
+    };
+  }, [dirMenu]);
 
   // 选中的聊天标签：原生会话展示 Agent 状态，接力标签沿用背后的终端会话。
   const activeAgentTab = activeSpecialTab === 'agent-chat'
@@ -270,9 +358,6 @@ const StatusBarResources = memo(function StatusBarResources() {
   const gitDirectory = session && isTerminal && LOCAL_SHELL_TYPES.has(session.terminalType)
     ? directory
     : null;
-  // 终端每次回车都会刷新活动时间戳：交给状态栏 Git 条目在校对时使用，
-  // 这样在终端里执行 git checkout / switch 后分支能尽快跟上。
-  const terminalActivityAt = session ? terminalActivities[session.id]?.updatedAt : undefined;
   // 只有本地 Shell 的目录属于本机文件系统；远程会话路径在远端，点击仍复制路径。
   const canBrowseLocal = Boolean(
     session && directory && isTerminal && LOCAL_SHELL_TYPES.has(session.terminalType),
@@ -326,7 +411,6 @@ const StatusBarResources = memo(function StatusBarResources() {
   const contextGitDirectory = selection
     ? (selection.isLocalDirectory ? selection.directory : null)
     : (isTerminal ? gitDirectory : nativeProjectDir);
-  const contextTerminalActivityAt = selection ? undefined : terminalActivityAt;
 
   const web = useWebApiBarStatus();
   // 选中原生会话时展示模型 / 思考强度 / 上下文 / Token / 缓存命中率。
@@ -515,13 +599,14 @@ const StatusBarResources = memo(function StatusBarResources() {
   useEffect(() => { setAgentHistoryOpen(null); }, [agentProvider, agentProjectDir]);
 
   const toggleAgentHistory = useCallback((
-    provider: SessionHistoryProvider,
+    defaultProvider: SessionHistoryProvider,
     trigger: HTMLElement,
   ) => {
-    if (agentHistoryOpen === provider) {
+    if (agentHistoryOpen) {
       setAgentHistoryOpen(null);
       return;
     }
+    notifyStatusBarPopoverOpen('agent-history');
     agentHistoryRef.current = trigger;
     const rect = trigger.getBoundingClientRect();
     const width = Math.min(400, window.innerWidth - 16);
@@ -529,7 +614,7 @@ const StatusBarResources = memo(function StatusBarResources() {
       left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
       bottom: window.innerHeight - rect.top + 6,
     });
-    setAgentHistoryOpen(provider);
+    setAgentHistoryOpen(defaultProvider);
   }, [agentHistoryOpen]);
 
   const copyDirectory = useCallback((path: string) => {
@@ -588,49 +673,51 @@ const StatusBarResources = memo(function StatusBarResources() {
       {/* 选中项目 / 命令时展示的是该项目上下文，不显示活动会话的模型与用量。 */}
       {!selection && agentStatusView && <StatusBarAgent view={agentStatusView} />}
 
-      {agentTargets.length > 0 && (
-        <>
-          <span className="app-statusbar-divider app-statusbar-optional" aria-hidden="true" />
-          {agentTargets.map(target => {
-            const open = agentHistoryOpen === target.provider;
-            return (
-              <button
-                key={target.provider}
-                type="button"
-                className={`app-statusbar-item app-statusbar-clickable${open ? ' active' : ''}`}
-                title={target.projectDir
-                  ? `查看 ${agentHistoryLabel(target.provider)} 在当前项目的历史会话`
-                  : `查看 ${agentHistoryLabel(target.provider)} 最近的会话历史`}
-                aria-haspopup="dialog"
-                aria-expanded={open}
-                onClick={event => toggleAgentHistory(target.provider, event.currentTarget)}
-              >
-                <AgentIcon
-                  provider={target.provider}
-                  className={`app-statusbar-agent-logo provider-${target.provider}`}
-                />
-                <span className="app-statusbar-agent-history-label">历史</span>
-              </button>
-            );
-          })}
-        </>
-      )}
+      {agentTargets.length > 0 && (() => {
+        const primaryTarget = (agentProvider
+          ? agentTargets.find(t => t.provider === agentProvider)
+          : undefined) ?? agentTargets[0];
+        const open = Boolean(agentHistoryOpen);
+        const providerNames = agentTargets.map(t => agentHistoryLabel(t.provider)).join(' / ');
+        return (
+          <>
+            <span className="app-statusbar-divider app-statusbar-optional" aria-hidden="true" />
+            <button
+              type="button"
+              className={`app-statusbar-item app-statusbar-clickable${open ? ' active' : ''}`}
+              title={primaryTarget.projectDir
+                ? `查看当前项目的会话历史（${providerNames}）`
+                : `查看最近的会话历史（${providerNames}）`}
+              aria-haspopup="dialog"
+              aria-expanded={open}
+              onClick={event => toggleAgentHistory(primaryTarget.provider, event.currentTarget)}
+            >
+              <AgentIcon
+                provider={open && agentHistoryOpen ? agentHistoryOpen : primaryTarget.provider}
+                className={`app-statusbar-agent-logo provider-${open && agentHistoryOpen ? agentHistoryOpen : primaryTarget.provider}`}
+              />
+              <span className="app-statusbar-agent-history-label">历史</span>
+            </button>
+          </>
+        );
+      })()}
 
       {contextDirectory && (
         <>
           <span className="app-statusbar-divider app-statusbar-optional" aria-hidden="true" />
           <button
             type="button"
-            className="app-statusbar-item app-statusbar-clickable"
-            title={contextCanBrowseLocal ? `打开文件管理 · ${contextDirectory}（右键复制路径）` : `复制路径 ${contextDirectory}`}
+            className={`app-statusbar-item app-statusbar-clickable${fileManagerOpen ? ' active' : ''}`}
+            title={contextCanBrowseLocal ? `展开文件浏览器 · ${contextDirectory}（右键更多操作）` : `复制路径 ${contextDirectory}`}
             onClick={() => {
-              if (contextCanBrowseLocal) setFileManagerOpen(true);
+              if (contextCanBrowseLocal) setFileManagerOpen(v => !v);
               else copyDirectory(contextDirectory);
             }}
             onContextMenu={event => {
-              if (!contextCanBrowseLocal) return;
               event.preventDefault();
-              copyDirectory(contextDirectory);
+              notifyStatusBarPopoverOpen('dir-menu');
+              const pos = fitContextMenuToViewport(event.clientX, event.clientY, 190, 150);
+              setDirMenu({ x: pos.x, y: pos.y, path: contextDirectory, canBrowseLocal: contextCanBrowseLocal });
             }}
           >
             <Folder className="app-statusbar-icon" aria-hidden="true" />
@@ -639,16 +726,17 @@ const StatusBarResources = memo(function StatusBarResources() {
           </button>
 
           {contextGitDirectory && (
-            <GitNavBar
-              variant="statusbar"
-              currentDirectory={contextGitDirectory}
-              terminalActivityAt={contextTerminalActivityAt}
+            <StatusBarGitEntry
+              directory={contextGitDirectory}
+              sessionId={selection ? null : (session?.id ?? null)}
             />
           )}
         </>
       )}
 
       <span className="app-statusbar-right">
+        <StatusBarAgentActivity />
+
         {browserClient ? (
           <span className="app-statusbar-item app-statusbar-optional" title="已连接到 TerminalBuddy 服务端">
             <span className="app-statusbar-dot" aria-hidden="true" />
@@ -661,15 +749,12 @@ const StatusBarResources = memo(function StatusBarResources() {
             title={web.enabled ? `Web 服务已启用 · 端口 ${web.port} · 点击打开 Web 管理` : 'Web 服务未启用 · 点击打开 Web 管理'}
             onClick={() => openSettingsDialog('web-management')}
           >
-            <Globe2 className="app-statusbar-icon" aria-hidden="true" />
-            <span>Web</span>
-            {web.enabled ? (
+            <Globe2 className={`app-statusbar-icon${web.enabled ? '' : ' app-statusbar-muted'}`} aria-hidden="true" />
+            {web.enabled && (
               <>
                 <span className="app-statusbar-mono">:{web.port}</span>
                 <span className="app-statusbar-dot" aria-hidden="true" />
               </>
-            ) : (
-              <span className="app-statusbar-muted">未启用</span>
             )}
           </button>
         ) : null}
@@ -678,7 +763,7 @@ const StatusBarResources = memo(function StatusBarResources() {
 
         <StatusBarResources />
 
-        <StatusBarClock />
+        {showClock && <StatusBarClock />}
       </span>
 
       {contextDirectory && fileManagerOpen && (
@@ -689,10 +774,68 @@ const StatusBarResources = memo(function StatusBarResources() {
         />
       )}
 
+      {dirMenu && createPortal(
+        <div
+          ref={dirMenuRef}
+          className="context-menu"
+          style={{ left: dirMenu.x, top: dirMenu.y, zIndex: 10500 }}
+          onContextMenu={event => event.preventDefault()}
+        >
+          {dirMenu.canBrowseLocal && (
+            <div
+              className="context-menu-item"
+              onClick={() => {
+                setDirMenu(null);
+                setFileManagerOpen(true);
+              }}
+            >
+              打开文件浏览器
+            </div>
+          )}
+          {dirMenu.canBrowseLocal && supportsSystemExplorerOpen() && (
+            <div
+              className="context-menu-item"
+              onClick={() => {
+                const target = dirMenu.path;
+                setDirMenu(null);
+                void openInExplorer(target).catch(err => showToast(`无法打开资源管理器：${String(err)}`, 'error'));
+              }}
+            >
+              在系统资源管理器中打开
+            </div>
+          )}
+          {dirMenu.canBrowseLocal && (
+            <div
+              className="context-menu-item"
+              onClick={() => {
+                const target = dirMenu.path;
+                setDirMenu(null);
+                void openTerminalInDir(target).catch(err => showToast(`无法打开终端：${String(err)}`, 'error'));
+              }}
+            >
+              在此目录打开终端
+            </div>
+          )}
+          <div
+            className="context-menu-item"
+            onClick={() => {
+              const target = dirMenu.path;
+              setDirMenu(null);
+              copyDirectory(target);
+            }}
+          >
+            复制路径
+          </div>
+        </div>,
+        document.body,
+      )}
+
       {openAgentTarget && agentHistoryAnchor && createPortal(
         <AgentHistoryPopover
           key={`${openAgentTarget.provider}\u0000${openAgentTarget.projectDir ?? '*'}`}
           provider={openAgentTarget.provider}
+          providers={agentTargets.map(t => t.provider)}
+          onChangeProvider={setAgentHistoryOpen}
           projectDir={openAgentTarget.projectDir}
           anchor={agentHistoryAnchor}
           anchorRef={agentHistoryRef}

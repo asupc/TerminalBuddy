@@ -1,19 +1,102 @@
-/* 应用内文件管理器弹窗：布局对齐 Windows 资源管理器（工具栏 + 地址栏 + 列表）。 */
-.file-manager-dialog {
-  --file-manager-grid: minmax(0, 1fr) 148px 116px 84px;
-  width: min(920px, calc(100vw - 48px));
-  height: min(620px, calc(100vh - 96px));
-  min-width: 420px;
-  min-height: 320px;
+/* 应用内文件浏览器（右侧抽屉）：位于 24px 底部状态栏之上，支持拖拽调宽、面包屑、快捷位置与右侧预览栏。 */
+.file-manager-drawer-backdrop {
+  position: fixed;
+  inset: 0 0 24px 0;
+  z-index: 8800;
+  background: rgba(0, 0, 0, 0.24);
+  animation: file-manager-fade-in 140ms ease-out;
 }
 
-.file-manager-dialog .tb-dialog-body {
-  min-width: 0;
-  min-height: 0;
-  flex: 1 1 auto;
+.file-manager-drawer {
+  --file-manager-grid: minmax(0, 1fr) 136px 96px 76px;
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 24px;
+  z-index: 8801;
   display: flex;
-  padding: 0;
+  flex-direction: column;
+  max-width: 94vw;
+  min-width: 460px;
+  background: var(--bg-elevated);
+  border-left: 1px solid var(--border);
+  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.36);
+  animation: file-manager-slide-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.file-manager-drawer.resizing {
+  user-select: none;
+}
+
+@keyframes file-manager-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes file-manager-slide-in {
+  from { transform: translateX(28px); opacity: 0.7; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
+.file-manager-drawer-resizer {
+  position: absolute;
+  top: 0;
+  left: -3px;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+  z-index: 4;
+}
+
+.file-manager-drawer-resizer:hover,
+.file-manager-drawer.resizing .file-manager-drawer-resizer {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.file-manager-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  height: 38px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+}
+
+.file-manager-drawer-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.file-manager-drawer-title-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--warning);
+}
+
+.file-manager-drawer-subtitle {
+  min-width: 0;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+
+.file-manager-drawer-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
 }
 
 .file-manager {
@@ -30,14 +113,22 @@
   align-items: center;
   gap: 3px;
   flex: none;
-  padding: 8px 12px;
+  padding: 7px 10px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-secondary);
 }
 
 .file-manager-toolbar-secondary {
   gap: 8px;
-  padding: 6px 12px;
+  padding: 6px 10px;
+}
+
+.file-manager-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  flex: none;
 }
 
 .file-manager-tool {
@@ -66,17 +157,14 @@
   color: var(--accent-hover);
 }
 
+.file-manager-tool.active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
 .file-manager-tool:disabled {
   opacity: 0.3;
   cursor: default;
-}
-
-.file-manager-tool:focus-visible,
-.file-manager-text-button:focus-visible,
-.file-manager-address-action:focus-visible,
-.file-manager-search-clear:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
 }
 
 .file-manager-address {
@@ -91,6 +179,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-primary);
+  cursor: text;
 }
 
 .file-manager-address:focus-within {
@@ -103,6 +192,56 @@
   flex: none;
   color: var(--warning);
   stroke-width: 1.8;
+}
+
+.file-manager-breadcrumbs {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.file-manager-breadcrumbs::-webkit-scrollbar {
+  display: none;
+}
+
+.file-manager-crumb-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.file-manager-crumb-sep {
+  width: 12px;
+  height: 12px;
+  color: var(--text-tertiary);
+  opacity: 0.65;
+  flex: none;
+}
+
+.file-manager-crumb {
+  border: none;
+  background: transparent;
+  padding: 2px 5px;
+  border-radius: 3px;
+  color: var(--text-secondary);
+  font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.file-manager-crumb:hover {
+  background: var(--list-hover-bg);
+  color: var(--text-primary);
+}
+
+.file-manager-crumb.current {
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .file-manager-address-input {
@@ -151,7 +290,7 @@
   align-items: center;
   gap: 5px;
   width: 220px;
-  max-width: 45%;
+  max-width: 50%;
   height: var(--control-height-sm);
   padding: 0 4px 0 8px;
   border: 1px solid var(--border);
@@ -216,14 +355,14 @@
   align-items: center;
   gap: 5px;
   height: var(--control-height-sm);
-  margin-left: auto;
-  padding: 0 10px;
+  margin-left: 4px;
+  padding: 0 9px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-tertiary);
   color: var(--text-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   cursor: pointer;
 }
 
@@ -238,13 +377,94 @@
   color: var(--text-primary);
 }
 
+/* 主体三栏：快捷位置（可选） + 文件列表 + 预览栏（可选） */
+.file-manager-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.file-manager-places {
+  width: 164px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 6px;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+  overflow-y: auto;
+}
+
+.file-manager-places-section {
+  padding: 6px 6px 3px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.file-manager-place-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.file-manager-place-item:hover {
+  background: var(--list-hover-bg);
+  color: var(--text-primary);
+}
+
+.file-manager-place-item.active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.file-manager-place-icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--warning);
+}
+
+.file-manager-place-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-manager-main {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
 .file-manager-columns,
 .file-manager-row {
   display: grid;
   grid-template-columns: var(--file-manager-grid);
   align-items: center;
-  gap: 10px;
-  padding: 0 12px;
+  gap: 8px;
+  padding: 0 10px;
 }
 
 .file-manager-columns {
@@ -275,11 +495,6 @@
   color: var(--text-primary);
 }
 
-.file-manager-column:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -2px;
-}
-
 .file-manager-column-modified,
 .file-manager-column-type,
 .file-manager-column-size {
@@ -303,15 +518,14 @@
   padding: 4px 0;
 }
 
-/* 列表容器只用键盘快捷键，不需要全局 :focus-visible 的 2px 蓝色描边。
-   选择器带上 [tabindex] 提高特异性，压过 global.css 里的 [tabindex]:focus-visible 规则。 */
-.file-manager-dialog .file-manager-list[tabindex]:focus,
-.file-manager-dialog .file-manager-list[tabindex]:focus-visible {
+.file-manager-drawer .file-manager-list[tabindex]:focus,
+.file-manager-drawer .file-manager-list[tabindex]:focus-visible {
   outline: none;
 }
 
 .file-manager-row {
   height: 28px;
+  margin: 0 4px;
   border-radius: var(--radius-sm);
   color: var(--text-primary);
   cursor: default;
@@ -323,8 +537,12 @@
 }
 
 .file-manager-row.selected {
-  background: var(--list-active-bg);
-  box-shadow: inset 0 0 0 1px var(--list-active-border-color);
+  background: var(--list-selection-bg, color-mix(in srgb, var(--accent) 18%, transparent));
+  color: var(--list-selection-fg, var(--text-primary));
+}
+
+.file-manager-row.focused {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
 }
 
 .file-manager-name {
@@ -344,7 +562,6 @@
 
 .file-manager-file-icon.folder {
   color: var(--warning);
-  fill: color-mix(in srgb, var(--warning) 22%, transparent);
 }
 
 .file-manager-name-text {
@@ -355,148 +572,238 @@
   font-size: 12.5px;
 }
 
-.file-manager-cell {
+.file-manager-inline-input {
+  flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-secondary);
-  font-size: 11.5px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
 }
 
-.file-manager-column-size {
-  font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace;
-  font-size: 11px;
+.file-manager-inline-input:focus {
+  outline: none;
+}
+
+.file-manager-cell {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.file-manager-column-size.file-manager-cell {
   text-align: right;
-  justify-content: flex-end;
+  font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace;
 }
 
 .file-manager-state {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 160px;
-  padding: 24px;
+  height: 100%;
+  min-height: 120px;
+  padding: 20px;
   color: var(--text-tertiary);
   font-size: 12.5px;
-  text-align: center;
 }
 
 .file-manager-state-error {
   color: var(--danger);
-  overflow-wrap: anywhere;
 }
 
 .file-manager-spinner {
-  width: 15px;
-  height: 15px;
-  animation: file-manager-spin 900ms linear infinite;
+  width: 18px;
+  height: 18px;
+  animation: file-manager-spin 1s linear infinite;
 }
 
 @keyframes file-manager-spin {
   to { transform: rotate(360deg); }
 }
 
+/* 拖拽上传覆盖层 */
+.file-manager-drop-overlay {
+  position: absolute;
+  inset: 6px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 2px dashed var(--accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-elevated) 88%, var(--accent) 12%);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.file-manager-drop-overlay svg {
+  width: 24px;
+  height: 24px;
+  color: var(--accent);
+}
+
+/* 右侧轻量预览栏 */
+.file-manager-preview {
+  width: 280px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-primary);
+}
+
+.file-manager-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex: none;
+  height: 32px;
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+}
+
+.file-manager-preview-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.file-manager-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.file-manager-preview-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px;
+}
+
+.file-manager-preview-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 16px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  text-align: center;
+}
+
+.file-manager-preview-image-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+}
+
+.file-manager-preview-image {
+  max-width: 100%;
+  max-height: 420px;
+  border-radius: 4px;
+  object-fit: contain;
+  background: repeating-conic-gradient(var(--bg-secondary) 0% 25%, transparent 0% 50%) 50% / 12px 12px;
+}
+
+.file-manager-preview-code {
+  margin: 0;
+  font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.file-manager-preview-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.file-manager-preview-meta > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-tertiary);
+}
+
+.file-manager-preview-meta strong {
+  color: var(--text-primary);
+  font-weight: 500;
+  text-align: right;
+}
+
+.file-manager-preview-error {
+  color: var(--danger);
+}
+
+.file-manager-preview-tip {
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+/* 底部状态栏 */
 .file-manager-footer {
   display: flex;
   align-items: center;
   gap: 12px;
   flex: none;
   height: 28px;
-  padding: 0 18px 0 12px;
+  padding: 0 12px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-secondary);
   color: var(--text-tertiary);
   font-size: 11px;
-  white-space: nowrap;
 }
 
 .file-manager-footer-selected {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-secondary);
 }
 
 .file-manager-footer-hint {
   margin-left: auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* 右键菜单通过 portal 挂到 body，层级高于文件管理弹窗。 */
-.file-manager-context-menu {
-  min-width: 168px;
-  font-size: 12px;
-}
-
-.file-manager-context-menu .context-menu-item {
-  min-height: 26px;
   white-space: nowrap;
-  cursor: pointer;
-}
-
-.file-manager-rename-dialog {
-  width: min(460px, calc(100vw - 48px));
-}
-
-.file-manager-rename-label {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-
-.file-manager-rename-label input {
-  height: var(--control-height-md);
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 13px;
-}
-
-.file-manager-rename-label input:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.file-manager-rename-target {
-  margin-top: 10px;
-  color: var(--text-tertiary);
-  font-size: 11px;
-  overflow-wrap: anywhere;
+  opacity: 0.78;
 }
 
 @media (max-width: 720px) {
-  .file-manager-dialog {
-    --file-manager-grid: minmax(0, 1fr);
-    width: calc(100vw - 32px);
+  .file-manager-drawer {
+    --file-manager-grid: minmax(0, 1fr) 76px;
+    width: 100vw !important;
     min-width: 0;
   }
 
   .file-manager-column-modified,
   .file-manager-column-type,
-  .file-manager-column-size,
-  .file-manager-footer-hint {
+  .file-manager-footer-hint,
+  .file-manager-places,
+  .file-manager-preview {
     display: none;
   }
-
-  .file-manager-search {
-    max-width: none;
-    flex: 1 1 auto;
-  }
-
-  .file-manager-text-button span {
-    display: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .file-manager-spinner { animation: none; }
 }

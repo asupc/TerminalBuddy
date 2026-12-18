@@ -72,6 +72,7 @@ import { isBinaryFile } from '../../utils/fileExtensions';
 import { isTauriRuntime } from '../../services/platform';
 import { isRemoteWorkspace } from '../../services/remoteWorkspace/config';
 import { uploadRemoteWorkspaceFiles } from '../../services/remoteWorkspace/native';
+import { subscribeAgentChatPaths } from '../../utils/agentChatAttachBus';
 import { loadGitRepositoryStatus } from '../../services/gitStatusCache';
 import './AgentChat.css';
 
@@ -831,6 +832,14 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     setAttachedFiles(prev => prev.filter(item => item.id !== id));
   }, []);
 
+  // 接收来自文件浏览器的「引用到当前 AI 会话」路径并聚焦输入框。
+  useEffect(() => (
+    subscribeAgentChatPaths(tab.key, paths => {
+      void addFilePathAttachments(paths);
+      window.requestAnimationFrame(() => inputRef.current?.focus());
+    })
+  ), [tab.key, addFilePathAttachments]);
+
   // @ 文件引用防抖检索
   useEffect(() => {
     if (!activeMention || !tab.projectPath) {
@@ -1338,9 +1347,18 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
 
   const [sessionGitChanges, setSessionGitChanges] = useState<{ repoRoot: string; branch: string; files: GitChangedFile[] } | null>(null);
   const effectiveWorkDir = session?.worktree?.path || tab.projectPath;
+  // 只有会话中真正产生过 AI 回复或工具执行后，才查询并展示「已更改的文件」，
+  // 避免刚打开 Plan 模式等纯系统提示消息时误显示仓库里原本的未提交改动。
+  const hasAssistantActivity = useMemo(
+    () => messages.some(m => m.role === 'assistant' || m.role === 'tool'),
+    [messages],
+  );
 
   useEffect(() => {
-    if (busy || !effectiveWorkDir || messageCount === 0) return;
+    if (busy || !effectiveWorkDir || !hasAssistantActivity) {
+      if (!hasAssistantActivity) setSessionGitChanges(null);
+      return;
+    }
     let cancelled = false;
     void (async () => {
       try {
@@ -1358,7 +1376,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [busy, effectiveWorkDir, messageCount]);
+  }, [busy, effectiveWorkDir, hasAssistantActivity, messageCount]);
 
   const handleOpenGitDiff = useCallback((filePath: string) => {
     if (isBinaryFile(filePath)) {

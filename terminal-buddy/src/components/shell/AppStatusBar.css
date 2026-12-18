@@ -278,3 +278,24 @@
 }
 
 /* 运行指示点属于状态提示：减少动画时由 global.css 统一换成慢速低幅呼吸。 */
+
+/* 后台 Agent 待审批 / 运行中全局聚合徽标 */
+.app-statusbar-dot.waiting {
+  background: var(--warning);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warning) 24%, transparent);
+  animation: app-statusbar-warn-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes app-statusbar-warn-pulse {
+  0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--warning) 26%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--warning) 10%, transparent); }
+}
+
+.app-statusbar-agent-alert.waiting {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.app-statusbar-agent-alert.running {
+  color: var(--success);
+}

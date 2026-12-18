@@ -683,6 +683,7 @@ pub fn run(context: tauri::Context) {
             get_web_quick_access_url,
             read_file_content,
             write_file_content,
+            write_file_bytes,
             get_file_size,
             get_file_meta,
             read_client_data,

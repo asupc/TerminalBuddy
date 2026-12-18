@@ -1,6 +1,7 @@
 import { FormEvent, forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { GitBranch as GitBranchIcon } from 'lucide-react';
+import { notifyStatusBarPopoverOpen, subscribeStatusBarPopoverOpen } from '../../utils/statusbarPopoverBus';
 import {
   gitCheckoutBranch,
   gitCommitPaths,
@@ -68,6 +69,16 @@ export const GitNavBar = forwardRef<GitNavBarHandle, GitNavBarProps>(
   const [statusResolved, setStatusResolved] = useState(Boolean(initialCachedStatus));
   const [loadError, setLoadError] = useState('');
   const [popover, setPopover] = useState<GitPopover>(null);
+  useEffect(() => {
+    if (variant === 'statusbar' && popover) {
+      notifyStatusBarPopoverOpen('git');
+    }
+  }, [variant, popover]);
+  useEffect(() => (
+    variant === 'statusbar'
+      ? subscribeStatusBarPopoverOpen('git', () => setPopover(null))
+      : undefined
+  ), [variant]);
   const operationKey = status?.repoRoot ?? currentDirectory;
   const operation = useSyncExternalStore(
     subscribeGitOperations,
