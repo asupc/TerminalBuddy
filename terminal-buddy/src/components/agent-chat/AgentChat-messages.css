@@ -1188,3 +1188,43 @@
   color: var(--text-secondary);
   flex-shrink: 0;
 }
+
+/* 用户消息内斜杠命令（如 /goal）与 Skill 提及（如 xxx skill）的彩色高亮标签 */
+.agent-user-cmd-tag,
+.agent-user-skill-tag {
+  display: inline-block;
+  padding: 0 5px;
+  margin: 0 1px;
+  border-radius: 4px;
+  font-weight: 600;
+  font-size: 0.94em;
+  line-height: 1.45;
+  vertical-align: baseline;
+}
+
+.agent-user-cmd-tag {
+  color: #38bdf8;
+  background: color-mix(in srgb, #0ea5e9 18%, transparent);
+  border: 1px solid color-mix(in srgb, #38bdf8 36%, transparent);
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.agent-user-skill-tag {
+  color: #c084fc;
+  background: color-mix(in srgb, #a855f7 18%, transparent);
+  border: 1px solid color-mix(in srgb, #c084fc 38%, transparent);
+}
+
+:root[data-theme="light"] .agent-user-cmd-tag,
+[data-theme-mode="light"] .agent-user-cmd-tag {
+  color: #0369a1;
+  background: color-mix(in srgb, #0284c7 14%, transparent);
+  border-color: color-mix(in srgb, #0284c7 30%, transparent);
+}
+
+:root[data-theme="light"] .agent-user-skill-tag,
+[data-theme-mode="light"] .agent-user-skill-tag {
+  color: #7e22ce;
+  background: color-mix(in srgb, #9333ea 13%, transparent);
+  border-color: color-mix(in srgb, #9333ea 28%, transparent);
+}

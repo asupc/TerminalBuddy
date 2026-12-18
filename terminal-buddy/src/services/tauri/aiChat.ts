@@ -337,10 +337,10 @@ export const aiSessionFlush = (id: string, requestId?: string) =>
 export const aiSessionFlushAll = (id: string) =>
   invoke<AiSession>('ai_session_flush_all', { id });
 export const aiCatalog = () => invoke<AiCatalog>('ai_catalog');
-export const aiSessionHistory = (agent: 'claude' | 'codex', includeArchived = false, projectDir?: string) =>
+export const aiSessionHistory = (agent: 'claude' | 'codex' | 'antigravity', includeArchived = false, projectDir?: string) =>
   invoke<AgentHistoryItem[]>('ai_session_history', { agent, includeArchived, projectDir: projectDir ?? null });
 export const aiSessionResumeHistory = (
-  agent: 'claude' | 'codex',
+  agent: 'claude' | 'codex' | 'antigravity',
   sessionId: string,
   providerId?: string | null,
   model?: string | null,

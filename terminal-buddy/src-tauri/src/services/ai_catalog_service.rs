@@ -127,17 +127,43 @@ impl Drop for NativeLaunch {
 
 pub fn session_selection(input: &CreateAiSession) -> Result<Option<(String, String)>> {
     let selection = selection(&input.provider, input.provider_id.as_deref(), input.model.as_deref())?;
-    if let Some(effort) = input.reasoning_effort.as_deref() {
-        let id = selection.as_ref().and_then(|(id, _)| id.strip_prefix("codex:"))
-            .ok_or("仅 Codex 供应商可以指定推理档位")?;
-        codex_provider_service::validate_launch_effort(id, input.model.as_deref().unwrap_or_default(), effort)?;
+    if let Some(effort) = input.reasoning_effort.as_deref().filter(|e| !e.trim().is_empty()) {
+        if input.provider == "codex" {
+            if let Some(id) = selection.as_ref().and_then(|(id, _)| id.strip_prefix("codex:")) {
+                codex_provider_service::validate_launch_effort(id, input.model.as_deref().unwrap_or_default(), effort)?;
+            } else if !super::codex_catalog::CODEX_CATALOG_REASONING_LEVELS.iter().any(|&(level, _)| level == effort) {
+                return Err(format!("不支持的 Codex 思考等级：{effort}"));
+            }
+        } else if input.provider == "claude" {
+            if !matches!(effort, "low" | "medium" | "high" | "max") {
+                return Err(format!("不支持的 Claude 思考等级：{effort}"));
+            }
+        } else {
+            return Err("当前会话类型不支持在创建时指定推理档位".into());
+        }
     }
     Ok(selection)
 }
 
 pub fn prepare(agent: &str, provider_id: Option<&str>, model: Option<&str>, effort: Option<&str>) -> Result<NativeLaunch> {
-    let Some(id) = provider_id else { return Ok(NativeLaunch { args: Vec::new(), env: Vec::new(), context_window: inherited_context_window(agent), settings: None }); };
-    if id == format!("default:{agent}") { return Ok(NativeLaunch { args: Vec::new(), env: Vec::new(), context_window: inherited_context_window(agent), settings: None }); }
+    let default_agent_args = || -> Vec<String> {
+        let mut args = Vec::new();
+        if agent == "codex" {
+            if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
+                args.extend(["-m".into(), m.to_string()]);
+            }
+            if let Some(e) = effort.map(str::trim).filter(|e| !e.is_empty()) {
+                args.extend(["-c".into(), format!("model_reasoning_effort={e}")]);
+            }
+        } else if agent == "claude" {
+            if let Some(e) = effort.map(str::trim).filter(|e| !e.is_empty()) {
+                args.extend(["--effort".into(), e.to_string()]);
+            }
+        }
+        args
+    };
+    let Some(id) = provider_id else { return Ok(NativeLaunch { args: default_agent_args(), env: Vec::new(), context_window: inherited_context_window(agent), settings: None }); };
+    if id == format!("default:{agent}") { return Ok(NativeLaunch { args: default_agent_args(), env: Vec::new(), context_window: inherited_context_window(agent), settings: None }); }
     let (source, id) = id.split_once(':').ok_or("供应商配置无效，请重新选择")?;
     if source == "antigravity" && agent == "antigravity" {
         let (profile_dir, env) = antigravity_account_service::prepare_isolated_env(id)?;
@@ -177,7 +203,11 @@ pub fn prepare(agent: &str, provider_id: Option<&str>, model: Option<&str>, effo
     let path = std::env::temp_dir().join(format!("terminal-buddy-native-settings-{}.json", uuid::Uuid::new_v4()));
     atomic_write_private(&path, &serde_json::to_vec(&settings).map_err(|_| "无法编码会话配置")?)
         .map_err(|e| format!("创建会话模型配置失败：{e}"))?;
-    Ok(NativeLaunch { args: vec!["--settings".into(), path.to_string_lossy().into_owned()], env: Vec::new(), context_window, settings: Some(path) })
+    let mut args = vec!["--settings".into(), path.to_string_lossy().into_owned()];
+    if let Some(e) = effort.map(str::trim).filter(|e| !e.is_empty()) {
+        args.extend(["--effort".into(), e.to_string()]);
+    }
+    Ok(NativeLaunch { args, env: Vec::new(), context_window, settings: Some(path) })
 }
 
 /// 打开 Claude CLI 的任务工具（`TodoWrite` / `TaskCreate` / `TaskUpdate` / `TaskList`）。

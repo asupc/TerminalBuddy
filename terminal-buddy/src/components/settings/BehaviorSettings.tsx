@@ -288,6 +288,25 @@ export const BehaviorSettings: FC<BehaviorSettingsProps> = ({ settings, updateSe
 
         <div className="settings-row">
           <div className="settings-row-info">
+            <div className="settings-row-title">右侧常驻显示 Agent 会话历史</div>
+            <p className="settings-row-desc">
+              开启后，打开项目对应的 Claude / Codex / Antigravity 会话时，在工作区右侧常驻显示该项目的对应 Agent 会话历史。
+            </p>
+          </div>
+          <div className="settings-row-ctrl">
+            <label className="settings-toggle">
+              <input
+                type="checkbox"
+                checked={settings.agentRightHistoryPinned}
+                onChange={e => updateSetting('agentRightHistoryPinned', e.target.checked)}
+              />
+              <span className="settings-sr-only">右侧常驻显示 Agent 会话历史</span>
+            </label>
+          </div>
+        </div>
+
+        <div className="settings-row">
+          <div className="settings-row-info">
             <div className="settings-row-title">会话自动归档</div>
             <p className="settings-row-desc">
               开启后，超过设定天数未使用的 Claude / Codex 历史会话会自动标记为已归档；

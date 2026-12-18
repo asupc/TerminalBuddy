@@ -118,6 +118,8 @@ export interface AppSettings {
   nativeChatSessions: boolean;
   /** 用户消息快捷定位：在原生会话与 TUI 终端右侧显示用户消息导轨（默认开启）。 */
   messageQuickJump: boolean;
+  /** 打开项目对应的 Agent 会话时，在右侧常驻显示该 Agent 的会话历史。 */
+  agentRightHistoryPinned: boolean;
   /** 原生会话用户消息对齐方式：right = 右对齐卡片（默认），left = 左对齐文档风。 */
   agentMessageAlignment: AgentMessageAlignment;
   /** 原生会话内容宽度百分比档位：50 / 80（默认）/ 100（两边对齐）。 */
@@ -180,6 +182,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   webApiShareSessions: false,
   nativeChatSessions: false,
   messageQuickJump: true,
+  agentRightHistoryPinned: false,
   agentMessageAlignment: 'right',
   agentChatWidth: 80,
   agentAutoArchiveEnabled: false,

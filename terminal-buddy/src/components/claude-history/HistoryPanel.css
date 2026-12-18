@@ -525,3 +525,14 @@
   outline: 1px solid var(--accent);
   outline-offset: -2px;
 }
+
+.claude-hist.dock-right {
+  border-right: none;
+  border-left: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.claude-hist.dock-right .resize-handle {
+  left: 0;
+  right: auto;
+}

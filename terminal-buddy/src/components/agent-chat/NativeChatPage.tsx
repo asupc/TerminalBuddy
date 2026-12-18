@@ -1209,6 +1209,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     try {
       const snapshot = await aiSessionSetConfigOption(tab.sessionId, configId, value);
       setSession(stripAnswered(snapshot));
+      if (snapshot.status !== 'idle' || (snapshot.pendingInputs?.length ?? 0) > 0) {
+        useAppStore.getState().showToast('已更新配置，将在下一次发送消息时生效');
+      }
     } catch (reason) {
       setError(String(reason));
     }
@@ -1219,10 +1222,13 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     try {
       const snapshot = await aiSessionSwitchModel(tab.sessionId, providerId, model);
       setSession(previous => (previous && previous.revision > snapshot.revision ? previous : stripAnswered(snapshot)));
+      if (snapshot.status !== 'idle' || (snapshot.pendingInputs?.length ?? 0) > 0) {
+        useAppStore.getState().showToast('已切换模型，将在下一次发送消息时生效');
+      }
     } catch (reason) {
       setError(String(reason));
     }
-  }, [tab.sessionId]);
+  }, [tab.sessionId, stripAnswered]);
 
   const stop = useCallback(() => {
     aiSessionStop(tab.sessionId).catch(reason => setError(String(reason)));
@@ -1442,15 +1448,56 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     return session?.providerName ? `${modelName} · ${session.providerName}` : modelName;
   }, [session?.model, session?.providerName]);
 
+  const effectiveConfigOptions = useMemo(() => {
+    if (session?.configOptions && session.configOptions.length > 0) {
+      return session.configOptions;
+    }
+    if (tab.provider === 'codex') {
+      return [{
+        id: 'reasoning_effort',
+        name: '思考等级',
+        category: 'thought_level',
+        currentValue: session?.reasoningEffort || 'default',
+        options: [
+          { value: 'default', name: '默认' },
+          { value: 'none', name: '关闭' },
+          { value: 'minimal', name: '极简' },
+          { value: 'low', name: '低' },
+          { value: 'medium', name: '中' },
+          { value: 'high', name: '高' },
+          { value: 'xhigh', name: '极高' },
+          { value: 'max', name: '最高' },
+        ],
+      }];
+    }
+    if (tab.provider === 'claude') {
+      return [{
+        id: 'reasoning_effort',
+        name: '思考等级',
+        category: 'thought_level',
+        currentValue: session?.reasoningEffort || 'default',
+        options: [
+          { value: 'default', name: '默认' },
+          { value: 'low', name: '低' },
+          { value: 'medium', name: '中' },
+          { value: 'high', name: '高' },
+          { value: 'max', name: '最高' },
+        ],
+      }];
+    }
+    return session?.configOptions;
+  }, [tab.provider, session?.configOptions, session?.reasoningEffort]);
+
   const usageEffortLabel = useMemo(() => {
-    if (tab.provider === 'antigravity') {
-      const opt = session?.configOptions?.find(item => item.id.toLowerCase().includes('effort') || item.id.toLowerCase().includes('reason'));
-      if (opt) {
-        return opt.options.find(choice => choice.value === opt.currentValue)?.name ?? opt.currentValue;
-      }
+    const opt = effectiveConfigOptions?.find(item =>
+      item.category === 'thought_level'
+      || item.id.toLowerCase().includes('effort')
+      || item.id.toLowerCase().includes('reason'));
+    if (opt) {
+      return opt.options.find(choice => choice.value === opt.currentValue)?.name ?? opt.currentValue;
     }
     return session?.reasoningEffort || '跟随默认';
-  }, [tab.provider, session?.configOptions, session?.reasoningEffort]);
+  }, [effectiveConfigOptions, session?.reasoningEffort]);
 
   // Wave 1-3: 静音开关、命令面板、语音听写、Plan 模式、压缩/清空、回溯、分叉、导出、file:line 跳转
   const [muted, setMuted] = useState(() => isSessionMuted(tab.sessionId));
@@ -1984,10 +2031,10 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         providerId={session?.providerId}
         providerName={session?.providerName}
         model={session?.model}
-        configOptions={session?.configOptions}
+        configOptions={effectiveConfigOptions}
         probingModels={probingModels}
         onProbeModels={tab.provider === 'antigravity' ? () => { void probeConfigOptions(); } : undefined}
-        onSetConfigOption={tab.provider === 'antigravity' ? (configId, value) => { void setConfigOption(configId, value); } : undefined}
+        onSetConfigOption={(configId, value) => { void setConfigOption(configId, value); }}
         onSwitchModel={(providerId, model) => { void switchModel(providerId, model); }}
         todos={session?.todos ?? EMPTY_TODOS}
         agents={session?.agents ?? EMPTY_AGENTS}

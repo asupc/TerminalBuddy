@@ -17,6 +17,12 @@ export interface UseAgentSessionActionsOptions {
 
 const sessionTitle = (item: ClaudeSessionItem): string => item.customTitle || item.title;
 
+const detectAntigravityProviderId = (filePath?: string | null): string => {
+  if (!filePath) return 'default:antigravity';
+  const match = filePath.match(/[\\/]antigravity-profiles[\\/]([^\\/]+)[\\/]/i);
+  return match?.[1] ? `antigravity:${match[1]}` : 'default:antigravity';
+};
+
 /**
  * 侧边栏会话历史与底部状态栏历史浮层共用的会话操作集合：
  * 恢复会话 / 指定模型或账号恢复 / 收藏与归档 / 重命名 / 批量删除。
@@ -32,11 +38,14 @@ export function useAgentSessionActions({
   const resume = useCallback(async (item: ClaudeSessionItem, vendorRef?: ClaudeVendorRef) => {
     const title = sessionTitle(item);
     await runWithToast(async () => {
-      if (provider !== 'antigravity' && !isLiveSession(item.sessionId) && getAppSettings().nativeChatSessions) {
+      if (!isLiveSession(item.sessionId) && getAppSettings().nativeChatSessions) {
+        const providerId = provider === 'antigravity'
+          ? (vendorRef?.providerId || detectAntigravityProviderId(item.filePath))
+          : (vendorRef?.providerId || null);
         const session = await aiSessionResumeHistory(
           provider,
           item.sessionId,
-          vendorRef?.providerId || null,
+          providerId,
           vendorRef?.modelId || null,
           vendorRef?.reasoningEffort,
         );
@@ -61,13 +70,23 @@ export function useAgentSessionActions({
     accountId: string | null,
   ) => {
     await runWithToast(async () => {
-      await resumeAntigravitySession(
-        { sessionId: item.sessionId, title: sessionTitle(item), projectDir: item.projectDir, filePath: item.filePath },
-        { accountId },
-      );
+      if (!isLiveSession(item.sessionId) && getAppSettings().nativeChatSessions) {
+        const session = await aiSessionResumeHistory(
+          'antigravity',
+          item.sessionId,
+          accountId ? `antigravity:${accountId}` : 'default:antigravity',
+          null,
+        );
+        openExistingAgentSession(session);
+      } else {
+        await resumeAntigravitySession(
+          { sessionId: item.sessionId, title: sessionTitle(item), projectDir: item.projectDir, filePath: item.filePath },
+          { accountId },
+        );
+      }
       onAfterResume?.();
     }, { errorPrefix: '恢复会话失败' });
-  }, [onAfterResume]);
+  }, [isLiveSession, onAfterResume]);
 
   const toggleFlag = useCallback(async (
     item: ClaudeSessionItem,

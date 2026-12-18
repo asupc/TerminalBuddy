@@ -83,12 +83,12 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
     let todos = todos_from_messages(&messages);
     let mut data = AiSession { id: id.clone(), title, provider: provider.to_string(),
         provider_id, provider_name: selection.map(|(_, name)| name),
-        project_path: PathService::normalize_child_process_path_str(&first.project_dir), model, reasoning_effort: input.reasoning_effort,
+        project_path: PathService::normalize_child_process_path_str(&first.project_dir), model, reasoning_effort: input.reasoning_effort.clone(),
         status: "idle".into(), messages, approvals: Vec::new(), error: None,
         usage: Some(usage::initial()), usage_checkpoint: None,
         created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
         owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), pending_inputs: Vec::new(),
-        slash_catalog: None, todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: Vec::new(), queue_paused: false,
+        slash_catalog: None, todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: match provider { "antigravity" => cached_acp_config_options(), "codex" => vec![codex_reasoning_config_option(input.reasoning_effort.as_deref())], "claude" => vec![claude_reasoning_config_option(input.reasoning_effort.as_deref())], _ => Vec::new() }, queue_paused: false,
         plan_mode: input.plan_mode, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
     seed_context_window(&mut data);
     let cell = Cell::new(data.clone(), path);
@@ -454,9 +454,7 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
     }
     let same_agy_account = data.provider == "antigravity"
         && data.provider_id.as_deref().unwrap_or("default:antigravity") == to_provider.as_str();
-    if !same_agy_account && (data.status != "idle" || !data.pending_inputs.is_empty()) {
-        return Err("会话正在执行或有排队消息，请等待完成（或先中断）后再切换模型".into());
-    }
+    let is_idle_now = data.status == "idle" && data.pending_inputs.is_empty();
     let before = data.clone();
     if same_agy_account {
         if let Some(ref m) = model_opt {
@@ -474,9 +472,16 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
                 });
             }
         }
-    } else {
-        // 先结束常驻进程（不会写回文件），再修改配置，避免旧进程在新配置下继续接收消息。
+    } else if is_idle_now {
+        // 空闲时立即退休常驻进程（不会写回文件），下次发送消息即按新配置启动。
+        cell.retire_after_turn.store(false, Ordering::Release);
         if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
+        if data.provider == "antigravity" {
+            data.config_options.clear();
+        }
+    } else {
+        // 运行中允许修改配置，但不打断当前回合：标记当前回合结束后再退休旧进程，下一次新消息生效。
+        cell.retire_after_turn.store(true, Ordering::Release);
         if data.provider == "antigravity" {
             data.config_options.clear();
         }
@@ -488,6 +493,7 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
     if data.provider == "codex" {
         // 切换 Codex 供应商或模型后清空会话级推理档位覆盖，回落到新模型自身配置。
         data.reasoning_effort = None;
+        data.config_options = vec![codex_reasoning_config_option(None)];
     }
     seed_context_window(&mut data);
     touch(&mut data);
@@ -499,7 +505,8 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
     Ok(snapshot)
 }
 
-/// 会话内热更新 ACP 动态配置项（模型、模式、推理强度等），不重启常驻进程。
+/// 会话内更新动态配置项（Antigravity ACP 模型/模式/思考强度，或 Codex 思考等级）。
+/// 运行中修改不会打断当前回合，将在下一次发送新消息时生效。
 pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) -> Result<AiSession> {
     let config_id = config_id.trim();
     let value = value.trim();
@@ -507,10 +514,52 @@ pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) ->
         return Err("配置项标识与目标值不能为空".into());
     }
     let cell = load(id, owner)?;
-    let control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
     let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if matches!(data.provider.as_str(), "codex" | "claude") {
+        if config_id != "reasoning_effort" && config_id != "thought_level" {
+            return Err("当前会话仅支持调整思考等级".into());
+        }
+        let next_effort = if value.eq_ignore_ascii_case("default") {
+            None
+        } else {
+            let normalized = value.to_ascii_lowercase();
+            let valid = if data.provider == "codex" {
+                super::codex_catalog::CODEX_CATALOG_REASONING_LEVELS.iter().any(|(level, _)| *level == normalized.as_str())
+            } else {
+                matches!(normalized.as_str(), "low" | "medium" | "high" | "max")
+            };
+            if !valid {
+                return Err("所选思考等级无效".into());
+            }
+            Some(normalized)
+        };
+        if data.reasoning_effort == next_effort && !data.config_options.is_empty() {
+            return Ok(data.clone());
+        }
+        let before = data.clone();
+        data.reasoning_effort = next_effort.clone();
+        data.config_options = if data.provider == "codex" {
+            vec![codex_reasoning_config_option(next_effort.as_deref())]
+        } else {
+            vec![claude_reasoning_config_option(next_effort.as_deref())]
+        };
+        touch(&mut data);
+        if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+        if data.status == "idle" && data.pending_inputs.is_empty() {
+            cell.retire_after_turn.store(false, Ordering::Release);
+            if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
+        } else {
+            cell.retire_after_turn.store(true, Ordering::Release);
+        }
+        let snapshot = data.clone();
+        drop(data);
+        drop(control);
+        emit_update(&cell);
+        return Ok(snapshot);
+    }
     if data.provider != "antigravity" {
-        return Err("当前会话不支持 ACP 动态配置热切换".into());
+        return Err("当前会话不支持动态配置切换".into());
     }
     let before = data.clone();
     let mut is_model = config_id == "model";
@@ -1153,9 +1202,12 @@ pub fn set_plan_mode(id: &str, owner: &str, enabled: bool) -> Result<AiSession> 
             }
         }
     } else if matches!(data.status.as_str(), "idle" | "forceStopped") {
+        cell.retire_after_turn.store(false, Ordering::Release);
         if let Some(worker) = control.take() {
             let _ = worker.tx.send(Control::Retire);
         }
+    } else {
+        cell.retire_after_turn.store(true, Ordering::Release);
     }
     data.messages.push(AiMessage {
         id: format!("sys-plan-{}", Uuid::new_v4()),

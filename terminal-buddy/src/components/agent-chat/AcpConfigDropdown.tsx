@@ -6,6 +6,7 @@ import type { AiConfigOption } from '../../services/tauri';
 interface AcpConfigDropdownProps {
   option: AiConfigOption;
   disabled?: boolean;
+  running?: boolean;
   onSelect: (configId: string, value: string) => void;
   placement?: 'up' | 'down';
 }
@@ -19,6 +20,7 @@ const MIN_MENU_WIDTH = 148;
 export function AcpConfigDropdown({
   option,
   disabled = false,
+  running = false,
   onSelect,
   placement = 'up',
 }: AcpConfigDropdownProps) {
@@ -80,7 +82,7 @@ export function AcpConfigDropdown({
         aria-label={option.name}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title={`${option.name}（ACP 热切换）`}
+        title={running ? `${option.name}（当前运行中，修改将在下一次发送消息时生效）` : `切换${option.name}`}
         disabled={disabled}
         onClick={() => (open ? setOpen(false) : openMenu())}
       >
@@ -99,7 +101,7 @@ export function AcpConfigDropdown({
             minWidth: menuPos.minWidth,
           }}
         >
-          <div className="agent-model-group-title">{option.name}</div>
+          <div className="agent-model-group-title">{option.name}{running ? ' · 下条消息生效' : ''}</div>
           {option.options.map(choice => {
             const active = choice.value === option.currentValue;
             return (

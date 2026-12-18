@@ -12,6 +12,7 @@ interface ModelSwitcherProps {
   agent: 'claude' | 'codex' | 'antigravity';
   /** 运行中或有排队消息时禁用（Antigravity 同账号热切换模型不受此限制）。 */
   disabled: boolean;
+  running?: boolean;
   disabledReason?: string;
   /** Antigravity ACP 动态配置项（包含模型列表等）。 */
   configOptions?: AiConfigOption[];
@@ -38,6 +39,7 @@ export function ModelSwitcher({
   model,
   agent,
   disabled,
+  running = false,
   disabledReason,
   configOptions,
   probing = false,
@@ -128,10 +130,7 @@ export function ModelSwitcher({
         ? `${model}${providerName ? ` · ${providerName}` : ''}`
         : (providerName ? `服务端默认模型 · ${providerName}` : '服务端默认模型'));
 
-  // Antigravity 同账号切模型支持 ACP 热切换，因此有模型列表时运行中也不禁用触发器。
-  const triggerDisabled = agent === 'antigravity'
-    ? (disabled && (!modelConfigOption || modelConfigOption.options.length === 0))
-    : disabled;
+  const triggerDisabled = disabled;
 
   return (
     <div className="agent-model-switcher">
@@ -140,7 +139,7 @@ export function ModelSwitcher({
         ref={triggerRef}
         className="agent-model-trigger"
         disabled={triggerDisabled}
-        title={triggerDisabled ? disabledReason : (agent === 'antigravity' ? '切换 Antigravity 模型或账号' : '切换供应商与模型')}
+        title={triggerDisabled ? disabledReason : (running ? '当前运行中，切换模型将在下一次发送消息时生效' : (agent === 'antigravity' ? '切换 Antigravity 模型或账号' : '切换供应商与模型'))}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => (open ? setOpen(false) : openMenu())}
@@ -159,6 +158,11 @@ export function ModelSwitcher({
             width: MENU_WIDTH,
           }}
         >
+          {running && (
+            <div className="agent-model-group-title" style={{ color: 'var(--accent)', fontWeight: 500 }}>
+              运行中修改将在下一次发送消息时生效
+            </div>
+          )}
           {agent === 'antigravity' && (
             <div className="agent-model-group">
               <div className="agent-model-group-title agent-model-group-row">

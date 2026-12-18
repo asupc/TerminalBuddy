@@ -158,6 +158,9 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
                 // 前端无需等 6 秒兜底轮询就能看到回合结束。
                 emit_update(cell);
             }
+            if retire_for_config_change(cell, worker_id)? {
+                return Ok(WorkerExit::Retired);
+            }
             if let Some(stdin) = input.as_mut() {
                 if take_pending_for_claude(cell, stdin)?.is_some() {
                     turn = Uuid::new_v4().to_string();
@@ -614,8 +617,11 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: &PendingInput, permission
             codex_status(cell, &state, &background, request_id.as_deref(), resume_request.is_some() || turn_request.is_some());
             persist(cell)?;
         }
-        // 主回合与后台任务全部结束后，常驻进程直接按队首先后启动下一回合。
+        // 主回合与后台任务全部结束后，先检查是否因配置变更需要退休，再按队首先后启动下一回合。
         if state.thread_id.is_some() && resume_request.is_none() && turn_request.is_none() && settle_at.is_none() {
+            if retire_for_config_change(cell, worker_id)? {
+                return Ok(WorkerExit::Retired);
+            }
             if let Some(next) = take_pending_if_idle(cell)? {
                 let Some(id) = state.thread_id.clone() else { continue };
                 turn = Uuid::new_v4().to_string();

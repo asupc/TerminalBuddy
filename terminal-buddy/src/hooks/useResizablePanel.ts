@@ -4,6 +4,7 @@ interface UseResizablePanelOptions {
   defaultWidth: number;
   minWidth?: number;
   maxWidth?: number;
+  side?: 'left' | 'right';
   onResizeEnd?: (width: number) => void;
 }
 
@@ -20,6 +21,7 @@ export function useResizablePanel({
   defaultWidth,
   minWidth = 120,
   maxWidth = 500,
+  side = 'left',
   onResizeEnd,
 }: UseResizablePanelOptions): UseResizablePanelResult {
   const [width, setWidth] = useState(defaultWidth);
@@ -39,7 +41,9 @@ export function useResizablePanel({
     if (!isResizing) return;
 
     const handleMouseMove = (ev: MouseEvent) => {
-      const delta = ev.clientX - startXRef.current;
+      const delta = side === 'right'
+        ? startXRef.current - ev.clientX
+        : ev.clientX - startXRef.current;
       const newWidth = Math.max(minWidth, Math.min(maxWidth, startWidthRef.current + delta));
       setWidth(newWidth);
     };
@@ -54,7 +58,7 @@ export function useResizablePanel({
       document.removeEventListener('mousemove', handleMouseMove);
       document.removeEventListener('mouseup', handleMouseUp);
     };
-  }, [isResizing, minWidth, maxWidth]);
+  }, [isResizing, minWidth, maxWidth, side]);
 
   const onResizeEndRef = useRef(onResizeEnd);
   onResizeEndRef.current = onResizeEnd;

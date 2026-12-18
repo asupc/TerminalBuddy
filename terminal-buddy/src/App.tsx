@@ -101,6 +101,13 @@ function App() {
   const isUnifiedLayout = workspaceLayoutMode === 'unified';
   const effectiveUiStyle = isUnifiedLayout ? 'default' : uiStyle;
   const [showStatusBar, setShowStatusBar] = useState(() => getAppSettings().showStatusBar);
+  const [agentRightHistoryPinned, setAgentRightHistoryPinned] = useState(() => getAppSettings().agentRightHistoryPinned);
+  const activeSpecialTab = useAppStore(s => s.activeSpecialTab);
+  const activeAgentTabKey = useAppStore(s => s.activeAgentTabKey);
+  const agentTabs = useAppStore(s => s.agentTabs);
+  const activeSessionId = useAppStore(s => s.activeSessionId);
+  const sessions = useAppStore(s => s.sessions);
+  const claudeSessionIds = useAppStore(s => s.claudeSessionIds);
   const [sidebarPanel, setSidebarPanel] = useState<SidebarPanel | null>(() => getAppSettings().sidebarPanel);
   // 文件与历史面板首次可见才挂载，之后保留组件状态，隐藏时暂停目录读取与历史刷新。
   const [everOpened, setEverOpened] = useState({ files: false, history: false });
@@ -443,6 +450,7 @@ function App() {
         setShowStatusBar(settings.showStatusBar);
         setExperimentalProjectTasks(settings.experimentalProjectTasks);
         setShowProjectConfigs(settings.showProjectConfigs);
+        setAgentRightHistoryPinned(settings.agentRightHistoryPinned);
       });
     };
     window.addEventListener('app-settings-changed', handler);
@@ -902,6 +910,35 @@ function App() {
             />
           ) : undefined}
         />
+        {(() => {
+          if (!agentRightHistoryPinned || windowMode === 'panels-hidden' || historyPanelActive) return null;
+          let activeAgentProvider: 'claude' | 'codex' | 'antigravity' | null = null;
+          if (activeSpecialTab === 'agent-chat') {
+            const tab = agentTabs.find(t => t.key === activeAgentTabKey);
+            if (tab?.provider) activeAgentProvider = tab.provider;
+          } else if (!activeSpecialTab && activeSessionId) {
+            if (claudeSessionIds[activeSessionId]) {
+              activeAgentProvider = 'claude';
+            } else {
+              const sess = sessions.find(s => s.id === activeSessionId);
+              const cmd = `${sess?.profileName || ''} ${sess?.extraParams || ''}`.toLowerCase();
+              if (/\bantigravity\b|\bagy\b/.test(cmd)) activeAgentProvider = 'antigravity';
+              else if (/\bcodex\b/.test(cmd)) activeAgentProvider = 'codex';
+              else if (/\bclaude\b/.test(cmd)) activeAgentProvider = 'claude';
+            }
+          }
+          if (!activeAgentProvider) return null;
+          return (
+            <Suspense fallback={null}>
+              <HistoryPanel
+                isSidebarMode={true}
+                isActive={true}
+                dockSide="right"
+                preferredProvider={activeAgentProvider}
+              />
+            </Suspense>
+          );
+        })()}
       </div>
       {showStatusBar && windowMode !== 'panels-hidden' && <AppStatusBar />}
       <div className="cartoon-anime1-overlay" aria-hidden="true">

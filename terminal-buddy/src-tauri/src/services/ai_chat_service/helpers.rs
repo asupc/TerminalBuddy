@@ -25,6 +25,7 @@ fn run_acp(
     let mut last_persisted = session.revision;
     let mut replaying_load = false;
     let mut desired_model = session.model.clone();
+    let mut deferred_config_options: Vec<(String, String)> = Vec::new();
     let mut idle_since: Option<Instant> = None;
     let mut turn_progress = Instant::now();
 
@@ -52,10 +53,23 @@ fn run_acp(
                 Control::Retire => return Ok(WorkerExit::Retired),
                 Control::SetConfigOption { config_id, value } => {
                     if let Some(sid) = session_id.as_deref() {
-                        let req_id = alloc_id();
-                        write_json(stdin, acp::session_set_config_option_request(req_id, sid, &config_id, &value))?;
+                        if prompt_request.is_none() {
+                            let req_id = alloc_id();
+                            write_json(stdin, acp::session_set_config_option_request(req_id, sid, &config_id, &value))?;
+                        } else {
+                            // 运行中修改配置：暂存到当前回合结束后、下一次用户消息发送前再下发，不打断当前回合。
+                            if let Some(existing) = deferred_config_options.iter_mut().find(|(k, _)| k == &config_id) {
+                                existing.1 = value;
+                            } else {
+                                deferred_config_options.push((config_id, value));
+                            }
+                        }
                     } else if config_id == "model" {
                         desired_model = Some(value);
+                    } else if let Some(existing) = deferred_config_options.iter_mut().find(|(k, _)| k == &config_id) {
+                        existing.1 = value;
+                    } else {
+                        deferred_config_options.push((config_id, value));
                     }
                 }
                 Control::Message { text, request_id, images } => {
@@ -90,6 +104,17 @@ fn run_acp(
         }
 
         if session_id.is_some() && load_request.is_none() && new_request.is_none() && prompt_request.is_none() {
+            if retire_for_config_change(cell, worker_id)? {
+                return Ok(WorkerExit::Retired);
+            }
+            if !deferred_config_options.is_empty() {
+                if let Some(sid) = session_id.as_deref() {
+                    for (cfg_id, cfg_val) in deferred_config_options.drain(..) {
+                        let req_id = alloc_id();
+                        let _ = write_json(stdin, acp::session_set_config_option_request(req_id, sid, &cfg_id, &cfg_val));
+                    }
+                }
+            }
             if let Some(next) = take_pending_if_idle(cell)? {
                 turn = Uuid::new_v4().to_string();
                 let sid = session_id.as_deref().unwrap_or_default();

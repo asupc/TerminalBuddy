@@ -224,10 +224,9 @@ export function ChatComposer({
     : contextUsage?.usedTokens
       ? compact(contextUsage.usedTokens)
       : null;
-  const nonModelConfigs = provider === 'antigravity'
-    ? (configOptions ?? []).filter(opt => opt.category !== 'model' && opt.id !== 'model')
-    : [];
-  const modelDisabled = busy || pending.length > 0 || !sessionReady;
+  const nonModelConfigs = (configOptions ?? []).filter(opt => opt.category !== 'model' && opt.id !== 'model');
+  const modelDisabled = !sessionReady;
+  const deferNextMessage = busy || pending.length > 0;
 
   return (
     <footer className="agent-chat-composer">
@@ -461,7 +460,8 @@ export function ChatComposer({
                 onProbe={onProbeModels}
                 onPickConfigOption={onSetConfigOption}
                 disabled={modelDisabled}
-                disabledReason={busy ? '执行中无法切换模型，请等待完成或先中断' : '有排队消息，请等待发出后再切换'}
+                running={deferNextMessage}
+                disabledReason="会话尚未就绪"
                 onPick={onSwitchModel}
                 placement="up"
               />
@@ -472,6 +472,7 @@ export function ChatComposer({
                       key={opt.id}
                       option={opt}
                       disabled={!sessionReady}
+                      running={deferNextMessage}
                       placement="up"
                       onSelect={(configId, value) => { onSetConfigOption?.(configId, value); }}
                     />

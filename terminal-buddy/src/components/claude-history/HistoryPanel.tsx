@@ -47,6 +47,10 @@ interface HistoryPanelProps {
   isSidebarMode?: boolean;
   /** 面板当前可见且在最前：不可见时不响应 F1 / Del 快捷键。 */
   isActive?: boolean;
+  /** 停靠方向：默认左侧；设为 right 时常驻停靠右侧并把拖拽条放到左边。 */
+  dockSide?: 'left' | 'right';
+  /** 外部指定的默认 Agent 来源（例如右侧常驻历史随当前激活的 Agent 会话自动切换）。 */
+  preferredProvider?: SessionHistoryProvider;
 }
 
 function formatTime(millis: number | null): string {
@@ -87,11 +91,14 @@ const formatTokens = formatSessionTokens;
 export const HistoryPanel: FC<HistoryPanelProps> = props => {
   const requestedProvider = useAppStore(s => s.historyPanelProvider);
   const focusToken = useAppStore(s => s.historyPanelFocusToken);
-  const [provider, setProvider] = useState<SessionHistoryProvider>(requestedProvider ?? 'claude');
+  const [provider, setProvider] = useState<SessionHistoryProvider>(props.preferredProvider ?? requestedProvider ?? 'claude');
   // 状态栏 Agent 历史入口等外部请求：切到指定来源；未指定时保持用户手动选择。
   useEffect(() => {
     if (requestedProvider) setProvider(requestedProvider);
   }, [requestedProvider, focusToken]);
+  useEffect(() => {
+    if (props.preferredProvider) setProvider(props.preferredProvider);
+  }, [props.preferredProvider]);
   const [codexAvailable, setCodexAvailable] = useState(false);
   const [antigravityAvailable, setAntigravityAvailable] = useState(false);
   // 环境探测完成前不要因为 providers 暂时只有 Claude 就把外部请求切回的 Codex / Antigravity 打回去。
@@ -150,7 +157,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   providers: SessionHistoryProvider[];
   onProviderChange: (provider: SessionHistoryProvider) => void;
   focusToken: number;
-}> = ({ isSidebarMode = false, isActive = true, provider, providers, onProviderChange, focusToken }) => {
+}> = ({ isSidebarMode = false, isActive = true, dockSide = 'left', provider, providers, onProviderChange, focusToken }) => {
   const history = sessionHistory(provider);
   const showToast = useAppStore(s => s.showToast);
   const refreshClaudeLaunchTargets = useAppStore(s => s.refreshClaudeLaunchTargets);
@@ -232,9 +239,10 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
 
   // 宽度与其余侧栏面板共用一套：侧栏风格下都是 configNavWidth，拖完互相广播同步
   const { width, setWidth, isResizing, resizeHandleProps } = useResizablePanel({
-    defaultWidth: 250,
-    minWidth: 150,
-    maxWidth: isSidebarMode ? 400 : 500,
+    defaultWidth: dockSide === 'right' ? 280 : 250,
+    minWidth: 180,
+    maxWidth: isSidebarMode ? 420 : 500,
+    side: dockSide,
     onResizeEnd: (w) => {
       const saveWidth = isSidebarMode ? saveConfigNavWidth : saveFileNavWidth;
       saveWidth(w).catch(console.error);
@@ -591,7 +599,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   return (
     <div
       ref={rootRef}
-      className={`claude-hist${isSidebarMode ? ' sidebar-mode' : ''}${historyPanelVisible ? '' : ' collapsed'}`}
+      className={`claude-hist${isSidebarMode ? ' sidebar-mode' : ''}${dockSide === 'right' ? ' dock-right' : (historyPanelVisible ? '' : ' collapsed')}`}
       style={{ width }}
     >
       <div className="panel-titlebar">

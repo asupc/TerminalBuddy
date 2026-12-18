@@ -64,12 +64,33 @@ pub(super) fn resolve_antigravity_home() -> Result<PathBuf, String> {
         .ok_or_else(|| "无法确定 Antigravity CLI 数据目录".to_string())
 }
 
-/// 汇总本机默认 `~/.gemini/antigravity-cli` 与所有多账号隔离目录下的 `antigravity-cli`，
-/// 确保历史会话列表能加载多账号隔离启动产生的全部对话记录。
+/// 汇总本机默认 `~/.gemini/{antigravity-cli,antigravity-acp}` 与所有多账号隔离目录下的
+/// `antigravity-cli` / `antigravity-acp`：
+/// - 终端模式 (`agy`) 写入 `antigravity-cli`
+/// - 原生会话模式 (`agy acp --app-data-dir antigravity-acp`) 写入 `antigravity-acp`
+/// 两者一并扫描，避免原生会话产生的历史记录丢失。
 fn resolve_antigravity_roots() -> Result<Vec<PathBuf>, String> {
     let mut roots = Vec::new();
+    let mut push_unique = |candidate: PathBuf| {
+        if !roots.iter().any(|r| r == &candidate) {
+            roots.push(candidate);
+        }
+    };
     let default_root = resolve_antigravity_home()?;
-    roots.push(default_root);
+    // 若 default_root 位于 `.gemini/antigravity-cli`，同时纳入同级 `antigravity-acp`。
+    if let Some(parent) = default_root.parent() {
+        let acp_sibling = parent.join("antigravity-acp");
+        if acp_sibling.join("brain").is_dir() || acp_sibling.join("conversation_summaries.db").is_file() {
+            push_unique(acp_sibling);
+        }
+    }
+    push_unique(default_root);
+    if let Some(home) = dirs::home_dir() {
+        let default_acp = home.join(".gemini").join("antigravity-acp");
+        if default_acp.join("brain").is_dir() || default_acp.join("conversation_summaries.db").is_file() {
+            push_unique(default_acp);
+        }
+    }
     if let Ok(data_dir) = crate::services::PathService::require_data_dir() {
         let profiles_dir = data_dir.join("antigravity-profiles");
         if let Ok(entries) = fs::read_dir(&profiles_dir) {
@@ -79,16 +100,51 @@ fn resolve_antigravity_roots() -> Result<Vec<PathBuf>, String> {
                 let profile_dir = entry.path();
                 for candidate in [
                     profile_dir.join(".gemini").join("antigravity-cli"),
+                    profile_dir.join(".gemini").join("antigravity-acp"),
                     profile_dir.join("antigravity-cli"),
+                    profile_dir.join("antigravity-acp"),
                 ] {
-                    if candidate.join("brain").is_dir() && !roots.iter().any(|r| r == &candidate) {
-                        roots.push(candidate);
+                    if candidate.join("brain").is_dir() || candidate.join("conversation_summaries.db").is_file() {
+                        push_unique(candidate);
                     }
                 }
             }
         }
     }
     Ok(roots)
+}
+
+/// 从原生会话目录 (`ai_sessions/*.json`) 提取 Antigravity 会话的 `threadId -> (projectPath, title)`，
+/// 当 `antigravity-acp` 尚未写入 `conversation_summaries.db` 或缺少 workspace URI 时兜底补齐项目目录与标题，
+/// 避免按项目过滤历史会话时丢失原生 agy 对话。
+fn read_native_antigravity_meta() -> HashMap<String, (String, String)> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct NativeHeader {
+        #[serde(default)]
+        provider: String,
+        #[serde(default)]
+        thread_id: Option<String>,
+        #[serde(default)]
+        project_path: String,
+        #[serde(default)]
+        title: String,
+    }
+    let mut map = HashMap::new();
+    let Ok(data_dir) = crate::services::PathService::require_data_dir() else { return map; };
+    let Ok(entries) = fs::read_dir(data_dir.join("AiSessions")) else { return map; };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.extension().is_some_and(|ext| ext == "json") { continue; }
+        let Ok(bytes) = fs::read(&path) else { continue; };
+        let Ok(header) = serde_json::from_slice::<NativeHeader>(&bytes) else { continue; };
+        if header.provider != "antigravity" { continue; }
+        let Some(tid) = header.thread_id.filter(|s| !s.trim().is_empty()) else { continue; };
+        if !header.project_path.trim().is_empty() {
+            map.insert(tid, (header.project_path, header.title));
+        }
+    }
+    map
 }
 
 #[derive(Debug, Clone, Default)]
@@ -488,6 +544,7 @@ fn scan_roots(
     }
     outdated.sort_by(|a, b| b.mtime.cmp(&a.mtime));
 
+    let native_meta = read_native_antigravity_meta();
     let mut updated = 0;
     for file in outdated.iter().take(limit) {
         let Ok(content) = fs::read_to_string(&file.path) else {
@@ -495,6 +552,7 @@ fn scan_roots(
         };
         let transcript = antigravity_transcript::parse(&content);
         let summary = summaries.get(&file.id);
+        let native_fallback = native_meta.get(&file.id);
         let title = summary
             .map(|m| m.title.trim())
             .filter(|t| !t.is_empty())
@@ -502,9 +560,17 @@ fn scan_roots(
             .or_else(|| {
                 (!transcript.first_prompt.is_empty()).then(|| excerpt(&transcript.first_prompt, 80))
             })
+            .or_else(|| {
+                native_fallback
+                    .map(|(_, t)| t.trim())
+                    .filter(|t| !t.is_empty() && *t != "新对话")
+                    .map(|t| excerpt(t, 80))
+            })
             .unwrap_or_else(|| format!("Antigravity 会话 {}", excerpt(&file.id, 8)));
         let project_dir = summary
             .map(|m| m.project_dir.clone())
+            .filter(|d| !d.trim().is_empty())
+            .or_else(|| native_fallback.map(|(dir, _)| dir.clone()))
             .unwrap_or_default();
         let updated_at = transcript
             .updated_at

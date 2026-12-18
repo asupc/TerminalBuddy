@@ -17,7 +17,8 @@ fn start_turn(cell: &Arc<Cell>, next: PendingInput, control: &mut Option<WorkerH
         // 进程被优先停止信号打断时，管道错误统一归为用户中断。
         let result = if signal.stopped.load(Ordering::Acquire) { Err("已中断".into()) } else { result };
         match result {
-            Ok(WorkerExit::Retired | WorkerExit::Forced) => {},
+            Ok(WorkerExit::Retired) => { let _ = restart_pending_after_retire(&worker_cell); }
+            Ok(WorkerExit::Forced) => {},
             result => finish(&worker_cell, worker_id, result.map(|_| ())),
         }
     }) {
@@ -50,6 +51,49 @@ fn begin_pending_turn(data: &mut AiSession) -> Option<PendingInput> {
     data.queue_paused = false; data.status = "running".into(); data.error = None; data.approvals.clear(); data.result_revision = 0; touch(data);
     Some(next)
 }
+/// 当前回合结束后若存在运行中修改的模型/思考等级配置，则退休旧进程以便下一次消息按新配置启动。
+fn retire_for_config_change(cell: &Cell, worker_id: u64) -> Result<bool> {
+    if !cell.retire_after_turn.load(Ordering::Acquire) {
+        return Ok(false);
+    }
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    if !control.as_ref().is_some_and(|current| current.id == worker_id) {
+        return Ok(true);
+    }
+    let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if data.status != "idle" || !data.approvals.is_empty() {
+        return Ok(false);
+    }
+    cell.retire_after_turn.store(false, Ordering::Release);
+    persist_data(cell, &data)?;
+    *control = None;
+    Ok(true)
+}
+
+/// 因配置变更退休旧进程后，若队列中已有待发送的用户消息，立即按新配置拉起新 worker。
+fn restart_pending_after_retire(cell: &Arc<Cell>) -> Result<()> {
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    if control.is_some() {
+        return Ok(());
+    }
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if data.status != "idle" || data.pending_inputs.is_empty() || data.queue_paused {
+        return Ok(());
+    }
+    let before = data.clone();
+    let Some(next) = begin_pending_turn(&mut data) else {
+        return Ok(());
+    };
+    if let Err(error) = persist_data(cell, &data).and_then(|_| start_turn(cell, next, &mut control)) {
+        *data = before;
+        return Err(error);
+    }
+    drop(data);
+    drop(control);
+    emit_update(cell);
+    Ok(())
+}
+
 /// 常驻进程空闲后持续检查队列，覆盖结算事件之后才到达的新消息。
 fn take_pending_if_idle(cell: &Cell) -> Result<Option<PendingInput>> {
     let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;

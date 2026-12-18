@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Bot, Check, ChevronDown, ChevronRight, ChevronUp, Copy, GitBranch, Pencil, Reply, RotateCcw, X } from 'lucide-react';
 import { convertFileSrc } from './../../services/remoteWorkspace/core';
 import { AgentIcon } from './AgentIcon';
@@ -225,6 +225,36 @@ const SystemNoticeBlock = memo(function SystemNoticeBlock({ at, notice }: { at: 
   );
 });
 
+const USER_HIGHLIGHT_RE = /((?:^|(?<=[\s(\[（【]))\/[a-zA-Z][\w:-]*|\bskill:[a-zA-Z0-9_.:-]+|\$[a-zA-Z][a-zA-Z0-9_.:-]*|[a-zA-Z0-9_\u4e00-\u9fa5][a-zA-Z0-9_.\u4e00-\u9fa5-]{0,28}\s+skill\b)/gi;
+
+function renderHighlightedUserText(text: string): ReactNode {
+  USER_HIGHLIGHT_RE.lastIndex = 0;
+  const parts: ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+  while ((match = USER_HIGHLIGHT_RE.exec(text)) !== null) {
+    const token = match[0];
+    const start = match.index;
+    if (start > lastIndex) {
+      parts.push(text.slice(lastIndex, start));
+    }
+    const isSlash = token.startsWith('/');
+    parts.push(
+      <span
+        key={key++}
+        className={isSlash ? 'agent-user-cmd-tag' : 'agent-user-skill-tag'}
+      >
+        {token}
+      </span>,
+    );
+    lastIndex = start + token.length;
+  }
+  if (lastIndex === 0) return text;
+  if (lastIndex < text.length) parts.push(text.slice(lastIndex));
+  return parts;
+}
+
 const UserBubble = memo(function UserBubble({
   message,
   hasResponse,
@@ -342,7 +372,7 @@ const UserBubble = memo(function UserBubble({
               ref={textRef}
               className={textExpanded ? 'agent-bubble-text' : 'agent-bubble-text clamped'}
             >
-              {text}
+              {renderHighlightedUserText(text)}
             </div>
           )}
           {overflows && (

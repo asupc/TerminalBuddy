@@ -228,6 +228,7 @@ struct Cell {
     /// 单元测试直接构造 Cell 时为空，退化为立即推送。
     weak_self: OnceLock<Weak<Cell>>,
     deleted: AtomicBool,
+    retire_after_turn: AtomicBool,
     last_access: AtomicU64,
     path: PathBuf,
 }
@@ -242,6 +243,7 @@ impl Cell {
             emit_gate: Mutex::default(),
             weak_self: OnceLock::new(),
             deleted: AtomicBool::new(false),
+            retire_after_turn: AtomicBool::new(false),
             last_access: AtomicU64::new(now_ms_u64()),
             path,
         });
@@ -750,7 +752,7 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
     let id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().timestamp_millis();
     let initial_model = input.model.filter(|m| !m.trim().is_empty());
-    let mut initial_config_options = if input.provider == "antigravity" { cached_acp_config_options() } else { Vec::new() };
+    let mut initial_config_options = match input.provider.as_str() { "antigravity" => cached_acp_config_options(), "codex" => vec![codex_reasoning_config_option(input.reasoning_effort.as_deref())], "claude" => vec![claude_reasoning_config_option(input.reasoning_effort.as_deref())], _ => Vec::new() };
     if let Some(ref m) = initial_model {
         if let Some(opt) = initial_config_options.iter_mut().find(|o| o.category.as_deref() == Some("model") || o.id == "model") {
             opt.current_value = m.clone();
@@ -772,6 +774,51 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
         plan_mode: input.plan_mode, forked_from: None, worktree: worktree_info, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
     Ok(data)
 }
+fn claude_reasoning_config_option(current: Option<&str>) -> AiConfigOption {
+    let current_value = current
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("default")
+        .to_string();
+    AiConfigOption {
+        id: "reasoning_effort".into(),
+        name: "思考等级".into(),
+        category: Some("thought_level".into()),
+        current_value,
+        options: vec![
+            AiConfigOptionChoice { value: "default".into(), name: "默认".into(), description: Some("跟随默认配置".into()) },
+            AiConfigOptionChoice { value: "low".into(), name: "低".into(), description: Some("low".into()) },
+            AiConfigOptionChoice { value: "medium".into(), name: "中".into(), description: Some("medium".into()) },
+            AiConfigOptionChoice { value: "high".into(), name: "高".into(), description: Some("high".into()) },
+            AiConfigOptionChoice { value: "max".into(), name: "最高".into(), description: Some("max".into()) },
+        ],
+    }
+}
+
+fn codex_reasoning_config_option(current: Option<&str>) -> AiConfigOption {
+    let current_value = current
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("default")
+        .to_string();
+    AiConfigOption {
+        id: "reasoning_effort".into(),
+        name: "思考等级".into(),
+        category: Some("thought_level".into()),
+        current_value,
+        options: vec![
+            AiConfigOptionChoice { value: "default".into(), name: "默认".into(), description: Some("跟随供应商/模型默认配置".into()) },
+            AiConfigOptionChoice { value: "none".into(), name: "关闭".into(), description: Some("none".into()) },
+            AiConfigOptionChoice { value: "minimal".into(), name: "极简".into(), description: Some("minimal".into()) },
+            AiConfigOptionChoice { value: "low".into(), name: "低".into(), description: Some("low".into()) },
+            AiConfigOptionChoice { value: "medium".into(), name: "中".into(), description: Some("medium".into()) },
+            AiConfigOptionChoice { value: "high".into(), name: "高".into(), description: Some("high".into()) },
+            AiConfigOptionChoice { value: "xhigh".into(), name: "极高".into(), description: Some("xhigh".into()) },
+            AiConfigOptionChoice { value: "max".into(), name: "最高".into(), description: Some("max".into()) },
+        ],
+    }
+}
+
 /// 创建/恢复会话时就把配置里已知的上下文窗口写进用量：首条消息发出前，
 /// 界面也能显示最大上下文，不必等 CLI 的第一份用量报告。
 fn seed_context_window(data: &mut AiSession) {
