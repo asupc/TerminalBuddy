@@ -1035,8 +1035,12 @@ export const AgentMessageList = memo(function AgentMessageList({
       {renderBlocks.map((block, index) => {
         // 直接在 JSX map 中渲染（审查 V-15）：不再为全部 n 块分配中间包装对象，
         // 流式期间的重渲染少一层 O(n) 对象分配。
+        // 短会话（<= INITIAL_TAIL）或贴底时的末尾新块直接同步渲染，避免首条消息从 0→1 时
+        // range 仍为 [0, 0] 导致空态卸载后出现 1 帧白屏闪烁。
         const key = blockKey(block);
-        const visible = index >= range[0] && index < range[1];
+        const visible = renderBlocks.length <= INITIAL_TAIL
+          || (index >= range[0] && index < range[1])
+          || (stickRef.current && index >= renderBlocks.length - 3);
         const height = visible ? undefined : heights.current.get(key) ?? estimateBlockHeight(block);
         return (
           <div

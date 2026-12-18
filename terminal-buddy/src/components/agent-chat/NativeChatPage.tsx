@@ -1149,15 +1149,35 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     setReplyTo(null);
     historyIndexRef.current = -1;
     stickToBottom.current = true;
+    const requestId = crypto.randomUUID();
+    const canOptimistic = !steer && images.length === 0 && session != null && session.status === 'idle' && (session.pendingInputs?.length ?? 0) === 0;
+    const optimisticSnapshot = canOptimistic ? session : null;
+    if (canOptimistic) {
+      setSession(previous => {
+        if (!previous || previous.id !== tab.sessionId || previous.status !== 'idle') return previous;
+        if (previous.messages.some(m => m.id === requestId)) return previous;
+        return {
+          ...previous,
+          status: 'running',
+          messages: [
+            ...previous.messages,
+            { id: requestId, role: 'user', text, createdAt: Date.now() },
+          ],
+        };
+      });
+    }
     try {
       const snapshot = await aiSessionSend(tab.sessionId, {
         text,
-        requestId: crypto.randomUUID(),
+        requestId,
         steer: steer || undefined,
         images: images.map(image => ({ data: image.data, mediaType: image.mediaType, name: image.name })),
       });
       setSession(previous => (previous && previous.revision > snapshot.revision ? previous : stripAnswered(snapshot)));
     } catch (reason) {
+      if (optimisticSnapshot) {
+        setSession(previous => (previous && previous.revision > optimisticSnapshot.revision ? previous : optimisticSnapshot));
+      }
       setError(String(reason));
       setDraft(rawText);
       setDraftImages(images);
@@ -1168,7 +1188,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     } finally {
       setSending(false);
     }
-  }, [draft, draftImages, attachedFiles, replyTo, editingMessage, sending, tab.sessionId, setDraft, setDraftImages, stripAnswered]);
+  }, [draft, draftImages, attachedFiles, replyTo, editingMessage, sending, session, tab.sessionId, setDraft, setDraftImages, stripAnswered]);
 
   const flushAll = useCallback(() => {
     void aiSessionFlushAll(tab.sessionId)
