@@ -532,6 +532,9 @@ pub struct AiProviderOption {
     pub name: String,
     pub is_default: bool,
     pub models: Vec<AiModelOption>,
+    /// Codex 启动项；旧客户端继续使用每个模型只包含默认档位的 models。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub model_variants: Vec<AiModelOption>,
 }
 
 #[derive(Serialize)]

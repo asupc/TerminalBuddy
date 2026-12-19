@@ -320,6 +320,7 @@ pub(crate) fn native_launch_targets() -> std::result::Result<Vec<crate::models::
         AiProviderOption {
             id: format!("claude:{}", provider.id), agent: "claude".into(), name: provider.config.name,
             is_default: list.active_provider_id.as_deref() == Some(provider.id.as_str()),
+            model_variants: Vec::new(),
             models: if models.is_empty() { vec![AiModelOption { id: String::new(), label: "供应商默认模型".into(), effort: String::new() }] }
                 else { models.into_iter().map(|id| AiModelOption { label: id.clone(), id, effort: String::new() }).collect() },
         }

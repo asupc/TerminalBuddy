@@ -451,7 +451,7 @@ internal fun AiServiceInfoScreen(ui: AiUiState, back: () -> Unit, connect: () ->
                             Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                                 AiInfoRow("已登记项目", "${ui.projects.size} 个")
                                 AiInfoRow("模型供应商", "${ui.providers.size} 个")
-                                AiInfoRow("可用模型", "${ui.providers.sumOf { it.models.size }} 个")
+                                AiInfoRow("可用模型", "${ui.providers.sumOf { it.launchModels.size }} 个")
                                 AiInfoRow("当前会话", "${ui.sessions.size} 段")
                             }
                         }

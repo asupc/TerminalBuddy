@@ -230,7 +230,7 @@ internal fun AiViewModel.sendImpl() {
     sendJob = viewModelScope.launch {
         try {
             val target = if (launch == null) session else repository.create(
-                launch.first, launch.second, launch.third.id,
+                launch.first, launch.second, launch.third,
             ).also { created ->
                 if (pending?.id == session.id) pending = null
                 if (epoch == generation && mutable.value.selected?.id == session.id) {

@@ -270,6 +270,7 @@ data class AiSession(
     val forkedFrom: AiForkOrigin? = null,
     /** 单会话独立 Git Worktree 隔离信息。 */
     val worktree: AiWorktreeInfo? = null,
+    val reasoningEffort: String? = null,
 ) {
     /** 服务端仍在该会话执行任务（含等待用户确认）。 */
     val running get() = status == "running" || status == "approval" || status == "background" || status == "stopping"
@@ -338,7 +339,24 @@ data class AiProvider(
      * 而是省略 providerId，让服务端按默认 CLI 配置启动。
      */
     val localDefault: Boolean = false,
+    val modelVariants: List<AiModel> = emptyList(),
 ) {
+    val launchModels get() = modelVariants.ifEmpty { models }
+    val defaultLaunchModel get() = models.firstOrNull()?.let { findLaunchModel(it.id) } ?: launchModels.firstOrNull()
+
+    /** 旧选择没有档位；优先还原该模型原来的默认档位，不按启动项的顺序猜测。 */
+    fun findLaunchModel(id: String, effort: String? = null): AiModel? {
+        val default = models.find { it.id == id }
+        if (modelVariants.isEmpty()) return default
+        val variants = modelVariants.filter { it.id == id }
+        return variants.find { it.effort == (effort ?: default?.effort) }
+            ?: variants.find { it.effort == default?.effort }
+            ?: variants.firstOrNull()
+    }
+
+    /** 只有明确支持多档位的目录才发送档位；空字符串是合法的「跟随模型默认」。 */
+    fun reasoningEffortFor(model: AiModel): String? = model.effort.takeIf { agent == "codex" && model in modelVariants }
+
     val agentLabel get() = when (agent) {
         "codex" -> "Codex"
         "antigravity" -> "Antigravity"

@@ -83,9 +83,11 @@ internal fun modelChoices(models: List<AiLaunchModel>) = models.map { target ->
     val details = buildList {
         add(target.provider.name)
         if (target.provider.isDefault) add("服务端默认供应商")
-        if (target.model.effort.isNotBlank()) add("推理等级：${target.model.effortLabel}")
+        if (target.provider.reasoningEffortFor(target.model) == null && target.model.effort.isNotBlank()) {
+            add("推理等级：${target.model.effortLabel}")
+        }
     }
-    AiChoice(target.key, target.model.title, details.joinToString(" · "))
+    AiChoice(target.key, target.title, details.joinToString(" · "))
 }
 
 @Composable

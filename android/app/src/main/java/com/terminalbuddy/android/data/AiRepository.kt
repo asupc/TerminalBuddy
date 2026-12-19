@@ -53,6 +53,7 @@ class AiRepository(context: Context) {
     val selectedProject get() = preferences.getString(preferenceKey("project"), "").orEmpty()
     val selectedProvider get() = preferences.getString(preferenceKey("provider"), "").orEmpty()
     val selectedModel get() = preferences.getString(preferenceKey("model"), "").orEmpty()
+    val selectedModelEffort get() = preferences.getString(preferenceKey("model_effort"), null)
 
     /** 冷启动同步恢复展示数据；缓存损坏时回退到服务端同步，不影响进入页面。 */
     fun cachedQuickStart(): AiQuickStartCache? {
@@ -94,6 +95,7 @@ class AiRepository(context: Context) {
     /** 同一助手的模型可能来自不同供应商，两者一起按当前账号保存。 */
     fun selectedAgentProvider(agent: String) = preferences.getString(preferenceKey("provider:$agent"), "").orEmpty()
     fun selectedAgentModel(agent: String) = preferences.getString(preferenceKey("model:$agent"), "").orEmpty()
+    fun selectedAgentModelEffort(agent: String) = preferences.getString(preferenceKey("model_effort:$agent"), null)
 
     /**
      * 斜杠命令清单缓存：新建的本地会话要等首次发送启动 CLI 后才有 `system/init`，
@@ -193,13 +195,15 @@ class AiRepository(context: Context) {
         set(value) { preferences.edit().putBoolean("ai_send_steer", value).apply() }
 
     fun saveSelection(
-        project: String, provider: String, model: String, agent: String?, quickStart: AiQuickStartCache? = null,
+        project: String, provider: String, model: String, effort: String?, agent: String?, quickStart: AiQuickStartCache? = null,
     ) {
         val edit = preferences.edit().putString(preferenceKey("project"), project)
             .putString(preferenceKey("provider"), provider).putString(preferenceKey("model"), model)
+            .putString(preferenceKey("model_effort"), effort)
         if (!agent.isNullOrBlank() && provider.isNotBlank()) {
             edit.putString(preferenceKey("provider:$agent"), provider)
                 .putString(preferenceKey("model:$agent"), model)
+                .putString(preferenceKey("model_effort:$agent"), effort)
         }
         // 选择与展示快照一次性更新内存，再异步落盘，下一次启动可直接还原整张配置卡。
         if (quickStart != null) edit.putString(preferenceKey("quick_start_v1"), ApiJson.encodeToString(quickStart))
@@ -356,11 +360,14 @@ class AiRepository(context: Context) {
         }),
     )
 
-    suspend fun resumeCodexHistory(id: String, target: AiProvider, model: AiModel): AiSession =
+    suspend fun resumeCodexHistory(
+        id: String, target: AiProvider, model: AiModel, reasoningEffort: String? = target.reasoningEffortFor(model),
+    ): AiSession =
         ApiJson.decodeFromJsonElement(request("POST", listOf("ai", "codex-history", id, "resume"), jsonBody {
             // 兜底的「服务端默认配置」不是服务端真实供应商，发出去会被旧版服务端判为已删除。
             if (!target.localDefault && target.id.isNotBlank()) put("providerId", target.id)
             if (model.id.isNotBlank()) put("model", model.id)
+            reasoningEffort?.let { put("reasoningEffort", it) }
         }))
     /** 后台正文补偿固定使用任务所属账号，且不占用页面请求队列。 */
     internal suspend fun backgroundSession(id: String, connection: AiConnection, revision: Long): AiSession? =
@@ -375,7 +382,7 @@ class AiRepository(context: Context) {
         ApiJson.decodeFromJsonElement(request("GET", listOf("ai", "sessions", id),
             query = mapOf("afterRevision" to revision.toString())))
 
-    suspend fun create(project: AiProject, provider: AiProvider, model: String, resumeSessionId: String? = null): AiSession =
+    suspend fun create(project: AiProject, provider: AiProvider, model: AiModel, resumeSessionId: String? = null): AiSession =
         ApiJson.decodeFromJsonElement(
             request(
                 "POST", listOf("ai", "sessions"),
@@ -384,7 +391,8 @@ class AiRepository(context: Context) {
                     put("provider", provider.agent)
                     // 兜底的「服务端默认配置」不是服务端真实供应商：省略 providerId 让服务端按默认 CLI 配置启动。
                     if (!provider.localDefault && provider.id.isNotBlank()) put("providerId", provider.id)
-                    if (model.isNotBlank()) put("model", model.trim())
+                    if (model.id.isNotBlank()) put("model", model.id.trim())
+                    provider.reasoningEffortFor(model)?.let { put("reasoningEffort", it) }
                     // 恢复历史会话时服务端以历史所在项目为准，此处的项目路径仅作初始提示。
                     if (!resumeSessionId.isNullOrBlank()) put("resumeSessionId", resumeSessionId)
                 },

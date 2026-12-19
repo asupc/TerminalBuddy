@@ -353,6 +353,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
             projectPath = repository.selectedProject,
             providerId = repository.selectedProvider,
             modelId = repository.selectedModel,
+            modelEffort = repository.selectedModelEffort,
             homeLoaded = cached != null,
             accounts = accounts.accounts, activeAccountId = accounts.activeId,
             serverName = accounts.accounts.find { it.id == accounts.activeId }?.name.orEmpty(),
@@ -527,17 +528,21 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         val projectUi = ui.copy(projectPath = project?.path.orEmpty())
         val choices = projectUi.availableProviders
         val provider = choices.find { it.id == ui.providerId }
-            ?: choices.firstOrNull { it.isDefault && it.models.isNotEmpty() }
-            ?: choices.firstOrNull { it.models.isNotEmpty() }
+            ?: choices.firstOrNull { it.isDefault && it.launchModels.isNotEmpty() }
+            ?: choices.firstOrNull { it.launchModels.isNotEmpty() }
             ?: choices.firstOrNull()
-        val model = provider?.models?.find { it.id == ui.modelId } ?: provider?.models?.firstOrNull()
-        return projectUi.copy(providerId = provider?.id.orEmpty(), modelId = model?.id.orEmpty())
+        val model = provider?.takeIf { it.id == ui.providerId }?.findLaunchModel(ui.modelId, ui.modelEffort)
+            ?: provider?.defaultLaunchModel
+        return projectUi.copy(
+            providerId = provider?.id.orEmpty(), modelId = model?.id.orEmpty(),
+            modelEffort = model?.let { provider?.reasoningEffortFor(it) },
+        )
     }
 
     internal fun saveSelection() {
         val ui = mutable.value
         repository.saveSelection(
-            ui.projectPath, ui.providerId, ui.modelId, ui.launchProvider?.agent,
+            ui.projectPath, ui.providerId, ui.modelId, ui.modelEffort, ui.launchProvider?.agent,
             quickStart = if (ui.homeLoaded) AiQuickStartCache(ui.projects, ui.providers) else null,
         )
     }
@@ -554,14 +559,17 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
             val savedProviderId = repository.selectedAgentProvider(agent)
             val savedModelId = repository.selectedAgentModel(agent)
             val savedProvider = choices.find { provider ->
-                provider.id == savedProviderId && provider.models.any { it.id == savedModelId }
+                provider.id == savedProviderId && provider.launchModels.any { it.id == savedModelId }
             }
             val provider = savedProvider
-                ?: choices.firstOrNull { it.isDefault && it.models.isNotEmpty() }
-                ?: choices.firstOrNull { it.models.isNotEmpty() }
+                ?: choices.firstOrNull { it.isDefault && it.launchModels.isNotEmpty() }
+                ?: choices.firstOrNull { it.launchModels.isNotEmpty() }
                 ?: choices.firstOrNull()
                 ?: return@update ui
-            reconcile(ui.copy(providerId = provider.id, modelId = if (savedProvider != null) savedModelId else ""))
+            reconcile(ui.copy(
+                providerId = provider.id, modelId = if (savedProvider != null) savedModelId else "",
+                modelEffort = savedProvider?.let { repository.selectedAgentModelEffort(agent) },
+            ))
         }
         saveSelection()
     }
@@ -659,6 +667,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
             providerId = provider.id,
             providerName = provider.name,
             model = model.id.takeIf(String::isNotBlank),
+            reasoningEffort = provider.reasoningEffortFor(model),
             usage = AiUsage(
                 context = AiContextUsage(usedTokens = 0),
                 sessionTotal = AiTokenUsage(inputTokens = 0, outputTokens = 0, coverage = "complete"),

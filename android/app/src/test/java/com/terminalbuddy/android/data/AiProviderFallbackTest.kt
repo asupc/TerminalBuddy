@@ -46,4 +46,39 @@ class AiProviderFallbackTest {
         assertEquals("codex:real", codex.id)
         assertFalse(codex.localDefault)
     }
+
+    @Test
+    fun `codex options keep separate effort variants and restore the selected one`() {
+        val project = AiProject("项目", "/p", AiAgents(codex = true))
+        val variants = listOf(
+            AiModel("m1", effort = "xhigh"), AiModel("m1", effort = "max"),
+            AiModel("m2", effort = "xhigh"), AiModel("m2", effort = "max"),
+        )
+        val provider = AiProvider("codex:test", "codex", "测试供应商",
+            models = listOf(variants[1], variants[2]), modelVariants = variants,
+        )
+        val state = AiUiState(
+            projects = listOf(project), projectPath = project.path, providers = listOf(provider),
+            providerId = provider.id, modelId = "m1", modelEffort = "xhigh",
+        )
+        assertEquals(4, state.availableModels.map { it.key }.toSet().size)
+        assertEquals(variants[0], state.launchModel)
+        assertEquals(state.availableModels[0].key, state.launchModelKey)
+        assertEquals("xhigh", provider.reasoningEffortFor(variants[0]))
+        // 升级前只保存模型 ID，仍选旧目录中的默认档位，而不是第一条启动项。
+        assertEquals(variants[1], state.copy(modelEffort = null).launchModel)
+        assertEquals(variants[1], state.copy(modelEffort = "low").launchModel)
+    }
+
+    @Test
+    fun `old catalogs do not send an explicit effort and empty effort remains selectable in new catalogs`() {
+        val max = AiModel("m1", effort = "max")
+        val followModel = AiModel("m1", effort = "")
+        val legacy = AiProvider("codex:test", "codex", "测试供应商", models = listOf(max))
+        assertEquals(listOf(max), legacy.launchModels)
+        assertNull(legacy.reasoningEffortFor(max))
+        val updated = legacy.copy(modelVariants = listOf(max, followModel))
+        assertEquals(followModel, updated.findLaunchModel("m1", ""))
+        assertEquals("", updated.reasoningEffortFor(followModel))
+    }
 }

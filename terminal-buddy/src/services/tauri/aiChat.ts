@@ -220,6 +220,7 @@ export interface AiProviderOption {
   name: string;
   isDefault: boolean;
   models: { id: string; label: string; effort: string }[];
+  modelVariants?: AiProviderOption['models'];
 }
 
 export interface AiCatalog {

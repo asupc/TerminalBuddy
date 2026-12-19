@@ -81,8 +81,8 @@ internal fun AiViewModel.resumeServerHistoryImpl(agent: String, project: AiProje
             val scanFailure = runCatching { repository.rescanHistory(agent) }.exceptionOrNull()
             if (scanFailure is CancellationException) throw scanFailure
             val session = if (agent == "codex")
-                repository.resumeCodexHistory(item.sessionId, target.provider, target.model)
-            else repository.create(project, target.provider, target.model.id, item.sessionId)
+                repository.resumeCodexHistory(item.sessionId, target.provider, target.model, reasoningEffort = null)
+            else repository.create(project, target.provider, target.model, item.sessionId)
             if (epoch != generation) return@launch
             mutable.update { it.copy(working = false) }
             open(session.id)
@@ -189,7 +189,7 @@ internal fun AiViewModel.resumeHistoryImpl(entry: AiHistoryEntry) {
             // 点按恢复前先刷新历史索引，预填才能带上电脑端最近输出的回合（best-effort，失败沿用现有索引）。
             val scanFailure = runCatching { repository.rescanHistory(entry.agent) }.exceptionOrNull()
             if (scanFailure is CancellationException) throw scanFailure
-            val session = repository.create(project, target.provider, target.model.id, entry.session.sessionId)
+            val session = repository.create(project, target.provider, target.model, entry.session.sessionId)
             if (epoch != generation) return@launch
             // 列表由账号级通知流自行刷新；这里直接进入恢复出的会话。
             open(session.id)
@@ -216,7 +216,10 @@ internal fun AiViewModel.resumeTarget(ui: AiUiState, project: AiProject, agent: 
 internal fun AiViewModel.selectModelImpl(key: String) {
     mutable.update { ui ->
         val target = ui.availableModels.find { it.key == key } ?: return@update ui
-        reconcile(ui.copy(providerId = target.provider.id, modelId = target.model.id))
+        reconcile(ui.copy(
+            providerId = target.provider.id, modelId = target.model.id,
+            modelEffort = target.provider.reasoningEffortFor(target.model),
+        ))
     }
     saveSelection()
 }
@@ -227,7 +230,10 @@ internal fun AiViewModel.createFromProjectImpl(path: String, modelKey: String) {
     if (ui.working || ui.authenticating || ui.initialLoading) return
     val project = ui.projects.find { it.path == path } ?: return
     val target = ui.projectModels(project).find { it.key == modelKey } ?: return
-    mutable.update { it.copy(projectPath = path, providerId = target.provider.id, modelId = target.model.id) }
+    mutable.update { it.copy(
+        projectPath = path, providerId = target.provider.id, modelId = target.model.id,
+        modelEffort = target.provider.reasoningEffortFor(target.model),
+    ) }
     saveSelection()
     create()
 }

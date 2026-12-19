@@ -2,9 +2,11 @@ package com.terminalbuddy.android
 
 import com.terminalbuddy.android.data.*
 
-/** 同名模型保留供应商身份，避免选择模型后切换到另一套启动配置。 */
+/** 供应商、模型和档位共同标识一个启动项。 */
 data class AiLaunchModel(val provider: AiProvider, val model: AiModel) {
-    val key get() = "${provider.id.length}:${provider.id}${model.id}"
+    val key get() = "${provider.id.length}:${provider.id}${model.id.length}:${model.id}${model.effort}"
+    val title get() = if (provider.reasoningEffortFor(model) == null) model.title
+        else "${model.title} · ${model.effort.ifBlank { "跟随模型默认" }}"
 }
 
 /** 简版历史 Tab 的条目：历史记录来自哪个助手，与快速开始当前选中的助手无关。 */
@@ -27,6 +29,7 @@ data class AiUiState(
     val recentSessions: List<AiSession> = emptyList(),
     val providers: List<AiProvider> = emptyList(),
     val projectPath: String = "", val providerId: String = "", val modelId: String = "",
+    val modelEffort: String? = null,
     val selected: AiSession? = null, val draft: String = "", val sending: Boolean = false,
     val slashCatalogFallback: AiSlashCatalog? = null,
     /** 输入框上方待发送的图片：与草稿一起在发送成功后清空。 */
@@ -81,25 +84,27 @@ data class AiUiState(
     fun projectProviders(project: AiProject) = allProviders.filter { project.enabledAgents.enabled(it.agent) }
     fun projectModels(project: AiProject, agent: String? = null) = projectProviders(project)
         .filter { agent == null || it.agent == agent }
-        .flatMap { provider -> provider.models.map { AiLaunchModel(provider, it) } }
+        .flatMap { provider -> provider.launchModels.map { AiLaunchModel(provider, it) } }
     val availableProviders get() = launchProject?.let(::projectProviders).orEmpty()
     val availableAgents get() = listOf("claude", "codex", "antigravity").filter { agent -> availableProviders.any { it.agent == agent } }
     val launchProvider get() = availableProviders.find { it.id == providerId }
     /** 汇总当前 Agent 的全部模型，启动时仍使用模型所属的供应商。 */
     val availableModels get() = availableProviders.filter { it.agent == launchProvider?.agent }.flatMap { provider ->
-        provider.models.map { AiLaunchModel(provider, it) }
+        provider.launchModels.map { AiLaunchModel(provider, it) }
     }
-    val launchModel get() = launchProvider?.models?.find { it.id == modelId }
-    val launchModelKey get() = availableModels.find { it.provider.id == providerId && it.model.id == modelId }?.key.orEmpty()
+    val launchModel get() = launchProvider?.findLaunchModel(modelId, modelEffort)
+    val launchModelKey get() = launchProvider?.let { provider -> launchModel?.let { AiLaunchModel(provider, it).key } }.orEmpty()
     /** 二级会话页按会话自身的供应商与模型读取配置。 */
     val selectedModelOption: AiModel?
         get() {
             val session = selected ?: return null
             return allProviders.find { it.agent == session.provider && it.id == session.providerId }
-                ?.models?.find { it.id == session.model.orEmpty() }
+                ?.findLaunchModel(session.model.orEmpty(), session.reasoningEffort)
         }
     val selectedModelLabel get() = selectedModelOption?.title ?: selected?.modelLabel.orEmpty()
-    val selectedEffortLabel get() = selectedModelOption?.effortLabel?.takeIf(String::isNotBlank) ?: "跟随服务端"
+    val selectedEffortLabel get() = selected?.reasoningEffort?.let {
+        AiModel("", effort = it).effortLabel.ifBlank { "跟随模型默认" }
+    } ?: selectedModelOption?.effortLabel?.takeIf(String::isNotBlank) ?: "跟随服务端"
     val canCreate get() = launchProject != null && launchProvider != null && launchModel != null && !initialLoading && !working && !authenticating
 }
 

@@ -1,5 +1,8 @@
 //! 手机首页使用的供应商目录，以及原生会话的供应商启动配置。
-use crate::models::ai_chat::{AiCatalog, AiModelOption, AiProviderOption, CreateAiSession};
+use crate::models::{
+    ai_chat::{AiCatalog, AiModelOption, AiProviderOption, CreateAiSession},
+    codex_provider::CodexProviderView,
+};
 use super::{antigravity_account_service, atomic_file::atomic_write_private, claude_provider_service, codex_provider_service, llm_provider_service};
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
@@ -10,25 +13,20 @@ pub fn catalog() -> Result<AiCatalog> {
     let mut providers: Vec<_> = llm_provider_service::list_launch_targets()?.into_iter().map(|target| AiProviderOption {
         id: format!("llm:{}", target.provider_id), agent: "claude".into(), name: target.provider_name,
         is_default: target.is_default,
+        model_variants: Vec::new(),
         models: target.models.into_iter().map(|model| AiModelOption { label: model.id.clone(), id: model.id, effort: model.effort }).collect(),
     }).collect();
     providers.extend(claude_provider_service::native_launch_targets()?);
     let codex = codex_provider_service::get_provider_state()?;
-    for provider in codex.providers {
-        let mut models = provider.models;
-        if models.is_empty() && !provider.model.is_empty() { models.push(provider.model.clone()); }
-        providers.push(AiProviderOption {
-            id: format!("codex:{}", provider.id), agent: "codex".into(), name: provider.name,
-            is_default: codex.active_provider_id.as_deref() == Some(provider.id.as_str()),
-            models: models.into_iter().map(|id| AiModelOption {
-                label: id.clone(), effort: provider.model_reasoning_efforts.get(&id).cloned().unwrap_or_default(), id,
-            }).collect(),
-        });
-    }
+    let active_provider_id = codex.active_provider_id;
+    providers.extend(codex.providers.into_iter().map(|provider| {
+        let is_default = active_provider_id.as_deref() == Some(provider.id.as_str());
+        codex_catalog_provider(provider, is_default)
+    }));
     providers.sort_by_key(|provider| !provider.is_default);
     for agent in ["claude", "codex"] {
         providers.push(AiProviderOption { id: format!("default:{agent}"), agent: agent.into(), name: "服务端默认配置".into(),
-            is_default: false, models: vec![AiModelOption { id: String::new(), label: "服务端默认模型".into(), effort: String::new() }] });
+            is_default: false, model_variants: Vec::new(), models: vec![AiModelOption { id: String::new(), label: "服务端默认模型".into(), effort: String::new() }] });
     }
     // Antigravity 通过官方 ACP（agy acp）和 Google 账号运行，支持本机默认账号及已录入的多账号隔离启动。
     let agy_state = antigravity_account_service::get_account_state().unwrap_or_default();
@@ -43,6 +41,7 @@ pub fn catalog() -> Result<AiCatalog> {
             agent: "antigravity".into(),
             name: display,
             is_default: account.is_default,
+            model_variants: Vec::new(),
             models: vec![AiModelOption {
                 id: String::new(),
                 label: "Antigravity 默认模型".into(),
@@ -55,6 +54,7 @@ pub fn catalog() -> Result<AiCatalog> {
         agent: "antigravity".into(),
         name: "Google 账号（系统默认）".into(),
         is_default: agy_state.active_account_id.is_none(),
+        model_variants: Vec::new(),
         models: vec![AiModelOption {
             id: String::new(),
             label: "Antigravity 默认模型".into(),
@@ -62,6 +62,25 @@ pub fn catalog() -> Result<AiCatalog> {
         }],
     });
     Ok(AiCatalog { providers })
+}
+
+fn codex_catalog_provider(provider: CodexProviderView, is_default: bool) -> AiProviderOption {
+    AiProviderOption {
+        id: format!("codex:{}", provider.id),
+        agent: "codex".into(),
+        name: provider.name,
+        is_default,
+        models: provider.models.into_iter().map(|id| AiModelOption {
+            label: id.clone(),
+            effort: provider.model_reasoning_efforts.get(&id).cloned().unwrap_or_default(),
+            id,
+        }).collect(),
+        model_variants: provider.model_variants.into_iter().map(|variant| AiModelOption {
+            label: variant.id.clone(),
+            id: variant.id,
+            effort: variant.effort,
+        }).collect(),
+    }
 }
 
 /// 在目录中按 ID 查找供应商。未带来源前缀的原始 ID（桌面端项目模型菜单传的是
@@ -265,8 +284,28 @@ mod tests {
     fn provider(id: &str, agent: &str) -> AiProviderOption {
         AiProviderOption {
             id: id.into(), agent: agent.into(), name: format!("{id}-name"), is_default: false,
+            model_variants: Vec::new(),
             models: vec![AiModelOption { id: "m1".into(), label: "m1".into(), effort: String::new() }],
         }
+    }
+
+    #[test]
+    fn codex_catalog_keeps_all_variants_and_legacy_defaults() {
+        let input: crate::models::codex_provider::CodexProviderInput = serde_json::from_value(json!({
+            "name": "测试供应商", "baseUrl": "https://example.com/v1", "apiKey": "test-key",
+            "model": "m1", "defaultModelEffort": "max",
+            "modelVariants": [
+                {"id": "m1", "effort": "xhigh"}, {"id": "m1", "effort": "max"},
+                {"id": "m2", "effort": "xhigh"}, {"id": "m2", "effort": "max"}
+            ],
+        })).unwrap();
+        let (provider, key) = input.validate(None).unwrap();
+        let catalog = serde_json::to_value(codex_catalog_provider(provider.to_view(&key), true)).unwrap();
+        assert_eq!(catalog["models"].as_array().unwrap().len(), 2);
+        assert_eq!(catalog["models"][0]["effort"], "max");
+        assert_eq!(catalog["modelVariants"].as_array().unwrap().len(), 4);
+        assert_eq!(catalog["modelVariants"][0]["effort"], "xhigh");
+        assert_eq!(catalog["modelVariants"][3]["id"], "m2");
     }
 
     #[test]

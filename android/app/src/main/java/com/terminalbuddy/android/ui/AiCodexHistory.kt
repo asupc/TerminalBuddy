@@ -57,9 +57,13 @@ internal fun AiCodexHistoryScreen(ui: AiUiState, vm: AiViewModel) {
     val project = historyProject(ui.projects, replay?.projectDir ?: source.projectDir)
     val models = project?.let { ui.projectModels(it, "codex") }.orEmpty()
     var chosenModel by rememberSaveable(ui.activeAccountId, source.sessionId) { mutableStateOf("") }
-    val target = models.find { it.key == chosenModel }
-        ?: models.firstOrNull { it.model.id == (replay?.model ?: source.model) }
+    val preferred = models.firstOrNull { it.model.id == (replay?.model ?: source.model) }
         ?: models.firstOrNull { it.provider.isDefault } ?: models.firstOrNull()
+    val target = models.find { it.key == chosenModel }
+        ?: preferred?.let { choice ->
+            val defaultModel = choice.provider.findLaunchModel(choice.model.id) ?: choice.model
+            choice.copy(model = defaultModel)
+        }
     BackHandler { vm.closeCodexHistory() }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
