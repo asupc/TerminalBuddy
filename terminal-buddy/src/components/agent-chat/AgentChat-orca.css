@@ -1398,6 +1398,16 @@
   justify-content: space-between;
   gap: 10px;
   width: 100%;
+  font: inherit;
+  font-size: 12px;
+}
+
+.agent-acp-config-item-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agent-acp-config-check {

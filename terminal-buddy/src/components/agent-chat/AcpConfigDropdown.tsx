@@ -110,7 +110,7 @@ export function AcpConfigDropdown({
                 type="button"
                 role="option"
                 aria-selected={active}
-                className={`agent-model-item agent-acp-config-item${active ? ' active' : ''}`}
+                className={`agent-model-option agent-acp-config-item${active ? ' active' : ''}`}
                 onClick={() => {
                   setOpen(false);
                   if (choice.value !== option.currentValue) {
