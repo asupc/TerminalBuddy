@@ -121,7 +121,7 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
   };
 
   return (
-    <div className={`agent-session-changed-card${expanded ? ' open' : ''}`} aria-label="本次会话已更改的文件">
+    <div className={`agent-session-changed-card${expanded ? ' open' : ''}`} aria-label="本轮已更改的文件">
       <button
         type="button"
         className="agent-session-changed-head"

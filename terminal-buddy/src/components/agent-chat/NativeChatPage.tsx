@@ -47,6 +47,7 @@ import { ApprovalCard } from './ApprovalCard';
 import { ChatComposer, type DraftFileAttachment } from './ChatComposer';
 import { UsagePanel } from './UsagePanel';
 import { parseToolMessageId } from './toolGrouping';
+import { extractTurnChanges } from './TurnDiffCard';
 import type { SubagentPreviewStats } from './SubagentCard';
 import {
   findLiveSubagent,
@@ -1616,36 +1617,96 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
 
   const [sessionGitChanges, setSessionGitChanges] = useState<{ repoRoot: string; branch: string; files: GitChangedFile[] } | null>(null);
   const effectiveWorkDir = session?.worktree?.path || tab.projectPath;
-  // 只有会话中真正产生过 AI 回复或工具执行后，才查询并展示「已更改的文件」，
-  // 避免刚打开 Plan 模式等纯系统提示消息时误显示仓库里原本的未提交改动。
-  const hasAssistantActivity = useMemo(
-    () => messages.some(m => m.role === 'assistant' || m.role === 'tool'),
-    [messages],
-  );
+  // 仅统计当前最新任务轮次（最后一条用户消息之后）中工具实际修改的文件，
+  // 避免直接展示整个 Git 仓库所有未提交改动（含历史脏文件或外部修改）。
+  const currentTurnChanges = useMemo(() => {
+    let lastUserIdx = -1;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    const turnMessages = lastUserIdx >= 0 ? messages.slice(lastUserIdx + 1) : messages;
+    return extractTurnChanges(turnMessages, effectiveWorkDir, true);
+  }, [messages, effectiveWorkDir]);
 
   useEffect(() => {
-    if (busy || !effectiveWorkDir || !hasAssistantActivity) {
-      if (!hasAssistantActivity) setSessionGitChanges(null);
+    if (busy) return;
+    if (!effectiveWorkDir || currentTurnChanges.length === 0) {
+      setSessionGitChanges(null);
       return;
     }
     let cancelled = false;
+    const normalizeKey = (raw: string) => {
+      const clean = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+      return /^[A-Za-z]:\//.test(clean) ? `${clean[0].toLowerCase()}${clean.slice(1)}` : clean;
+    };
+    const toRelPath = (raw: string, repoRoot: string) => {
+      const resolved = resolveSessionFilePath(raw, effectiveWorkDir || repoRoot);
+      const normRoot = normalizeKey(repoRoot).replace(/\/+$/, '');
+      const normResolved = normalizeKey(resolved);
+      if (normRoot && normResolved.startsWith(`${normRoot}/`)) {
+        return resolved.slice(normRoot.length + 1);
+      }
+      return resolved.replace(/^\/+/, '');
+    };
+    const toExtension = (filePath: string) => {
+      const clean = filePath.replace(/\\/g, '/');
+      const name = clean.slice(clean.lastIndexOf('/') + 1);
+      const dot = name.lastIndexOf('.');
+      return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : '';
+    };
+    const synthesizeFile = (filePath: string, additions: number, deletions: number): GitChangedFile => ({
+      path: filePath,
+      extension: toExtension(filePath),
+      status: 'M',
+      additions,
+      deletions,
+      staged: false,
+      untracked: false,
+    });
     void (async () => {
       try {
         const status = await loadGitRepositoryStatus(effectiveWorkDir, { force: true });
-        if (cancelled || !status?.repoRoot) {
-          if (!cancelled) setSessionGitChanges(null);
-          return;
+        if (cancelled) return;
+        const repoRoot = status?.repoRoot || effectiveWorkDir;
+        const branch = status?.branch || 'HEAD';
+        let gitByKey = new Map<string, GitChangedFile>();
+        if (status?.repoRoot) {
+          try {
+            const gitFiles = await gitGetChangedFiles(status.repoRoot);
+            if (cancelled) return;
+            gitByKey = new Map(gitFiles.map(file => [normalizeKey(file.path), file]));
+          } catch {
+            // Git 列表拉取失败时退回使用本轮工具记录的变更统计
+          }
         }
-        const files = await gitGetChangedFiles(status.repoRoot);
+        const seen = new Set<string>();
+        const matched: GitChangedFile[] = [];
+        for (const change of currentTurnChanges) {
+          const relPath = toRelPath(change.filePath, repoRoot);
+          const key = normalizeKey(relPath);
+          if (!relPath || seen.has(key)) continue;
+          seen.add(key);
+          const gitMatch = gitByKey.get(key);
+          matched.push(gitMatch ?? synthesizeFile(relPath, change.added, change.removed));
+        }
         if (!cancelled) {
-          setSessionGitChanges({ repoRoot: status.repoRoot, branch: status.branch || 'HEAD', files });
+          setSessionGitChanges(matched.length > 0 ? { repoRoot, branch, files: matched } : null);
         }
       } catch {
-        if (!cancelled) setSessionGitChanges(null);
+        if (!cancelled) {
+          const fallbackFiles = currentTurnChanges.map(change => {
+            const relPath = toRelPath(change.filePath, effectiveWorkDir);
+            return synthesizeFile(relPath, change.added, change.removed);
+          }).filter(item => item.path.length > 0);
+          setSessionGitChanges(fallbackFiles.length > 0 ? { repoRoot: effectiveWorkDir, branch: 'HEAD', files: fallbackFiles } : null);
+        }
       }
     })();
     return () => { cancelled = true; };
-  }, [busy, effectiveWorkDir, hasAssistantActivity, messageCount]);
+  }, [busy, effectiveWorkDir, currentTurnChanges]);
 
   const handleOpenFileLink = useCallback((relPath: string, line?: number) => {
     const fullPath = resolveSessionFilePath(relPath, effectiveWorkDir || tab.projectPath);
