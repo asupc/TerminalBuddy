@@ -15,7 +15,6 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  AiAgent,
   AiConfigOption,
   AiContextUsage,
   PendingInput,
@@ -23,7 +22,6 @@ import type {
 } from '../../services/tauri';
 import type { AgentDraftImage } from '../../stores/appStore';
 import { TodoCard } from './TodoCard';
-import { AgentChips } from './AgentChips';
 import { PendingItem } from './PendingItem';
 import { ModelSwitcher } from './ModelSwitcher';
 import { AcpConfigDropdown } from './AcpConfigDropdown';
@@ -53,11 +51,6 @@ interface ChatComposerProps {
   onSetConfigOption?: (configId: string, value: string) => void;
   onSwitchModel: (providerId: string, model: string) => void;
   todos: NonNullable<import('../../services/tauri').AiSession['todos']>;
-  agents: AiAgent[];
-  selectedTaskId: string | null;
-  selectedToolUseId: string | null;
-  onSelectAgent: (agent: AiAgent) => void;
-  parentNeedsApproval: boolean;
   pending: PendingInput[];
   queuePaused: boolean;
   onResumeQueue: () => void;
@@ -153,11 +146,6 @@ export function ChatComposer({
   onSetConfigOption,
   onSwitchModel,
   todos,
-  agents,
-  selectedTaskId,
-  selectedToolUseId,
-  onSelectAgent,
-  parentNeedsApproval,
   pending,
   queuePaused,
   onResumeQueue,
@@ -247,14 +235,6 @@ export function ChatComposer({
         <div className="agent-composer-dock">
           {approvalsSlot}
           <TodoCard todos={todos} sessionId={sessionId} running={running} />
-          <AgentChips
-            agents={agents}
-            selectedTaskId={selectedTaskId}
-            selectedKey={selectedToolUseId}
-            onSelect={onSelectAgent}
-            sessionId={sessionId}
-            parentWaitingApproval={parentNeedsApproval}
-          />
           {pending.length > 0 && (
             <div className="agent-pending-list">
               {queuePaused && (

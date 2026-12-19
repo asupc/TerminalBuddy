@@ -2057,11 +2057,6 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         onSetConfigOption={(configId, value) => { void setConfigOption(configId, value); }}
         onSwitchModel={(providerId, model) => { void switchModel(providerId, model); }}
         todos={session?.todos ?? EMPTY_TODOS}
-        agents={session?.agents ?? EMPTY_AGENTS}
-        selectedTaskId={selected?.agent.taskId ?? null}
-        selectedToolUseId={selected?.agent.toolUseId ?? null}
-        onSelectAgent={openAgent}
-        parentNeedsApproval={parentNeedsApproval}
         pending={pending}
         queuePaused={Boolean(session?.queuePaused)}
         onResumeQueue={() => { void aiSessionFlush(tab.sessionId).catch(reason => setError(String(reason))); }}

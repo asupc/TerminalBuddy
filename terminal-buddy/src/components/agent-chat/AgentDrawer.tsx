@@ -239,8 +239,14 @@ export const AgentDrawer = memo(function AgentDrawer({
 
   const endedAt = agent.endedAt ?? Date.now();
   const duration = agent.durationMs ?? (isRunning ? null : (agent.startedAt > 0 ? endedAt - agent.startedAt : null));
+  const trimmedName = agent.name.trim();
+  const trimmedDesc = agent.description?.trim() || '';
+  const trimmedSummary = agent.summary?.trim() || '';
+  const showSummaryBubble = Boolean(
+    trimmedSummary && trimmedSummary !== trimmedName && trimmedSummary !== trimmedDesc,
+  );
   const meta = [
-    agent.description,
+    trimmedDesc && trimmedDesc !== trimmedName ? trimmedDesc : null,
     agent.startedAt > 0 ? `开始 ${formatClock(agent.startedAt)}` : null,
     duration != null ? `耗时 ${durationText(duration)}` : null,
     agent.toolUses != null ? `${agent.toolUses} 次工具` : null,
@@ -357,14 +363,18 @@ export const AgentDrawer = memo(function AgentDrawer({
                 <pre>{agent.prompt}</pre>
               </details>
             )}
-            {own.length === 0 && agent.summary && (
+            {own.length === 0 && showSummaryBubble && (
               <div className="agent-drawer-row">
                 <div className="agent-drawer-bubble assistant">
-                  <ChatMarkdown text={agent.summary} />
+                  <ChatMarkdown text={trimmedSummary} />
                 </div>
               </div>
             )}
-            {own.length === 0 && !agent.summary && <div className="agent-drawer-empty">该子代理尚未产生输出</div>}
+            {own.length === 0 && !showSummaryBubble && (
+              <div className="agent-drawer-empty">
+                {isRunning ? '该子代理尚未产生输出' : '暂无子代理执行详情（可能为未记录输出的历史或后台任务）'}
+              </div>
+            )}
             {segments.map((segment, index) => (
               segment.kind === 'tools' ? (
                 <PairedToolList

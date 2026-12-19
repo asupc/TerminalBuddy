@@ -586,17 +586,30 @@ impl ClaudeAgents {
         let usage = &value["usage"];
         let duration_ms = usage["duration_ms"].as_i64().or_else(|| usage["durationMs"].as_i64());
         let tool_uses = usage["tool_uses"].as_i64().or_else(|| usage["toolUses"].as_i64());
-        let tool_use_id = self.tool_ids.iter().find(|(_, id)| **id == task_id).map(|(tool, _)| tool.clone());
+        let tool_use_id = text_field(value, "tool_use_id").or_else(|| {
+            self.tool_ids.iter().find(|(_, id)| **id == task_id).map(|(tool, _)| tool.clone())
+        });
         let now = chrono::Utc::now().timestamp_millis();
         update(cell, |data| {
             let Some(agent) = data.agents.iter_mut().find(|agent| agent.task_id == task_id) else {
-                // 通知先于开始事件到达（快照校准的补漏）：补一条终态记录，不留空白。
-                let name = text_field(value, "subagent_type").or_else(|| text_field(value, "agent_type"))
-                    .or_else(|| summary.clone()).unwrap_or_else(|| "subagent".into());
+                // 仅当通知本身携带子代理标识时才补建终态记录，避免无 task_started 的后台 Bash 通知误入子代理列表。
+                let agent_type = text_field(value, "subagent_type")
+                    .or_else(|| text_field(value, "agent_type"))
+                    .or_else(|| text_field(value, "agent"));
+                let task_type = text_field(value, "task_type");
+                let looks_like_subagent = agent_type.is_some()
+                    || task_type.as_deref().is_some_and(|t| {
+                        let lower = t.to_ascii_lowercase();
+                        lower.contains("agent") || lower.contains("workflow")
+                    });
+                if !looks_like_subagent {
+                    return;
+                }
+                let name = agent_type.or_else(|| summary.clone()).unwrap_or_else(|| "subagent".into());
                 data.agents.push(AiAgent {
                     task_id, tool_use_id, name, description: summary.clone(), status: status.into(),
                     model: text_field(value, "model"),
-                    task_type: text_field(value, "task_type"),
+                    task_type,
                     background: false, parent_task_id: None, depth: 1,
                     started_at: now.saturating_sub(duration_ms.unwrap_or(0)), ended_at: Some(now),
                     summary, duration_ms, tool_uses,
@@ -682,7 +695,9 @@ impl ClaudeAgents {
 fn is_visible_task(task: &Value) -> bool {
     if task["ambient"] == true || task["skip_transcript"] == true { return false; }
     if task["task_id"].as_str().is_none_or(str::is_empty) { return false; }
-    !matches!(task["task_type"].as_str(), Some("local_bash" | "background_shell"))
+    !task["task_type"].as_str().is_some_and(|t| {
+        matches!(t.to_ascii_lowercase().as_str(), "local_bash" | "background_shell" | "bash" | "shell")
+    })
 }
 fn visible_task_id(value: &Value) -> Option<String> {
     if !is_visible_task(value) { return None; }
