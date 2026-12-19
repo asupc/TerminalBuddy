@@ -566,6 +566,16 @@ pub fn get_if_changed(id: &str, owner: &str, after_revision: Option<u64>) -> Res
     let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
     if after_revision.is_some_and(|revision| data.revision <= revision) { return Ok(None); }
     let mut snapshot = data.clone();
+    drop(data);
+    let mut catalog = snapshot.slash_catalog.take().unwrap_or(SlashCatalog {
+        skills: Vec::new(),
+        slash_commands: Vec::new(),
+        terminal_slash_commands: Vec::new(),
+    });
+    merge_project_skills(&mut catalog, &snapshot.project_path, &snapshot.provider);
+    if !catalog.skills.is_empty() || !catalog.slash_commands.is_empty() || !catalog.terminal_slash_commands.is_empty() {
+        snapshot.slash_catalog = Some(catalog);
+    }
     snapshot.desktop_open = is_desktop_open(&snapshot.id);
     Ok(Some(snapshot))
 }
@@ -764,13 +774,14 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
     } else {
         (input.project_path, None)
     };
+    let slash_catalog = initial_project_slash_catalog(&effective_project_path, &input.provider);
     let data = AiSession { id: id.clone(), title: "新对话".into(), provider: input.provider,
         provider_id: selection.as_ref().map(|(id, _)| id.clone()), provider_name: selection.map(|(_, name)| name),
         project_path: effective_project_path, model: initial_model, reasoning_effort: input.reasoning_effort,
         status: "idle".into(), messages: Vec::new(), approvals: Vec::new(), error: None,
         usage: Some(usage::initial()), usage_checkpoint: None,
         created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), pending_inputs: Vec::new(), queue_paused: false,
-        slash_catalog: None, todos: Vec::new(), agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: initial_config_options,
+        slash_catalog, todos: Vec::new(), agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: initial_config_options,
         plan_mode: input.plan_mode, forked_from: None, worktree: worktree_info, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
     Ok(data)
 }

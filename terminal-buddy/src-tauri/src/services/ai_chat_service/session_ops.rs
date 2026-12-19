@@ -94,7 +94,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         usage: Some(initial_usage), usage_checkpoint: None,
         created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
         owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), pending_inputs: Vec::new(),
-        slash_catalog: None, todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: match provider { "antigravity" => cached_acp_config_options(), "codex" => vec![codex_reasoning_config_option(input.reasoning_effort.as_deref())], "claude" => vec![claude_reasoning_config_option(input.reasoning_effort.as_deref())], _ => Vec::new() }, queue_paused: false,
+        slash_catalog: initial_project_slash_catalog(&PathService::normalize_child_process_path_str(&first.project_dir), provider), todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: match provider { "antigravity" => cached_acp_config_options(), "codex" => vec![codex_reasoning_config_option(input.reasoning_effort.as_deref())], "claude" => vec![claude_reasoning_config_option(input.reasoning_effort.as_deref())], _ => Vec::new() }, queue_paused: false,
         plan_mode: input.plan_mode, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
     seed_context_window(&mut data);
     let cell = Cell::new(data.clone(), path);

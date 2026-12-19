@@ -683,8 +683,11 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: &PendingInput, permission
                 skills_request = None;
                 // 旧版 Codex CLI 可能不支持 skills/list：报错时保留默认斜杠命令清单，不中断会话。
                 if value.get("error").is_none() {
-                    let catalog = parse_codex_skills_catalog(&value["result"]);
-                    update(cell, |data| data.slash_catalog = Some(catalog));
+                    let mut catalog = parse_codex_skills_catalog(&value["result"]);
+                    update(cell, |data| {
+                        merge_project_skills(&mut catalog, &data.project_path, &data.provider);
+                        data.slash_catalog = Some(catalog);
+                    });
                 }
                 continue;
             }
@@ -701,7 +704,9 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: &PendingInput, permission
             // 先写入内置斜杠命令清单，再异步查询 Codex 技能清单（兼容不支持 skills/list 的版本）。
             update(cell, |data| {
                 if data.slash_catalog.is_none() {
-                    data.slash_catalog = Some(codex_default_slash_catalog());
+                    let mut catalog = codex_default_slash_catalog();
+                    merge_project_skills(&mut catalog, &data.project_path, &data.provider);
+                    data.slash_catalog = Some(catalog);
                 }
             });
             skills_request = codex_request(stdin, &mut next_id, "skills/list", json!({"cwds":[session.project_path],"forceReload":false})).ok();

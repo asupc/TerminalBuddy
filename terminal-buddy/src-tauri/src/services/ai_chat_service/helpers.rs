@@ -387,8 +387,11 @@ fn run_acp(
                     }
                 }
                 "available_commands_update" => {
-                    if let Some(catalog) = acp::parse_available_commands(&update_obj["availableCommands"]) {
-                        update(cell, |data| data.slash_catalog = Some(catalog));
+                    if let Some(mut catalog) = acp::parse_available_commands(&update_obj["availableCommands"]) {
+                        update(cell, |data| {
+                            merge_project_skills(&mut catalog, &data.project_path, &data.provider);
+                            data.slash_catalog = Some(catalog);
+                        });
                     }
                 }
                 "config_option_update" => {
@@ -630,4 +633,83 @@ fn build_acp_handoff_prompt(cell: &Cell, pending: &PendingInput) -> String {
 "),
         pending.text
     )
+}
+
+fn project_skill_dirs(provider: &str) -> &'static [&'static str] {
+    match provider {
+        "claude" => &[".claude/skills", ".agents/skills"],
+        "codex" => &[".codex/skills", ".agents/skills", ".claude/skills"],
+        "antigravity" => &[".agents/skills", ".agent/skills", ".gemini/skills", ".claude/skills"],
+        _ => &[".agents/skills", ".claude/skills"],
+    }
+}
+
+/// 扫描项目级 skill 目录（`<root>/<dir>/<name>/SKILL.md`）以及 Claude 的 `.claude/commands/*.md`，
+/// 并合并进 `SlashCatalog`（不覆盖 CLI 返回的已有条目），解决原生会话在未启动 CLI 或 CLI 未上报
+/// 项目级 skill 时无法通过 `/` 找到的问题。
+pub(super) fn merge_project_skills(catalog: &mut SlashCatalog, project_path: &str, provider: &str) {
+    let trimmed = project_path.trim();
+    if trimmed.is_empty() { return; }
+    let root = Path::new(trimmed);
+    if !root.is_dir() { return; }
+
+    let mut found_skills: Vec<String> = Vec::new();
+    for rel in project_skill_dirs(provider) {
+        let dir = root.join(rel);
+        let Ok(entries) = fs::read_dir(&dir) else { continue; };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().trim().to_string();
+            if name.is_empty() || name.starts_with('.') { continue; }
+            let path = entry.path();
+            if !path.is_dir() { continue; }
+            if path.join("SKILL.md").is_file() || path.join("skill.md").is_file() {
+                found_skills.push(name);
+            }
+        }
+    }
+    found_skills.sort();
+    for name in found_skills {
+        if !catalog.skills.contains(&name) {
+            catalog.skills.push(name.clone());
+        }
+        if !catalog.slash_commands.contains(&name) {
+            catalog.slash_commands.push(name);
+        }
+    }
+
+    if provider == "claude" {
+        let cmd_dir = root.join(".claude/commands");
+        if let Ok(entries) = fs::read_dir(&cmd_dir) {
+            let mut found_cmds: Vec<String> = Vec::new();
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() { continue; }
+                let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+                if !ext.eq_ignore_ascii_case("md") { continue; }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::trim) else { continue; };
+                if stem.is_empty() || stem.starts_with('.') { continue; }
+                found_cmds.push(stem.to_string());
+            }
+            found_cmds.sort();
+            for cmd in found_cmds {
+                if !catalog.slash_commands.contains(&cmd) {
+                    catalog.slash_commands.push(cmd);
+                }
+            }
+        }
+    }
+}
+
+fn initial_project_slash_catalog(project_path: &str, provider: &str) -> Option<SlashCatalog> {
+    let mut catalog = SlashCatalog {
+        skills: Vec::new(),
+        slash_commands: Vec::new(),
+        terminal_slash_commands: Vec::new(),
+    };
+    merge_project_skills(&mut catalog, project_path, provider);
+    if catalog.skills.is_empty() && catalog.slash_commands.is_empty() {
+        None
+    } else {
+        Some(catalog)
+    }
 }

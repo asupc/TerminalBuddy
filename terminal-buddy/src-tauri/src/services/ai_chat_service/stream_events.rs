@@ -361,12 +361,15 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
         }
         // CLI 每次启动（含 --resume）都会发 system/init，随会话缓存命令清单。
         "system" if value["subtype"] == "init" => {
-            let catalog = SlashCatalog {
+            let mut catalog = SlashCatalog {
                 skills: string_list(&value["skills"]),
                 slash_commands: string_list(&value["slash_commands"]),
                 terminal_slash_commands: string_list(&value["terminal_slash_commands"]),
             };
-            update(cell, |data| data.slash_catalog = Some(catalog));
+            update(cell, |data| {
+                merge_project_skills(&mut catalog, &data.project_path, &data.provider);
+                data.slash_catalog = Some(catalog);
+            });
         }
         "result" => {
             // 子代理的收尾 result 带 parent_tool_use_id：最终文本归入子代理分组，
