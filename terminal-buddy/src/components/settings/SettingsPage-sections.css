@@ -980,3 +980,58 @@
   line-height: 1.45;
   color: var(--settings-text-secondary);
 }
+
+/* ---------- 标题栏快捷图标显隐网格 ---------- */
+
+.settings-row.settings-row-titlebar-icons {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.titlebar-icons-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 8px;
+}
+
+.titlebar-icon-toggle-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-control);
+  color: var(--settings-text-secondary);
+  transition: border-color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+
+.titlebar-icon-toggle-card:hover {
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--list-hover-bg) 50%, var(--surface-control));
+}
+
+.titlebar-icon-toggle-card.active {
+  color: var(--settings-text-primary);
+}
+
+.titlebar-icon-toggle-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.titlebar-icon-toggle-meta svg {
+  flex-shrink: 0;
+  color: var(--settings-text-muted);
+}
+
+.titlebar-icon-toggle-card.active .titlebar-icon-toggle-meta svg {
+  color: var(--accent);
+}

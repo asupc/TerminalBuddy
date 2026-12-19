@@ -1,7 +1,7 @@
 import { setTaskSummaryEnabled, useTaskSummaryStore } from '../../stores/taskSummaryStore';
 import { FC, useRef } from 'react';
 import { BREATHING_LIGHT_COLORS } from '../../types';
-import { Check } from 'lucide-react';
+import { BarChart3, Check, Cloud, Columns2, Info, Palette, PanelRightOpen, RefreshCw, type LucideIcon } from 'lucide-react';
 import { getTitlebarButtons, type AppSettings, type BreathingLightColorMode, type TitlebarButtonsVisibility, type WorkspaceLayoutMode } from '../../utils/settings';
 
 interface AppearanceSettingsProps {
@@ -227,39 +227,43 @@ export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, upda
         </div>
 
 
-        <div className="settings-row">
+        <div className="settings-row settings-row-titlebar-icons">
           <div className="settings-row-info">
             <div className="settings-row-title">标题栏快捷图标</div>
             <p className="settings-row-desc">控制窗口右上角标题栏中各个功能图标的显示或隐藏，默认全部显示。</p>
           </div>
-          <div className="settings-row-ctrl">
-            <div className="breathing-light-mode-options" style={{ flexWrap: 'wrap', justifyContent: 'flex-end', maxWidth: 420 }}>
-              {([
-                ['workspaceSwitcher', '本地/远程切换'],
-                ['checkUpdate', '检查更新'],
-                ['aiUsage', 'AI 用量'],
-                ['splitMode', '分屏'],
-                ['rightHistory', '会话历史'],
-                ['themePicker', '皮肤设置'],
-                ['about', '关于'],
-              ] as ReadonlyArray<[keyof TitlebarButtonsVisibility, string]>).map(([key, label]) => {
-                const current = getTitlebarButtons(settings);
-                const checked = current[key];
-                return (
-                  <label key={key} className={`breathing-light-mode${checked ? ' active' : ''}`}>
+          <div className="titlebar-icons-grid">
+            {([
+              ['workspaceSwitcher', '本地/远程切换', Cloud],
+              ['checkUpdate', '检查更新', RefreshCw],
+              ['aiUsage', 'AI 用量', BarChart3],
+              ['splitMode', '分屏', Columns2],
+              ['rightHistory', '会话历史', PanelRightOpen],
+              ['themePicker', '皮肤设置', Palette],
+              ['about', '关于', Info],
+            ] as ReadonlyArray<[keyof TitlebarButtonsVisibility, string, LucideIcon]>).map(([key, label, Icon]) => {
+              const current = getTitlebarButtons(settings);
+              const checked = current[key];
+              return (
+                <div key={key} className={`titlebar-icon-toggle-card${checked ? ' active' : ''}`}>
+                  <span className="titlebar-icon-toggle-meta">
+                    <Icon size={14} aria-hidden="true" />
+                    <span>{label}</span>
+                  </span>
+                  <label className="settings-toggle">
                     <input
                       type="checkbox"
+                      aria-label={`显示${label}`}
                       checked={checked}
                       onChange={event => updateSetting('titlebarButtons', {
                         ...current,
                         [key]: event.target.checked,
                       })}
                     />
-                    <span>{label}</span>
                   </label>
-                );
-              })}
-            </div>
+                </div>
+              );
+            })}
           </div>
         </div>
 
