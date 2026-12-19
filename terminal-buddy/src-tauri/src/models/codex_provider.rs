@@ -276,9 +276,6 @@ impl CodexProvider {
         if !CODEX_REASONING_EFFORTS.contains(&effort) {
             return Err("Codex 推理等级无效，请重新保存供应商配置".to_string());
         }
-        if effort != default && !self.model_variants.iter().any(|variant| variant.id == model_id && variant.effort == effort) {
-            return Err("Codex 推理档位已从供应商配置中移除，请重新选择模型启动".to_string());
-        }
         Ok(effort)
     }
 
