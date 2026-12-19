@@ -2,7 +2,7 @@ import { setTaskSummaryEnabled, useTaskSummaryStore } from '../../stores/taskSum
 import { FC, useRef } from 'react';
 import { BREATHING_LIGHT_COLORS } from '../../types';
 import { Check } from 'lucide-react';
-import { type AppSettings, type BreathingLightColorMode, type WorkspaceLayoutMode } from '../../utils/settings';
+import { getTitlebarButtons, type AppSettings, type BreathingLightColorMode, type TitlebarButtonsVisibility, type WorkspaceLayoutMode } from '../../utils/settings';
 
 interface AppearanceSettingsProps {
   settings: AppSettings;
@@ -226,6 +226,42 @@ export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, upda
           </div>
         </div>
 
+
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <div className="settings-row-title">标题栏快捷图标</div>
+            <p className="settings-row-desc">控制窗口右上角标题栏中各个功能图标的显示或隐藏，默认全部显示。</p>
+          </div>
+          <div className="settings-row-ctrl">
+            <div className="breathing-light-mode-options" style={{ flexWrap: 'wrap', justifyContent: 'flex-end', maxWidth: 420 }}>
+              {([
+                ['workspaceSwitcher', '本地/远程切换'],
+                ['checkUpdate', '检查更新'],
+                ['aiUsage', 'AI 用量'],
+                ['splitMode', '分屏'],
+                ['rightHistory', '会话历史'],
+                ['themePicker', '皮肤设置'],
+                ['about', '关于'],
+              ] as ReadonlyArray<[keyof TitlebarButtonsVisibility, string]>).map(([key, label]) => {
+                const current = getTitlebarButtons(settings);
+                const checked = current[key];
+                return (
+                  <label key={key} className={`breathing-light-mode${checked ? ' active' : ''}`}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={event => updateSetting('titlebarButtons', {
+                        ...current,
+                        [key]: event.target.checked,
+                      })}
+                    />
+                    <span>{label}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        </div>
 
         {settings.workspaceLayoutMode === 'classic' && (
         <div className="settings-row">

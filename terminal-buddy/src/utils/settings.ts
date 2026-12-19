@@ -83,12 +83,34 @@ export const getMarkdownDefaultViewMode = (): MarkdownDefaultViewMode => {
   return isMarkdownDefaultViewMode(value) ? value : 'source';
 };
 
+export interface TitlebarButtonsVisibility {
+  workspaceSwitcher: boolean;
+  checkUpdate: boolean;
+  aiUsage: boolean;
+  splitMode: boolean;
+  rightHistory: boolean;
+  themePicker: boolean;
+  about: boolean;
+}
+
+export const DEFAULT_TITLEBAR_BUTTONS: TitlebarButtonsVisibility = {
+  workspaceSwitcher: true,
+  checkUpdate: true,
+  aiUsage: true,
+  splitMode: true,
+  rightHistory: true,
+  themePicker: true,
+  about: true,
+};
+
 export interface AppSettings {
   workspaceLayoutMode: WorkspaceLayoutMode;
   uiStyle: UiStyle;
   /** 侧栏风格下上次选中的面板，null 表示全部收起。 */
   sidebarPanel: 'config' | 'files' | 'tabs' | 'history' | null;
   showStatusBar: boolean;
+  /** 顶部标题栏右侧快捷图标显隐开关（默认全部显示）。 */
+  titlebarButtons: TitlebarButtonsVisibility;
   restoreTabsOnStartup: boolean;
   configPanelAutoExpand: boolean;
   fileTreeAutoExpand: boolean;
@@ -156,6 +178,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   uiStyle: 'default',
   sidebarPanel: 'config',
   showStatusBar: true,
+  titlebarButtons: { ...DEFAULT_TITLEBAR_BUTTONS },
   restoreTabsOnStartup: true,
   configPanelAutoExpand: true,
   fileTreeAutoExpand: false,
@@ -229,6 +252,21 @@ export const normalizeAppOpacity = (value: unknown): number => {
   return Math.min(MAX_APP_OPACITY, Math.max(0, Math.round(value)));
 };
 
+export const getTitlebarButtons = (
+  settings: Pick<AppSettings, 'titlebarButtons'> | Partial<AppSettings>,
+): TitlebarButtonsVisibility => {
+  const stored = settings.titlebarButtons;
+  return {
+    workspaceSwitcher: stored?.workspaceSwitcher !== false,
+    checkUpdate: stored?.checkUpdate !== false,
+    aiUsage: stored?.aiUsage !== false,
+    splitMode: stored?.splitMode !== false,
+    rightHistory: stored?.rightHistory !== false,
+    themePicker: stored?.themePicker !== false,
+    about: stored?.about !== false,
+  };
+};
+
 export const getAppOpacities = (
   settings: AppSettings,
 ): Record<DecorativeThemeSkin, number> => {
@@ -285,6 +323,7 @@ export const initAppSettings = async (): Promise<void> => {
       }
       delete parsed.terminalBackgroundOpacityBySkin;
       parsed.appOpacityBySkin = getAppOpacities({ ...DEFAULT_SETTINGS, ...parsed } as AppSettings);
+      parsed.titlebarButtons = getTitlebarButtons(parsed);
       // 兼容旧版总开关：升级后保留用户此前关闭通知的选择。
       if (parsed.claudeCodeNotifications === false && parsed.claudeDecisionNotifications === undefined) {
         parsed.claudeDecisionNotifications = false;
@@ -321,6 +360,7 @@ export const saveAppSettings = (settings: AppSettings) => {
   const normalizedSettings: AppSettings = {
     ...settings,
     appOpacityBySkin: getAppOpacities(settings),
+    titlebarButtons: getTitlebarButtons(settings),
   };
   _cachedSettings = normalizedSettings;
   applyAppOpacity(normalizedSettings);

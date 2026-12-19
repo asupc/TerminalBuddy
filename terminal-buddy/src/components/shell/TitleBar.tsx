@@ -42,6 +42,7 @@ import {
   getAppOpacities,
   getAppSettings,
   getEffectiveThemeSkin,
+  getTitlebarButtons,
   isDecorativeThemeSkin,
   isThemeSkin,
   MAX_APP_OPACITY,
@@ -150,6 +151,9 @@ export const TitleBar: FC<TitleBarProps> = ({
   const [appOpacities, setAppOpacities] = useState(
     () => getAppOpacities(getAppSettings()),
   );
+  const [titlebarButtons, setTitlebarButtons] = useState(
+    () => getTitlebarButtons(getAppSettings()),
+  );
   const splitMode = useAppStore(s => s.splitMode);
 
   // 监听应用主题变化。App 启动时 initTheme() 是异步的，applyTheme 会晚于本组件
@@ -169,7 +173,9 @@ export const TitleBar: FC<TitleBarProps> = ({
 
   useEffect(() => {
     const syncOpacities = () => {
-      setAppOpacities(getAppOpacities(getAppSettings()));
+      const next = getAppSettings();
+      setAppOpacities(getAppOpacities(next));
+      setTitlebarButtons(getTitlebarButtons(next));
     };
     window.addEventListener('app-settings-changed', syncOpacities);
     return () => window.removeEventListener('app-settings-changed', syncOpacities);
@@ -362,7 +368,8 @@ export const TitleBar: FC<TitleBarProps> = ({
       </div>
       <div className="titlebar-right">
         <div className="titlebar-action-group">
-          {!isBrowserClient() && <WorkspaceSwitcher />}
+          {!isBrowserClient() && titlebarButtons.workspaceSwitcher && <WorkspaceSwitcher />}
+          {titlebarButtons.checkUpdate && (
           <div
             className="ai-usage-trigger"
             onMouseEnter={handleRefreshEnter}
@@ -390,6 +397,8 @@ export const TitleBar: FC<TitleBarProps> = ({
               />
             )}
           </div>
+          )}
+          {titlebarButtons.aiUsage && (
           <div
             className="ai-usage-trigger"
             onMouseEnter={handleMouseEnter}
@@ -400,6 +409,7 @@ export const TitleBar: FC<TitleBarProps> = ({
             </button>
             {aiUsageHover && <AiUsagePanel />}
           </div>
+          )}
           {updateInfo && (
             <div
               className="ai-usage-trigger"
@@ -427,6 +437,7 @@ export const TitleBar: FC<TitleBarProps> = ({
               )}
             </div>
           )}
+          {titlebarButtons.splitMode && (
           <button
             type="button"
             className={`titlebar-btn titlebar-action-btn titlebar-split-btn ${splitMode !== 'off' ? 'split-active' : ''}`}
@@ -437,7 +448,8 @@ export const TitleBar: FC<TitleBarProps> = ({
           >
             {splitMode === '2x2' ? <Grid2X2 /> : <Columns2 />}
           </button>
-          {onToggleRightHistory && (
+          )}
+          {onToggleRightHistory && titlebarButtons.rightHistory && (
             <button
               type="button"
               className={`titlebar-btn titlebar-action-btn ${rightHistoryPinned ? 'active' : ''}`}
@@ -449,6 +461,7 @@ export const TitleBar: FC<TitleBarProps> = ({
               {rightHistoryPinned ? <PanelRightClose aria-hidden="true" /> : <PanelRightOpen aria-hidden="true" />}
             </button>
           )}
+          {titlebarButtons.themePicker && (
           <div className="theme-skin-trigger" ref={themePickerRef}>
             <button
               ref={themeButtonRef}
@@ -549,6 +562,8 @@ export const TitleBar: FC<TitleBarProps> = ({
               </div>
             )}
           </div>
+          )}
+          {titlebarButtons.about && (
           <button
             type="button"
             className="titlebar-btn titlebar-action-btn titlebar-about-btn"
@@ -558,6 +573,7 @@ export const TitleBar: FC<TitleBarProps> = ({
           >
             <Info />
           </button>
+          )}
           {(uiStyle === 'default' || unifiedWorkspaceMode) && (
             <button
               type="button"
