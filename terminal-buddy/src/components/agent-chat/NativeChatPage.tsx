@@ -2021,19 +2021,6 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
             onJump={jumpToNode}
           />
         )}
-        {selected && drawerAgent && (
-          <AgentDrawer
-            agent={drawerAgent}
-            subagentKey={drawerKey}
-            messages={messages}
-            projectPath={tab.projectPath}
-            onClose={closeDrawer}
-            siblings={drawerSiblings}
-            onSwitchAgent={switchDrawerAgent}
-            parentNeedsApproval={parentNeedsApproval}
-            onJumpToApproval={jumpToApproval}
-          />
-        )}
         {previewTarget && (
           <ArtifactPreviewPanel
             mode="drawer"
@@ -2116,6 +2103,20 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         inputRef={inputRef}
         fileInputRef={fileInputRef}
       />
+
+      {selected && drawerAgent && (
+        <AgentDrawer
+          agent={drawerAgent}
+          subagentKey={drawerKey}
+          messages={messages}
+          projectPath={tab.projectPath}
+          onClose={closeDrawer}
+          siblings={drawerSiblings}
+          onSwitchAgent={switchDrawerAgent}
+          parentNeedsApproval={parentNeedsApproval}
+          onJumpToApproval={jumpToApproval}
+        />
+      )}
 
       {usageOpen && (
         <UsagePanel
