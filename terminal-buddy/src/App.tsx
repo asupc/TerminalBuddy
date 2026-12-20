@@ -36,6 +36,7 @@ import { useExitConfirm } from './hooks/useExitConfirm';
 import { clientTerminalOwner, isBrowserClient, isWebBackend } from './services/platform';
 
 const SettingsPage = lazy(() => import('./components/settings/SettingsPage').then(module => ({ default: module.SettingsPage })));
+const UsageAnalyticsModal = lazy(() => import('./components/usage-center/UsageAnalyticsModal').then(module => ({ default: module.UsageAnalyticsModal })));
 const FileNav = lazy(() => import('./components/file-explorer/FileNav').then(module => ({ default: module.FileNav })));
 const HistoryPanel = lazy(() => import('./components/claude-history/HistoryPanel').then(module => ({ default: module.HistoryPanel })));
 const ConfigEditDialog = lazy(() => import('./components/profile-config/ConfigEditDialog').then(module => ({ default: module.ConfigEditDialog })));
@@ -84,6 +85,8 @@ function App() {
   const toggleHistoryPanel = useAppStore(s => s.toggleHistoryPanel);
   const historyPanelFocusToken = useAppStore(s => s.historyPanelFocusToken);
   const openSettingsDialog = useAppStore(s => s.openSettingsDialog);
+  const usageCenterOpen = useAppStore(s => s.usageCenterOpen);
+  const closeUsageCenter = useAppStore(s => s.closeUsageCenter);
   const settingsDialogOpen = useAppStore(s => s.settingsDialogOpen);
   const closeSettingsDialog = useAppStore(s => s.closeSettingsDialog);
   const profiles = useAppStore(s => s.profiles);
@@ -964,6 +967,11 @@ function App() {
       {settingsDialogOpen && (
         <Suspense fallback={<div className="settings-dialog-loading">加载设置…</div>}>
           <SettingsPage onClose={closeSettingsDialog} />
+        </Suspense>
+      )}
+      {usageCenterOpen && (
+        <Suspense fallback={null}>
+          <UsageAnalyticsModal onClose={closeUsageCenter} />
         </Suspense>
       )}
       {closeConfirm && (

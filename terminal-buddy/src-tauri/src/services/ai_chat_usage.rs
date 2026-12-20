@@ -95,6 +95,22 @@ pub(super) fn finish_turn(data: &mut AiSession) {
     }
     // 无 result（中断/进程退出）的回合也要有结束时刻，否则状态栏永远算不出速度。
     end_turn(data);
+    // 将本轮增量（非 session_total）按本轮结束时间写入账本，避免跨天恢复会话重复计入历史总量。
+    if let Some(turn) = data.usage.as_ref().and_then(|u| u.last_turn.as_ref()) {
+        let ended_at = turn.ended_at.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        crate::services::usage_analytics_service::record_native_turn(
+            &data.id,
+            data.thread_id.as_deref(),
+            &data.provider,
+            data.model.as_deref(),
+            &data.project_path,
+            &data.title,
+            &turn.tokens,
+            turn.started_at,
+            ended_at,
+            false,
+        );
+    }
 }
 pub(super) fn configured_window(data: &mut AiSession, window: Option<u64>) {
     let context = &mut ensure(data).context;

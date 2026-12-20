@@ -284,6 +284,12 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
             let terminal_id: String = argument(&args, "terminalId")?;
             run(move || crate::services::agent_usage_service::usage(&terminal_id)).await
         }
+        "usage_analytics_report" => {
+            let range: String = args.get("range").and_then(Value::as_str).unwrap_or("7d").to_string();
+            let platform: String = args.get("platform").and_then(Value::as_str).unwrap_or("all").to_string();
+            let force: bool = args.get("forceRefresh").and_then(Value::as_bool).unwrap_or(false);
+            run(move || crate::services::usage_analytics_service::report(&range, &platform, force)).await
+        }
         "claim_web_session_restore" => data(crate::commands::session_restore::claim_web_session_restore()),
         "release_web_session_restore" => data(crate::commands::session_restore::release_web_session_restore()),
         "read_client_data" => crate::runtime::async_runtime::spawn_blocking(move || result(crate::commands::client_data::read_client_data(argument(&args, "key")?))).await.map_err(|e| ApiError::Internal(e.to_string()))?,

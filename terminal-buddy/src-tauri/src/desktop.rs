@@ -558,6 +558,7 @@ pub fn run(context: tauri::Context) {
             get_claude_sessions_for_terminals,
             get_agent_sessions_for_terminals,
             terminal_agent_usage,
+            usage_analytics_report,
             claim_web_session_restore,
             release_web_session_restore,
             get_terminal_task_summaries,

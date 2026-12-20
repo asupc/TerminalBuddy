@@ -404,7 +404,7 @@ export const TitleBar: FC<TitleBarProps> = ({
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
           >
-            <button className="titlebar-btn titlebar-action-btn" title="查看 AI 用量" aria-label="查看 AI 用量">
+            <button type="button" className="titlebar-btn titlebar-action-btn" title="打开 AI 用量统计中心" aria-label="打开 AI 用量统计中心" onClick={() => { setAiUsageHover(false); useAppStore.getState().openUsageCenter(); }}>
               <BarChart3 aria-hidden="true" />
             </button>
             {aiUsageHover && <AiUsagePanel />}

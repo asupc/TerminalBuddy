@@ -24,3 +24,4 @@ export * from './terminal';
 export * from './update';
 export * from './web';
 export * from './window';
+export * from './usageAnalytics';

@@ -84,6 +84,7 @@ export const createProfilesSlice = (
 	setConfigSearchQuery: (query) => set({ configSearchQuery: query }),
 
 	settingsDialogOpen: false,
+	usageCenterOpen: false,
 	settingsDialogSection: null,
 	gitHistoryTab: null,
 	gitChangesTab: null,
@@ -93,6 +94,8 @@ export const createProfilesSlice = (
 	scheduledTasksTabOpen: false,
 	openSettingsDialog: (section) => set({ settingsDialogOpen: true, settingsDialogSection: section ?? null }),
 	closeSettingsDialog: () => set({ settingsDialogOpen: false, settingsDialogSection: null }),
+	openUsageCenter: () => set({ usageCenterOpen: true }),
+	closeUsageCenter: () => set({ usageCenterOpen: false }),
 	openGitHistoryTab: (tab) =>
 		set((state) => ({
 			gitHistoryTab: tab,

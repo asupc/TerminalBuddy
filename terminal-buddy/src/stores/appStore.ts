@@ -394,6 +394,9 @@ export interface AppState {
 	settingsDialogSection: string | null;
 	openSettingsDialog: (section?: string) => void;
 	closeSettingsDialog: () => void;
+	usageCenterOpen: boolean;
+	openUsageCenter: () => void;
+	closeUsageCenter: () => void;
 	gitHistoryTab: GitHistoryTab | null;
 	openGitHistoryTab: (tab: GitHistoryTab) => void;
 	closeGitHistoryTab: () => void;
