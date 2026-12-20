@@ -12,6 +12,59 @@ import { SessionChangedFilesCard } from './SessionChangedFilesCard';
 import { PairedToolList } from './ToolCallCards';
 import { SubagentCard, type SubagentPreviewStats } from './SubagentCard';
 import { parseToolMessageId, type PairedToolCall } from './toolGrouping';
+
+function normalizeChangedPathKey(raw: string): string {
+  const clean = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  return /^[A-Za-z]:\//.test(clean) ? `${clean[0].toLowerCase()}${clean.slice(1)}` : clean;
+}
+
+function toRepoRelativeChangedPath(raw: string, repoRoot: string, projectPath?: string): string {
+  const clean = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!clean) return '';
+  const isAbs = clean.startsWith('/') || /^[A-Za-z]:\//.test(clean);
+  const full = isAbs || !projectPath ? clean : `${projectPath.replace(/\\/g, '/').replace(/\/+$/, '')}/${clean}`;
+  const rootClean = repoRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+  const normRoot = normalizeChangedPathKey(rootClean);
+  const normFull = normalizeChangedPathKey(full);
+  if (normRoot && normFull.startsWith(`${normRoot}/`)) {
+    return full.slice(rootClean.length + 1);
+  }
+  return clean.replace(/^\/+/, '');
+}
+
+function extractChangedFileExt(filePath: string): string {
+  const clean = filePath.replace(/\\/g, '/');
+  const name = clean.slice(clean.lastIndexOf('/') + 1);
+  const dot = name.lastIndexOf('.');
+  return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : '';
+}
+
+function buildTurnChangedFiles(
+  changes: TurnFileChange[],
+  repoRoot: string,
+  projectPath: string | undefined,
+  gitByKey: Map<string, GitChangedFile>,
+): GitChangedFile[] {
+  const seen = new Set<string>();
+  const out: GitChangedFile[] = [];
+  for (const change of changes) {
+    const relPath = toRepoRelativeChangedPath(change.filePath, repoRoot, projectPath);
+    const key = normalizeChangedPathKey(relPath);
+    if (!relPath || seen.has(key)) continue;
+    seen.add(key);
+    const gitMatch = gitByKey.get(key);
+    out.push(gitMatch ?? {
+      path: relPath,
+      extension: extractChangedFileExt(relPath),
+      status: 'M',
+      additions: change.added,
+      deletions: change.removed,
+      staged: false,
+      untracked: false,
+    });
+  }
+  return out;
+}
 import type { AiAgent, AiApproval, AiChatImage, AiForkOrigin, AiMessage, AiModelSwitch, AiSystemNotice, AiThinking, AiUsage, AnswerAiApproval, GitChangedFile } from '../../services/tauri';
 
 /**
@@ -586,6 +639,14 @@ export const AgentMessageList = memo(function AgentMessageList({
   onOpenGitDiff,
   lastTurnUsage,
 }: Props & { ref?: React.Ref<AgentMessageListHandle> }) {
+  const effectiveRepoRoot = sessionChangedFiles?.repoRoot || projectPath || '';
+  const sessionGitByKey = useMemo(() => {
+    const map = new Map<string, GitChangedFile>();
+    for (const file of sessionChangedFiles?.files ?? []) {
+      map.set(normalizeChangedPathKey(file.path), file);
+    }
+    return map;
+  }, [sessionChangedFiles]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastReportedAtBottomRef = useRef(true);
   const reportAtBottom = useCallback((value: boolean) => {
@@ -741,7 +802,7 @@ export const AgentMessageList = memo(function AgentMessageList({
               }
             }
             for (let k = finalAssistantIdx; k < j; k++) {
-              if (k === j - 1 && changes.length > 0) {
+              if (k === j - 1 && isTurnComplete && changes.length > 0) {
                 result.push({ ...blocks[k], turnChanges: changes });
               } else {
                 result.push(blocks[k]);
@@ -749,7 +810,7 @@ export const AgentMessageList = memo(function AgentMessageList({
             }
           } else {
             for (let k = i + 1; k < j; k++) {
-              if (k === j - 1 && changes.length > 0) {
+              if (k === j - 1 && isTurnComplete && changes.length > 0) {
                 result.push({ ...blocks[k], turnChanges: changes });
               } else {
                 result.push(blocks[k]);
@@ -1139,7 +1200,16 @@ export const AgentMessageList = memo(function AgentMessageList({
                       );
                     })()}
                   {block.turnChanges && block.turnChanges.length > 0 && (
-                    <TurnDiffCard changes={block.turnChanges} onOpenGitDiff={onOpenGitDiff} />
+                    onOpenGitDiff ? (
+                      <SessionChangedFilesCard
+                        repoRoot={effectiveRepoRoot}
+                        files={buildTurnChangedFiles(block.turnChanges, effectiveRepoRoot, projectPath, sessionGitByKey)}
+                        onOpenGitDiff={onOpenGitDiff}
+                        onPreviewFile={onPreviewFile}
+                      />
+                    ) : (
+                      <TurnDiffCard changes={block.turnChanges} onOpenGitDiff={onOpenGitDiff} />
+                    )
                   )}
                 </>
               )
@@ -1167,14 +1237,6 @@ export const AgentMessageList = memo(function AgentMessageList({
             {thinking && <ThinkingPanel thinking={thinking} running />}
           </div>
         </div>
-      )}
-      {!busy && sessionChangedFiles && sessionChangedFiles.files.length > 0 && onOpenGitDiff && (
-        <SessionChangedFilesCard
-          repoRoot={sessionChangedFiles.repoRoot}
-          files={sessionChangedFiles.files}
-          onOpenGitDiff={onOpenGitDiff}
-          onPreviewFile={onPreviewFile}
-        />
       )}
       {sessionError && <div className="agent-chat-error">{sessionError}</div>}
       {localError && <div className="agent-chat-error">{localError}</div>}

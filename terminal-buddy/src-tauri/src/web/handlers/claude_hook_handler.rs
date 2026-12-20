@@ -305,7 +305,7 @@ pub(crate) async fn claude_hook(
         "{}:{}:{}", request.session_id, tool_use_id, uuid::Uuid::new_v4()
     ) };
     let occurred_at = next_hook_timestamp();
-    let expires_at = occurred_at + ClaudeHookService::http_wait_cap().as_millis() as i64;
+    let expires_at = ClaudeHookService::decision_never_expires();
     // 上限检查失败：不建通道、不发通知卡片，hook 请求立刻带原因失败，
     // 不占用 HTTP 连接和 pending 资源。
     let receiver = match ClaudeHookService::insert_decision(
@@ -364,19 +364,18 @@ pub(crate) async fn claude_hook(
         AppNotificationService::publish_decision(&event, terminal_name(&app, terminal_id));
     }
 
-    // 决策只跟随当前 Hook 请求等待，不使用用户可配置的延迟。
-    // 原生会话过期后返回 deny，避免再退回 stdio 产生第二次用户提问。
-    let outcome = tokio::time::timeout(ClaudeHookService::http_wait_cap(), receiver).await;
+    // 用户决策等待时间为永久：持续挂起直到用户作答、拒绝或连接断开。
+    let outcome = receiver.await;
     guard.armed = false;
     let resolution = match &outcome {
-        Ok(Ok(ClaudeHookResolution::Answers(_))) => Some("answered"),
-        Ok(Ok(ClaudeHookResolution::ContinueInTerminal)) => Some("continueInTerminal"),
-        Ok(Ok(ClaudeHookResolution::Denied)) => Some("declined"),
+        Ok(ClaudeHookResolution::Answers(_)) => Some("answered"),
+        Ok(ClaudeHookResolution::ContinueInTerminal) => Some("continueInTerminal"),
+        Ok(ClaudeHookResolution::Denied) => Some("declined"),
         _ => { ClaudeHookService::expire_decision(&decision_id); None }
     };
     settle_decision(&app, terminal_id, &decision_id, resolution);
     match outcome {
-        Ok(Ok(ClaudeHookResolution::Answers(answers))) => Json(json!({
+        Ok(ClaudeHookResolution::Answers(answers)) => Json(json!({
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "allow",
@@ -384,14 +383,14 @@ pub(crate) async fn claude_hook(
                 "updatedInput": { "questions": questions, "answers": answers }
             }
         })).into_response(),
-        Ok(Ok(ClaudeHookResolution::ContinueInTerminal)) if !native => StatusCode::NO_CONTENT.into_response(),
-        Ok(Ok(ClaudeHookResolution::Denied | ClaudeHookResolution::ContinueInTerminal)) => Json(json!({
+        Ok(ClaudeHookResolution::ContinueInTerminal) if !native => StatusCode::NO_CONTENT.into_response(),
+        Ok(ClaudeHookResolution::Denied | ClaudeHookResolution::ContinueInTerminal) => Json(json!({
             "hookSpecificOutput": {"hookEventName":"PreToolUse","permissionDecision":"deny",
                 "permissionDecisionReason":"用户暂不回答或会话已结束，请根据现有信息继续。"}
         })).into_response(),
         _ if native => Json(json!({
             "hookSpecificOutput": {"hookEventName":"PreToolUse","permissionDecision":"deny",
-                "permissionDecisionReason":"本次决策已过期，请根据现有信息继续，必要时重新提问。"}
+                "permissionDecisionReason":"本次决策已结束，请根据现有信息继续，必要时重新提问。"}
         })).into_response(),
         _ => StatusCode::NO_CONTENT.into_response(),
     }

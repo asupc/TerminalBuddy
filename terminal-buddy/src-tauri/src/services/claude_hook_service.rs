@@ -8,8 +8,8 @@ pub const CLAUDE_HOOK_PORT: u16 = 19601;
 pub const CLAUDE_HOOK_URL: &str = "http://127.0.0.1:19601/api/claude/hooks";
 pub const CLAUDE_HOOK_CLIENT_ARG: &str = "__terminal_buddy_claude_hook";
 
-/// 单次 HTTP hook 请求的最长挂起时间。决策只在当前请求等待期间有效。
-pub const HTTP_WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// 用户决策永久等待的过期时间戳（使用 JS MAX_SAFE_INTEGER，避免 JSON 浮点精度丢失）。
+pub const DECISION_NEVER_EXPIRES: i64 = 9_007_199_254_740_991;
 /// 全局同时 pending 的 decision 上限。超过后新请求立刻 429，不建 receiver、
 /// 不发通知卡片、不占 HTTP 连接。
 pub const MAX_PENDING_DECISIONS: usize = 32;
@@ -160,9 +160,9 @@ impl DecisionRejectReason {
 pub struct ClaudeHookService;
 
 impl ClaudeHookService {
-    /// 单次 HTTP hook 请求的最长挂起时间（见 [`HTTP_WAIT_CAP`]）。
-    pub fn http_wait_cap() -> std::time::Duration {
-        HTTP_WAIT_CAP
+    /// 用户决策永久等待（返回安全整数上限时间戳）。
+    pub fn decision_never_expires() -> i64 {
+        DECISION_NEVER_EXPIRES
     }
 
     pub fn set_server_state(running: bool, port: u16) {
