@@ -644,30 +644,118 @@ fn project_skill_dirs(provider: &str) -> &'static [&'static str] {
     }
 }
 
-/// 扫描项目级 skill 目录（`<root>/<dir>/<name>/SKILL.md`）以及 Claude 的 `.claude/commands/*.md`，
-/// 并合并进 `SlashCatalog`（不覆盖 CLI 返回的已有条目），解决原生会话在未启动 CLI 或 CLI 未上报
-/// 项目级 skill 时无法通过 `/` 找到的问题。
-pub(super) fn merge_project_skills(catalog: &mut SlashCatalog, project_path: &str, provider: &str) {
-    let trimmed = project_path.trim();
-    if trimmed.is_empty() { return; }
-    let root = Path::new(trimmed);
-    if !root.is_dir() { return; }
+fn env_dir(key: &str) -> Option<PathBuf> {
+    let val = std::env::var_os(key)?;
+    let path = PathBuf::from(val);
+    if path.as_os_str().is_empty() { None } else { Some(path) }
+}
 
-    let mut found_skills: Vec<String> = Vec::new();
-    for rel in project_skill_dirs(provider) {
-        let dir = root.join(rel);
-        let Ok(entries) = fs::read_dir(&dir) else { continue; };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().trim().to_string();
-            if name.is_empty() || name.starts_with('.') { continue; }
-            let path = entry.path();
-            if !path.is_dir() { continue; }
-            if path.join("SKILL.md").is_file() || path.join("skill.md").is_file() {
-                found_skills.push(name);
+fn user_skill_dirs(provider: &str) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let home = dirs::home_dir();
+    let push_unique = |list: &mut Vec<PathBuf>, candidate: PathBuf| {
+        if !list.contains(&candidate) {
+            list.push(candidate);
+        }
+    };
+    match provider {
+        "claude" => {
+            if let Some(cfg) = env_dir("CLAUDE_CONFIG_DIR") {
+                push_unique(&mut dirs, cfg.join("skills"));
+            }
+            if let Some(ref h) = home {
+                push_unique(&mut dirs, h.join(".claude/skills"));
+                push_unique(&mut dirs, h.join(".agents/skills"));
+            }
+        }
+        "codex" => {
+            if let Some(cfg) = env_dir("CODEX_HOME") {
+                push_unique(&mut dirs, cfg.join("skills"));
+            }
+            if let Some(ref h) = home {
+                push_unique(&mut dirs, h.join(".codex/skills"));
+                push_unique(&mut dirs, h.join(".agents/skills"));
+                push_unique(&mut dirs, h.join(".claude/skills"));
+            }
+        }
+        "antigravity" => {
+            if let Some(ref h) = home {
+                push_unique(&mut dirs, h.join(".agents/skills"));
+                push_unique(&mut dirs, h.join(".agent/skills"));
+                push_unique(&mut dirs, h.join(".gemini/skills"));
+                push_unique(&mut dirs, h.join(".claude/skills"));
+            }
+        }
+        _ => {
+            if let Some(ref h) = home {
+                push_unique(&mut dirs, h.join(".agents/skills"));
+                push_unique(&mut dirs, h.join(".claude/skills"));
             }
         }
     }
+    dirs
+}
+
+fn scan_skills_in_dir(dir: &Path, found: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().trim().to_string();
+        if name.is_empty() || name.starts_with('.') { continue; }
+        let path = entry.path();
+        if !path.is_dir() { continue; }
+        if path.join("SKILL.md").is_file() || path.join("skill.md").is_file() {
+            found.push(name);
+        }
+    }
+}
+
+fn scan_commands_in_dir(dir: &Path, found: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() { continue; }
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+        if !ext.eq_ignore_ascii_case("md") { continue; }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::trim) else { continue; };
+        if stem.is_empty() || stem.starts_with('.') { continue; }
+        found.push(stem.to_string());
+    }
+}
+
+/// 扫描项目级与用户级 skill 目录（`<dir>/<name>/SKILL.md`）以及 Claude 的 `commands/*.md`，
+/// 并合并进 `SlashCatalog`（不覆盖 CLI 返回的已有条目），解决原生会话在未启动 CLI 或 CLI 未上报
+/// 项目级 / 用户级 skill 时无法通过 `/` 找到的问题。
+pub(super) fn merge_project_skills(catalog: &mut SlashCatalog, project_path: &str, provider: &str) {
+    let mut scan_dirs = Vec::new();
+    let push_unique = |list: &mut Vec<PathBuf>, candidate: PathBuf| {
+        if !list.contains(&candidate) {
+            list.push(candidate);
+        }
+    };
+
+    let trimmed = project_path.trim();
+    let project_root = if !trimmed.is_empty() {
+        let root = Path::new(trimmed);
+        if root.is_dir() { Some(root) } else { None }
+    } else {
+        None
+    };
+
+    if let Some(root) = project_root {
+        for rel in project_skill_dirs(provider) {
+            push_unique(&mut scan_dirs, root.join(rel));
+        }
+    }
+    for dir in user_skill_dirs(provider) {
+        push_unique(&mut scan_dirs, dir);
+    }
+
+    let mut found_skills: Vec<String> = Vec::new();
+    for dir in &scan_dirs {
+        scan_skills_in_dir(dir, &mut found_skills);
+    }
     found_skills.sort();
+    found_skills.dedup();
     for name in found_skills {
         if !catalog.skills.contains(&name) {
             catalog.skills.push(name.clone());
@@ -678,23 +766,25 @@ pub(super) fn merge_project_skills(catalog: &mut SlashCatalog, project_path: &st
     }
 
     if provider == "claude" {
-        let cmd_dir = root.join(".claude/commands");
-        if let Ok(entries) = fs::read_dir(&cmd_dir) {
-            let mut found_cmds: Vec<String> = Vec::new();
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if !path.is_file() { continue; }
-                let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-                if !ext.eq_ignore_ascii_case("md") { continue; }
-                let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::trim) else { continue; };
-                if stem.is_empty() || stem.starts_with('.') { continue; }
-                found_cmds.push(stem.to_string());
-            }
-            found_cmds.sort();
-            for cmd in found_cmds {
-                if !catalog.slash_commands.contains(&cmd) {
-                    catalog.slash_commands.push(cmd);
-                }
+        let mut cmd_dirs = Vec::new();
+        if let Some(root) = project_root {
+            push_unique(&mut cmd_dirs, root.join(".claude/commands"));
+        }
+        if let Some(cfg) = env_dir("CLAUDE_CONFIG_DIR") {
+            push_unique(&mut cmd_dirs, cfg.join("commands"));
+        }
+        if let Some(home) = dirs::home_dir() {
+            push_unique(&mut cmd_dirs, home.join(".claude/commands"));
+        }
+        let mut found_cmds: Vec<String> = Vec::new();
+        for dir in &cmd_dirs {
+            scan_commands_in_dir(dir, &mut found_cmds);
+        }
+        found_cmds.sort();
+        found_cmds.dedup();
+        for cmd in found_cmds {
+            if !catalog.slash_commands.contains(&cmd) {
+                catalog.slash_commands.push(cmd);
             }
         }
     }
