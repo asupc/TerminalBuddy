@@ -1238,6 +1238,27 @@ export const AgentMessageList = memo(function AgentMessageList({
           </div>
         </div>
       )}
+      {!busy && sessionChangedFiles && sessionChangedFiles.files.length > 0 && onOpenGitDiff && (() => {
+        let lastUserRenderIdx = -1;
+        for (let idx = renderBlocks.length - 1; idx >= 0; idx -= 1) {
+          const b = renderBlocks[idx];
+          if (b.kind === 'message' && b.message.role === 'user') {
+            lastUserRenderIdx = idx;
+            break;
+          }
+        }
+        const tailBlocks = lastUserRenderIdx >= 0 ? renderBlocks.slice(lastUserRenderIdx + 1) : renderBlocks;
+        const alreadyShownInTurn = tailBlocks.some(b => 'turnChanges' in b && b.turnChanges && b.turnChanges.length > 0);
+        if (alreadyShownInTurn) return null;
+        return (
+          <SessionChangedFilesCard
+            repoRoot={sessionChangedFiles.repoRoot}
+            files={sessionChangedFiles.files}
+            onOpenGitDiff={onOpenGitDiff}
+            onPreviewFile={onPreviewFile}
+          />
+        );
+      })()}
       {sessionError && <div className="agent-chat-error">{sessionError}</div>}
       {localError && <div className="agent-chat-error">{localError}</div>}
       {/* 预览弹窗挂在滚动容器外层的末尾：不参与虚拟化窗口，也不会随消息块卸载。 */}

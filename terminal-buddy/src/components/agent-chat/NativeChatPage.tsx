@@ -1631,7 +1631,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const effectiveWorkDir = session?.worktree?.path || tab.projectPath;
   // 仅统计当前最新任务轮次（最后一条用户消息之后）中工具实际修改的文件，
   // 避免直接展示整个 Git 仓库所有未提交改动（含历史脏文件或外部修改）。
-  const currentTurnChanges = useMemo(() => {
+  const currentTurnMessages = useMemo(() => {
     let lastUserIdx = -1;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       if (messages[i].role === 'user') {
@@ -1639,13 +1639,24 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         break;
       }
     }
-    const turnMessages = lastUserIdx >= 0 ? messages.slice(lastUserIdx + 1) : messages;
-    return extractTurnChanges(turnMessages, effectiveWorkDir, true);
-  }, [messages, effectiveWorkDir]);
+    return lastUserIdx >= 0 ? messages.slice(lastUserIdx + 1) : messages;
+  }, [messages]);
+
+  const currentTurnChanges = useMemo(
+    () => extractTurnChanges(currentTurnMessages, effectiveWorkDir, true),
+    [currentTurnMessages, effectiveWorkDir],
+  );
+
+  // Antigravity (ACP) 工具消息不含结构化 Edit/Write JSON，或代理通过终端命令改文件时，
+  // extractTurnChanges 会返回空数组；只要本轮存在工具调用活动，就回退查询 Git 变更列表。
+  const currentTurnHasToolActivity = useMemo(
+    () => currentTurnMessages.some(m => m.role === 'tool'),
+    [currentTurnMessages],
+  );
 
   useEffect(() => {
     if (busy) return;
-    if (!effectiveWorkDir || currentTurnChanges.length === 0) {
+    if (!effectiveWorkDir || (currentTurnChanges.length === 0 && !currentTurnHasToolActivity)) {
       setSessionGitChanges(null);
       return;
     }
@@ -1694,15 +1705,21 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
             // Git 列表拉取失败时退回使用本轮工具记录的变更统计
           }
         }
-        const seen = new Set<string>();
-        const matched: GitChangedFile[] = [];
-        for (const change of currentTurnChanges) {
-          const relPath = toRelPath(change.filePath, repoRoot);
-          const key = normalizeKey(relPath);
-          if (!relPath || seen.has(key)) continue;
-          seen.add(key);
-          const gitMatch = gitByKey.get(key);
-          matched.push(gitMatch ?? synthesizeFile(relPath, change.added, change.removed));
+        let matched: GitChangedFile[];
+        if (currentTurnChanges.length > 0) {
+          const seen = new Set<string>();
+          matched = [];
+          for (const change of currentTurnChanges) {
+            const relPath = toRelPath(change.filePath, repoRoot);
+            const key = normalizeKey(relPath);
+            if (!relPath || seen.has(key)) continue;
+            seen.add(key);
+            const gitMatch = gitByKey.get(key);
+            matched.push(gitMatch ?? synthesizeFile(relPath, change.added, change.removed));
+          }
+        } else {
+          // 工具消息无结构化 diff（如 Antigravity ACP 或 Shell 命令改文件）：展示 Git 变更作为兜底。
+          matched = Array.from(gitByKey.values());
         }
         if (!cancelled) {
           setSessionGitChanges(matched.length > 0 ? { repoRoot, branch, files: matched } : null);
@@ -1718,7 +1735,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [busy, effectiveWorkDir, currentTurnChanges]);
+  }, [busy, effectiveWorkDir, currentTurnChanges, currentTurnHasToolActivity]);
 
   const handleOpenFileLink = useCallback((relPath: string, line?: number) => {
     const fullPath = resolveSessionFilePath(relPath, effectiveWorkDir || tab.projectPath);
