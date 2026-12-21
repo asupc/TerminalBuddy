@@ -238,15 +238,18 @@ fn update_account_plan_tier_if_detected(account_id: &str, detected_tier: &str) {
 
 /// 根据账号 ID 物化独立的 `GEMINI_HOME` 目录，并返回启动 `agy` / `agy acp` 所需的隔离环境。
 pub fn prepare_isolated_env(account_id: &str) -> Result<(PathBuf, Vec<(String, String)>)> {
-    let _guard = store_lock().lock().map_err(|_| "账号存储锁不可用")?;
-    let store = load_store_from(&store_path()?)?;
-    let account = store
-        .accounts
-        .iter()
-        .find(|a| a.id == account_id)
-        .ok_or_else(|| "所选 Antigravity 账号已不存在，请重新选择".to_string())?;
-    let token_raw = decrypt_secret_field(&account.encrypted_token_json)?;
-    let profile_dir = profiles_root()?.join(sanitize_account_dir_name(&account.id));
+    let (token_raw, profile_dir) = {
+        let _guard = store_lock().lock().map_err(|_| "账号存储锁不可用")?;
+        let store = load_store_from(&store_path()?)?;
+        let account = store
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .ok_or_else(|| "所选 Antigravity 账号已不存在，请重新选择".to_string())?;
+        let token_raw = decrypt_secret_field(&account.encrypted_token_json)?;
+        let profile_dir = profiles_root()?.join(sanitize_account_dir_name(&account.id));
+        (token_raw, profile_dir)
+    };
     materialize_profile_dir(&profile_dir, &token_raw, None)?;
     let env = isolated_env_for_dir(&profile_dir);
     Ok((profile_dir, env))
@@ -286,10 +289,22 @@ fn materialize_profile_dir(
             fs::create_dir_all(&cache_dir)
                 .map_err(|e| format!("创建 Antigravity 账号隔离目录失败：{e}"))?;
             let token_path = app_dir.join("antigravity-oauth-token");
-            atomic_write_private(&token_path, token_raw.as_bytes())
-                .map_err(|e| format!("写入 Antigravity 账号凭据失败：{e}"))?;
+            let token_unchanged = fs::read(&token_path)
+                .ok()
+                .is_some_and(|existing| existing == token_raw.as_bytes());
+            if !token_unchanged {
+                atomic_write_private(&token_path, token_raw.as_bytes())
+                    .map_err(|e| format!("写入 Antigravity 账号凭据失败：{e}"))?;
+            }
             let marker = cache_dir.join("antigravity-keyring-unavailable");
-            let _ = fs::write(&marker, b"1");
+            let marker_fresh = fs::metadata(&marker)
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age < Duration::from_secs(3600));
+            if !marker_fresh {
+                let _ = fs::write(&marker, b"1");
+            }
             if sub == "antigravity-acp" {
                 if let Some(state_json) = auth_state_raw {
                     let _ = atomic_write_private(
@@ -303,7 +318,7 @@ fn materialize_profile_dir(
     if let Some(home) = dirs::home_dir() {
         let host_gemini = home.join(".gemini");
         sync_default_agy_user_configs(&host_gemini, profile_dir);
-        sync_agy_history_into_profile(&host_gemini, profile_dir);
+        sync_agy_history_into_profile_async(host_gemini, profile_dir.to_path_buf());
     }
     Ok(())
 }
@@ -529,6 +544,22 @@ fn sync_dir_if_newer(src_dir: &Path, dst_dir: &Path) {
     }
 }
 
+fn db_sync_stamp_cache() -> &'static Mutex<std::collections::HashMap<(PathBuf, PathBuf), (u64, u64)>> {
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<(PathBuf, PathBuf), (u64, u64)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn file_mtime_len(path: &Path) -> Option<(u64, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some((mtime, meta.len()))
+}
+
 fn merge_conversation_summaries_db(src_db: &Path, dst_db: &Path) {
     if !src_db.is_file() {
         return;
@@ -537,6 +568,15 @@ fn merge_conversation_summaries_db(src_db: &Path, dst_db: &Path) {
         copy_file_if_newer(src_db, dst_db);
         return;
     }
+    let Some(src_stamp) = file_mtime_len(src_db) else {
+        return;
+    };
+    let key = (src_db.to_path_buf(), dst_db.to_path_buf());
+    if let Ok(cache) = db_sync_stamp_cache().lock() {
+        if cache.get(&key) == Some(&src_stamp) {
+            return;
+        }
+    }
     let Ok(src_conn) = rusqlite::Connection::open_with_flags(
         src_db,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -544,7 +584,7 @@ fn merge_conversation_summaries_db(src_db: &Path, dst_db: &Path) {
         return;
     };
     let _ = src_conn.busy_timeout(Duration::from_secs(1));
-    let Ok(dst_conn) = rusqlite::Connection::open(dst_db) else {
+    let Ok(mut dst_conn) = rusqlite::Connection::open(dst_db) else {
         return;
     };
     let _ = dst_conn.busy_timeout(Duration::from_secs(1));
@@ -566,15 +606,64 @@ fn merge_conversation_summaries_db(src_db: &Path, dst_db: &Path) {
     }) else {
         return;
     };
-    for row in rows.flatten() {
-        let (id, title, modified, uris, parent_id, depth) = row;
-        let _ = dst_conn.execute(
-            "INSERT OR IGNORE INTO conversation_summaries
-             (conversation_id, title, last_modified_time, workspace_uris, parent_conversation_id, nesting_depth)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![id, title, modified, uris, parent_id, depth],
-        );
+    let collected: Vec<_> = rows.flatten().collect();
+    if let Ok(tx) = dst_conn.transaction() {
+        for (id, title, modified, uris, parent_id, depth) in collected {
+            let _ = tx.execute(
+                "INSERT OR IGNORE INTO conversation_summaries
+                 (conversation_id, title, last_modified_time, workspace_uris, parent_conversation_id, nesting_depth)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![id, title, modified, uris, parent_id, depth],
+            );
+        }
+        if tx.commit().is_ok() {
+            if let Ok(mut cache) = db_sync_stamp_cache().lock() {
+                cache.insert(key, src_stamp);
+            }
+        }
+    };
+}
+
+fn agy_history_sync_tracker() -> &'static Mutex<std::collections::HashMap<PathBuf, Instant>> {
+    static TRACKER: OnceLock<Mutex<std::collections::HashMap<PathBuf, Instant>>> = OnceLock::new();
+    TRACKER.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+const AGY_HISTORY_SYNC_DEBOUNCE: Duration = Duration::from_secs(60);
+
+fn should_spawn_history_sync(target_key: PathBuf) -> bool {
+    let Ok(mut tracker) = agy_history_sync_tracker().lock() else {
+        return false;
+    };
+    if let Some(last) = tracker.get(&target_key) {
+        if last.elapsed() < AGY_HISTORY_SYNC_DEBOUNCE {
+            return false;
+        }
     }
+    tracker.insert(target_key, Instant::now());
+    true
+}
+
+fn sync_agy_history_into_profile_async(source_gemini_dir: PathBuf, profile_dir: PathBuf) {
+    if !should_spawn_history_sync(profile_dir.clone()) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("agy-history-sync".into())
+        .spawn(move || {
+            sync_agy_history_into_profile(&source_gemini_dir, &profile_dir);
+        });
+}
+
+/// 异步防抖版 `sync_agy_history_into_host`，避免每次启动默认账号 `agy acp` 时阻塞主启动路径。
+pub fn sync_agy_history_into_host_async() {
+    let key = PathBuf::from("__host__");
+    if !should_spawn_history_sync(key) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("agy-host-sync".into())
+        .spawn(sync_agy_history_into_host);
 }
 
 /// 仅同步非凭据的会话历史文件（`brain/`、`conversations/`、`annotations/`、`conversation_summaries.db`、

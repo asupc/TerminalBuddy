@@ -183,10 +183,14 @@ pub fn prepare(agent: &str, provider_id: Option<&str>, model: Option<&str>, effo
     };
     let is_default = provider_id.is_none() || provider_id == Some(format!("default:{agent}").as_str());
     if is_default {
+        let mut env = Vec::new();
         if agent == "antigravity" {
-            antigravity_account_service::sync_agy_history_into_host();
+            // 默认账号同样禁用启动自动更新检查，避免每次拉起 agy acp 都在网络检查上卡顿。
+            env.push(("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into()));
+            // 跨账号历史同步放到后台线程防抖执行，不阻塞 agy 启动路径。
+            antigravity_account_service::sync_agy_history_into_host_async();
         }
-        return Ok(NativeLaunch { args: default_agent_args(), env: Vec::new(), context_window: inherited_context_window(agent), settings: None });
+        return Ok(NativeLaunch { args: default_agent_args(), env, context_window: inherited_context_window(agent), settings: None });
     }
     let id = provider_id.unwrap();
     let (source, id) = id.split_once(':').ok_or("供应商配置无效，请重新选择")?;
