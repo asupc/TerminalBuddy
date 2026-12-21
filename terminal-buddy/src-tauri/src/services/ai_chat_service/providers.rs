@@ -1,5 +1,5 @@
 fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls: mpsc::Receiver<Control>,
-    output: mpsc::Receiver<Result<Value>>, errors: Arc<Mutex<String>>, hooks: &NativeClaudeHooks, worker_id: u64, signal: &WorkerSignal) -> Result<WorkerExit> {
+    output: mpsc::Receiver<Result<Value>>, errors: Arc<Mutex<String>>, hooks: &NativeClaudeHooks, worker_id: u64, signal: &WorkerSignal, initial_pending_results: u64) -> Result<WorkerExit> {
     let mut checkpoint = Instant::now();
     let mut persisted_revision = 0;
     let mut turn = Uuid::new_v4().to_string();
@@ -9,7 +9,7 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
     let mut input = Some(stdin);
     let mut pending: HashMap<String, ClaudeApproval> = HashMap::new();
     // 每条写入 stdin 的用户消息都会产生一个 result；归零才表示当前回合任务全部结束。
-    let mut pending_results = 1u64;
+    let mut pending_results = initial_pending_results;
     let mut output_closed = false;
     let mut idle_since = None;
     // 最近一次活动（CLI 输出或用户操作）时间，用于识别模型接口挂起导致的回合停滞。
@@ -545,12 +545,12 @@ fn parse_codex_skills_catalog(result: &Value) -> SlashCatalog {
     catalog
 }
 
-fn run_codex(cell: &Cell, session: &AiSession, prompt: &PendingInput, permissions: &super::ai_permission_service::NativePermissions, stdin: &mut impl Write,
+fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, permissions: &super::ai_permission_service::NativePermissions, stdin: &mut impl Write,
     controls: mpsc::Receiver<Control>, output: mpsc::Receiver<Result<Value>>, errors: Arc<Mutex<String>>, worker_id: u64, signal: &WorkerSignal) -> Result<WorkerExit> {
     let mut checkpoint = Instant::now(); let mut turn = Uuid::new_v4().to_string();
     let mut last_persisted = session.revision;
     let mut pending: HashMap<String, (Value, String)> = HashMap::new();
-    let mut state = CodexOutputState { thread_id: session.thread_id.clone(), ..Default::default() };
+    let mut state = CodexOutputState { thread_id: session.thread_id.clone(), finished: prompt.is_none(), ..Default::default() };
     let mut background = CodexBackgroundState::default();
     let mut next_id = 2;
     let mut config_request = None;
@@ -558,8 +558,8 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: &PendingInput, permission
     let mut decision_instructions = approval::codex_decision_instructions(None);
     let mut resume_request = None;
     let mut turn_request = None;
-    let mut queued_prompt = Some(prompt.clone());
-    let mut request_id = active_request_id(session).map(str::to_string);
+    let mut queued_prompt = prompt.cloned();
+    let mut request_id = if prompt.is_some() { active_request_id(session).map(str::to_string) } else { None };
     let mut agent_queries: HashMap<u64, String> = HashMap::new();
     let mut agent_checkpoint = Instant::now();
     let mut settle_at: Option<Instant> = None;
@@ -567,7 +567,9 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: &PendingInput, permission
     // 主回合（不含后台命令 / 子代理输出）最近一次真实进展的时间。
     // 判停只认它，避免后台刷日志把卡死的主回合一直拖着显示「思考中」。
     let mut turn_progress = Instant::now();
-    if let Ok(mut data) = cell.data.lock() { usage::begin_turn(&mut data); state.usage.start(&mut data); }
+    if prompt.is_some() {
+        if let Ok(mut data) = cell.data.lock() { usage::begin_turn(&mut data); state.usage.start(&mut data); }
+    }
     loop {
         signal.check()?;
         while let Ok(control) = controls.try_recv() {
@@ -577,7 +579,14 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: &PendingInput, permission
                 Control::Retire => return Ok(WorkerExit::Retired),
                 Control::Message { text, request_id: accepted_id, images } => {
                     request_id = Some(accepted_id.clone());
-                    let id = state.thread_id.as_deref().ok_or("Codex 会话尚未初始化")?;
+                    let Some(id) = state.thread_id.as_deref() else {
+                        // 预热握手仍在进行中：先暂存首条消息，thread 就绪后立刻发出。
+                        state.finished = false;
+                        if let Ok(mut data) = cell.data.lock() { usage::begin_turn(&mut data); state.usage.start(&mut data); }
+                        queued_prompt = Some(PendingInput { text, request_id: accepted_id, images });
+                        turn_progress = Instant::now();
+                        continue;
+                    };
                     if !state.finished && state.turn_id.is_some() {
                         // 原生插话：turn/start 由 app-server 原子处理活动回合的补充输入，不重置本回合用量。
                         let mut params = json!({"threadId":id,"input": codex_user_input(&text, &images)});
@@ -658,7 +667,9 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: &PendingInput, permission
             }
             agent_checkpoint = Instant::now();
         }
-        codex_status(cell, &state, &background, request_id.as_deref(), resume_request.is_some() || turn_request.is_some() || settle_at.is_some());
+        if request_id.is_some() {
+            codex_status(cell, &state, &background, request_id.as_deref(), resume_request.is_some() || turn_request.is_some() || settle_at.is_some());
+        }
         // 回合未结算且长时间无任何输出（模型接口挂起、app-server 静默）时主动判停，
         // 否则 status 永远停在 running，App 端会一直显示「思考中」。等待用户决策不算停滞；
         // 回合已结算、仅后台命令在执行的场景显示为 background，也不在此列。
@@ -726,12 +737,15 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: &PendingInput, permission
             let id = value["result"]["thread"]["id"].as_str().ok_or("Codex 未返回会话标识")?;
             state.thread_id = Some(id.into());
             update(cell, |data| data.thread_id = Some(id.into())); persist(cell)?;
-            let pending = queued_prompt.take().ok_or("Codex 待发送消息不可用")?;
-            let mut params = json!({"threadId":id,"input": codex_user_input(&pending.text, &pending.images)});
-            super::ai_permission_service::for_agent("codex")?.apply_turn(&mut params);
-            state.usage.submitted();
-            state.finished = false;
-            turn_request = Some(codex_request(stdin, &mut next_id, "turn/start", params)?);
+            if let Some(pending) = queued_prompt.take() {
+                let mut params = json!({"threadId":id,"input": codex_user_input(&pending.text, &pending.images)});
+                super::ai_permission_service::for_agent("codex")?.apply_turn(&mut params);
+                state.usage.submitted();
+                state.finished = false;
+                turn_request = Some(codex_request(stdin, &mut next_id, "turn/start", params)?);
+            } else {
+                state.finished = true;
+            }
         }
         if value["id"].as_u64().is_some_and(|id| Some(id) == turn_request) && value.get("result").is_some() {
             turn_request = None;

@@ -319,6 +319,8 @@ export const aiSessionSetConfigOption = (id: string, configId: string, value: st
 
 export const aiSessionProbeConfigOptions = (id: string, force = false) =>
   invoke<AiSession>('ai_session_probe_config_options', { id, force });
+export const aiSessionWarmup = (id: string) =>
+  invoke<void>('ai_session_warmup', { id });
 export const aiSessionSetPlanMode = (id: string, enabled: boolean) =>
   invoke<AiSession>('ai_session_set_plan_mode', { id, enabled });
 export const aiSessionCommand = (id: string, command: 'compact' | 'clear') =>

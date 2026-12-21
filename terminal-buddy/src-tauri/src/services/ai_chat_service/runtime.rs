@@ -1,7 +1,9 @@
 /// 调用方持有 control 和 data 锁直到 worker 安装完成，避免队列交接时重复启动。
-fn start_turn(cell: &Arc<Cell>, next: PendingInput, control: &mut Option<WorkerHandle>) -> Result<()> {
+fn start_worker(cell: &Arc<Cell>, initial_prompt: Option<PendingInput>, control: &mut Option<WorkerHandle>) -> Result<()> {
+    let is_prewarm = initial_prompt.is_none();
     let thread_name = cell.path.file_stem().and_then(|id| id.to_str())
-        .map(|id| format!("ai-{id}")).unwrap_or_else(|| "ai-turn".into());
+        .map(|id| if is_prewarm { format!("ai-warm-{id}") } else { format!("ai-{id}") })
+        .unwrap_or_else(|| if is_prewarm { "ai-warm".into() } else { "ai-turn".into() });
     RUNNING.fetch_add(1, Ordering::Relaxed);
     let task = RunningTask;
     let (tx, rx) = mpsc::channel();
@@ -12,7 +14,7 @@ fn start_turn(cell: &Arc<Cell>, next: PendingInput, control: &mut Option<WorkerH
     let worker_cell = cell.clone();
     if let Err(error) = thread::Builder::new().name(thread_name).spawn(move || {
         let _task = task;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_turn(&worker_cell, &next, rx, worker_id, &signal)))
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_turn(&worker_cell, initial_prompt.as_ref(), rx, worker_id, &signal)))
             .unwrap_or_else(|_| Err("AI 执行意外结束，可以重新发送消息".into()));
         // 进程被优先停止信号打断时，管道错误统一归为用户中断。
         let result = if signal.stopped.load(Ordering::Acquire) { Err("已中断".into()) } else { result };
@@ -26,6 +28,16 @@ fn start_turn(cell: &Arc<Cell>, next: PendingInput, control: &mut Option<WorkerH
         return Err(format!("启动 AI 任务失败：{error}"));
     }
     Ok(())
+}
+
+/// 调用方持有 control 和 data 锁直到 worker 安装完成，避免队列交接时重复启动。
+fn start_turn(cell: &Arc<Cell>, next: PendingInput, control: &mut Option<WorkerHandle>) -> Result<()> {
+    start_worker(cell, Some(next), control)
+}
+
+/// 预热后台 worker（不写入任何用户消息，让 CLI 进程与会话握手在用户打字期间并发完成）。
+fn start_prewarm(cell: &Arc<Cell>, control: &mut Option<WorkerHandle>) -> Result<()> {
+    start_worker(cell, None, control)
 }
 
 /// 真正开始执行时才把队首加入聊天记录，三种 Agent 共用同一出队逻辑。
@@ -157,7 +169,16 @@ fn finish(cell: &Arc<Cell>, worker_id: u64, result: Result<()>) {
     thinking_clear(&mut data);
     match result {
         Ok(()) => { data.status = "idle".into(); data.error = None; }
-        Err(error) => { data.status = if error == "已中断" { "interrupted" } else { "error" }.into(); data.error = Some(error); if !data.pending_inputs.is_empty() { data.queue_paused = true; } }
+        Err(error) => {
+            if !was_active && data.status == "idle" && data.pending_inputs.is_empty() {
+                // 预热 worker 在用户发送消息前退出/超时：静默清理句柄，不污染空闲会话 UI。
+                *control = None;
+                return;
+            }
+            data.status = if error == "已中断" { "interrupted" } else { "error" }.into();
+            data.error = Some(error);
+            if !data.pending_inputs.is_empty() { data.queue_paused = true; }
+        }
     }
     touch(&mut data);
     // 空闲常驻进程退出时不重复生成正常完成事件。
@@ -684,7 +705,7 @@ fn take_pending_for_claude(cell: &Cell, stdin: &mut impl Write) -> Result<Option
     }
     Ok(Some(()))
 }
-fn run_turn(cell: &Cell, prompt: &PendingInput, controls: mpsc::Receiver<Control>, worker_id: u64, signal: &WorkerSignal) -> Result<WorkerExit> {
+fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver<Control>, worker_id: u64, signal: &WorkerSignal) -> Result<WorkerExit> {
     signal.check()?;
     let session = cell.data.lock().map_err(|_| "AI 会话状态不可用")?.clone();
     let mut launch = super::ai_catalog_service::prepare(
@@ -780,8 +801,13 @@ fn run_turn(cell: &Cell, prompt: &PendingInput, controls: mpsc::Receiver<Control
         }
     });
     if session.provider == "claude" {
-        write_claude_user(&mut stdin, session.thread_id.as_deref().unwrap_or(""), &prompt.text, &prompt.images)?;
-        run_claude(cell, &process, stdin, controls, output, errors, hooks.as_ref().ok_or("Claude 决策 Hook 未初始化")?, worker_id, signal)
+        let initial_pending_results = if let Some(prompt) = prompt {
+            write_claude_user(&mut stdin, session.thread_id.as_deref().unwrap_or(""), &prompt.text, &prompt.images)?;
+            1
+        } else {
+            0
+        };
+        run_claude(cell, &process, stdin, controls, output, errors, hooks.as_ref().ok_or("Claude 决策 Hook 未初始化")?, worker_id, signal, initial_pending_results)
     } else if session.provider == "antigravity" {
         write_json(&mut stdin, acp::initialize_request(1))?;
         run_acp(cell, &session, prompt, &permissions, &mut stdin, controls, output, errors, worker_id, signal)

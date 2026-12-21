@@ -4,7 +4,7 @@
 fn run_acp(
     cell: &Cell,
     session: &AiSession,
-    prompt: &PendingInput,
+    prompt: Option<&PendingInput>,
     permissions: &super::ai_permission_service::NativePermissions,
     stdin: &mut impl Write,
     controls: mpsc::Receiver<Control>,
@@ -18,8 +18,10 @@ fn run_acp(
     let mut new_request: Option<u64> = None;
     let mut prompt_request: Option<u64> = None;
     let mut session_id: Option<String> = None;
-    let mut queued_prompts: std::collections::VecDeque<PendingInput> =
-        std::collections::VecDeque::from([prompt.clone()]);
+    let mut queued_prompts: std::collections::VecDeque<PendingInput> = match prompt {
+        Some(pending) => std::collections::VecDeque::from([pending.clone()]),
+        None => std::collections::VecDeque::new(),
+    };
     let mut turn = Uuid::new_v4().to_string();
     let mut pending_approvals: HashMap<String, AcpPermissionRequest> = HashMap::new();
     let mut checkpoint = Instant::now();
@@ -37,8 +39,10 @@ fn run_acp(
         id
     };
 
-    if let Ok(mut data) = cell.data.lock() {
-        usage::begin_turn(&mut data);
+    if prompt.is_some() {
+        if let Ok(mut data) = cell.data.lock() {
+            usage::begin_turn(&mut data);
+        }
     }
 
     loop {

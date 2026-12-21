@@ -73,6 +73,12 @@ pub async fn ai_session_probe_config_options(id: String, force: Option<bool>) ->
     claude_task(move || service::probe_config_options(&id, &desktop_owner(), force_refresh)).await
 }
 
+/// 后台预热原生会话 CLI 进程（不阻塞 UI 渲染）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_session_warmup(id: String) -> Result<(), String> {
+    claude_task(move || service::warmup(&id, &desktop_owner())).await
+}
+
 /// 切换 Plan 只读规划模式。
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ai_session_set_plan_mode(id: String, enabled: bool) -> Result<AiSession, String> {

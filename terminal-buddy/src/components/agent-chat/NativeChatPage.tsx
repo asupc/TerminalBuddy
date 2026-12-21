@@ -18,6 +18,7 @@ import {
   aiSessionSwitchModel,
   aiSessionSetConfigOption,
   aiSessionProbeConfigOptions,
+  aiSessionWarmup,
   aiSessionSetPlanMode,
   aiSessionCommand,
   aiSessionRewind,
@@ -408,6 +409,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const [mentionIndex, setMentionIndex] = useState(0);
   const [probingModels, setProbingModels] = useState(false);
   const probedSessionRef = useRef<string | null>(null);
+  const warmedSessionRef = useRef<string | null>(null);
   const historyIndexRef = useRef<number>(-1);
   const loadedSessionIdRef = useRef<string | null>(null);
   // 待发送图片与文本草稿同存 store：切换标签导致本页重挂载时不丢图。
@@ -1113,7 +1115,17 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     }
   }, [tab.provider, tab.sessionId, probingModels, stripAnswered]);
 
-  // 新建的 Antigravity 会话尚无 configOptions 时，后台自动探测一次可用模型（借鉴 Orca）。
+  // 原生会话 UI 渲染后立即在后台线程预热 CLI 进程（agy / codex / claude），
+  // 用户思考和输入首条消息期间并发完成进程拉起与会话握手，避免发送时才卡顿等待。
+  useEffect(() => {
+    if (!session || session.status !== 'idle') return;
+    if (warmedSessionRef.current === tab.sessionId) return;
+    warmedSessionRef.current = tab.sessionId;
+    void aiSessionWarmup(tab.sessionId).catch(() => {});
+  }, [tab.sessionId, session?.id, session?.status]);
+
+  // 新建的 Antigravity 会话尚无 configOptions 时，优先从持久化缓存补齐；
+  // 真实模型列表也会由后台预热的 agy acp 握手完成后自动回写。
   useEffect(() => {
     if (tab.provider !== 'antigravity' || !session) return;
     if ((session.configOptions?.length ?? 0) > 0) return;

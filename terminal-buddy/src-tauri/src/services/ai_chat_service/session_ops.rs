@@ -905,6 +905,23 @@ pub fn send_result(id: &str, owner: &str, input: SendAiMessage, compact: bool) -
     outcome.map(|session| SendAiMessageResult { session, request_id })
 }
 
+/// 预热原生会话 CLI 进程与握手（不阻塞 UI 渲染，让用户在输入首条消息的同时后台完成启动）。
+pub fn warmup(id: &str, owner: &str) -> Result<()> {
+    let cell = load(id, owner)?;
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    if control.is_some() {
+        return Ok(());
+    }
+    let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if !matches!(data.provider.as_str(), "claude" | "codex" | "antigravity")
+        || data.status != "idle"
+        || !data.pending_inputs.is_empty()
+    {
+        return Ok(());
+    }
+    start_prewarm(&cell, &mut control)
+}
+
 /// 兼容桌面 Tauri 命令与旧调用方：返回完整快照的既有语义不变。
 pub fn send(id: &str, owner: &str, input: SendAiMessage) -> Result<AiSession> {
     let cell = load(id, owner)?;
