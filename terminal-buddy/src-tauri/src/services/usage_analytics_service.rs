@@ -1617,7 +1617,8 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
             cost_usd: (acc.cost_usd * 100.0).round() / 100.0,
             saved_usd: (acc.saved_usd * 100.0).round() / 100.0,
             avg_tps: (acc.tps_cnt > 0).then_some(((acc.tps_sum / (acc.tps_cnt as f64)) * 10.0).round() / 10.0),
-            avg_ttft_ms: (acc.ttft_cnt > 0).then_some(acc.ttft_sum / acc.ttft_cnt),
+            // 注意：`then_some` 会先求值参数，整数除零在 release（panic = "abort"）下直接闪退。
+            avg_ttft_ms: acc.ttft_sum.checked_div(acc.ttft_cnt),
             active_streak: streak_flag,
         }
     };
@@ -1646,7 +1647,7 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
     let avg_tps = (!tps_values.is_empty())
         .then_some(((tps_values.iter().sum::<f64>() / (tps_values.len() as f64)) * 10.0).round() / 10.0);
     let p95_tps = percentile(&tps_values, 0.95);
-    let avg_ttft_ms = (ttft_cnt > 0).then_some(ttft_sum / ttft_cnt);
+    let avg_ttft_ms = ttft_sum.checked_div(ttft_cnt);
 
     let total_tokens = input_sum
         .saturating_add(cache_read_sum)
@@ -1687,7 +1688,7 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
                 cache_rate: if prompt > 0 { ((acc.cache_read as f64) * 1000.0 / (prompt as f64)).round() / 10.0 } else { 0.0 },
                 avg_tps: (!acc.tps_vals.is_empty()).then_some(((acc.tps_vals.iter().sum::<f64>() / (acc.tps_vals.len() as f64)) * 10.0).round() / 10.0),
                 p95_tps: percentile(&acc.tps_vals, 0.95),
-                avg_ttft_ms: (acc.ttft_cnt > 0).then_some(acc.ttft_sum / acc.ttft_cnt),
+                avg_ttft_ms: acc.ttft_sum.checked_div(acc.ttft_cnt),
                 cost_usd: (acc.cost_usd * 100.0).round() / 100.0,
                 saved_usd: (acc.saved_usd * 100.0).round() / 100.0,
                 compactions: acc.compactions,
