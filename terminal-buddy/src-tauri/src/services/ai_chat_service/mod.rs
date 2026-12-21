@@ -490,7 +490,16 @@ fn normalize_loaded_session(data: &mut AiSession) -> (bool, bool) {
     data.messages.retain(|message| !pending_ids.contains(message.id.as_str()));
     let before_agents = data.agents.len();
     prune_non_subagent_agents(data);
-    let content_migrated = data.messages.len() != previous_count || data.agents.len() != before_agents;
+    let mut acp_hydrated = false;
+    if data.provider == "antigravity" && data.config_options.is_empty() {
+        let mut cached = cached_acp_config_options(data.provider_id.as_deref());
+        if !cached.is_empty() {
+            align_model_config_options(&mut cached, data.model.as_deref());
+            data.config_options = cached;
+            acp_hydrated = true;
+        }
+    }
+    let content_migrated = data.messages.len() != previous_count || data.agents.len() != before_agents || acp_hydrated;
     let migrated = content_migrated || project_path_migrated;
     if content_migrated { touch(data); }
     let interrupted = matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping");
@@ -762,7 +771,8 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
     let id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().timestamp_millis();
     let initial_model = input.model.filter(|m| !m.trim().is_empty());
-    let mut initial_config_options = match input.provider.as_str() { "antigravity" => cached_acp_config_options(), "codex" => vec![codex_reasoning_config_option(input.reasoning_effort.as_deref())], "claude" => vec![claude_reasoning_config_option(input.reasoning_effort.as_deref())], _ => Vec::new() };
+    let initial_provider_id = selection.as_ref().map(|(id, _)| id.as_str());
+    let mut initial_config_options = match input.provider.as_str() { "antigravity" => cached_acp_config_options(initial_provider_id), "codex" => vec![codex_reasoning_config_option(input.reasoning_effort.as_deref())], "claude" => vec![claude_reasoning_config_option(input.reasoning_effort.as_deref())], _ => Vec::new() };
     if let Some(ref m) = initial_model {
         if let Some(opt) = initial_config_options.iter_mut().find(|o| o.category.as_deref() == Some("model") || o.id == "model") {
             opt.current_value = m.clone();

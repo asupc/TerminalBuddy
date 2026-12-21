@@ -1100,11 +1100,11 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     });
   }, [draft, setDraft]);
 
-  const probeConfigOptions = useCallback(async () => {
+  const probeConfigOptions = useCallback(async (force = false) => {
     if (tab.provider !== 'antigravity' || probingModels) return;
     setProbingModels(true);
     try {
-      const snapshot = await aiSessionProbeConfigOptions(tab.sessionId);
+      const snapshot = await aiSessionProbeConfigOptions(tab.sessionId, force);
       setSession(previous => (previous && previous.revision > snapshot.revision ? previous : stripAnswered(snapshot)));
     } catch {
       // 探测失败不打断聊天，首条消息启动 ACP 后仍会自动下发 configOptions。
@@ -1119,7 +1119,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     if ((session.configOptions?.length ?? 0) > 0) return;
     if (probedSessionRef.current === tab.sessionId) return;
     probedSessionRef.current = tab.sessionId;
-    void probeConfigOptions();
+    void probeConfigOptions(false);
   }, [tab.provider, tab.sessionId, session?.id, session?.configOptions?.length, probeConfigOptions]);
 
   const send = useCallback(async (steer = false) => {
@@ -2101,7 +2101,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         model={session?.model}
         configOptions={effectiveConfigOptions}
         probingModels={probingModels}
-        onProbeModels={tab.provider === 'antigravity' ? () => { void probeConfigOptions(); } : undefined}
+        onProbeModels={tab.provider === 'antigravity' ? (force?: boolean) => { void probeConfigOptions(Boolean(force)); } : undefined}
         onSetConfigOption={(configId, value) => { void setConfigOption(configId, value); }}
         onSwitchModel={(providerId, model) => { void switchModel(providerId, model); }}
         todos={session?.todos ?? EMPTY_TODOS}

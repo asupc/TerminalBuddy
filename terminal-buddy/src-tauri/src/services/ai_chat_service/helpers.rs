@@ -315,7 +315,8 @@ fn run_acp(
             if let Some(result) = value.get("result") {
                 let options = acp::parse_config_options(result);
                 if !options.is_empty() {
-                    cache_acp_config_options(&options);
+                    let provider_id = cell.data.lock().ok().and_then(|d| d.provider_id.clone());
+                    cache_acp_config_options(provider_id.as_deref(), &options);
                     update(cell, |data| {
                         data.config_options = options.clone();
                         if let Some(model) = acp::current_model_from_options(&options) {
@@ -397,7 +398,8 @@ fn run_acp(
                 "config_option_update" => {
                     let options = acp::parse_config_options(update_obj);
                     if !options.is_empty() {
-                        cache_acp_config_options(&options);
+                        let provider_id = cell.data.lock().ok().and_then(|d| d.provider_id.clone());
+                        cache_acp_config_options(provider_id.as_deref(), &options);
                         update(cell, |data| {
                             data.config_options = options.clone();
                             if let Some(model) = acp::current_model_from_options(&options) {
@@ -468,20 +470,265 @@ fn parse_acp_turn_tokens(usage_val: &Value) -> Option<AiTokenUsage> {
     })
 }
 
-fn last_acp_config_options() -> &'static Mutex<Vec<AiConfigOption>> {
-    static CACHE: OnceLock<Mutex<Vec<AiConfigOption>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+const ACP_CONFIG_CACHE_TTL_MS: i64 = 6 * 60 * 60 * 1000;
+const ACP_CONFIG_CACHE_DISK_DEBOUNCE_MS: i64 = 60 * 1000;
+const ACP_PROBE_COALESCE_WINDOW_MS: i64 = 5 * 1000;
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AcpConfigCacheEntry {
+    options: Vec<AiConfigOption>,
+    updated_at_ms: i64,
 }
 
-fn cache_acp_config_options(options: &[AiConfigOption]) {
-    if options.is_empty() { return; }
-    if let Ok(mut guard) = last_acp_config_options().lock() {
-        *guard = options.to_vec();
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AcpConfigCacheFile {
+    #[serde(default)]
+    entries: HashMap<String, AcpConfigCacheEntry>,
+}
+
+struct AcpConfigCacheState {
+    entries: HashMap<String, AcpConfigCacheEntry>,
+    last_disk_write_ms: i64,
+}
+
+fn normalize_acp_cache_key(provider_id: Option<&str>) -> String {
+    let trimmed = provider_id.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() {
+        "default:antigravity".to_string()
+    } else {
+        trimmed.to_string()
     }
 }
 
-fn cached_acp_config_options() -> Vec<AiConfigOption> {
-    last_acp_config_options().lock().map(|g| g.clone()).unwrap_or_default()
+fn acp_config_cache_path() -> Option<PathBuf> {
+    PathService::require_data_dir()
+        .ok()
+        .map(|dir| dir.join("acp_config_options_cache.json"))
+}
+
+fn load_acp_config_cache_from_disk() -> HashMap<String, AcpConfigCacheEntry> {
+    let Some(path) = acp_config_cache_path() else {
+        return HashMap::new();
+    };
+    let Ok(bytes) = fs::read(&path) else {
+        return HashMap::new();
+    };
+    serde_json::from_slice::<AcpConfigCacheFile>(&bytes)
+        .map(|mut file| {
+            file.entries.retain(|_, entry| !entry.options.is_empty());
+            file.entries
+        })
+        .unwrap_or_default()
+}
+
+fn save_acp_config_cache_to_disk(entries: &HashMap<String, AcpConfigCacheEntry>) {
+    let Some(path) = acp_config_cache_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let payload = AcpConfigCacheFile {
+        entries: entries.clone(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = atomic_write_private(&path, &bytes);
+    }
+}
+
+fn acp_config_cache_state() -> &'static Mutex<AcpConfigCacheState> {
+    static CACHE: OnceLock<Mutex<AcpConfigCacheState>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(AcpConfigCacheState {
+            entries: load_acp_config_cache_from_disk(),
+            last_disk_write_ms: 0,
+        })
+    })
+}
+
+fn acp_probe_flight_lock(key: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        return Arc::clone(
+            guard
+                .entry(key.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        );
+    }
+    Arc::new(Mutex::new(()))
+}
+
+fn acp_bg_refresh_set() -> &'static Mutex<HashSet<String>> {
+    static SET: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn cache_acp_config_options(provider_id: Option<&str>, options: &[AiConfigOption]) {
+    if options.is_empty() {
+        return;
+    }
+    let key = normalize_acp_cache_key(provider_id);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let snapshot_to_save = {
+        let Ok(mut guard) = acp_config_cache_state().lock() else {
+            return;
+        };
+        let changed = guard
+            .entries
+            .get(&key)
+            .map(|existing| existing.options != options)
+            .unwrap_or(true);
+        guard.entries.insert(
+            key,
+            AcpConfigCacheEntry {
+                options: options.to_vec(),
+                updated_at_ms: now_ms,
+            },
+        );
+        if changed || now_ms.saturating_sub(guard.last_disk_write_ms) >= ACP_CONFIG_CACHE_DISK_DEBOUNCE_MS {
+            guard.last_disk_write_ms = now_ms;
+            Some(guard.entries.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(entries) = snapshot_to_save {
+        save_acp_config_cache_to_disk(&entries);
+    }
+}
+
+/// 返回 `(缓存的配置项, 是否需要后台刷新)`：
+/// - 命中当前账号且在 TTL 内 -> `(options, false)`
+/// - 命中当前账号但已过期，或回退到最近其他账号缓存 -> `(options, true)`（先秒开再静默刷新）
+/// - 完全无缓存 -> `(vec![], true)`
+fn cached_acp_config_options_with_status(provider_id: Option<&str>) -> (Vec<AiConfigOption>, bool) {
+    let key = normalize_acp_cache_key(provider_id);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let Ok(guard) = acp_config_cache_state().lock() else {
+        return (Vec::new(), true);
+    };
+    if let Some(entry) = guard.entries.get(&key) {
+        if !entry.options.is_empty() {
+            let stale = now_ms.saturating_sub(entry.updated_at_ms) >= ACP_CONFIG_CACHE_TTL_MS;
+            return (entry.options.clone(), stale);
+        }
+    }
+    if let Some(fallback) = guard
+        .entries
+        .values()
+        .filter(|entry| !entry.options.is_empty())
+        .max_by_key(|entry| entry.updated_at_ms)
+    {
+        return (fallback.options.clone(), true);
+    }
+    (Vec::new(), true)
+}
+
+fn cached_acp_config_options(provider_id: Option<&str>) -> Vec<AiConfigOption> {
+    cached_acp_config_options_with_status(provider_id).0
+}
+
+fn align_model_config_options(options: &mut [AiConfigOption], model: Option<&str>) {
+    let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) else {
+        return;
+    };
+    if let Some(opt) = options
+        .iter_mut()
+        .find(|o| o.category.as_deref() == Some("model") || o.id == "model")
+    {
+        if opt.options.is_empty() || opt.options.iter().any(|choice| choice.value == m) {
+            opt.current_value = m.to_string();
+        }
+    }
+}
+
+/// 单飞（Single-flight）探测：同一账号并发触发时只拉起一个 `agy acp` 子进程，
+/// 其余调用复用刚刷新好的缓存，避免多标签同时打开导致进程风暴。
+fn probe_acp_config_options_singleflight(
+    project_path: &str,
+    provider_id: Option<&str>,
+    force: bool,
+) -> Result<Vec<AiConfigOption>> {
+    let key = normalize_acp_cache_key(provider_id);
+    let flight_lock = acp_probe_flight_lock(&key);
+    let _flight_guard = flight_lock.lock().map_err(|_| "模型探测锁不可用")?;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    if let Ok(guard) = acp_config_cache_state().lock() {
+        if let Some(entry) = guard.entries.get(&key) {
+            if !entry.options.is_empty() {
+                let age_ms = now_ms.saturating_sub(entry.updated_at_ms);
+                if (!force && age_ms < ACP_CONFIG_CACHE_TTL_MS)
+                    || (force && age_ms < ACP_PROBE_COALESCE_WINDOW_MS)
+                {
+                    return Ok(entry.options.clone());
+                }
+            }
+        }
+    }
+    probe_acp_config_options(project_path, provider_id)
+}
+
+/// 后台静默刷新过期的 Antigravity 模型缓存（Stale-While-Revalidate），不阻塞当前界面。
+fn spawn_acp_config_background_refresh(
+    cell: Option<Arc<Cell>>,
+    project_path: String,
+    provider_id: Option<String>,
+) {
+    let key = normalize_acp_cache_key(provider_id.as_deref());
+    {
+        let Ok(mut set) = acp_bg_refresh_set().lock() else {
+            return;
+        };
+        if !set.insert(key.clone()) {
+            return;
+        }
+    }
+    thread::spawn(move || {
+        let probed = probe_acp_config_options_singleflight(&project_path, provider_id.as_deref(), true);
+        if let Ok(mut set) = acp_bg_refresh_set().lock() {
+            set.remove(&key);
+        }
+        let Ok(options) = probed else {
+            return;
+        };
+        if options.is_empty() {
+            return;
+        }
+        if let Some(cell) = cell {
+            let updated = {
+                let Ok(mut data) = cell.data.lock() else {
+                    return;
+                };
+                if data.provider != "antigravity"
+                    || normalize_acp_cache_key(data.provider_id.as_deref()) != key
+                {
+                    false
+                } else {
+                    let mut next_opts = options;
+                    align_model_config_options(&mut next_opts, data.model.as_deref());
+                    if data.config_options != next_opts {
+                        data.config_options = next_opts;
+                        if data.model.as_deref().unwrap_or_default().is_empty() {
+                            if let Some(model) = acp::current_model_from_options(&data.config_options) {
+                                data.model = Some(model);
+                            }
+                        }
+                        touch(&mut data);
+                        let _ = persist_data(&cell, &data);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if updated {
+                emit_update(&cell);
+            }
+        }
+    });
 }
 
 /// 轻量探测 Antigravity ACP 动态配置项（模型、模式、思考强度）：
@@ -536,7 +783,7 @@ fn probe_acp_config_options(project_path: &str, provider_id: Option<&str>) -> Re
                 return Err(err["message"].as_str().unwrap_or("ACP session/new 失败").into());
             }
             let options = acp::parse_config_options(&value["result"]);
-            cache_acp_config_options(&options);
+            cache_acp_config_options(provider_id, &options);
             return Ok(options);
         }
     }
@@ -545,7 +792,8 @@ fn probe_acp_config_options(project_path: &str, provider_id: Option<&str>) -> Re
 
 fn apply_acp_session_ready(cell: &Cell, session_id: &str, options: &[AiConfigOption]) {
     if !options.is_empty() {
-        cache_acp_config_options(options);
+        let provider_id = cell.data.lock().ok().and_then(|d| d.provider_id.clone());
+        cache_acp_config_options(provider_id.as_deref(), options);
     }
     update(cell, |data| {
         if !session_id.is_empty() {

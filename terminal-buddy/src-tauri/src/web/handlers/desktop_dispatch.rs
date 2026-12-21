@@ -71,7 +71,8 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
         }
         "ai_session_probe_config_options" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
-            run(move || crate::services::ai_chat_service::probe_config_options(&id, &owner)).await
+            let force = args.get("force").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            run(move || crate::services::ai_chat_service::probe_config_options(&id, &owner, force)).await
         }
         "ai_session_set_plan_mode" => {
             let (owner, id, enabled) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<bool>(&args, "enabled")?);

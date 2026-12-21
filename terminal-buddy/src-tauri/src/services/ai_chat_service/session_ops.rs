@@ -87,6 +87,16 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         initial_usage.session_total.tokens.output_tokens = Some(first.output_tokens.max(0) as u64);
     }
     let effective_model = model.or_else(|| first.model.clone().filter(|m| !m.trim().is_empty()));
+    let resume_config_options = match provider {
+        "antigravity" => {
+            let mut opts = cached_acp_config_options(provider_id.as_deref());
+            align_model_config_options(&mut opts, effective_model.as_deref());
+            opts
+        }
+        "codex" => vec![codex_reasoning_config_option(input.reasoning_effort.as_deref())],
+        "claude" => vec![claude_reasoning_config_option(input.reasoning_effort.as_deref())],
+        _ => Vec::new(),
+    };
     let mut data = AiSession { id: id.clone(), title, provider: provider.to_string(),
         provider_id, provider_name: selection.map(|(_, name)| name),
         project_path: PathService::normalize_child_process_path_str(&first.project_dir), model: effective_model, reasoning_effort: input.reasoning_effort.clone(),
@@ -94,7 +104,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         usage: Some(initial_usage), usage_checkpoint: None,
         created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
         owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), pending_inputs: Vec::new(),
-        slash_catalog: initial_project_slash_catalog(&PathService::normalize_child_process_path_str(&first.project_dir), provider), todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: match provider { "antigravity" => cached_acp_config_options(), "codex" => vec![codex_reasoning_config_option(input.reasoning_effort.as_deref())], "claude" => vec![claude_reasoning_config_option(input.reasoning_effort.as_deref())], _ => Vec::new() }, queue_paused: false,
+        slash_catalog: initial_project_slash_catalog(&PathService::normalize_child_process_path_str(&first.project_dir), provider), todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: resume_config_options, queue_paused: false,
         plan_mode: input.plan_mode, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
     seed_context_window(&mut data);
     let cell = Cell::new(data.clone(), path);
@@ -482,14 +492,17 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
         // 空闲时立即退休常驻进程（不会写回文件），下次发送消息即按新配置启动。
         cell.retire_after_turn.store(false, Ordering::Release);
         if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
-        if data.provider == "antigravity" {
-            data.config_options.clear();
-        }
     } else {
         // 运行中允许修改配置，但不打断当前回合：标记当前回合结束后再退休旧进程，下一次新消息生效。
         cell.retire_after_turn.store(true, Ordering::Release);
-        if data.provider == "antigravity" {
-            data.config_options.clear();
+    }
+    let mut agy_bg_refresh: Option<(String, Option<String>)> = None;
+    if data.provider == "antigravity" && !same_agy_account {
+        let (mut cached, needs_refresh) = cached_acp_config_options_with_status(Some(&to_provider));
+        align_model_config_options(&mut cached, model_opt.as_deref());
+        data.config_options = cached;
+        if needs_refresh {
+            agy_bg_refresh = Some((data.project_path.clone(), Some(to_provider.clone())));
         }
     }
     push_model_switch_divider(&mut data, &before, Some(to_name.clone()), model_opt.clone());
@@ -508,6 +521,9 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
     drop(data);
     drop(control);
     emit_update(&cell);
+    if let Some((project_path, next_provider_id)) = agy_bg_refresh {
+        spawn_acp_config_background_refresh(Some(Arc::clone(&cell)), project_path, next_provider_id);
+    }
     Ok(snapshot)
 }
 
@@ -596,45 +612,66 @@ pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) ->
 }
 
 /// 探测并填充 Antigravity 会话的 ACP 动态配置项（用于新建尚未发首条消息前展示真实模型列表）。
-pub fn probe_config_options(id: &str, owner: &str) -> Result<AiSession> {
+/// - `force = false`：优先秒读内存/磁盘持久化缓存；命中但超过 TTL 时先直接返回缓存再后台静默刷新（SWR）；
+///   仅在本地完全无缓存时同步单飞探测一次 `agy acp`。
+/// - `force = true`：用户手动点击「刷新」时强制重新探测并更新内存、磁盘缓存与当前会话。
+pub fn probe_config_options(id: &str, owner: &str, force: bool) -> Result<AiSession> {
     let cell = load(id, owner)?;
-    let (project_path, provider_id, already_has) = {
+    let (project_path, provider_id, has_existing) = {
         let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
         if data.provider != "antigravity" {
             return Ok(data.clone());
         }
-        if !data.config_options.is_empty() {
-            return Ok(data.clone());
+        if !force && !data.config_options.is_empty() {
+            let (_, needs_refresh) = cached_acp_config_options_with_status(data.provider_id.as_deref());
+            let snapshot = data.clone();
+            let pp = data.project_path.clone();
+            let pid = data.provider_id.clone();
+            drop(data);
+            if needs_refresh {
+                spawn_acp_config_background_refresh(Some(Arc::clone(&cell)), pp, pid);
+            }
+            return Ok(snapshot);
         }
-        (data.project_path.clone(), data.provider_id.clone(), false)
+        (data.project_path.clone(), data.provider_id.clone(), !data.config_options.is_empty())
     };
-    let _ = already_has;
-    let cached = cached_acp_config_options();
-    let options = if !cached.is_empty() {
-        cached
+    let mut trigger_bg_refresh = false;
+    let options = if !force {
+        let (cached, needs_refresh) = cached_acp_config_options_with_status(provider_id.as_deref());
+        if !cached.is_empty() {
+            trigger_bg_refresh = needs_refresh;
+            cached
+        } else {
+            probe_acp_config_options_singleflight(&project_path, provider_id.as_deref(), false)?
+        }
     } else {
-        probe_acp_config_options(&project_path, provider_id.as_deref())?
+        probe_acp_config_options_singleflight(&project_path, provider_id.as_deref(), true)?
     };
     if options.is_empty() {
         return get(id, owner);
     }
-    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-    if data.config_options.is_empty() {
-        let mut next_opts = options;
-        if let Some(ref m) = data.model {
-            if let Some(opt) = next_opts.iter_mut().find(|o| o.category.as_deref() == Some("model") || o.id == "model") {
-                opt.current_value = m.clone();
+    let snapshot = {
+        let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if force || data.config_options.is_empty() || !has_existing {
+            let mut next_opts = options;
+            align_model_config_options(&mut next_opts, data.model.as_deref());
+            if data.model.as_deref().unwrap_or_default().is_empty() {
+                if let Some(model) = acp::current_model_from_options(&next_opts) {
+                    data.model = Some(model);
+                }
             }
-        } else if let Some(model) = acp::current_model_from_options(&next_opts) {
-            data.model = Some(model);
+            if data.config_options != next_opts {
+                data.config_options = next_opts;
+                touch(&mut data);
+                let _ = persist_data(&cell, &data);
+            }
         }
-        data.config_options = next_opts;
-        touch(&mut data);
-        let _ = persist_data(&cell, &data);
-    }
-    let snapshot = data.clone();
-    drop(data);
+        data.clone()
+    };
     emit_update(&cell);
+    if trigger_bg_refresh {
+        spawn_acp_config_background_refresh(Some(Arc::clone(&cell)), project_path, provider_id);
+    }
     Ok(snapshot)
 }
 fn build_approval_receipt(pending: &AiApproval, input: &AnswerAiApproval) -> AiMessage {

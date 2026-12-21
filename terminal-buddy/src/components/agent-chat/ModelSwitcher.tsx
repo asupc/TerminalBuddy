@@ -18,7 +18,7 @@ interface ModelSwitcherProps {
   configOptions?: AiConfigOption[];
   /** 是否正在探测 Antigravity 模型列表。 */
   probing?: boolean;
-  onProbe?: () => void;
+  onProbe?: (force?: boolean) => void;
   onPickConfigOption?: (configId: string, value: string) => void;
   onPick: (providerId: string, model: string) => void;
   /** 下拉菜单首选弹出方向：置于底部 Composer 时使用 'up' 向上展开。 */
@@ -88,7 +88,7 @@ export function ModelSwitcher({
     }
     setOpen(true);
     if (agent === 'antigravity' && (!modelConfigOption || modelConfigOption.options.length === 0) && !probing) {
-      onProbe?.();
+      onProbe?.(false);
     }
   };
 
@@ -172,7 +172,7 @@ export function ModelSwitcher({
                     type="button"
                     className="agent-model-probe-btn"
                     disabled={probing}
-                    onClick={() => onProbe()}
+                    onClick={() => onProbe(true)}
                     title="重新探测 Antigravity 可用模型"
                   >
                     <RefreshCw className={probing ? 'spin' : undefined} aria-hidden="true" />

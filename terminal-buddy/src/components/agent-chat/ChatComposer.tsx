@@ -47,7 +47,7 @@ interface ChatComposerProps {
   model?: string | null;
   configOptions?: AiConfigOption[];
   probingModels: boolean;
-  onProbeModels?: () => void;
+  onProbeModels?: (force?: boolean) => void;
   onSetConfigOption?: (configId: string, value: string) => void;
   onSwitchModel: (providerId: string, model: string) => void;
   todos: NonNullable<import('../../services/tauri').AiSession['todos']>;
