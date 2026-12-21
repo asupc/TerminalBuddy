@@ -13,13 +13,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 const MAX_RECENT_REQUESTS: usize = 150;
 const SHORT_INTERVAL_MS: i64 = 5 * 60 * 1000;
+/// 单行 JSON 超过此阈值时跳过完整 DOM 解析，避免超大 base64 / 工具输出行占用过高内存。
+const MAX_JSONL_LINE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PB_FIELDS: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,7 +32,7 @@ pub struct UsageEvent {
     pub session_key: String,
     pub thread_id: Option<String>,
     pub timestamp_ms: i64,
-    pub platform: String, // claude | codex | antigravity | deepseek | other
+    pub platform: String, // claude | codex | antigravity | deepseek
     pub source: String,   // 原生会话 | 终端 CLI | ACP | 子代理
     pub model: String,
     pub project_name: String,
@@ -110,6 +113,7 @@ pub struct PlatformUsageRow {
     pub cache_rate: f64,
     pub avg_tps: Option<f64>,
 }
+
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -226,6 +230,24 @@ fn ledger_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
+fn safe_char_prefix(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+fn event_total_tokens(ev: &UsageEvent) -> u64 {
+    ev.input
+        .saturating_add(ev.cache_read)
+        .saturating_add(ev.cache_write)
+        .saturating_add(ev.output)
+        .saturating_add(ev.reasoning)
+}
+
+fn event_prompt_tokens(ev: &UsageEvent) -> u64 {
+    ev.input
+        .saturating_add(ev.cache_read)
+        .saturating_add(ev.cache_write)
+}
+
 fn file_stamp(path: &Path) -> Option<FileStamp> {
     let meta = fs::metadata(path).ok()?;
     let modified_ms = meta
@@ -283,7 +305,7 @@ pub fn record_native_turn(
     let platform = normalize_platform(provider, &model_name);
     let duration_ms = started_at
         .filter(|s| ended_at > *s)
-        .map(|s| (ended_at - s) as u64);
+        .map(|s| ended_at.saturating_sub(s) as u64);
     let tps = duration_ms.and_then(|dur| {
         if dur >= 200 && output >= 10 {
             let v = (output as f64) * 1000.0 / (dur as f64);
@@ -306,7 +328,7 @@ pub fn record_native_turn(
         model: model_name,
         project_name: project_name_from_path(project_path),
         project_path: project_path.to_string(),
-        session_title: session_title.to_string(),
+        session_title: safe_char_prefix(session_title.trim(), 64),
         input: fresh_input,
         cache_read,
         cache_write,
@@ -467,11 +489,14 @@ fn local_time_str(ts_ms: i64) -> String {
 }
 
 fn walk_files_with_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>, depth: usize) {
-    if depth > 6 || !dir.is_dir() {
+    if depth > 6 || !dir.is_dir() || out.len() >= 1500 {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
+        if out.len() >= 1500 {
+            break;
+        }
         let path = entry.path();
         if path.is_dir() {
             walk_files_with_ext(&path, ext, out, depth + 1);
@@ -526,9 +551,9 @@ where
 // ===================== 1. Claude JSONL 逐请求解析 =====================
 fn parse_claude_jsonl_events(path: &Path) -> Vec<UsageEvent> {
     let Ok(file) = File::open(path) else { return Vec::new() };
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
     let fallback_ts = file_stamp(path)
-        .map(|s| s.modified_ms as i64)
+        .map(|s| s.modified_ms.min(i64::MAX as u128) as i64)
         .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
     let file_stem = path
         .file_stem()
@@ -543,13 +568,33 @@ fn parse_claude_jsonl_events(path: &Path) -> Vec<UsageEvent> {
     let mut next_compacted = false;
     let mut order: Vec<String> = Vec::new();
     let mut by_msg_id: HashMap<String, UsageEvent> = HashMap::new();
+    let mut line_buf = String::new();
+    let mut line_idx: usize = 0;
 
-    for (line_idx, line_res) in reader.lines().enumerate() {
-        let Ok(line) = line_res else { continue };
-        let trimmed = line.trim();
+    loop {
+        line_buf.clear();
+        let bytes_read = match reader.read_line(&mut line_buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        line_idx = line_idx.saturating_add(1);
+        if bytes_read > MAX_JSONL_LINE_BYTES {
+            continue;
+        }
+        let trimmed = line_buf.trim();
         if trimmed.is_empty() || !trimmed.starts_with('{') {
             continue;
         }
+        // 快速预过滤：只解析可能含用量、压缩、或元数据/首条用户标题的行，避免解析巨大 tool_result
+        let has_usage = trimmed.contains("\"usage\"");
+        let has_compact = trimmed.contains("compact_boundary") || trimmed.contains("microcompact");
+        let need_meta = (cwd.is_empty() || session_title.is_empty()) && line_idx <= 12;
+        let is_user_line = trimmed.contains("\"type\":\"user\"") || trimmed.contains("\"type\": \"user\"");
+        if !has_usage && !has_compact && !need_meta && !is_user_line {
+            continue;
+        }
+
         let Ok(val) = serde_json::from_str::<Value>(trimmed) else { continue };
 
         if let Some(s) = val.get("cwd").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
@@ -580,14 +625,14 @@ fn parse_claude_jsonl_events(path: &Path) -> Vec<UsageEvent> {
                 if let Some(content) = val.pointer("/message/content").and_then(Value::as_str) {
                     let clean = content.trim().lines().next().unwrap_or("").trim();
                     if !clean.is_empty() && !clean.starts_with("Base directory for this skill:") {
-                        session_title = clean.chars().take(48).collect();
+                        session_title = safe_char_prefix(clean, 48);
                     }
                 }
             }
             continue;
         }
 
-        if event_type != "assistant" {
+        if event_type != "assistant" || !has_usage {
             continue;
         }
         let Some(msg) = val.get("message") else { continue };
@@ -615,8 +660,8 @@ fn parse_claude_jsonl_events(path: &Path) -> Vec<UsageEvent> {
             .unwrap_or_else(|| format!("{}:{}", file_stem, line_idx));
 
         let duration_ms = last_user_ts
-            .filter(|u| ts_ms > *u && (ts_ms - *u) <= 10 * 60 * 1000)
-            .map(|u| (ts_ms - u) as u64);
+            .filter(|u| ts_ms > *u && ts_ms.saturating_sub(*u) <= 10 * 60 * 1000)
+            .map(|u| ts_ms.saturating_sub(u) as u64);
         let tps = duration_ms.and_then(|dur| {
             if dur >= 300 && output >= 20 {
                 let v = (output as f64) * 1000.0 / (dur as f64);
@@ -650,7 +695,7 @@ fn parse_claude_jsonl_events(path: &Path) -> Vec<UsageEvent> {
                 project_name: project_name_from_path(&cwd),
                 project_path: cwd.clone(),
                 session_title: if session_title.is_empty() {
-                    format!("Claude 会话 {}", &session_id[..session_id.len().min(8)])
+                    format!("Claude 会话 {}", safe_char_prefix(&session_id, 8))
                 } else {
                     session_title.clone()
                 },
@@ -680,9 +725,9 @@ fn parse_claude_jsonl_events(path: &Path) -> Vec<UsageEvent> {
 // ===================== 2. Codex JSONL 逐请求增量解析（防跨天整会话重复统计） =====================
 fn parse_codex_jsonl_events(path: &Path) -> Vec<UsageEvent> {
     let Ok(file) = File::open(path) else { return Vec::new() };
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
     let fallback_ts = file_stamp(path)
-        .map(|s| s.modified_ms as i64)
+        .map(|s| s.modified_ms.min(i64::MAX as u128) as i64)
         .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
     let file_stem = path
         .file_stem()
@@ -697,13 +742,33 @@ fn parse_codex_jsonl_events(path: &Path) -> Vec<UsageEvent> {
     let mut prev_total: Option<(u64, u64, u64, u64)> = None;
     let mut last_event_ts: Option<i64> = None;
     let mut events = Vec::new();
+    let mut line_buf = String::new();
+    let mut line_idx: usize = 0;
 
-    for (line_idx, line_res) in reader.lines().enumerate() {
-        let Ok(line) = line_res else { continue };
-        let trimmed = line.trim();
+    loop {
+        line_buf.clear();
+        let bytes_read = match reader.read_line(&mut line_buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        line_idx = line_idx.saturating_add(1);
+        if bytes_read > MAX_JSONL_LINE_BYTES {
+            continue;
+        }
+        let trimmed = line_buf.trim();
         if trimmed.is_empty() || !trimmed.starts_with('{') {
             continue;
         }
+        // 快速预过滤：Codex 大部分体积是 response_item 工具输出，跳过无需解析的行
+        let is_token = trimmed.contains("\"token_count\"");
+        let is_meta = trimmed.contains("\"session_meta\"") || trimmed.contains("\"turn_context\"");
+        let is_user_msg = trimmed.contains("\"user_message\"");
+        let need_title = session_title.is_empty() && line_idx <= 20 && trimmed.contains("\"response_item\"");
+        if !is_token && !is_meta && !is_user_msg && !need_title {
+            continue;
+        }
+
         let Ok(val) = serde_json::from_str::<Value>(trimmed) else { continue };
         let ts_ms = val
             .get("timestamp")
@@ -737,7 +802,7 @@ fn parse_codex_jsonl_events(path: &Path) -> Vec<UsageEvent> {
                         if let Some(txt) = part.get("text").and_then(Value::as_str) {
                             let clean = txt.trim().lines().next().unwrap_or("").trim();
                             if !clean.is_empty() && !clean.starts_with("<environment_context>") {
-                                session_title = clean.chars().take(48).collect();
+                                session_title = safe_char_prefix(clean, 48);
                                 break;
                             }
                         }
@@ -762,7 +827,6 @@ fn parse_codex_jsonl_events(path: &Path) -> Vec<UsageEvent> {
             continue;
         }
 
-        // 先读取累计快照用于判重（Codex 有时会连续发出两条 total 完全相同的 token_count）
         let curr_total = info.get("total_token_usage").and_then(|t| {
             Some((
                 t.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
@@ -777,7 +841,6 @@ fn parse_codex_jsonl_events(path: &Path) -> Vec<UsageEvent> {
             }
         }
 
-        // 优先使用单次请求增量 `last_token_usage`；否则用 `total_token_usage` 与前一次快照的正向差值。
         let (raw_in, cache_read, output, reasoning) = if let Some(last) = info.get("last_token_usage") {
             (
                 last.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
@@ -809,8 +872,8 @@ fn parse_codex_jsonl_events(path: &Path) -> Vec<UsageEvent> {
         }
         let fresh_input = raw_in.saturating_sub(cache_read);
         let duration_ms = last_event_ts
-            .filter(|prev| ts_ms > *prev && (ts_ms - *prev) <= 10 * 60 * 1000)
-            .map(|prev| (ts_ms - prev) as u64);
+            .filter(|prev| ts_ms > *prev && ts_ms.saturating_sub(*prev) <= 10 * 60 * 1000)
+            .map(|prev| ts_ms.saturating_sub(prev) as u64);
         last_event_ts = Some(ts_ms);
         let tps = duration_ms.and_then(|dur| {
             if dur >= 300 && output >= 20 {
@@ -835,7 +898,7 @@ fn parse_codex_jsonl_events(path: &Path) -> Vec<UsageEvent> {
             project_name: project_name_from_path(&cwd),
             project_path: cwd.clone(),
             session_title: if session_title.is_empty() {
-                format!("Codex 会话 {}", &session_id[..session_id.len().min(8)])
+                format!("Codex 会话 {}", safe_char_prefix(&session_id, 8))
             } else {
                 session_title.clone()
             },
@@ -858,13 +921,59 @@ fn parse_codex_jsonl_events(path: &Path) -> Vec<UsageEvent> {
 }
 
 // ===================== 3. Antigravity SQLite 对话库逐请求解析 =====================
+fn is_wal_database(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else { return false };
+    let mut header = [0u8; 20];
+    file.read_exact(&mut header).is_ok() && (header[18] == 2 || header[19] == 2)
+}
+
+fn sqlite_immutable_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut encoded = String::with_capacity(raw.len() + 24);
+    if raw.starts_with('/') {
+        encoded.push_str("file://");
+    } else {
+        encoded.push_str("file:///");
+    }
+    for ch in raw.chars() {
+        match ch {
+            '%' => encoded.push_str("%25"),
+            '?' => encoded.push_str("%3F"),
+            '#' => encoded.push_str("%23"),
+            _ => encoded.push(ch),
+        }
+    }
+    encoded.push_str("?immutable=1");
+    encoded
+}
+
+fn open_readonly_sqlite(path: &Path) -> Option<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = match Connection::open_with_flags(path, flags) {
+        Ok(conn) => Some(conn),
+        Err(_) => {
+            if !is_wal_database(path) {
+                return None;
+            }
+            let wal_path = PathBuf::from(format!("{}-wal", path.display()));
+            if fs::metadata(&wal_path).is_ok_and(|meta| meta.len() > 0) {
+                return None;
+            }
+            let uri = sqlite_immutable_uri(path);
+            Connection::open_with_flags(uri, flags | OpenFlags::SQLITE_OPEN_URI).ok()
+        }
+    }?;
+    let _ = conn.busy_timeout(Duration::from_millis(50));
+    Some(conn)
+}
+
 fn pb_read_varint(data: &[u8], pos: &mut usize) -> Option<u64> {
     let mut result = 0u64;
     let mut shift = 0u32;
     while *pos < data.len() && shift < 64 {
         let byte = data[*pos];
         *pos += 1;
-        result |= ((byte & 0x7f) as u64) << shift;
+        result |= ((byte & 0x7f) as u64).checked_shl(shift)?;
         if (byte & 0x80) == 0 {
             return Some(result);
         }
@@ -877,7 +986,7 @@ fn pb_skip_field(data: &[u8], pos: &mut usize, wire_type: u64) -> Option<()> {
     match wire_type {
         0 => { pb_read_varint(data, pos)?; }
         1 => { *pos = pos.checked_add(8)?; if *pos > data.len() { return None; } }
-        2 => { let len = pb_read_varint(data, pos)? as usize; *pos = pos.checked_add(len)?; if *pos > data.len() { return None; } }
+        2 => { let len = usize::try_from(pb_read_varint(data, pos)?).ok()?; *pos = pos.checked_add(len)?; if *pos > data.len() { return None; } }
         5 => { *pos = pos.checked_add(4)?; if *pos > data.len() { return None; } }
         _ => return None,
     }
@@ -886,12 +995,14 @@ fn pb_skip_field(data: &[u8], pos: &mut usize, wire_type: u64) -> Option<()> {
 
 fn pb_bytes<'a>(data: &'a [u8], field_num: u64) -> Option<&'a [u8]> {
     let mut pos = 0;
-    while pos < data.len() {
+    let mut steps = 0;
+    while pos < data.len() && steps < MAX_PB_FIELDS {
+        steps += 1;
         let tag = pb_read_varint(data, &mut pos)?;
         let fnum = tag >> 3;
         let wtype = tag & 7;
         if wtype == 2 {
-            let len = pb_read_varint(data, &mut pos)? as usize;
+            let len = usize::try_from(pb_read_varint(data, &mut pos)?).ok()?;
             let end = pos.checked_add(len)?;
             if end > data.len() { return None; }
             if fnum == field_num { return Some(&data[pos..end]); }
@@ -905,7 +1016,9 @@ fn pb_bytes<'a>(data: &'a [u8], field_num: u64) -> Option<&'a [u8]> {
 
 fn pb_num(data: &[u8], field_num: u64) -> u64 {
     let mut pos = 0;
-    while pos < data.len() {
+    let mut steps = 0;
+    while pos < data.len() && steps < MAX_PB_FIELDS {
+        steps += 1;
         let Some(tag) = pb_read_varint(data, &mut pos) else { break };
         let fnum = tag >> 3;
         let wtype = tag & 7;
@@ -934,11 +1047,11 @@ fn pb_duration_ms(data: &[u8], field_num: u64) -> Option<f64> {
 
 fn pb_timestamp_ms(data: &[u8], field_num: u64) -> Option<i64> {
     let raw = pb_bytes(data, field_num)?;
-    let secs = pb_num(raw, 1) as i64;
-    let nanos = pb_num(raw, 2) as i64;
-    // 合理 Unix 秒范围（2020-01-01 ~ 2100-01-01）
+    let secs = i64::try_from(pb_num(raw, 1)).ok()?;
+    let nanos = i64::try_from(pb_num(raw, 2)).ok().unwrap_or(0);
     if secs > 1_577_836_800 && secs < 4_102_444_800 {
-        Some(secs * 1000 + nanos / 1_000_000)
+        secs.checked_mul(1000)
+            .map(|ms| ms.saturating_add(nanos / 1_000_000))
     } else {
         None
     }
@@ -964,18 +1077,16 @@ fn resolve_request_speed(output_tokens: u64, ttft_ms: Option<f64>, streaming_ms:
 }
 
 fn parse_antigravity_db_events(db_path: &Path) -> Vec<UsageEvent> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let Ok(conn) = Connection::open_with_flags(db_path, flags) else {
+    let Some(conn) = open_readonly_sqlite(db_path) else {
         return Vec::new();
     };
-    let _ = conn.busy_timeout(Duration::from_millis(50));
     let conv_id = db_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("agy")
         .to_string();
     let fallback_ts = file_stamp(db_path)
-        .map(|s| s.modified_ms as i64)
+        .map(|s| s.modified_ms.min(i64::MAX as u128) as i64)
         .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
 
     let Ok(mut stmt) = conn.prepare("SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx ASC") else {
@@ -1034,7 +1145,7 @@ fn parse_antigravity_db_events(db_path: &Path) -> Vec<UsageEvent> {
             model,
             project_name: "Antigravity".to_string(),
             project_path: String::new(),
-            session_title: format!("Antigravity 对话 {}", &conv_id[..conv_id.len().min(8)]),
+            session_title: format!("Antigravity 对话 {}", safe_char_prefix(&conv_id, 8)),
             input: fresh,
             cache_read,
             cache_write,
@@ -1057,11 +1168,21 @@ fn parse_antigravity_db_events(db_path: &Path) -> Vec<UsageEvent> {
 fn read_native_ledger_events() -> Vec<UsageEvent> {
     let Some(path) = ledger_path() else { return Vec::new() };
     let Ok(file) = File::open(&path) else { return Vec::new() };
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut by_key: HashMap<String, UsageEvent> = HashMap::new();
     let mut order = Vec::new();
-    for line in reader.lines().flatten() {
-        let trimmed = line.trim();
+    let mut line_buf = String::new();
+    loop {
+        line_buf.clear();
+        let n = match reader.read_line(&mut line_buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        if n > MAX_JSONL_LINE_BYTES {
+            continue;
+        }
+        let trimmed = line_buf.trim();
         if trimmed.is_empty() { continue; }
         if let Ok(event) = serde_json::from_str::<UsageEvent>(trimmed) {
             if !by_key.contains_key(&event.dedup_key) {
@@ -1173,7 +1294,7 @@ fn collect_all_events(force_refresh: bool) -> Vec<UsageEvent> {
     // 5. 同会话内短间隔掉缓存检测
     let mut last_by_session: HashMap<String, (i64, f64)> = HashMap::new();
     for ev in &mut all {
-        let prompt = ev.input.saturating_add(ev.cache_read).saturating_add(ev.cache_write);
+        let prompt = event_prompt_tokens(ev);
         let rate = if prompt > 0 { (ev.cache_read as f64) * 100.0 / (prompt as f64) } else { 0.0 };
         if let Some((prev_ts, prev_rate)) = last_by_session.get(&ev.session_key).copied() {
             let delta = ev.timestamp_ms.saturating_sub(prev_ts);
@@ -1209,7 +1330,7 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
         .and_hms_opt(0, 0, 0)
         .and_then(|dt| Local.from_local_datetime(&dt).single())
         .map(|dt| dt.timestamp_millis())
-        .unwrap_or(now_ms - 86_400_000);
+        .unwrap_or_else(|| now_ms.saturating_sub(86_400_000));
 
     let range_norm = match range {
         "today" | "7d" | "30d" | "all" => range,
@@ -1222,14 +1343,13 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
 
     let cutoff_ms: Option<i64> = match range_norm {
         "today" => Some(today_start_ms),
-        "7d" => Some(today_start_ms - 6 * 86_400_000),
-        "30d" => Some(today_start_ms - 29 * 86_400_000),
+        "7d" => Some(today_start_ms.saturating_sub(6 * 86_400_000)),
+        "30d" => Some(today_start_ms.saturating_sub(29 * 86_400_000)),
         _ => None,
     };
 
     let all_events = collect_all_events(force_refresh);
 
-    // 全局连续活跃天数 & 近 30 天天际线（不受平台筛选限制，但热力图可按平台过滤）
     let mut active_dates: HashSet<String> = HashSet::new();
     let mut today_tokens = 0u64;
     let mut today_prompt = 0u64;
@@ -1243,26 +1363,24 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
         let d = local_date_str(ev.timestamp_ms);
         active_dates.insert(d.clone());
         if d == today_str {
-            let tot = ev.input + ev.cache_read + ev.cache_write + ev.output + ev.reasoning;
-            today_tokens = today_tokens.saturating_add(tot);
-            today_prompt = today_prompt.saturating_add(ev.input + ev.cache_read + ev.cache_write);
+            today_tokens = today_tokens.saturating_add(event_total_tokens(ev));
+            today_prompt = today_prompt.saturating_add(event_prompt_tokens(ev));
             today_cache_read = today_cache_read.saturating_add(ev.cache_read);
             today_cost += ev.cost_usd;
             today_saved += ev.saved_usd;
             if let Some(t) = ev.tps {
                 today_tps_sum += t;
-                today_tps_cnt += 1;
+                today_tps_cnt = today_tps_cnt.saturating_add(1);
             }
         }
     }
 
     let mut streak_days = 0u64;
     for offset in 0..365i64 {
-        let d = (now_local.date_naive() - ChronoDuration::days(offset))
-            .format("%Y-%m-%d")
-            .to_string();
+        let Some(day) = now_local.date_naive().checked_sub_signed(ChronoDuration::days(offset)) else { break };
+        let d = day.format("%Y-%m-%d").to_string();
         if active_dates.contains(&d) {
-            streak_days += 1;
+            streak_days = streak_days.saturating_add(1);
         } else if offset == 0 {
             continue;
         } else {
@@ -1270,7 +1388,6 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
         }
     }
 
-    // 平台分布（按时间范围过滤，不含平台自身过滤以便环形图始终完整）
     let range_events: Vec<&UsageEvent> = all_events
         .iter()
         .filter(|ev| cutoff_ms.map_or(true, |c| ev.timestamp_ms >= c))
@@ -1279,16 +1396,15 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
     let mut plat_acc: HashMap<String, (u64, u64, u64, u64, f64, f64, f64, u64)> = HashMap::new();
     for ev in &range_events {
         let entry = plat_acc.entry(ev.platform.clone()).or_default();
-        let tot = ev.input + ev.cache_read + ev.cache_write + ev.output + ev.reasoning;
-        entry.0 += 1;
-        entry.1 += tot;
-        entry.2 += ev.input + ev.cache_read + ev.cache_write;
-        entry.3 += ev.cache_read;
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 = entry.1.saturating_add(event_total_tokens(ev));
+        entry.2 = entry.2.saturating_add(event_prompt_tokens(ev));
+        entry.3 = entry.3.saturating_add(ev.cache_read);
         entry.4 += ev.cost_usd;
         entry.5 += ev.saved_usd;
         if let Some(t) = ev.tps {
             entry.6 += t;
-            entry.7 += 1;
+            entry.7 = entry.7.saturating_add(1);
         }
     }
     let mut platforms: Vec<PlatformUsageRow> = ["claude", "codex", "antigravity", "deepseek"]
@@ -1310,13 +1426,11 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
         .collect();
     platforms.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
 
-    // 当前筛选事件集（时间范围 + 平台）
     let filtered: Vec<&UsageEvent> = range_events
         .into_iter()
         .filter(|ev| platform_norm == "all" || ev.platform == platform_norm)
         .collect();
 
-    // 汇总 KPI、模型、项目、每日趋势
     let mut input_sum = 0u64;
     let mut cache_read_sum = 0u64;
     let mut cache_write_sum = 0u64;
@@ -1382,35 +1496,42 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
     let mut by_day: BTreeMap<String, DayAcc> = BTreeMap::new();
 
     for ev in &filtered {
-        let tot = ev.input + ev.cache_read + ev.cache_write + ev.output + ev.reasoning;
-        input_sum += ev.input;
-        cache_read_sum += ev.cache_read;
-        cache_write_sum += ev.cache_write;
-        output_sum += ev.output;
-        reasoning_sum += ev.reasoning;
+        let tot = event_total_tokens(ev);
+        let prompt = event_prompt_tokens(ev);
+        input_sum = input_sum.saturating_add(ev.input);
+        cache_read_sum = cache_read_sum.saturating_add(ev.cache_read);
+        cache_write_sum = cache_write_sum.saturating_add(ev.cache_write);
+        output_sum = output_sum.saturating_add(ev.output);
+        reasoning_sum = reasoning_sum.saturating_add(ev.reasoning);
         cost_sum += ev.cost_usd;
         saved_sum += ev.saved_usd;
-        if ev.compacted { compactions += 1; }
-        if ev.cache_drop { cache_drops += 1; }
+        if ev.compacted { compactions = compactions.saturating_add(1); }
+        if ev.cache_drop { cache_drops = cache_drops.saturating_add(1); }
         if let Some(t) = ev.tps { tps_values.push(t); }
-        if let Some(ttft) = ev.ttft_ms { ttft_sum += ttft; ttft_cnt += 1; }
+        if let Some(ttft) = ev.ttft_ms {
+            ttft_sum = ttft_sum.saturating_add(ttft);
+            ttft_cnt = ttft_cnt.saturating_add(1);
+        }
 
         let m_acc = by_model.entry(ev.model.clone()).or_insert_with(|| ModelAcc {
             platform: ev.platform.clone(),
             ..Default::default()
         });
-        m_acc.requests += 1;
-        m_acc.input += ev.input;
-        m_acc.cache_read += ev.cache_read;
-        m_acc.cache_write += ev.cache_write;
-        m_acc.output += ev.output;
-        m_acc.reasoning += ev.reasoning;
+        m_acc.requests = m_acc.requests.saturating_add(1);
+        m_acc.input = m_acc.input.saturating_add(ev.input);
+        m_acc.cache_read = m_acc.cache_read.saturating_add(ev.cache_read);
+        m_acc.cache_write = m_acc.cache_write.saturating_add(ev.cache_write);
+        m_acc.output = m_acc.output.saturating_add(ev.output);
+        m_acc.reasoning = m_acc.reasoning.saturating_add(ev.reasoning);
         if let Some(t) = ev.tps { m_acc.tps_vals.push(t); }
-        if let Some(ttft) = ev.ttft_ms { m_acc.ttft_sum += ttft; m_acc.ttft_cnt += 1; }
+        if let Some(ttft) = ev.ttft_ms {
+            m_acc.ttft_sum = m_acc.ttft_sum.saturating_add(ttft);
+            m_acc.ttft_cnt = m_acc.ttft_cnt.saturating_add(1);
+        }
         m_acc.cost_usd += ev.cost_usd;
         m_acc.saved_usd += ev.saved_usd;
-        if ev.compacted { m_acc.compactions += 1; }
-        if ev.cache_drop { m_acc.cache_drops += 1; }
+        if ev.compacted { m_acc.compactions = m_acc.compactions.saturating_add(1); }
+        if ev.cache_drop { m_acc.cache_drops = m_acc.cache_drops.saturating_add(1); }
 
         let p_key = if ev.project_path.is_empty() { ev.project_name.clone() } else { ev.project_path.clone() };
         let p_acc = by_project.entry(p_key).or_insert_with(|| ProjectAcc {
@@ -1419,51 +1540,69 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
             platform: ev.platform.clone(),
             ..Default::default()
         });
-        p_acc.requests += 1;
-        p_acc.tokens += tot;
-        p_acc.prompt += ev.input + ev.cache_read + ev.cache_write;
-        p_acc.cache_read += ev.cache_read;
-        if ev.compacted { p_acc.compactions += 1; }
+        p_acc.requests = p_acc.requests.saturating_add(1);
+        p_acc.tokens = p_acc.tokens.saturating_add(tot);
+        p_acc.prompt = p_acc.prompt.saturating_add(prompt);
+        p_acc.cache_read = p_acc.cache_read.saturating_add(ev.cache_read);
+        if ev.compacted { p_acc.compactions = p_acc.compactions.saturating_add(1); }
         p_acc.cost_usd += ev.cost_usd;
         *p_acc.model_counts.entry(ev.model.clone()).or_insert(0) += 1;
 
         let d = local_date_str(ev.timestamp_ms);
         let d_acc = by_day.entry(d).or_default();
-        d_acc.input += ev.input;
-        d_acc.cache_read += ev.cache_read;
-        d_acc.cache_write += ev.cache_write;
-        d_acc.output += ev.output;
-        d_acc.reasoning += ev.reasoning;
-        d_acc.requests += 1;
+        d_acc.input = d_acc.input.saturating_add(ev.input);
+        d_acc.cache_read = d_acc.cache_read.saturating_add(ev.cache_read);
+        d_acc.cache_write = d_acc.cache_write.saturating_add(ev.cache_write);
+        d_acc.output = d_acc.output.saturating_add(ev.output);
+        d_acc.reasoning = d_acc.reasoning.saturating_add(ev.reasoning);
+        d_acc.requests = d_acc.requests.saturating_add(1);
         d_acc.cost_usd += ev.cost_usd;
         d_acc.saved_usd += ev.saved_usd;
-        if let Some(t) = ev.tps { d_acc.tps_sum += t; d_acc.tps_cnt += 1; }
-        if let Some(ttft) = ev.ttft_ms { d_acc.ttft_sum += ttft; d_acc.ttft_cnt += 1; }
+        if let Some(t) = ev.tps {
+            d_acc.tps_sum += t;
+            d_acc.tps_cnt = d_acc.tps_cnt.saturating_add(1);
+        }
+        if let Some(ttft) = ev.ttft_ms {
+            d_acc.ttft_sum = d_acc.ttft_sum.saturating_add(ttft);
+            d_acc.ttft_cnt = d_acc.ttft_cnt.saturating_add(1);
+        }
     }
 
-    // 30 天热力图（始终用近 30 天全量，仅按平台筛选）
     let mut heat_map: HashMap<String, DayAcc> = HashMap::new();
-    let heat_cutoff = today_start_ms - 29 * 86_400_000;
+    let heat_cutoff = today_start_ms.saturating_sub(29 * 86_400_000);
     for ev in &all_events {
         if ev.timestamp_ms < heat_cutoff { continue; }
         if platform_norm != "all" && ev.platform != platform_norm { continue; }
         let d = local_date_str(ev.timestamp_ms);
         let acc = heat_map.entry(d).or_default();
-        acc.input += ev.input;
-        acc.cache_read += ev.cache_read;
-        acc.cache_write += ev.cache_write;
-        acc.output += ev.output;
-        acc.reasoning += ev.reasoning;
-        acc.requests += 1;
+        acc.input = acc.input.saturating_add(ev.input);
+        acc.cache_read = acc.cache_read.saturating_add(ev.cache_read);
+        acc.cache_write = acc.cache_write.saturating_add(ev.cache_write);
+        acc.output = acc.output.saturating_add(ev.output);
+        acc.reasoning = acc.reasoning.saturating_add(ev.reasoning);
+        acc.requests = acc.requests.saturating_add(1);
         acc.cost_usd += ev.cost_usd;
         acc.saved_usd += ev.saved_usd;
-        if let Some(t) = ev.tps { acc.tps_sum += t; acc.tps_cnt += 1; }
-        if let Some(ttft) = ev.ttft_ms { acc.ttft_sum += ttft; acc.ttft_cnt += 1; }
+        if let Some(t) = ev.tps {
+            acc.tps_sum += t;
+            acc.tps_cnt = acc.tps_cnt.saturating_add(1);
+        }
+        if let Some(ttft) = ev.ttft_ms {
+            acc.ttft_sum = acc.ttft_sum.saturating_add(ttft);
+            acc.ttft_cnt = acc.ttft_cnt.saturating_add(1);
+        }
     }
     let build_day_point = |date_str: String, acc: &DayAcc, streak_flag: bool| -> DailyUsagePoint {
-        let total = acc.input + acc.cache_read + acc.cache_write + acc.output + acc.reasoning;
-        let prompt = acc.input + acc.cache_read + acc.cache_write;
-        let label = date_str.get(5..).unwrap_or(&date_str).to_string();
+        let total = acc.input
+            .saturating_add(acc.cache_read)
+            .saturating_add(acc.cache_write)
+            .saturating_add(acc.output)
+            .saturating_add(acc.reasoning);
+        let prompt = acc.input
+            .saturating_add(acc.cache_read)
+            .saturating_add(acc.cache_write);
+        let label = date_str.chars().skip(5).collect::<String>();
+        let label = if label.is_empty() { date_str.clone() } else { label };
         DailyUsagePoint {
             date: date_str,
             label,
@@ -1485,13 +1624,12 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
 
     let heatmap: Vec<DailyUsagePoint> = (0..30i64)
         .rev()
-        .map(|offset| {
-            let date_str = (now_local.date_naive() - ChronoDuration::days(offset))
-                .format("%Y-%m-%d")
-                .to_string();
+        .filter_map(|offset| {
+            let day = now_local.date_naive().checked_sub_signed(ChronoDuration::days(offset))?;
+            let date_str = day.format("%Y-%m-%d").to_string();
             let empty = DayAcc::default();
             let acc = heat_map.get(&date_str).unwrap_or(&empty);
-            build_day_point(date_str, acc, offset < streak_days as i64 && acc.requests > 0)
+            Some(build_day_point(date_str, acc, offset < streak_days as i64 && acc.requests > 0))
         })
         .collect();
 
@@ -1504,14 +1642,20 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
             .collect(),
     };
 
-    tps_values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    tps_values.sort_by(f64::total_cmp);
     let avg_tps = (!tps_values.is_empty())
         .then_some(((tps_values.iter().sum::<f64>() / (tps_values.len() as f64)) * 10.0).round() / 10.0);
     let p95_tps = percentile(&tps_values, 0.95);
     let avg_ttft_ms = (ttft_cnt > 0).then_some(ttft_sum / ttft_cnt);
 
-    let total_tokens = input_sum + cache_read_sum + cache_write_sum + output_sum + reasoning_sum;
-    let prompt_sum = input_sum + cache_read_sum + cache_write_sum;
+    let total_tokens = input_sum
+        .saturating_add(cache_read_sum)
+        .saturating_add(cache_write_sum)
+        .saturating_add(output_sum)
+        .saturating_add(reasoning_sum);
+    let prompt_sum = input_sum
+        .saturating_add(cache_read_sum)
+        .saturating_add(cache_write_sum);
     let cache_rate = if prompt_sum > 0 {
         ((cache_read_sum as f64) * 1000.0 / (prompt_sum as f64)).round() / 10.0
     } else {
@@ -1521,9 +1665,15 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
     let mut models: Vec<ModelUsageRow> = by_model
         .into_iter()
         .map(|(model, mut acc)| {
-            acc.tps_vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            let tot = acc.input + acc.cache_read + acc.cache_write + acc.output + acc.reasoning;
-            let prompt = acc.input + acc.cache_read + acc.cache_write;
+            acc.tps_vals.sort_by(f64::total_cmp);
+            let tot = acc.input
+                .saturating_add(acc.cache_read)
+                .saturating_add(acc.cache_write)
+                .saturating_add(acc.output)
+                .saturating_add(acc.reasoning);
+            let prompt = acc.input
+                .saturating_add(acc.cache_read)
+                .saturating_add(acc.cache_write);
             ModelUsageRow {
                 model,
                 platform: acc.platform,
@@ -1571,7 +1721,6 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
         .collect();
     projects.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
 
-    // 基于真实 Token 构成的 5 维拆解（按实际占比分配费用）
     let denom = total_tokens.max(1) as f64;
     let breakdown_raw = [
         ("cache_read", "缓存读取 (Cache Read)", "#10b981", cache_read_sum, "命中提示词缓存的历史上下文与系统前缀"),
@@ -1601,7 +1750,7 @@ pub fn report(range: &str, platform: &str, force_refresh: bool) -> Result<UsageA
         .rev()
         .take(MAX_RECENT_REQUESTS)
         .map(|ev| {
-            let prompt = ev.input + ev.cache_read + ev.cache_write;
+            let prompt = event_prompt_tokens(ev);
             let rate = if prompt > 0 { ((ev.cache_read as f64) * 1000.0 / (prompt as f64)).round() / 10.0 } else { 0.0 };
             let mut flags = Vec::new();
             if ev.cache_drop { flags.push("cache_drop".to_string()); }
