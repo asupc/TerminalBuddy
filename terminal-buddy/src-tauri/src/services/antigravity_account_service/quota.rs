@@ -477,6 +477,20 @@ pub(super) fn extract_group_name(map: &Map<String, Value>) -> &str {
     ""
 }
 
+fn is_non_gemini_model_hint(lower: &str) -> bool {
+    const NON_GEMINI_TOKENS: &[&str] = &[
+        "claude",
+        "opus",
+        "sonnet",
+        "haiku",
+        "anthropic",
+        "openai",
+        "gpt",
+        "3p",
+    ];
+    NON_GEMINI_TOKENS.iter().any(|token| lower.contains(token))
+}
+
 pub(super) fn collect_gemini_windows_from_json(
     value: &Value,
     primary_out: &mut Vec<AntigravityQuotaWindow>,
@@ -486,7 +500,8 @@ pub(super) fn collect_gemini_windows_from_json(
         Value::Object(map) => {
             let name = extract_group_name(map);
             let lower_name = name.to_ascii_lowercase();
-            let is_gemini = lower_name.contains("gemini");
+            let group_has_non_gemini = is_non_gemini_model_hint(&lower_name);
+            let is_gemini = lower_name.contains("gemini") && !group_has_non_gemini;
             let is_argon = lower_name.contains("argon");
             if is_gemini {
                 let target = if is_argon {
@@ -506,6 +521,9 @@ pub(super) fn collect_gemini_windows_from_json(
                             None => continue,
                         };
                         let hints = extract_bucket_window_hints(bmap);
+                        if is_non_gemini_model_hint(&hints.to_ascii_lowercase()) {
+                            continue;
+                        }
                         let (kind, label) = classify_quota_window(&hints);
                         let pct = extract_remaining_percent(bucket);
                         let reset_text = extract_reset_field(bucket);
@@ -526,14 +544,16 @@ pub(super) fn collect_gemini_windows_from_json(
                 let reset_text = extract_reset_field(value);
                 if direct_pct.is_some() || reset_text.is_some() {
                     let hints = extract_bucket_window_hints(map);
-                    let (kind, label) = classify_quota_window(if hints.is_empty() { name } else { &hints });
-                    target.push(AntigravityQuotaWindow {
-                        kind,
-                        label,
-                        remaining_percent: direct_pct,
-                        reset_text,
-                    });
-                    return;
+                    if !is_non_gemini_model_hint(&hints.to_ascii_lowercase()) {
+                        let (kind, label) = classify_quota_window(if hints.is_empty() { name } else { &hints });
+                        target.push(AntigravityQuotaWindow {
+                            kind,
+                            label,
+                            remaining_percent: direct_pct,
+                            reset_text,
+                        });
+                        return;
+                    }
                 }
             }
             for child in map.values() {
@@ -676,7 +696,7 @@ pub(super) fn extract_reset_from_line(line: &str) -> Option<String> {
 pub(super) fn collect_gemini_windows_from_text(raw: &str, out: &mut Vec<AntigravityQuotaWindow>) {
     for line in raw.lines() {
         let lower = line.to_ascii_lowercase();
-        if !lower.contains("gemini") {
+        if !lower.contains("gemini") || is_non_gemini_model_hint(&lower) {
             continue;
         }
         if let Some(pct_pos) = line.find('%') {

@@ -602,10 +602,63 @@
 
 .uc-quota-embed .ai-usage-tooltip {
   position: static;
+  top: auto;
+  left: auto;
+  transform: none;
+  margin-top: 0;
   box-shadow: none;
   width: 100%;
   max-width: none;
   border: none;
   padding: 0;
   background: transparent;
+  white-space: normal;
+  pointer-events: auto;
+  z-index: auto;
+}
+
+.uc-quota-embed .ai-usage-provider-block {
+  gap: 8px;
+}
+
+.uc-quota-embed .ai-usage-provider-header {
+  font-size: 12px;
+  color: var(--text-primary, #e6edf3);
+}
+
+.uc-quota-embed .ai-usage-bars {
+  gap: 8px;
+}
+
+.uc-quota-embed .ai-usage-tier {
+  gap: 10px;
+}
+
+.uc-quota-embed .ai-usage-tier-label {
+  width: auto;
+  min-width: 72px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--text-secondary, #8b949e);
+}
+
+.uc-quota-embed .ai-usage-bar-track {
+  height: 8px;
+  border-radius: 4px;
+}
+
+.uc-quota-embed .ai-usage-pct {
+  width: auto;
+  min-width: 38px;
+  font-size: 12px;
+}
+
+.uc-quota-embed .ai-usage-countdown {
+  width: auto;
+  min-width: 48px;
+  font-size: 11px;
+}
+
+.uc-quota-embed .ai-usage-divider {
+  margin: 12px 0;
 }
