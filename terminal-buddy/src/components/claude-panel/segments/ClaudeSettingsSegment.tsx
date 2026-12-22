@@ -274,6 +274,30 @@ export const ClaudeSettingsSegment: FC = () => {
     setCustomValue('');
   };
 
+  const clearEnvEffort = useCallback(async () => {
+    setSaving(true);
+    try {
+      const result = await writeClaudeSettings({ env: { CLAUDE_CODE_EFFORT_LEVEL: null } });
+      setContent(current => deletePathValue(current, 'env.CLAUDE_CODE_EFFORT_LEVEL'));
+      setDeletedKeys(current => {
+        if (!current.has('env.CLAUDE_CODE_EFFORT_LEVEL')) return current;
+        const next = new Set(current);
+        next.delete('env.CLAUDE_CODE_EFFORT_LEVEL');
+        return next;
+      });
+      showToast(
+        result.backupId
+          ? `已清除 env.CLAUDE_CODE_EFFORT_LEVEL 并保存（已备份 ${result.backupId}）`
+          : '已清除 env.CLAUDE_CODE_EFFORT_LEVEL 并保存',
+        'success',
+      );
+    } catch (error) {
+      showToast(String(error), 'error');
+    } finally {
+      setSaving(false);
+    }
+  }, [showToast]);
+
   const reportInvalid = useCallback((path: string, invalid: boolean) => {
     setInvalidKeys(current => {
       const has = current.includes(path);
@@ -354,7 +378,12 @@ export const ClaudeSettingsSegment: FC = () => {
                 将覆盖 effortLevel / modelSettings 中的 {effortConflict.conflicting.join('、')}，
                 普通启动会按 {effortConflict.envEffort} 运行。
               </span>
-              <button type="button" className="claude-segment-btn" onClick={() => resetValue('env.CLAUDE_CODE_EFFORT_LEVEL')}>
+              <button
+                type="button"
+                className="claude-segment-btn"
+                disabled={saving}
+                onClick={() => void clearEnvEffort()}
+              >
                 清除 env 覆盖
               </button>
             </div>
