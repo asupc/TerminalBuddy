@@ -18,7 +18,7 @@
 | Git / 项目范围 | `web/handlers/mod.rs::ensure_project_scope`；REST 与浏览器 Git 共用仓库互斥锁（忙返回 409） | `services/tauri/` |
 | 原生对话 | `models/ai_chat.rs`、`services/ai_chat_service/`、`services/ai_chat_acp.rs` | `components/agent-chat/`、`stores/slices/agentChatSlice.ts` |
 | 接力 / 通知 / 调度 | `services/terminal_agent_relay/`、`services/app_notification_service.rs`、`web/claude_hook_server.rs`、`services/scheduled_task_service/` | `components/scheduled-tasks/`、`components/shell/ScheduledTasksStatusEntry.tsx` |
-| 主题与模板 | `services/settings_service.rs`、`models/settings.rs` | `data/commandTemplates.ts`、`data/terminalSuggestions.ts`；主题为 `<html>` 的 `data-theme` / `data-skin` |
+| 主题 | `services/settings_service.rs`、`models/settings.rs` | 主题为 `<html>` 的 `data-theme` / `data-skin` |
 
 ## Web 与权限
 
@@ -33,8 +33,8 @@
 
 | 数据 | 位置 / 机制 |
 | --- | --- |
-| 项目、连接、模板与供应商 | `projects.json`、`Profiles/`、`command_templates.json`、`llm_providers.json`、`codex_providers.json`；字段以模型和各 service 为准 |
-| 前端共享状态 | `ClientData/`；`saved_tabs` 在浏览器映射为 `web_saved_tabs`，另有 `file_nav`、`settings`、`theme`、`cmd_overrides`、`cmd_custom`；旧本地存储由 `utils/migration.ts` 一次性迁移 |
+| 项目、连接与供应商 | `projects.json`、`Profiles/`、`llm_providers.json`、`codex_providers.json`；字段以模型和各 service 为准 |
+| 前端共享状态 | `ClientData/`；`saved_tabs` 在浏览器映射为 `web_saved_tabs`，另有 `file_nav`、`settings`、`theme`；旧本地存储由 `utils/migration.ts` 一次性迁移 |
 | 会话与调度 | `AiSessions/`、`ScheduledTasks/`、`TaskSessions/`、`agent_session_registry.json`（兼容旧 `claude_session_registry.json`） |
 | 索引和应用文档 | `terminal_buddy.db`（SQLite WAL）：Claude/Codex 历史索引、`app_documents`（含命令历史）、Docker Claude 配置 |
 | 认证与加密 | `jwt.key` 是签名密钥；`server.key` 用于本地 AES-GCM。Windows 桌面敏感字段使用 DPAPI，不能假定换机器后可解密。实现见 [crypto_service.rs](../terminal-buddy/src-tauri/src/services/crypto_service.rs) |
