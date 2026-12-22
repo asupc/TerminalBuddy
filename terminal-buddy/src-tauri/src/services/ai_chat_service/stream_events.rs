@@ -769,7 +769,7 @@ fn normalize_status(status: Option<&str>) -> Option<String> {
 /// 回合未结算时允许的最长无输出时间：与 CLI 默认 API 超时（600 秒）对齐，超过即判定任务停滞
 /// （模型接口挂起、CLI 无限重试等），主动结束回合并保留聊天记录。等待用户决策不算停滞。
 /// Claude / Codex 两家循环共用。
-const AGENT_STALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const AGENT_STALL_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// 仅在输出接收超时后尝试回收，确保已经就绪的完成事件与后台输出先被处理。
 fn retire_idle_process(cell: &Cell, worker_id: u64, idle_since: &mut Option<Instant>, ready: bool) -> Result<bool> {
