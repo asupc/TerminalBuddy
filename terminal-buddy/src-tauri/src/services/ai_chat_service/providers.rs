@@ -136,7 +136,10 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
         //
         // 计时必须只认主线程的正文与工具事件：子代理、后台 Bash 的输出同样会刷新
         // 活动时间，主回合卡死时它们只要还在写日志，判停就永远不会触发。
+        let has_running_agent = cell.data.lock().ok()
+            .is_some_and(|data| data.agents.iter().any(|agent| agent.status == "running" || agent.status == "pending"));
         if !output_closed && pending_results > 0 && pending.is_empty() && !waiting_for_hook
+            && tasks.tasks.is_empty() && !has_running_agent
             && turn_progress.elapsed() > AGENT_STALL_TIMEOUT {
             return Err(format!("Claude 已超过 {} 分钟没有任何主回合进展，任务可能已停止；聊天记录已保留，可重新发送消息继续",
                 AGENT_STALL_TIMEOUT.as_secs() / 60));
@@ -677,7 +680,7 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
         // 这里必须用 turn_progress 而不是 last_event：后台命令 / 子代理的输出也会刷新
         // last_event，主回合一旦卡死而它们仍在写日志，判停就永远等不到，手机端会无限「思考中」。
         if (resume_request.is_some() || turn_request.is_some() || settle_at.is_some() || !state.finished)
-            && pending.is_empty() && turn_progress.elapsed() > AGENT_STALL_TIMEOUT {
+            && pending.is_empty() && !background.running(&state) && turn_progress.elapsed() > AGENT_STALL_TIMEOUT {
             return Err(format!("Codex 已超过 {} 分钟没有任何主回合进展，任务可能已停止；聊天记录已保留，可重新发送消息继续",
                 AGENT_STALL_TIMEOUT.as_secs() / 60));
         }
