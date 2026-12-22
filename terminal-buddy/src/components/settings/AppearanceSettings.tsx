@@ -10,7 +10,9 @@ interface AppearanceSettingsProps {
 }
 
 
-const LayoutSchemeThumbnail: FC<{ mode: WorkspaceLayoutMode }> = ({ mode }) => {
+type LayoutSchemeOption = WorkspaceLayoutMode | 'project-tasks';
+
+const LayoutSchemeThumbnail: FC<{ mode: LayoutSchemeOption }> = ({ mode }) => {
   if (mode === 'unified') {
     return (
       <svg className="layout-scheme-svg" viewBox="0 0 220 118" fill="none" aria-hidden="true">
@@ -63,6 +65,45 @@ const LayoutSchemeThumbnail: FC<{ mode: WorkspaceLayoutMode }> = ({ mode }) => {
         <rect x="98" y="59" width="96" height="4.5" rx="1.5" className="lst-text-dim" />
         <rect x="98" y="70" width="108" height="20" rx="4" className="lst-code-card" />
         <rect x="98" y="97" width="108" height="12" rx="4" className="lst-input" />
+      </svg>
+    );
+  }
+
+  if (mode === 'project-tasks') {
+    return (
+      <svg className="layout-scheme-svg" viewBox="0 0 220 118" fill="none" aria-hidden="true">
+        {/* Window frame */}
+        <rect x="1" y="1" width="218" height="116" rx="7" className="lst-bg" />
+        {/* Top titlebar */}
+        <rect x="1" y="1" width="218" height="14" rx="7" className="lst-chrome" />
+        <rect x="1" y="9" width="218" height="6" className="lst-chrome" />
+        <circle cx="10" cy="8" r="2.2" className="lst-dot-muted" />
+        <circle cx="17" cy="8" r="2.2" className="lst-dot-muted" />
+        <circle cx="24" cy="8" r="2.2" className="lst-dot-muted" />
+        {/* Single merged sidebar: 项目与任务 */}
+        <rect x="1" y="15" width="76" height="102" className="lst-sidebar" />
+        <rect x="7" y="21" width="44" height="5" rx="1.5" className="lst-text-strong" />
+        <rect x="57" y="20.5" width="14" height="6" rx="2" className="lst-accent-soft" />
+        {/* Project 1 with grouped sessions */}
+        <rect x="7" y="32" width="42" height="5" rx="1.5" className="lst-text-strong" />
+        <rect x="9" y="41" width="60" height="11" rx="3" className="lst-selected" />
+        <circle cx="15" cy="46.5" r="2.2" className="lst-dot-green" />
+        <rect x="21" y="44.5" width="40" height="4" rx="1.5" className="lst-text-bright" />
+        <circle cx="15" cy="58" r="2.2" className="lst-dot-amber" />
+        <rect x="21" y="56" width="36" height="4" rx="1.5" className="lst-text-dim" />
+        {/* Optional configs group */}
+        <rect x="11" y="67" width="32" height="3.5" rx="1.5" className="lst-muted" />
+        {/* Project 2 */}
+        <rect x="7" y="79" width="38" height="5" rx="1.5" className="lst-text-strong" />
+        <circle cx="15" cy="90" r="2.2" className="lst-dot-green" />
+        <rect x="21" y="88" width="38" height="4" rx="1.5" className="lst-text-dim" />
+        <line x1="77" y1="15" x2="77" y2="117" className="lst-divider" />
+        {/* Main terminal area */}
+        <rect x="87" y="24" width="84" height="5.5" rx="2" className="lst-text-strong" />
+        <rect x="87" y="35" width="112" height="4.5" rx="1.5" className="lst-text-dim" />
+        <rect x="87" y="43" width="98" height="4.5" rx="1.5" className="lst-text-dim" />
+        <rect x="87" y="56" width="116" height="24" rx="4" className="lst-code-card" />
+        <rect x="87" y="88" width="116" height="12" rx="4" className="lst-input" />
       </svg>
     );
   }
@@ -144,15 +185,21 @@ export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, upda
         <div className="settings-row settings-row--column">
           <div className="settings-row-info">
             <div className="settings-row-title">工作区界面方案</div>
-            <p className="settings-row-desc">自由切换新版「项目一体树」与原有「经典分栏模式」，切换后立即生效，原有配置与会话保持不变。</p>
+            <p className="settings-row-desc">自由切换「项目一体树」「项目与任务视图」与「经典分栏模式」，切换后立即生效，原有配置与会话保持不变。</p>
           </div>
           <div className="layout-scheme-grid" role="radiogroup" aria-label="工作区界面方案">
             {([
               {
                 id: 'unified' as const,
                 title: '项目一体树（新版）',
-                badge: '方案 A · 推荐',
+                badge: '推荐',
                 desc: '以项目为中心整合激活会话与折叠快捷命令，移除多余导航栏，设置保留在标题栏，右上角常驻一键运行栏。',
+              },
+              {
+                id: 'project-tasks' as const,
+                title: '项目与任务视图',
+                badge: '实验',
+                desc: '隐藏独立的会话标签导航，将「项目与命令」切换为「项目与任务」，已打开的会话直接归类到对应项目下。',
               },
               {
                 id: 'classic' as const,
@@ -161,7 +208,12 @@ export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, upda
                 desc: '保留独立的项目与命令栏、会话标签栏，以及默认 / 侧边栏样式切换。',
               },
             ]).map(item => {
-              const active = settings.workspaceLayoutMode === item.id;
+              const currentScheme: LayoutSchemeOption = settings.workspaceLayoutMode === 'unified'
+                ? 'unified'
+                : settings.experimentalProjectTasks
+                  ? 'project-tasks'
+                  : 'classic';
+              const active = currentScheme === item.id;
               return (
                 <button
                   key={item.id}
@@ -169,7 +221,17 @@ export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, upda
                   role="radio"
                   aria-checked={active}
                   className={`layout-scheme-card${active ? ' active' : ''}`}
-                  onClick={() => updateSetting('workspaceLayoutMode', item.id)}
+                  onClick={() => {
+                    if (item.id === 'unified') {
+                      updateSetting('workspaceLayoutMode', 'unified');
+                    } else if (item.id === 'project-tasks') {
+                      updateSetting('workspaceLayoutMode', 'classic');
+                      updateSetting('experimentalProjectTasks', true);
+                    } else {
+                      updateSetting('workspaceLayoutMode', 'classic');
+                      updateSetting('experimentalProjectTasks', false);
+                    }
+                  }}
                 >
                   <div className="layout-scheme-thumb">
                     <LayoutSchemeThumbnail mode={item.id} />
@@ -193,6 +255,27 @@ export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, upda
             })}
           </div>
         </div>
+
+        {settings.workspaceLayoutMode === 'classic' && settings.experimentalProjectTasks && (
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <div className="settings-row-title">是否在项目下展示配置</div>
+              <p className="settings-row-desc">
+                仅在「项目与任务」视图中生效。开启后，项目展开时会显示「配置」分组。
+              </p>
+            </div>
+            <div className="settings-row-ctrl">
+              <label className="settings-toggle">
+                <input
+                  type="checkbox"
+                  checked={settings.showProjectConfigs}
+                  onChange={(e) => updateSetting('showProjectConfigs', e.target.checked)}
+                />
+                <span className="settings-sr-only">是否在项目下展示配置</span>
+              </label>
+            </div>
+          </div>
+        )}
 
         <div className="settings-row">
           <div className="settings-row-info">

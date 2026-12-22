@@ -746,53 +746,6 @@ export const BehaviorSettings: FC<BehaviorSettingsProps> = ({ settings, updateSe
         </div>
       </div>
 
-      {/* 卡片组 5: 实验性功能 */}
-      <div className="settings-card-group">
-        <div className="card-group-header">
-          <span className="card-group-title">实验性功能</span>
-        </div>
-
-        <div className="settings-row">
-          <div className="settings-row-info">
-            <div className="settings-row-title">
-              项目与任务视图
-              <span className="s-status-chip muted">实验</span>
-            </div>
-            <p className="settings-row-desc">
-              开启后隐藏独立的会话标签导航，将「项目与命令」切换为「项目与任务」，已打开的会话直接归类到对应项目下。
-            </p>
-          </div>
-          <div className="settings-row-ctrl">
-            <label className="settings-toggle">
-              <input
-                type="checkbox"
-                checked={settings.experimentalProjectTasks}
-                onChange={(e) => updateSetting('experimentalProjectTasks', e.target.checked)}
-              />
-              <span className="settings-sr-only">项目与任务视图</span>
-            </label>
-          </div>
-        </div>
-
-        <div className="settings-row">
-          <div className="settings-row-info">
-            <div className="settings-row-title">是否在项目下展示配置</div>
-            <p className="settings-row-desc">
-              仅在「项目与任务」视图中生效。开启后，项目展开时会显示「配置」分组。
-            </p>
-          </div>
-          <div className="settings-row-ctrl">
-            <label className="settings-toggle">
-              <input
-                type="checkbox"
-                checked={settings.showProjectConfigs}
-                onChange={(e) => updateSetting('showProjectConfigs', e.target.checked)}
-              />
-              <span className="settings-sr-only">是否在项目下展示配置</span>
-            </label>
-          </div>
-        </div>
-      </div>
     </div>
   );
 };

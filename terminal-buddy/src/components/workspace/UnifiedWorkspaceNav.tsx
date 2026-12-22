@@ -673,7 +673,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
 
                       if (leaf.kind === 'agent') {
                         const tab = leaf.tab;
-                        const active = activeSpecialTab === 'agent-chat' && activeAgentTabKey === tab.key;
+                        const active = !isNavSelectionActive && activeSpecialTab === 'agent-chat' && activeAgentTabKey === tab.key;
                         return (
                           <div
                             key={key}
@@ -716,7 +716,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
 
                       if (leaf.kind === 'terminal') {
                         const session = leaf.session;
-                        const active = activeSpecialTab === null && activeSessionId === session.id;
+                        const active = !isNavSelectionActive && activeSpecialTab === null && activeSessionId === session.id;
                         const summary = taskSummaries[session.id];
                         const displayTitle = session.sessionType === 'editor'
                           ? session.profileName
@@ -791,7 +791,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
 
                       // Git changes / Git history tab
                       const isChanges = leaf.kind === 'git-changes';
-                      const active = activeSpecialTab === leaf.kind;
+                      const active = !isNavSelectionActive && activeSpecialTab === leaf.kind;
                       const label = isChanges ? '未提交变更' : 'Git 历史记录';
                       return (
                         <div
@@ -921,8 +921,13 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
             <div className="uwn-special-label">其他视图</div>
             {scheduledTasksTabOpen && (
               <div
-                className={`uwn-session-row${activeSpecialTab === 'scheduled-tasks' ? ' active' : ''}`}
-                onClick={() => openScheduledTasksPage()}
+                className={`uwn-session-row${!isNavSelectionActive && activeSpecialTab === 'scheduled-tasks' ? ' active' : ''}`}
+                onClick={() => {
+                  const store = useAppStore.getState();
+                  store.setLastClickRegion('tab');
+                  store.selectProfile(null);
+                  openScheduledTasksPage();
+                }}
                 onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
                 onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closeScheduledTasksPage(); } }}
               >
@@ -940,14 +945,19 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
             )}
             {claudeReplayTabs.map(tab => {
               const tabKey = sessionReplayTabKey(tab);
-              const active = activeSpecialTab === 'claude-replay'
+              const active = !isNavSelectionActive && activeSpecialTab === 'claude-replay'
                 && claudeReplayTab !== null
                 && sessionReplayTabKey(claudeReplayTab) === tabKey;
               return (
                 <div
                   key={tabKey}
                   className={`uwn-session-row${active ? ' active' : ''}`}
-                  onClick={() => openClaudeReplayTab(tab)}
+                  onClick={() => {
+                    const store = useAppStore.getState();
+                    store.setLastClickRegion('tab');
+                    store.selectProfile(null);
+                    openClaudeReplayTab(tab);
+                  }}
                   onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
                   onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closeClaudeReplayTab(tab.sessionId, tab.provider); } }}
                 >

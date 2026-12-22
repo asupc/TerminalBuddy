@@ -570,8 +570,8 @@
   position: relative;
   width: 38px;
   height: 22px;
-  background: var(--surface-control);
-  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--settings-text-primary) 16%, var(--surface-control));
+  border: 1px solid color-mix(in srgb, var(--settings-text-primary) 30%, var(--border));
   border-radius: 999px;
   cursor: pointer;
   transition: background-color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard);
@@ -591,7 +591,7 @@
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: var(--settings-text-secondary);
+  background: color-mix(in srgb, var(--settings-text-primary) 80%, #ffffff);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
   transition: transform var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard);
 }
@@ -626,9 +626,9 @@
   width: 38px;
   height: 22px;
   margin: 0;
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--settings-text-primary) 30%, var(--border));
   border-radius: 999px;
-  background: var(--surface-control);
+  background: color-mix(in srgb, var(--settings-text-primary) 16%, var(--surface-control));
   cursor: pointer;
   transition: background-color 150ms ease, border-color 150ms ease;
 }
@@ -641,7 +641,7 @@
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: var(--settings-text-secondary);
+  background: color-mix(in srgb, var(--settings-text-primary) 80%, #ffffff);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
   transition: transform 150ms ease, background-color 150ms ease;
 }
