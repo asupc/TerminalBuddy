@@ -831,9 +831,27 @@ pub struct SessionSummaryTracker {
     last_refresh: Option<Instant>,
 }
 
+fn resolve_antigravity_session_root(session_id: &str, cwd: &str) -> PathBuf {
+    let home = dirs::home_dir().unwrap_or_default();
+    let default_acp = home.join(".gemini").join("antigravity-acp");
+    let fallback = env_root(&[], "ANTIGRAVITY_CLI_HOME", default_acp.clone(), Some(cwd));
+    if let Ok(roots) = antigravity_history_service::resolve_antigravity_roots() {
+        if let Some(found) = roots.iter().find(|root| root.join("brain").join(session_id).is_dir()) {
+            return found.clone();
+        }
+        if roots.iter().any(|root| root == &default_acp) {
+            return default_acp;
+        }
+        if let Some(first) = roots.into_iter().next() {
+            return first;
+        }
+    }
+    fallback
+}
+
 impl SessionSummaryTracker {
     pub fn refresh(&mut self, provider: &str, session_id: &str, cwd: &str, force: bool) -> Option<String> {
-        if !matches!(provider, "claude" | "codex") || uuid::Uuid::parse_str(session_id).is_err() { return None; }
+        if !matches!(provider, "claude" | "codex" | "antigravity") || uuid::Uuid::parse_str(session_id).is_err() { return None; }
         let home = dirs::home_dir().unwrap_or_default();
         let claude_root = env_root(&[], "CLAUDE_CONFIG_DIR", home.join(".claude"), Some(cwd));
         let codex_root = env_root(&[], "CODEX_HOME", home.join(".codex"), Some(cwd));
@@ -847,6 +865,14 @@ impl SessionSummaryTracker {
         }
         // 多个客户端共用检查间隔；流式消息仍可每 300ms 推送一次。
         if !force && self.last_refresh.is_some_and(|last| last.elapsed() < Duration::from_secs(2)) { return None; }
+        if provider == "antigravity" {
+            let antigravity_root = resolve_antigravity_session_root(session_id, cwd);
+            if self.tracked.antigravity_root != antigravity_root {
+                self.tracked.antigravity_root = antigravity_root;
+                self.tracked.transcript = None;
+                self.tracked.stamp = None;
+            }
+        }
         let db_conn = DatabaseService::open().ok();
         let summary = resolve_title(&mut self.tracked, &mut HashMap::new(), db_conn.as_ref()).map(|task| task.summary);
         self.last_refresh = Some(Instant::now());

@@ -69,7 +69,7 @@ pub(super) fn resolve_antigravity_home() -> Result<PathBuf, String> {
 /// - 终端模式 (`agy`) 写入 `antigravity-cli`
 /// - 原生会话模式 (`agy acp --app-data-dir antigravity-acp`) 写入 `antigravity-acp`
 /// 两者一并扫描，避免原生会话产生的历史记录丢失。
-fn resolve_antigravity_roots() -> Result<Vec<PathBuf>, String> {
+pub(super) fn resolve_antigravity_roots() -> Result<Vec<PathBuf>, String> {
     let mut roots = Vec::new();
     let mut push_unique = |candidate: PathBuf| {
         if !roots.iter().any(|r| r == &candidate) {
