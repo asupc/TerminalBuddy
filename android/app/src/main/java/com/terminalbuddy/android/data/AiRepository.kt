@@ -653,12 +653,8 @@ class AiRepository(context: Context) {
                         when (body.text("type")) {
                             "session" -> latest = ApiJson.decodeFromJsonElement<AiSession>(body.getValue("session"))
                             "update" -> {
-                                val metadata = ApiJson.decodeFromJsonElement<AiSession>(body.getValue("session"))
-                                val previous = latest ?: throw IllegalStateException("缺少会话首帧")
-                                val messages = previous.messages.associateByTo(linkedMapOf()) { it.id }
-                                ApiJson.decodeFromJsonElement<List<AiMessage>>(body.getValue("messages"))
-                                    .forEach { messages[it.id] = it }
-                                latest = metadata.copy(messages = messages.values.toList())
+                                val previous = latest ?: throw IllegalStateException("\u7f3a\u5c11\u4f1a\u8bdd\u9996\u5e27")
+                                latest = ApiJson.decodeFromJsonElement<AiSessionUpdate>(body).merge(previous)
                             }
                         }
                         latest?.let { trySend(it) }

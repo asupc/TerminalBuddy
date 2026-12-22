@@ -8,7 +8,7 @@ import org.junit.Test
 class AiProjectHistoryTest {
     @Test
     fun `project models retain provider identity and exclude disabled agents`() {
-        val project = AiProject("项目", "C:\\work", AiAgents(claude = false, codex = true))
+        val project = AiProject("项目", "C:\\work", AiAgents(claude = false, codex = true, antigravity = false))
         val state = AiUiState(projects = listOf(project), projectPath = project.path, providers = listOf(
             AiProvider("claude", "claude", "Claude", models = listOf(AiModel("same"))),
             AiProvider("codex-a", "codex", "供应商 A", models = listOf(AiModel("same"))),

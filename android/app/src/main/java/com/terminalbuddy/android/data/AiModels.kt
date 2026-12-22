@@ -412,3 +412,20 @@ data class AiUsage(
     val context: AiContextUsage? = null, val lastTurn: AiTokenUsage? = null,
     val sessionTotal: AiTokenUsage? = null,
 )
+
+/** Native message deltas include removals; omission remains compatible with older servers. */
+@Serializable
+internal data class AiSessionUpdate(
+    val session: AiSession,
+    val messages: List<AiMessage> = emptyList(),
+    val removedMessageIds: List<String> = emptyList(),
+) {
+    fun merge(previous: AiSession): AiSession {
+        require(previous.id == session.id) { "AI session update belongs to a different session" }
+        if (session.revision < previous.revision) return previous
+        val merged = previous.messages.associateByTo(linkedMapOf()) { it.id }
+        removedMessageIds.forEach { merged.remove(it) }
+        messages.forEach { merged[it.id] = it }
+        return session.copy(messages = merged.values.toList())
+    }
+}
