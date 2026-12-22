@@ -412,10 +412,13 @@ fn settle_agents(data: &mut AiSession, status: &str) {
 }
 
 fn push_model_switch_divider(data: &mut AiSession, before: &AiSession, to_provider_name: Option<String>, to_model: Option<String>) {
-    let from_label = [before.model.clone(), before.provider_name.clone()].into_iter()
-        .flatten().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(" · ");
-    let to_label = [to_model.clone(), to_provider_name.clone()].into_iter()
-        .flatten().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(" · ");
+    let from_provider = before.provider_name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let to_provider = to_provider_name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let same_provider = from_provider.is_some() && from_provider == to_provider;
+    let from_label = [before.model.as_deref(), (!same_provider).then_some(from_provider).flatten()].into_iter()
+        .flatten().map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    let to_label = [to_model.as_deref(), (!same_provider).then_some(to_provider).flatten()].into_iter()
+        .flatten().map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
     let switch_text = format!(
         "模型切换：{} → {}",
         if from_label.is_empty() { "服务端默认" } else { &from_label },

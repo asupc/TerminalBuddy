@@ -238,8 +238,11 @@ const CollapseRow = memo(function CollapseRow({ label = '收起', onCollapse }: 
 
 /** 模型切换分隔线：明示从这一段开始会话换用了哪个供应商与模型。 */
 const ModelSwitchDivider = memo(function ModelSwitchDivider({ at, info }: { at: number; info: AiModelSwitch }) {
-  const from = [info.fromModel, info.fromProvider].filter(Boolean).join(' · ') || '服务端默认';
-  const to = [info.toModel, info.toProvider].filter(Boolean).join(' · ');
+  const fromProvider = info.fromProvider?.trim() || undefined;
+  const toProvider = info.toProvider?.trim() || undefined;
+  const sameProvider = Boolean(fromProvider && fromProvider === toProvider);
+  const from = [info.fromModel?.trim(), sameProvider ? undefined : fromProvider].filter(Boolean).join(' · ') || '服务端默认';
+  const to = [info.toModel?.trim(), sameProvider ? undefined : toProvider].filter(Boolean).join(' · ') || '服务端默认';
   return (
     <div className="agent-model-divider" role="separator">
       <span className="agent-model-divider-time">{formatClock(at)}</span>
