@@ -80,7 +80,7 @@ function writeFrame(type, data = Buffer.alloc(0)) {
 }
 
 function hasEnvironmentResult() {
-  return output.includes('__TB_ENV__[');
+  return /__TB_ENV__.*?__TB_ENV_DONE__/s.test(output);
 }
 
 async function waitFor(predicate, description, timeout = 10000) {
@@ -109,16 +109,16 @@ try {
 
   if (!handshakeOnly) {
     await new Promise(resolve => setTimeout(resolve, 300));
-    writeFrame(1, 'node -e "let names=[];for(let key of Object.keys(process.env)){if(key.toUpperCase()===\'PATH\'){names.push(key)}}process.stdout.write([\'__TB\',\'ENV__\'].join(\'_\')+JSON.stringify([names,process.env.TB_ENVIRONMENT_OVERRIDE]))"\r');
+    writeFrame(1, 'node -e "let names=[];for(let key of Object.keys(process.env)){if(key.toUpperCase()===\'PATH\'){names.push(key)}}process.stdout.write([\'__TB\',\'ENV__\'].join(\'_\')+JSON.stringify([names,process.env.TB_ENVIRONMENT_OVERRIDE])+[\'__TB\',\'ENV\',\'DONE__\'].join(\'_\'))"\r');
     await waitFor(hasEnvironmentResult, 'terminal environment');
-    const environmentResult = output.match(/__TB_ENV__(\[[^\r\n]+\])/);
+    const environmentResult = output.match(/__TB_ENV__(.*?)__TB_ENV_DONE__/s);
     assert.ok(environmentResult, 'missing terminal environment result');
     const [pathNames, overrideValue] = JSON.parse(environmentResult[1]);
     assert.deepEqual(pathNames, ['PATH'], 'terminal must receive one configured PATH');
     assert.equal(overrideValue, 'configured', 'configured environment must override inherited casing variants');
 
     writeFrame(1, 'powershell.exe -NoLogo -NoProfile\r');
-    writeFrame(1, 'Write-Output __TB_POWERSHELL_READY__\r');
+    writeFrame(1, "Write-Output ('__TB' + '_POWERSHELL_READY__')\r");
     await waitFor(() => output.includes('__TB_POWERSHELL_READY__'), 'PowerShell startup');
     assert.ok(!output.includes('?61;4cpowershell.exe'), 'DA1 response leaked into the shell command');
     const exitOutputOffset = output.length;

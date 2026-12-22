@@ -95,13 +95,22 @@ const EMPTY_APPROVALS: AiSession['approvals'] = [];
 const EMPTY_TODOS: NonNullable<AiSession['todos']> = [];
 const EMPTY_AGENTS: NonNullable<AiSession['agents']> = [];
 
+/** Adopt a full response only if it still belongs to the active session and is not stale. */
+function adoptSessionSnapshot(previous: AiSession | null, snapshot: AiSession): AiSession {
+  if (previous && (previous.id !== snapshot.id || previous.revision > snapshot.revision)) return previous;
+  return snapshot;
+}
+
 /** 增量帧合并：流式期间的帧几乎只更新/追加尾部消息，先在尾部小窗口内定位，
  * 命中不到再退回全量索引 Map，避免每帧 O(n) 重建 Map（审查 V-17）。 */
 const MERGE_TAIL_SCAN = 8;
 function mergeSession(previous: AiSession | null, frame: AiSessionUpdateFrame): AiSession {
   if (!previous || frame.session.revision >= previous.revision) {
     if (!previous) return { ...frame.session, messages: [...frame.messages] };
-    const messages = previous.messages.slice();
+    const removed = new Set(frame.removedMessageIds ?? []);
+    const messages = removed.size > 0
+      ? previous.messages.filter(message => !removed.has(message.id))
+      : previous.messages.slice();
     let indexMap: Map<string, number> | null = null;
     for (const message of frame.messages) {
       let at: number | undefined;
@@ -512,11 +521,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     aiSessionGet(tab.sessionId)
       .then(value => {
         if (disposed) return;
-        setSession(previous => (
-          previous && previous.id === value.id && previous.revision > value.revision
-            ? previous
-            : stripAnswered(value)
-        ));
+        setSession(previous => adoptSessionSnapshot(previous, stripAnswered(value)));
       })
       .catch(reason => { if (!disposed) setError(String(reason)); });
     const unlisten = listenTauri<AiSessionUpdateFrame>(AI_SESSION_UPDATE_EVENT, frame => {
@@ -549,7 +554,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     previousStatus.current = session.status;
     if (previous && previous !== 'idle' && session.status === 'idle') {
       let cancelled = false;
-      aiSessionGet(tab.sessionId).then(fresh => { if (!cancelled) setSession(stripAnswered(fresh)); }).catch(() => {});
+      aiSessionGet(tab.sessionId).then(fresh => { if (!cancelled) setSession(previous => adoptSessionSnapshot(previous, stripAnswered(fresh))); }).catch(() => {});
       return () => { cancelled = true; };
     }
     return undefined;
@@ -1107,7 +1112,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     setProbingModels(true);
     try {
       const snapshot = await aiSessionProbeConfigOptions(tab.sessionId, force);
-      setSession(previous => (previous && previous.revision > snapshot.revision ? previous : stripAnswered(snapshot)));
+      setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
     } catch {
       // 探测失败不打断聊天，首条消息启动 ACP 后仍会自动下发 configOptions。
     } finally {
@@ -1186,10 +1191,10 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         steer: steer || undefined,
         images: images.map(image => ({ data: image.data, mediaType: image.mediaType, name: image.name })),
       });
-      setSession(previous => (previous && previous.revision > snapshot.revision ? previous : stripAnswered(snapshot)));
+      setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
     } catch (reason) {
       if (optimisticSnapshot) {
-        setSession(previous => (previous && previous.revision > optimisticSnapshot.revision ? previous : optimisticSnapshot));
+        setSession(previous => adoptSessionSnapshot(previous, optimisticSnapshot));
       }
       setError(String(reason));
       setDraft(rawText);
@@ -1205,7 +1210,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
 
   const flushAll = useCallback(() => {
     void aiSessionFlushAll(tab.sessionId)
-      .then(snapshot => setSession(previous => (previous && previous.revision > snapshot.revision ? previous : stripAnswered(snapshot))))
+      .then(snapshot => setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot))))
       .catch(reason => setError(String(reason)));
   }, [tab.sessionId, stripAnswered]);
 
@@ -1228,7 +1233,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const editPending = useCallback(async (requestId: string, text: string): Promise<boolean> => {
     try {
       const snapshot = await aiSessionPendingUpdate(tab.sessionId, requestId, text);
-      setSession(previous => (previous && previous.revision > snapshot.revision ? previous : stripAnswered(snapshot)));
+      setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
       return true;
     } catch (reason) {
       setError(String(reason));
@@ -1241,7 +1246,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     setError(null);
     try {
       const snapshot = await aiSessionSetConfigOption(tab.sessionId, configId, value);
-      setSession(stripAnswered(snapshot));
+      setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
       if (snapshot.status !== 'idle' || (snapshot.pendingInputs?.length ?? 0) > 0) {
         useAppStore.getState().showToast('已更新配置，将在下一次发送消息时生效');
       }
@@ -1254,7 +1259,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     setError(null);
     try {
       const snapshot = await aiSessionSwitchModel(tab.sessionId, providerId, model);
-      setSession(previous => (previous && previous.revision > snapshot.revision ? previous : stripAnswered(snapshot)));
+      setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
       if (snapshot.status !== 'idle' || (snapshot.pendingInputs?.length ?? 0) > 0) {
         useAppStore.getState().showToast('已切换模型，将在下一次发送消息时生效');
       }
@@ -1372,7 +1377,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       if (document.hidden || Date.now() - lastEventAtRef.current < 5000) return;
       aiSessionGet(tab.sessionId)
         .then(fresh => setSession(previous => {
-          if (previous && fresh.revision <= previous.revision) return previous;
+          if (previous && (previous.id !== fresh.id || fresh.revision <= previous.revision)) return previous;
           return stripAnswered(fresh);
         }))
         .catch(() => {});
@@ -1564,7 +1569,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     if (!session) return;
     try {
       const updated = await aiSessionSetPlanMode(tab.sessionId, !session.planMode);
-      setSession(stripAnswered(updated));
+      setSession(previous => adoptSessionSnapshot(previous, stripAnswered(updated)));
     } catch (reason) {
       setError(String(reason));
     }
@@ -1576,7 +1581,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     }
     try {
       const updated = await aiSessionCommand(tab.sessionId, cmd);
-      setSession(stripAnswered(updated));
+      setSession(previous => adoptSessionSnapshot(previous, stripAnswered(updated)));
     } catch (reason) {
       setError(String(reason));
     }
@@ -1594,7 +1599,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     const revertFiles = window.confirm('是否同时尝试恢复该轮发送前的 Git 文件快照？（点“取消”仅回溯对话记录）');
     try {
       const updated = await aiSessionRewind(tab.sessionId, message.id, revertFiles);
-      setSession(stripAnswered(updated));
+      setSession(previous => adoptSessionSnapshot(previous, stripAnswered(updated)));
       setEditingMessage(null);
       previousComposerRef.current = null;
       await restoreMessageToComposer(message);

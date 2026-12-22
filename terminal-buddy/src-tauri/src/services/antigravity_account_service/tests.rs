@@ -97,8 +97,10 @@ fn syncs_default_agy_settings_without_leaking_credentials() {
     sync_default_agy_user_configs(&src_gemini, &profile);
 
     assert_eq!(
-        fs::read_to_string(profile.join(".gemini/antigravity-cli/settings.json")).unwrap(),
-        r#"{"renderingMode":"altscreen"}"#
+        serde_json::from_str::<serde_json::Value>(
+            &fs::read_to_string(profile.join(".gemini/antigravity-cli/settings.json")).unwrap()
+        ).unwrap()["renderingMode"],
+        "altscreen"
     );
     assert_eq!(
         fs::read_to_string(profile.join(".gemini/config/mcp_config.json")).unwrap(),

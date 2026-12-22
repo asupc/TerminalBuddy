@@ -2,8 +2,7 @@
 //! Hook 不再写入用户级 `settings.json`：模型终端启动时由
 //! `llm_provider_service::build_temp_settings` 把 [`managed_hooks_object`]
 //! 注入一次性 `--settings` 临时文件；本模块只负责旧版残留检测与卸载。
-//! 与决策注册表 / 通知状态机（super::claude_hook_service）零耦合，
-//! 仅共享 URL 常量。
+//! Hook URL 使用当前进程的实际监听端口；服务未启动时回退默认 URL。
 
 use super::atomic_file::atomic_write;
 use super::claude_hook_service::{CLAUDE_HOOK_CLIENT_ARG, CLAUDE_HOOK_URL};
@@ -149,9 +148,16 @@ fn backup_and_write_settings(path: &Path, root: &serde_json::Value) -> Result<()
 }
 
 fn hook_handler(definition: HookDefinition) -> serde_json::Value {
+    let port = super::claude_hook_service::ClaudeHookService::server_port();
+    let url = if port == 0 { CLAUDE_HOOK_URL.to_string() }
+        else { format!("http://127.0.0.1:{port}/api/claude/hooks") };
+    hook_handler_at(definition, &url)
+}
+
+fn hook_handler_at(definition: HookDefinition, url: &str) -> serde_json::Value {
     serde_json::json!({
         "type": "http",
-        "url": CLAUDE_HOOK_URL,
+        "url": url,
         "headers": {
             "Authorization": "Bearer ${TERMINAL_BUDDY_HOOK_TOKEN}",
             "X-TerminalBuddy-Terminal-Id": "${TERMINAL_BUDDY_TERMINAL_ID}"
@@ -264,6 +270,18 @@ mod tests {
     };
     use serde_json::json;
     use std::path::PathBuf;
+
+    #[test]
+    fn isolated_hook_port_preserves_authentication_and_loopback_target() {
+        for definition in HOOK_DEFINITIONS {
+            let url = "http://127.0.0.1:19602/api/claude/hooks";
+            let handler = super::hook_handler_at(*definition, url);
+            assert_eq!(handler["url"], url);
+            assert_eq!(handler["headers"]["Authorization"], "Bearer ${TERMINAL_BUDDY_HOOK_TOKEN}");
+            assert_eq!(handler["headers"]["X-TerminalBuddy-Terminal-Id"], "${TERMINAL_BUDDY_TERMINAL_ID}");
+            assert_eq!(handler["allowedEnvVars"].as_array().unwrap().len(), 2);
+        }
+    }
 
     #[test]
     fn all_hook_definitions_generate_authenticated_http_handlers() {

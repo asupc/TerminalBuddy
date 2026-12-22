@@ -156,7 +156,10 @@ fn same_model_keeps_distinct_efforts_and_uses_the_selected_launch_variant() {
         assert!(args.windows(2).any(|pair| pair[0] == "--model" && pair[1] == model));
         assert!(args.contains(&format!("model_reasoning_effort={expected}")));
     }
-    assert!(store.0.prepare_launch_args(&provider.id, model, Some("low")).is_err());
+    // Native configuration can select any supported level, not just saved launch-menu variants.
+    let low = store.0.prepare_launch_args(&provider.id, model, Some("low")).unwrap();
+    assert!(low.contains(&"model_reasoning_effort=low".to_string()));
+    assert!(store.0.prepare_launch_args(&provider.id, model, Some("invalid")).is_err());
     assert_eq!(parse_config(&store.config()).unwrap()["model_reasoning_effort"].as_str(), Some("max"));
 }
 

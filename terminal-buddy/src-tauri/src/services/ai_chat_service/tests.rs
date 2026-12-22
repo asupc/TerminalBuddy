@@ -646,8 +646,10 @@ fn claude_init_event_caches_slash_catalog() {
         "terminal_slash_commands": ["doctor", "color"]});
     apply_claude_event(&cell, "turn", &mut state, &init).unwrap();
     let catalog = cell.data.lock().unwrap().slash_catalog.clone().expect("init 应写入清单");
-    assert_eq!(catalog.skills, vec!["code-review", "simplify"]);
-    assert_eq!(catalog.slash_commands, vec!["cost", "model", "code-review", "simplify"]);
+    // User skills may be appended; preserve CLI ordering and avoid duplicates.
+    assert!(catalog.skills.starts_with(&["code-review".into(), "simplify".into()]));
+    assert_eq!(catalog.skills.iter().filter(|name| *name == "code-review").count(), 1);
+    assert!(catalog.slash_commands.starts_with(&["cost".into(), "model".into(), "code-review".into(), "simplify".into()]));
     assert_eq!(catalog.terminal_slash_commands, vec!["doctor", "color"]);
 }
 
@@ -793,7 +795,7 @@ fn codex_missing_item_ids_are_ignored_instead_of_sharing_a_null_key() {
     assert!(messages.is_empty());
 }
 
-/// 原生会话切换供应商/模型：配置更新 + 写入可渲染的切换分段；执行中被拒绝。
+/// 原生会话切换供应商/模型：配置更新 + 写入可渲染的切换分段；运行中更新配置，下一回合生效。
 #[test]
 fn switch_model_updates_config_and_writes_divider() {
     use crate::models::llm_provider::{LlmModelConfig, LlmProviderInput};
@@ -831,16 +833,227 @@ fn switch_model_updates_config_and_writes_divider() {
         let again = switch_model(&data.id, "switch-owner", &provider_id, "m2").unwrap();
         assert_eq!(again.messages.iter().filter(|m| m.role == "system").count(), 1);
 
-        // 执行中拒绝切换。
+        // Running turns keep their worker until completion; only the next turn uses the new model.
         let cell = registry().lock().unwrap().values()
             .find(|c| c.path.file_stem().and_then(|s| s.to_str()) == Some(data.id.as_str()))
             .cloned().expect("会话应已注册");
+        let (tx, rx) = mpsc::channel();
+        *cell.control.lock().unwrap() = Some(WorkerHandle {
+            id: 91, tx: Arc::new(tx), signal: Arc::new(WorkerSignal::default()),
+        });
         cell.data.lock().unwrap().status = "running".into();
-        let rejected = switch_model(&data.id, "switch-owner", &provider_id, "m1");
-        assert!(rejected.is_err());
+        let deferred = switch_model(&data.id, "switch-owner", &provider_id, "m1").unwrap();
+        assert_eq!(deferred.status, "running");
+        assert_eq!(deferred.model.as_deref(), Some("m1"));
+        assert_eq!(deferred.messages.iter().filter(|m| m.model_switch.is_some()).count(), 2);
+        assert!(cell.retire_after_turn.load(Ordering::Acquire));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(!retire_for_config_change(&cell, 91).unwrap());
+        cell.data.lock().unwrap().status = "idle".into();
+        assert!(retire_for_config_change(&cell, 91).unwrap());
+        assert!(cell.control.lock().unwrap().is_none());
+        assert!(!cell.retire_after_turn.load(Ordering::Acquire));
+        let disk: AiSession = serde_json::from_slice(&fs::read(&cell.path).unwrap()).unwrap();
+        assert_eq!(disk.model.as_deref(), Some("m1"));
+        delete(&data.id, "switch-owner").unwrap();
     };
     verify();
     crate::services::PathService::set_test_data_dir(None);
     let _ = fs::remove_dir_all(&directory);
 }
 
+
+
+/// 用结构化 RPC 对端驱动真实 worker 循环，不启动 CLI、不调用模型接口。
+struct CodexScriptInput<F> {
+    buffer: Vec<u8>,
+    on_request: F,
+}
+impl<F: FnMut(Value)> Write for CodexScriptInput<F> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.buffer.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        let request = serde_json::from_slice(&self.buffer).unwrap();
+        self.buffer.clear();
+        (self.on_request)(request);
+        Ok(())
+    }
+}
+fn saved_codex_cell(thread_id: Option<&str>) -> SavedCell {
+    let saved = SavedCell::new();
+    {
+        let mut data = saved.0.data.lock().unwrap();
+        data.provider = "codex".into();
+        data.thread_id = thread_id.map(str::to_string);
+        data.project_path = saved.0.path.parent().unwrap().to_string_lossy().into_owned();
+        data.status = "idle".into();
+    }
+    persist(&saved.0).unwrap();
+    saved
+}
+fn run_codex_script(saved: &SavedCell, prompt: Option<&PendingInput>,
+    mut script: impl FnMut(&Value, &mpsc::Sender<Control>, &mpsc::Sender<Result<Value>>) -> bool,
+) -> (Result<WorkerExit>, Vec<Value>) {
+    let (control_tx, controls) = mpsc::channel();
+    let (output_tx, output) = mpsc::channel();
+    output_tx.send(Ok(json!({"id":1,"result":{}}))).unwrap();
+    let mut requests = Vec::new();
+    let session = saved.0.data.lock().unwrap().clone();
+    let mut stdin = CodexScriptInput { buffer: Vec::new(), on_request: |request: Value| {
+        requests.push(request.clone());
+        if script(&request, &control_tx, &output_tx) { return; }
+        let result = match request["method"].as_str() {
+            Some("initialized") => return,
+            Some("skills/list") => json!({"skills":[]}),
+            Some("config/read") => json!({"config":{}}),
+            Some("thread/start" | "thread/resume") => {
+                output_tx.send(Ok(json!({"id":request["id"],"result":{"thread":{"id":"thread-1"}}}))).unwrap();
+                // 等握手响应被处理后，用无副作用的未知 RPC 触发客户端写回，模拟此时用户输入。
+                output_tx.send(Ok(json!({"id":"ready-probe","method":"test/ready","params":{}}))).unwrap();
+                return;
+            }
+            None if matches!(request["id"].as_str(), Some("ready-probe" | "ack-probe")) => return,
+            _ => panic!("unexpected Codex request: {request}"),
+        };
+        output_tx.send(Ok(json!({"id":request["id"],"result":result}))).unwrap();
+    }};
+    let result = run_codex(&saved.0, &session, prompt, &super::super::ai_permission_service::NativePermissions::default(),
+        &mut stdin, controls, output, Arc::new(Mutex::new(String::new())), 1, &WorkerSignal::default());
+    drop(stdin);
+    (result, requests)
+}
+fn codex_test_input() -> PendingInput {
+    PendingInput { text: "first input".into(), request_id: "request-1".into(), images: Vec::new() }
+}
+fn send_codex_test_input(saved: &SavedCell, controls: &mpsc::Sender<Control>) {
+    let input = codex_test_input();
+    message(&saved.0, &input.request_id, "user", &input.text, false);
+    saved.0.data.lock().unwrap().status = "running".into();
+    controls.send(Control::Message { text: input.text, request_id: input.request_id, images: input.images }).unwrap();
+}
+fn assert_codex_first_turn(timing: &str) {
+    let saved = saved_codex_cell(None);
+    let input = codex_test_input();
+    let initial = (timing == "initial").then_some(&input);
+    let mut accepted = false;
+    let (result, requests) = run_codex_script(&saved, initial, |request, controls, output| {
+        if (timing == "handshake" && request["method"] == "config/read")
+            || (!accepted && request["id"] == "ready-probe" && matches!(timing, "ready" | "queued")) {
+            accepted = true;
+            if timing == "queued" {
+                saved.0.data.lock().unwrap().pending_inputs.push(codex_test_input());
+            } else { send_codex_test_input(&saved, controls); }
+        }
+        if request["id"] == "ack-probe" {
+            assert!(saved.0.data.lock().unwrap().thread_id.is_none());
+            assert!(saved.read().thread_id.is_none());
+        }
+        if request["method"] != "turn/start" { return false; }
+        // 首轮启动事件前（包括 RPC 已受理时），都不能把空线程标记为可恢复。
+        assert!(saved.0.data.lock().unwrap().thread_id.is_none());
+        assert!(saved.read().thread_id.is_none());
+        assert_eq!(request["params"]["threadId"], "thread-1");
+        assert_eq!(request["params"]["input"][0]["text"], "first input");
+        output.send(Ok(json!({"id":request["id"],"result":{"turn":{"id":"turn-1"}}}))).unwrap();
+        output.send(Ok(json!({"id":"ack-probe","method":"test/acknowledged","params":{}}))).unwrap();
+        output.send(Ok(json!({"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1"}}}))).unwrap();
+        output.send(Err("script complete".into())).unwrap();
+        true
+    });
+    assert!(matches!(result, Err(ref error) if error == "script complete"));
+    assert_eq!(saved.read().thread_id.as_deref(), Some("thread-1"));
+    let methods: Vec<_> = requests.iter().filter_map(|request| request["method"].as_str()).collect();
+    assert_eq!(methods, ["initialized", "skills/list", "config/read", "thread/start", "turn/start"]);
+    if timing == "queued" { assert!(saved.0.data.lock().unwrap().pending_inputs.is_empty()); }
+}
+#[test]
+fn codex_prewarmed_first_message_starts_turn_without_resuming_empty_thread() { assert_codex_first_turn("ready"); }
+#[test]
+fn codex_message_during_handshake_waits_for_thread_start() { assert_codex_first_turn("handshake"); }
+#[test]
+fn codex_first_queued_message_starts_turn_without_resuming_empty_thread() { assert_codex_first_turn("queued"); }
+#[test]
+fn codex_initial_prompt_persists_thread_only_after_turn_started() { assert_codex_first_turn("initial"); }
+
+#[test]
+fn codex_empty_prewarm_retirement_does_not_persist_unresumable_thread() {
+    let saved = saved_codex_cell(None);
+    let (result, requests) = run_codex_script(&saved, None, |request, controls, _| {
+        if request["id"] == "ready-probe" { controls.send(Control::Retire).unwrap(); }
+        false
+    });
+    assert!(matches!(result, Ok(WorkerExit::Retired)));
+    assert!(saved.0.data.lock().unwrap().thread_id.is_none());
+    assert!(saved.read().thread_id.is_none());
+    assert!(!requests.iter().any(|request| request["method"] == "turn/start"));
+}
+
+#[test]
+fn codex_existing_thread_waits_for_handshake_before_resuming_and_keeps_context() {
+    let saved = saved_codex_cell(Some("thread-1"));
+    let (result, requests) = run_codex_script(&saved, None, |request, controls, output| {
+        if request["method"] == "initialized" { send_codex_test_input(&saved, controls); }
+        if request["method"] != "turn/start" { return false; }
+        assert_eq!(saved.read().thread_id.as_deref(), Some("thread-1"));
+        output.send(Ok(json!({"id":request["id"],"result":{"turn":{"id":"turn-1"}}}))).unwrap();
+        output.send(Err("script complete".into())).unwrap();
+        true
+    });
+    assert!(matches!(result, Err(ref error) if error == "script complete"));
+    let methods: Vec<_> = requests.iter().filter_map(|request| request["method"].as_str()).collect();
+    assert_eq!(methods, ["initialized", "skills/list", "config/read", "thread/resume", "turn/start"]);
+}
+
+#[test]
+fn codex_missing_existing_rollout_is_not_silently_replaced_with_empty_thread() {
+    let saved = saved_codex_cell(Some("missing-thread"));
+    let (result, requests) = run_codex_script(&saved, Some(&codex_test_input()), |request, _, output| {
+        if request["method"] != "thread/resume" { return false; }
+        output.send(Ok(json!({"id":request["id"],"error":{"code":-32600,
+            "message":"no rollout found for thread id missing-thread"}}))).unwrap();
+        true
+    });
+    assert!(matches!(result, Err(ref error) if error.contains("no rollout found")));
+    assert_eq!(saved.read().thread_id.as_deref(), Some("missing-thread"));
+    assert!(!requests.iter().any(|request| request["method"] == "thread/start"));
+}
+
+#[test]
+fn codex_rejected_first_turn_does_not_persist_unresumable_thread() {
+    let saved = saved_codex_cell(None);
+    let (result, _) = run_codex_script(&saved, Some(&codex_test_input()), |request, _, output| {
+        if request["method"] != "turn/start" { return false; }
+        output.send(Ok(json!({"id":request["id"],"error":{"code":-32600,"message":"turn rejected"}}))).unwrap();
+        true
+    });
+    assert!(matches!(result, Err(ref error) if error == "turn rejected"));
+    assert!(saved.0.data.lock().unwrap().thread_id.is_none());
+    assert!(saved.read().thread_id.is_none());
+}
+
+#[test]
+fn codex_existing_ready_thread_refreshes_configuration_before_next_turn() {
+    let saved = saved_codex_cell(Some("thread-1"));
+    let mut accepted = false;
+    let (result, requests) = run_codex_script(&saved, None, |request, controls, output| {
+        if !accepted && request["id"] == "ready-probe" {
+            accepted = true;
+            send_codex_test_input(&saved, controls);
+        }
+        if request["method"] != "turn/start" { return false; }
+        output.send(Ok(json!({"id":request["id"],"result":{"turn":{"id":"turn-1"}}}))).unwrap();
+        output.send(Err("script complete".into())).unwrap();
+        true
+    });
+    assert!(matches!(result, Err(ref error) if error == "script complete"));
+    let resumes: Vec<_> = requests.iter().filter(|request| request["method"] == "thread/resume").collect();
+    assert_eq!(resumes.len(), 2);
+    for request in resumes {
+        assert_eq!(request["params"]["threadId"], "thread-1");
+        assert!(request["params"]["developerInstructions"].is_string());
+    }
+    assert_eq!(saved.read().thread_id.as_deref(), Some("thread-1"));
+    assert!(!requests.iter().any(|request| request["method"] == "thread/start"));
+}

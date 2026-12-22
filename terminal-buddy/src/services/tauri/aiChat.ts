@@ -287,6 +287,8 @@ export interface AiSessionUpdateFrame {
   type: 'update';
   session: AiSession;
   messages: AiMessage[];
+  /** IDs removed by rewind/history replacement; omitted by older servers. */
+  removedMessageIds?: string[];
 }
 
 /** 新建/恢复会话推送帧：桌面端据此在标签栏补开聊天标签（不抢焦点）。 */

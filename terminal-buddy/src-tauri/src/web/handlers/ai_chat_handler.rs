@@ -257,22 +257,11 @@ pub async fn socket(ws: WebSocketUpgrade, State(state): State<AppState>, Path(id
                 };
                 revision = session.revision;
                 // 首帧完整恢复，后续仅推送发生变化的消息，避免每段回复都重传全部历史。
-                let mut changed = Vec::new();
-                for m in &session.messages {
-                    let fp = service::message_fingerprint(m);
-                    if previous.get(&m.id) != Some(&fp) {
-                        previous.insert(m.id.clone(), fp);
-                        changed.push(m.clone());
-                    }
-                }
-                if previous.len() != session.messages.len() {
-                    let alive: std::collections::HashSet<&str> = session.messages.iter().map(|m| m.id.as_str()).collect();
-                    previous.retain(|id, _| alive.contains(id.as_str()));
-                }
+                let (changed, removed) = service::message_delta(&session.messages, &mut previous);
                 let mut metadata = session; metadata.messages.clear();
                 // 实时帧只带子代理摘要预览，完整快照仍由首帧 / GET 提供。
                 metadata.trim_realtime_payload();
-                let body = json!({"type":"update","session":metadata,"messages":changed}).to_string();
+                let body = json!({"type":"update","session":metadata,"messages":changed,"removedMessageIds":removed}).to_string();
                 if sender.send(Message::Text(body.into())).await.is_err() { break; }
             }
         };

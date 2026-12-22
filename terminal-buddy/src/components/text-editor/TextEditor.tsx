@@ -159,20 +159,29 @@ export const TextEditor: FC<TextEditorProps> = memo(({
   const reportDirtyRef = useRef(reportDirty);
   reportDirtyRef.current = reportDirty;
 
-  const loadFileContent = useCallback(async (forceReload = false) => {
+  const loadFileContent = useCallback(async (forceReload = false, preserveEdits = false): Promise<boolean> => {
     const seq = ++loadSeqRef.current;
     const targetPath = filePath;
+    const contentBeforeRead = editorRef.current?.getValue() ?? contentRef.current;
     try {
       // 先取 meta 再读内容：若文件在两步之间被外部修改，记录的 mtime 落后于磁盘，
       // 下次轮询仍会发现并重载；反过来（记新 mtime 留旧内容）会造成漏检。
       const meta = await getFileMeta(targetPath);
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || filePathRef.current !== targetPath) return false;
       if (!forceReload && diskMetaRef.current.lastModified !== 0
         && meta.lastModified === diskMetaRef.current.lastModified && meta.size === diskMetaRef.current.size) {
-        return;
+        return true;
       }
       const text = await readFileContent(targetPath);
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || filePathRef.current !== targetPath) return false;
+      // Background reads must not replace edits made while awaiting remote/disk I/O.
+      if (preserveEdits && (isDirtyRef.current
+        || (editorRef.current?.getValue() ?? contentRef.current) !== contentBeforeRead)) {
+        setConflictNotice(true);
+        notifiedModTimeRef.current = meta.lastModified;
+        if (diffDiskContentRef.current !== null) setDiffDiskContent(text);
+        return false;
+      }
       diskMetaRef.current = meta;
       lastLoadedContentRef.current = text;
 
@@ -196,10 +205,17 @@ export const TextEditor: FC<TextEditorProps> = memo(({
       setConflictNotice(false);
       setDiffDiskContent(null);
       notifiedModTimeRef.current = 0;
+      return true;
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || filePathRef.current !== targetPath) return false;
+      if (contentRef.current !== null) {
+        setConflictNotice(true);
+        if (!preserveEdits) void showAlert(String(err), '读取磁盘文件失败');
+        return false;
+      }
       setError(String(err));
       setContent(null);
+      return false;
     }
   }, [filePath]);
 
@@ -288,7 +304,7 @@ export const TextEditor: FC<TextEditorProps> = memo(({
       if (meta.lastModified === diskMetaRef.current.lastModified && meta.size === diskMetaRef.current.size) return;
 
       if (!isDirtyRef.current) {
-        await loadFileContent(true);
+        await loadFileContent(true, true);
         return;
       }
       if (meta.lastModified !== notifiedModTimeRef.current) {
@@ -631,8 +647,7 @@ export const TextEditor: FC<TextEditorProps> = memo(({
   }, [filePath, content, reportDirty]);
 
   const handleDiscard = useCallback(async () => {
-    await loadFileContent(true);
-    reportDirty(false);
+    if (await loadFileContent(true)) reportDirty(false);
   }, [loadFileContent, reportDirty]);
 
   const openDiffView = useCallback(async () => {

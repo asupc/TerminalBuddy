@@ -5,8 +5,20 @@ use tokio::net::TcpListener;
 use crate::services::{ClaudeHookService, CLAUDE_HOOK_PORT};
 use crate::web::handlers::claude_hook_handler;
 
+// An explicit override permits a separate local server without disrupting the desktop listener.
+// Port 0 lets the OS allocate a free loopback port; hooks use the resolved bound port.
+fn configured_port(value: Option<&str>) -> Result<u16, String> {
+    match value {
+        None => Ok(CLAUDE_HOOK_PORT),
+        Some(value) => value.parse::<u16>().map_err(|_| {
+            "TERMINAL_BUDDY_CLAUDE_HOOK_PORT 必须是 0 到 65535 之间的整数".to_string()
+        }),
+    }
+}
+
 pub fn bind() -> Result<std::net::TcpListener, String> {
-    let address = SocketAddr::from(([127, 0, 0, 1], CLAUDE_HOOK_PORT));
+    let configured = std::env::var("TERMINAL_BUDDY_CLAUDE_HOOK_PORT").ok();
+    let address = SocketAddr::from(([127, 0, 0, 1], configured_port(configured.as_deref())?));
     let listener = std::net::TcpListener::bind(address).map_err(|error| {
         ClaudeHookService::set_server_state(false, 0);
         format!("Claude Hook 本机服务绑定失败 {}: {}", address, error)
@@ -38,4 +50,20 @@ pub async fn run(app: crate::runtime::AppHandle, listener: std::net::TcpListener
         eprintln!("[ClaudeHook] 本机服务异常退出: {}", error);
     }
     ClaudeHookService::set_server_state(false, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hook_port_defaults_and_explicit_overrides_are_validated() {
+        assert_eq!(configured_port(None).unwrap(), CLAUDE_HOOK_PORT);
+        assert_eq!(configured_port(Some("0")).unwrap(), 0);
+        assert_eq!(configured_port(Some("19602")).unwrap(), 19602);
+        assert_eq!(configured_port(Some("65535")).unwrap(), 65535);
+        for invalid in ["", " ", "-1", "65536", "http://localhost", "19602x"] {
+            assert!(configured_port(Some(invalid)).is_err(), "{invalid}");
+        }
+    }
 }

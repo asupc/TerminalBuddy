@@ -785,7 +785,10 @@ fn retire_idle_process(cell: &Cell, worker_id: u64, idle_since: &mut Option<Inst
     // 切换模型或删除可能已交接控制权；旧 worker 不能清掉新 worker 的控制通道。
     if !control.as_ref().is_some_and(|current| current.id == worker_id) { return Ok(true); }
     let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-    if data.status != "idle" || !data.approvals.is_empty() || !data.pending_inputs.is_empty() || data.thread_id.is_none() {
+    // Codex 空预热线程尚未生成可恢复 ID，但握手就绪且无消息时仍应允许空闲回收。
+    let empty_codex_warmup = data.provider == "codex" && data.messages.is_empty();
+    if data.status != "idle" || !data.approvals.is_empty() || !data.pending_inputs.is_empty()
+        || data.thread_id.is_none() && !empty_codex_warmup {
         *idle_since = None;
         return Ok(false);
     }

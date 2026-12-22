@@ -130,6 +130,31 @@ pub(crate) fn message_fingerprint(message: &AiMessage) -> MessageFingerprint {
     (hasher.finish(), message.text.len(), message.todo)
 }
 
+/// Compute changed bodies and explicit removals from the same snapshot for every transport.
+pub(crate) fn message_delta(
+    messages: &[AiMessage],
+    previous: &mut HashMap<String, MessageFingerprint>,
+) -> (Vec<AiMessage>, Vec<String>) {
+    let mut changed = Vec::new();
+    for message in messages {
+        let fingerprint = message_fingerprint(message);
+        if previous.get(&message.id) != Some(&fingerprint) {
+            previous.insert(message.id.clone(), fingerprint);
+            changed.push(message.clone());
+        }
+    }
+    let mut removed = Vec::new();
+    if previous.len() != messages.len() {
+        let alive: HashSet<&str> = messages.iter().map(|message| message.id.as_str()).collect();
+        previous.retain(|id, _| {
+            if alive.contains(id.as_str()) { true }
+            else { removed.push(id.clone()); false }
+        });
+        removed.sort();
+    }
+    (changed, removed)
+}
+
 /// 已推送给客户端的内容指纹基线：用于计算增量消息，避免每帧全量克隆整段对话。
 #[derive(Default)]
 struct Emitted {
@@ -342,20 +367,7 @@ fn emit_update_now(cell: &Cell) {
         return;
     }
     // 增量维护已发射内容指纹：只克隆本次变化的消息，未触及的消息不再驻留第 2 份正文。
-    let mut changed: Vec<AiMessage> = Vec::new();
-    for message in &data.messages {
-        let fp = message_fingerprint(message);
-        if emitted.messages.get(&message.id) == Some(&fp) {
-            continue;
-        }
-        emitted.messages.insert(message.id.clone(), fp);
-        changed.push(message.clone());
-    }
-    if emitted.messages.len() != data.messages.len() {
-        // 消息被整段替换（/clear、resume 预填）：清掉已不存在的条目。
-        let alive: HashSet<&str> = data.messages.iter().map(|message| message.id.as_str()).collect();
-        emitted.messages.retain(|id, _| alive.contains(id.as_str()));
-    }
+    let (changed, removed) = message_delta(&data.messages, &mut emitted.messages);
     emitted.revision = data.revision;
     // metadata 只复制轻量状态，不复制 messages；先释放锁再序列化/发送。
     let mut metadata = data.metadata();
@@ -366,7 +378,7 @@ fn emit_update_now(cell: &Cell) {
     drop(emitted);
     drop(data);
     notify_session_change(&session_id, session_revision);
-    let _ = app.emit("ai-session-update", json!({"type":"update","session":metadata,"messages":changed}));
+    let _ = app.emit("ai-session-update", json!({"type":"update","session":metadata,"messages":changed,"removedMessageIds":removed}));
 }
 fn is_zero_u32_ref(value: &u32) -> bool {
     *value == 0
@@ -894,3 +906,6 @@ mod tests;
 mod todo_agent_tests;
 #[cfg(test)]
 mod interrupt_notice_tests;
+
+#[cfg(test)]
+mod lifecycle_tests;

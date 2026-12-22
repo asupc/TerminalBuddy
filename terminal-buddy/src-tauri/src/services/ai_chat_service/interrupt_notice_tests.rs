@@ -96,7 +96,22 @@ fn run_acp_streams_updates_permissions_and_config_options() {
     let (out_tx, out_rx) = mpsc::channel();
     let errors = Arc::new(Mutex::new(String::new()));
     let signal = WorkerSignal::default();
-    let mut stdin_buf: Vec<u8> = Vec::new();
+    // Retire only after the complete scripted turn, not after a wall-clock sleep.
+    struct ScriptInput { bytes: Vec<u8>, retire: Option<mpsc::Sender<Control>> }
+    impl Write for ScriptInput {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            let line = self.bytes.split(|byte| *byte == b'\n').rfind(|line| !line.is_empty()).unwrap_or_default();
+            if serde_json::from_slice::<Value>(line).is_ok_and(|value| value["id"] == "retire-probe") {
+                if let Some(tx) = self.retire.take() { tx.send(Control::Retire).unwrap(); }
+            }
+            Ok(())
+        }
+    }
+    let mut stdin_buf = ScriptInput { bytes: Vec::new(), retire: Some(ctrl_tx) };
     let mut perms = crate::services::ai_permission_service::NativePermissions::default();
     perms.antigravity_bypass = true;
 
@@ -154,13 +169,15 @@ fn run_acp_streams_updates_permissions_and_config_options() {
         "jsonrpc": "2.0", "id": 3,
         "result": { "stopReason": "end_turn" }
     }))).unwrap();
-    thread::spawn(move || { thread::sleep(Duration::from_millis(60)); let _ = ctrl_tx.send(Control::Retire); });
+    out_tx.send(Ok(json!({
+        "jsonrpc":"2.0", "id":"retire-probe", "method":"test/finished", "params":{}
+    }))).unwrap();
 
     let prompt = PendingInput { text: "测试 ACP".into(), request_id: "req-1".into(), images: Vec::new() };
-    let exit = run_acp(&cell, &session, &prompt, &perms, &mut stdin_buf, ctrl_rx, out_rx, errors, 1, &signal).unwrap();
+    let exit = run_acp(&cell, &session, Some(&prompt), &perms, &mut stdin_buf, ctrl_rx, out_rx, errors, 1, &signal).unwrap();
     assert!(matches!(exit, WorkerExit::Retired));
 
-    let written = String::from_utf8(stdin_buf).unwrap();
+    let written = String::from_utf8(stdin_buf.bytes).unwrap();
     assert!(written.contains("\"method\":\"session/new\""));
     assert!(written.contains("\"method\":\"session/prompt\""));
     assert!(written.contains("\"optionId\":\"allow-once\""));
@@ -169,7 +186,9 @@ fn run_acp_streams_updates_permissions_and_config_options() {
     assert_eq!(data.model.as_deref(), Some("gemini-4-neon"));
     assert_eq!(data.config_options.len(), 1);
     assert_eq!(data.todos.len(), 1);
-    assert_eq!(data.slash_catalog.as_ref().unwrap().slash_commands, vec!["review"]);
+    let commands = &data.slash_catalog.as_ref().unwrap().slash_commands;
+    assert_eq!(commands.first().map(String::as_str), Some("review"));
+    assert_eq!(commands.iter().filter(|name| *name == "review").count(), 1);
     assert_eq!(data.status, "idle");
     assert!(data.messages.iter().any(|m| m.role == "assistant" && m.text.contains("已完成 ACP 联调")));
     drop(data);

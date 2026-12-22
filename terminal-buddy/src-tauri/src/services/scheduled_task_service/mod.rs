@@ -483,7 +483,7 @@ fn persist_save(
     let allow_past_once = !input.enabled
         || existing_index.is_some_and(|index| {
             let old = &tasks[index];
-            schedule_key(&input.schedule) == schedule_key(&old.schedule)
+            old.enabled && schedule_key(&input.schedule) == schedule_key(&old.schedule)
                 && input.timezone.trim() == old.timezone
         });
     let mut task = crate::models::scheduled_task::validate_input_with_options(
@@ -498,11 +498,14 @@ fn persist_save(
             let old = &tasks[index];
             task.created_at = old.created_at;
             task.last_run_at = old.last_run_at;
-            // 只有调度方式 / 时区变化才重置锚点：改名、改 Prompt 不应导致立刻触发。
+            // 调度方式 / 时区变化或重新启用时重置锚点；仅改名、改 Prompt 不应改变调度。
             let schedule_changed =
                 schedule_key(&task.schedule) != schedule_key(&old.schedule) || task.timezone != old.timezone;
+            let reenabled = task.enabled && !old.enabled;
             task.last_scheduled_at = if schedule_changed {
                 Some(initial_once_anchor(&task, now_ms))
+            } else if reenabled {
+                Some(activation_anchor(old, now_ms)?)
             } else {
                 old.last_scheduled_at
             };
@@ -563,7 +566,25 @@ pub fn delete(app: &AppHandle, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn set_enabled(app: &AppHandle, id: &str, enabled: bool) -> Result<ScheduledTaskView> {
+// Activation follows creation's one-minute tolerance for a recently elapsed single run.
+// Cron resumes from now; a valid recent once run needs an at - 1 anchor to remain consumable.
+fn activation_anchor(task: &ScheduledTask, now_ms: i64) -> Result<i64> {
+    if let TaskSchedule::Once { run_at } = &task.schedule {
+        let tz = parse_timezone(&task.timezone)?;
+        let at = once_as_utc(run_at, tz).ok_or("单次执行时间无效，请修改计划后重试")?;
+        let now = Utc.timestamp_millis_opt(now_ms).single().ok_or("当前调度时间无效")?;
+        if at < now - Duration::minutes(1) {
+            return Err("单次计划时间已过期，请修改执行时间或使用立即执行".into());
+        }
+        let anchor = task.last_scheduled_at.unwrap_or(task.created_at);
+        if at <= now && anchor >= at.timestamp_millis() {
+            return Err("单次计划已执行或已跳过，请修改执行时间或使用立即执行".into());
+        }
+    }
+    Ok(initial_once_anchor(task, now_ms))
+}
+
+fn persist_enabled(id: &str, enabled: bool, now_ms: i64) -> Result<ScheduledTask> {
     let task = {
         let _guard = store_lock().lock().unwrap_or_else(|error| error.into_inner());
         let mut tasks = load_defs()?;
@@ -572,16 +593,21 @@ pub fn set_enabled(app: &AppHandle, id: &str, enabled: bool) -> Result<Scheduled
             .position(|task| task.id == id)
             .ok_or_else(|| "定时任务不存在，可能已被删除".to_string())?;
         let task = &mut tasks[index];
+        if task.enabled == enabled { return Ok(task.clone()); }
+        let next_anchor = if enabled { Some(activation_anchor(task, now_ms)?) } else { task.last_scheduled_at };
         task.enabled = enabled;
         // 重新启用时从当前时刻起算，避免停机期间错过的时间立即补跑。
-        if enabled {
-            task.last_scheduled_at = Some(Utc::now().timestamp_millis());
-        }
-        task.updated_at = Utc::now().timestamp_millis();
+        task.last_scheduled_at = next_anchor;
+        task.updated_at = now_ms;
         let task = task.clone();
         save_defs(&tasks)?;
         task
     };
+    Ok(task)
+}
+
+pub fn set_enabled(app: &AppHandle, id: &str, enabled: bool) -> Result<ScheduledTaskView> {
+    let task = persist_enabled(id, enabled, Utc::now().timestamp_millis())?;
     emit_changed(app, Some(id.to_string()), if enabled { "enabled" } else { "disabled" });
     Ok(view_for(task, Utc::now()))
 }

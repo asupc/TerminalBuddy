@@ -245,7 +245,35 @@ fn next_run_resets_after_schedule_edit() {
     // 修改调度后从当前时刻重新计算，下次执行一定在未来。
     assert!(next_run_at(&updated, Utc.timestamp_millis_opt(2_000_000_000_000).unwrap())
         .is_some_and(|next| next > 2_000_000_000_000));
+    // Enabling from the edit dialog must use the same fresh anchor as the quick toggle.
+    let mut disabled = make_input(Some(updated.id.clone()), "30 10 * * *");
+    disabled.enabled = false;
+    persist_save(disabled, &projects, &profiles, 2_000_000_010_000).unwrap();
+    let (reenabled, _) = persist_save(
+        make_input(Some(updated.id.clone()), "30 10 * * *"), &projects, &profiles, 2_000_000_020_000,
+    ).unwrap();
+    let now = Utc::now();
+    let recent_at = now - Duration::seconds(30);
+    let schedule = TaskSchedule::Once { run_at: recent_at.with_timezone(&chrono_tz::Asia::Shanghai)
+        .format("%Y-%m-%dT%H:%M:%S").to_string() };
+    let mut once_input = make_input(None, "* * * * *");
+    once_input.schedule = schedule.clone();
+    once_input.enabled = false;
+    let (once_task, _) = persist_save(once_input, &projects, &profiles, now.timestamp_millis()).unwrap();
+    {
+        let _guard = store_lock().lock().unwrap();
+        let mut tasks = load_defs().unwrap();
+        let task = tasks.iter_mut().find(|task| task.id == once_task.id).unwrap();
+        let TaskSchedule::Once { run_at } = &task.schedule else { unreachable!() };
+        task.last_scheduled_at = Some(once_as_utc(run_at, chrono_tz::Asia::Shanghai).unwrap().timestamp_millis());
+        save_defs(&tasks).unwrap();
+    }
+    let mut reenabling_once = make_input(Some(once_task.id), "* * * * *");
+    reenabling_once.schedule = schedule;
+    let replay = persist_save(reenabling_once, &projects, &profiles, now.timestamp_millis());
     cleanup(&dir);
+    assert_eq!(reenabled.last_scheduled_at, Some(2_000_000_020_000));
+    assert!(replay.is_err(), "the edit dialog must not replay a consumed once run either");
 }
 
 #[test]
@@ -382,4 +410,72 @@ fn terminal_classifier_handles_completion_interruption_and_stop() {
         classify_terminal_snapshot(&mut true, &mut 1, Some("claude"), "idle", Some("interrupted"), 0, false),
         TerminalRunAction::Failed { message: "Agent 回合已被中断".into() }
     );
+}
+
+#[test]
+fn repeated_enable_request_keeps_the_unconsumed_schedule_anchor() {
+    let dir = test_data_dir("enable-idempotency");
+    let mut task = fixed_task(TaskSchedule::Cron { expression: "* * * * *".into() });
+    task.last_scheduled_at = Some(1_000);
+    save_defs(&[task.clone()]).unwrap();
+    let saved = persist_enabled(&task.id, true, 200_000).unwrap();
+    cleanup(&dir);
+    assert_eq!(saved.last_scheduled_at, Some(1_000), "retrying enable must not skip due occurrences");
+}
+
+#[test]
+fn enabling_an_expired_once_task_is_rejected_without_writing_an_unschedulable_task() {
+    let dir = test_data_dir("enable-expired-once");
+    let mut task = fixed_task(TaskSchedule::Once { run_at: "2026-11-20T17:00".into() });
+    task.enabled = false;
+    save_defs(&[task.clone()]).unwrap();
+    let now = utc(2026, 11, 20, 9, 5);
+    let result = persist_enabled(&task.id, true, now.timestamp_millis());
+    let stored = load_defs().unwrap();
+    cleanup(&dir);
+    assert!(result.is_err(), "an expired once task otherwise stays enabled forever without a next run");
+    assert!(!stored[0].enabled);
+}
+
+#[test]
+fn enabling_a_future_once_task_keeps_it_schedulable() {
+    let dir = test_data_dir("enable-future-once");
+    let mut task = fixed_task(TaskSchedule::Once { run_at: "2026-11-20T17:10".into() });
+    task.enabled = false;
+    save_defs(&[task.clone()]).unwrap();
+    let now = utc(2026, 11, 20, 9, 5);
+    let saved = persist_enabled(&task.id, true, now.timestamp_millis()).unwrap();
+    cleanup(&dir);
+    assert!(saved.enabled);
+    assert_eq!(next_run_at(&saved, now), Some(utc(2026, 11, 20, 9, 10).timestamp_millis()));
+}
+
+#[test]
+fn enabling_a_recent_once_task_does_not_orphan_its_unconsumed_occurrence() {
+    let dir = test_data_dir("enable-recent-once");
+    let mut task = fixed_task(TaskSchedule::Once { run_at: "2026-11-20T17:00:00".into() });
+    task.enabled = false;
+    save_defs(&[task.clone()]).unwrap();
+    let at = utc(2026, 11, 20, 9, 0);
+    let now = at + Duration::seconds(30);
+    let saved = persist_enabled(&task.id, true, now.timestamp_millis()).unwrap();
+    cleanup(&dir);
+    assert_eq!(saved.last_scheduled_at, Some(at.timestamp_millis() - 1));
+    assert_eq!(due_occurrence(&saved, now), Some((at, true)));
+}
+
+#[test]
+fn reenabling_a_consumed_once_run_does_not_replay_it_within_the_grace_window() {
+    let dir = test_data_dir("enable-consumed-once");
+    let at = utc(2026, 11, 20, 9, 0);
+    let mut task = fixed_task(TaskSchedule::Once { run_at: "2026-11-20T17:00:00".into() });
+    task.enabled = false;
+    task.last_scheduled_at = Some(at.timestamp_millis());
+    save_defs(&[task.clone()]).unwrap();
+    let result = persist_enabled(&task.id, true, (at + Duration::seconds(30)).timestamp_millis());
+    let stored = load_defs().unwrap();
+    cleanup(&dir);
+    assert!(result.is_err());
+    assert!(!stored[0].enabled);
+    assert_eq!(stored[0].last_scheduled_at, task.last_scheduled_at);
 }
