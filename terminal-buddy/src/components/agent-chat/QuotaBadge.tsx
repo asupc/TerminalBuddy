@@ -47,7 +47,8 @@ export function QuotaBadge({ usage, compactions }: { usage?: AiUsage | null; com
     return { used, win, ctxPct, totalTokens: totalIn + totalOut };
   }, [usage]);
 
-  if (summary.ctxPct == null && summary.totalTokens === 0) return null;
+  const compactionCount = compactions && compactions > 0 ? compactions : 0;
+  if (summary.ctxPct == null && summary.totalTokens === 0 && compactionCount === 0) return null;
 
   const prefLabel = pref === '5h' ? '5h 窗口' : pref === 'weekly' ? '周窗口' : '上下文';
   const badgeClass = summary.ctxPct != null && summary.ctxPct >= 85
@@ -60,7 +61,7 @@ export function QuotaBadge({ usage, compactions }: { usage?: AiUsage | null; com
     `当前视图：${prefLabel}（点击切换 auto / 5h / weekly）`,
     summary.used != null && summary.win ? `上下文：${formatTokensShort(summary.used)} / ${formatTokensShort(summary.win)} (${summary.ctxPct}%)` : '',
     summary.totalTokens > 0 ? `会话累计：${formatTokensShort(summary.totalTokens)} tokens` : '',
-    compactions && compactions > 0 ? `已压缩 ${compactions} 次` : '',
+    compactionCount > 0 ? `已压缩 ${compactionCount} 次` : '',
   ].filter(Boolean).join('\n');
 
   return (
@@ -68,7 +69,12 @@ export function QuotaBadge({ usage, compactions }: { usage?: AiUsage | null; com
       <Gauge aria-hidden="true" />
       <span>
         {prefLabel}
-        {summary.ctxPct != null ? ` ${summary.ctxPct}%` : ` ${formatTokensShort(summary.totalTokens)}`}
+        {summary.ctxPct != null
+          ? ` ${summary.ctxPct}%`
+          : summary.totalTokens > 0
+            ? ` ${formatTokensShort(summary.totalTokens)}`
+            : ''}
+        {compactionCount > 0 ? ` · 压缩 ${compactionCount} 次` : ''}
       </span>
     </button>
   );
