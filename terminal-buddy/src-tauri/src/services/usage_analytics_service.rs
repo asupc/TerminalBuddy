@@ -657,7 +657,7 @@ fn parse_claude_jsonl_events(path: &Path) -> Vec<UsageEvent> {
             .and_then(Value::as_str)
             .or_else(|| val.get("requestId").and_then(Value::as_str))
             .map(str::to_string)
-            .unwrap_or_else(|| format!("{}:{}", file_stem, line_idx));
+            .unwrap_or_else(|| format!("{}:{}:{}:{}:{}", ts_ms, fresh_input, cache_read, cache_write, output));
 
         let duration_ms = last_user_ts
             .filter(|u| ts_ms > *u && ts_ms.saturating_sub(*u) <= 10 * 60 * 1000)
@@ -884,7 +884,11 @@ fn parse_codex_jsonl_events(path: &Path) -> Vec<UsageEvent> {
             }
         });
         let (cost_usd, saved_usd) = estimate_cost_usd(&model, fresh_input, cache_read, 0, output);
-        let dedup_key = format!("codex:{}:{}:{}", session_id, ts_ms, line_idx);
+        let dedup_key = if let Some(curr) = curr_total {
+            format!("codex:{}:tot:{}:{}:{}:{}", session_id, curr.0, curr.1, curr.2, curr.3)
+        } else {
+            format!("codex:{}:{}:{}:{}:{}:{}", session_id, ts_ms, raw_in, cache_read, output, reasoning)
+        };
 
         events.push(UsageEvent {
             id: dedup_key.clone(),
@@ -1217,6 +1221,7 @@ fn collect_all_events(force_refresh: bool) -> Vec<UsageEvent> {
         for ev in cached_or_parse(&file, false, force_refresh, parse_claude_jsonl_events) {
             if let Some(ref tid) = ev.thread_id {
                 covered_threads.insert(format!("claude:{}", tid));
+                covered_threads.insert(format!("{}:{}", ev.platform, tid));
             }
             dedup.insert(ev.dedup_key.clone(), ev);
         }
@@ -1244,6 +1249,7 @@ fn collect_all_events(force_refresh: bool) -> Vec<UsageEvent> {
         for ev in cached_or_parse(&file, false, force_refresh, parse_codex_jsonl_events) {
             if let Some(ref tid) = ev.thread_id {
                 covered_threads.insert(format!("codex:{}", tid));
+                covered_threads.insert(format!("{}:{}", ev.platform, tid));
             }
             dedup.insert(ev.dedup_key.clone(), ev);
         }
@@ -1273,6 +1279,7 @@ fn collect_all_events(force_refresh: bool) -> Vec<UsageEvent> {
         for ev in cached_or_parse(&db, true, force_refresh, parse_antigravity_db_events) {
             if let Some(ref tid) = ev.thread_id {
                 covered_threads.insert(format!("antigravity:{}", tid));
+                covered_threads.insert(format!("{}:{}", ev.platform, tid));
             }
             dedup.entry(ev.dedup_key.clone()).or_insert(ev);
         }
