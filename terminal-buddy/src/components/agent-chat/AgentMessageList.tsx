@@ -1237,7 +1237,9 @@ export const AgentMessageList = memo(function AgentMessageList({
             </span>
             {/* 思考内容贴在状态行下方：折叠态一行跟随最新思考，展开可看尾部全文。
                 没有思考（如纯工具执行）时面板自身返回 null，不影响原有观感。 */}
-            {thinking && <ThinkingPanel thinking={thinking} running />}
+            {thinking && (busyText !== '后台任务执行中' || thinking.active) && (
+              <ThinkingPanel thinking={thinking} running={busyText !== '后台任务执行中' || thinking.active} />
+            )}
           </div>
         </div>
       )}

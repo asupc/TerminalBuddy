@@ -176,6 +176,14 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
             // 回合已结算但后台任务仍在执行：转入 background 而不是停在 running，
             // App 端按「后台任务执行中」展示，任务清空后由上方分支转 idle。
             update(cell, |data| { if data.status == "running" { data.status = "background".into(); } });
+            // 不再阻塞用户的排队消息：即使后台任务尚未结束也允许立刻开启新回合。
+            if let Some(stdin) = input.as_mut() {
+                if take_pending_for_claude(cell, stdin)?.is_some() {
+                    turn = Uuid::new_v4().to_string();
+                    pending_results = 1;
+                    turn_progress = Instant::now();
+                }
+            }
         }
         let idle_ready = pending_results == 0 && tasks.tasks.is_empty() && pending.is_empty() && !waiting_for_hook;
         if !idle_ready { idle_since = None; }

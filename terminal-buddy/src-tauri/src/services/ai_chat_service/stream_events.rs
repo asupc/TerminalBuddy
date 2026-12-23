@@ -435,7 +435,15 @@ impl ClaudeBackgroundTasks {
             if let Some(tasks) = value["tasks"].as_array() {
                 // 新版 CLI 的完整快照优先于开始/完成事件，两者的到达顺序没有保证。
                 self.has_snapshot = true;
-                self.tasks = tasks.iter().filter(|task| task["ambient"] != true && task["awaited"] != true)
+                self.tasks = tasks.iter()
+                    .filter(|task| {
+                        task["ambient"] != true
+                            && task["awaited"] != true
+                            && !matches!(
+                                task["status"].as_str(),
+                                Some("completed" | "failed" | "stopped" | "cancelled" | "canceled")
+                            )
+                    })
                     .filter_map(|task| task["task_id"].as_str().filter(|id| !id.is_empty()).map(str::to_string)).collect();
             }
             return;
@@ -443,9 +451,10 @@ impl ClaudeBackgroundTasks {
         if !matches!(subtype, "task_started" | "task_progress" | "task_notification") { return; }
         if value["ambient"] == true || value["awaited"] == true { return; }
         let Some(id) = value["task_id"].as_str().filter(|id| !id.is_empty()) else { return; };
-        if !self.has_snapshot {
-            if subtype == "task_started" && value["is_backgrounded"] != false { self.tasks.insert(id.into()); }
-            if subtype == "task_notification" { self.tasks.remove(id); }
+        if subtype == "task_notification" {
+            self.tasks.remove(id);
+        } else if !self.has_snapshot && subtype == "task_started" && value["is_backgrounded"] != false {
+            self.tasks.insert(id.into());
         }
         let status = match subtype {
             "task_started" => "任务已启动",
