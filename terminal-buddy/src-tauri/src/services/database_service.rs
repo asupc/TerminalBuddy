@@ -37,19 +37,20 @@ impl DatabaseService {
 
     /// 在指定数据目录打开数据库（导入到默认目录时不能沿用当前自定义目录）。
     pub(crate) fn open_at(data_dir: &std::path::Path) -> Result<Connection, String> {
-        fs::create_dir_all(data_dir).map_err(|error| format!("创建数据库目录失败: {}", error))?;
         let db_path = data_dir.join("terminal_buddy.db");
-        let existed_before_open = db_path.exists();
+        let fast_migrated = migrated_dbs()
+            .lock()
+            .map(|set| set.contains(&db_path))
+            .unwrap_or(false)
+            && db_path.exists();
+        if !fast_migrated {
+            fs::create_dir_all(data_dir).map_err(|error| format!("创建数据库目录失败: {}", error))?;
+        }
         let mut connection = Connection::open(&db_path)
             .map_err(|error| format!("打开 SQLite 数据库失败: {}", error))?;
         connection
             .busy_timeout(Duration::from_secs(5))
             .map_err(|error| format!("设置 SQLite 超时失败: {}", error))?;
-        let fast_migrated = existed_before_open
-            && migrated_dbs()
-                .lock()
-                .map(|set| set.contains(&db_path))
-                .unwrap_or(false);
         if fast_migrated {
             connection
                 .execute_batch(

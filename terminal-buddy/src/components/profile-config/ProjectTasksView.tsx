@@ -182,9 +182,12 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
       relayCollapsed,
       replayCollapsed,
     };
-    void writeClientData('project_tasks_view', JSON.stringify(state)).catch(error => {
-      console.error('保存项目与任务展开状态失败：', error);
-    });
+    const timer = window.setTimeout(() => {
+      void writeClientData('project_tasks_view', JSON.stringify(state)).catch(error => {
+        console.error('保存项目与任务展开状态失败：', error);
+      });
+    }, 400);
+    return () => window.clearTimeout(timer);
   }, [viewStateLoaded, expandedIds, expandedConfigIds, toolsCollapsed, projectsCollapsed, recentCollapsed, relayCollapsed, replayCollapsed]);
 
   useEffect(() => {

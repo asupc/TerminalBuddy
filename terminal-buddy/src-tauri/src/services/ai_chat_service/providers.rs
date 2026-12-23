@@ -79,8 +79,8 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
                 }
             }
         }
-        // 正文持续入内存，每秒合并一次原子落盘；空闲且没有变化时不重复写历史。
-        if checkpoint.elapsed() >= Duration::from_secs(1) {
+        // 正文持续入内存，每 5 秒合并一次原子落盘；空闲且没有变化时不重复写历史，回合结束/审批/退出会立即落盘。
+        if checkpoint.elapsed() >= Duration::from_secs(5) {
             let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
             if data.revision != persisted_revision {
                 persist_data(cell, &data)?;
@@ -674,7 +674,7 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
                 turn_request = Some(codex_request(stdin, &mut next_id, "turn/start", params)?);
             }
         }
-        if checkpoint.elapsed() > Duration::from_secs(5) {
+        if checkpoint.elapsed() > Duration::from_secs(10) {
             let revision = cell.data.lock().map_err(|_| "AI 会话状态不可用")?.revision;
             if revision != last_persisted { persist(cell)?; last_persisted = revision; }
             checkpoint = Instant::now();

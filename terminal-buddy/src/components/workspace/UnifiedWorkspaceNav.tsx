@@ -223,7 +223,10 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
       collapsedProjects: [...collapsedProjects],
       expandedCmdGroups: [...expandedCmdGroups],
     };
-    void writeClientData('unified_workspace_view', JSON.stringify(state)).catch(() => {});
+    const timer = window.setTimeout(() => {
+      void writeClientData('unified_workspace_view', JSON.stringify(state)).catch(() => {});
+    }, 400);
+    return () => window.clearTimeout(timer);
   }, [viewStateLoaded, collapsedProjects, expandedCmdGroups]);
 
   // Resizable panel width synced with configNavWidth

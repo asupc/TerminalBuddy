@@ -893,6 +893,18 @@ pub(crate) fn summaries_with_live_agents(
     if terminal_pids.is_empty() {
         return (HashMap::new(), HashSet::new(), HashSet::new());
     }
+    type SummaryCache = (Vec<(String, u32)>, Instant, HashMap<String, TerminalTaskSummary>, HashSet<String>, HashSet<String>);
+    static SUMMARY_CACHE: OnceLock<Mutex<Option<SummaryCache>>> = OnceLock::new();
+    let mut cache_key = terminal_pids.clone();
+    cache_key.sort();
+    {
+        let cache = SUMMARY_CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ref key, ref at, ref map, ref codex, ref agy)) = *cache {
+            if key == &cache_key && at.elapsed() < Duration::from_millis(1500) {
+                return (map.clone(), codex.clone(), agy.clone());
+            }
+        }
+    }
     let mut all: HashMap<_, _> = {
         let current = terminals().lock().unwrap_or_else(|e| e.into_inner());
         terminal_pids.iter().filter_map(|(id, _)| current.get(id).map(|tracked| (id.clone(), tracked.clone()))).collect()
@@ -965,6 +977,8 @@ pub(crate) fn summaries_with_live_agents(
             result.remove(&id);
         }
     }
+    let mut cache = SUMMARY_CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
+    *cache = Some((cache_key, Instant::now(), result.clone(), codex_live.clone(), agy_discovery.live_terminals.clone()));
     (result, codex_live, agy_discovery.live_terminals)
 }
 

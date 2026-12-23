@@ -338,7 +338,7 @@ export const TextEditor: FC<TextEditorProps> = memo(({
     }
     pollTimerRef.current = setInterval(() => {
       if (!document.hidden) void checkDiskChange();
-    }, 3000);
+    }, 5000);
     const unlistenVisible = onPageVisible(() => { void checkDiskChange(); });
     return () => {
       unlistenVisible();
