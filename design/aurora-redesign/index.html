@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Aurora Islands · 极光浮岛 — TerminalBuddy 完整 UI 设计</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="tokens.css" />
+<link rel="stylesheet" href="aurora.css" />
+<style>
+  /* 仅原型导览提示样式 */
+  .brand-tour-btn:hover{color:#fff}
+  .hidden{display:none!important}
+</style>
+</head>
+<body data-mode="night" data-hue="aurora">
+
+<!-- 环境极光背景 -->
+<div class="aurora-scene" aria-hidden="true"><div class="orb o1"></div><div class="orb o2"></div><div class="orb o3"></div><div class="orb o4"></div></div>
+
+<!-- 设计评审导览条（非产品 UI） -->
+<div class="review-bar" id="reviewBar">
+  <div class="rv-l">
+    <span class="rv-tag">AURORA 设计导览</span>
+    <div class="rv-seg" id="rvPages">
+      <button class="active" data-rv="chat">AI 对话</button>
+      <button data-rv="term">终端与分屏</button>
+      <button data-rv="diff">Git Diff</button>
+      <button data-rv="tasks">定时任务</button>
+      <button data-rv="settings">设置中心</button>
+      <button data-rv="usage">用量中心</button>
+    </div>
+    <button class="rv-btn" id="rvOverlays">浮层组件演示</button>
+  </div>
+  <div class="rv-r">
+    <div class="rv-seg" id="rvMode">
+      <button class="active" data-mode-btn="night">深空暗夜</button>
+      <button data-mode-btn="mist">晨雾浅色</button>
+    </div>
+    <select class="rv-select" id="rvHue" title="极光氛围色">
+      <option value="aurora">极光青紫</option>
+      <option value="sunset">日落霞光</option>
+      <option value="emerald">翡翠秘境</option>
+      <option value="glacier">冰川蓝调</option>
+    </select>
+    <div class="rv-seg" id="rvSize">
+      <button class="active" data-size="desk">桌面</button>
+      <button data-size="compact">紧凑</button>
+      <button data-size="phone">手机 390</button>
+    </div>
+    <a class="rv-btn" href="DESIGN.md" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center">设计规范文档 ↗</a><button class="rv-btn" id="btnReset">重置状态</button>
+    <button class="rv-btn" id="btnHideTour" title="快捷键 H">全屏看效果 H</button>
+  </div>
+</div>
+
+<div class="stage-host" id="stageHost">
+  <!-- 手机形态外框（非手机模式时无样式包裹） -->
+  <div id="deviceWrap">
+    <div class="phone-screen" id="phoneScreen">
+      <div class="app-shell" id="appShell">
+        <!-- 顶栏浮岛 -->
+        <header class="top-isle isle">
+          <div class="tb-group">
+            <button class="icon-btn mobile-only" id="mMenuBtn" title="工作区导航" style="margin-right:2px">${icon('menu',17)}</button>
+            <div class="app-logo">❯</div>
+            <span class="app-name">TerminalBuddy</span>
+            <button class="proj-pill" id="projSwitchBtn" title="切换项目">${icon('folder',13)}<span id="curProjName">terminal-buddy</span>${icon('chevron-down',12)}</button>
+            <button class="icon-btn hide-on-compact" id="btnToggleNav" title="显示 / 隐藏工作区岛">${icon('panel-left',15)}</button>
+          </div>
+
+          <button class="tb-search" id="openPaletteBtn">${icon('search',13)}<span>搜索会话、文件或执行命令…</span><kbd>Ctrl K</kbd></button>
+
+          <div class="tb-group">
+            <button class="skin-trigger" id="skinBtn" title="皮肤与外观">${icon('palette',14)}<span id="skinBtnLabel">极光浮岛 · 深空</span>${icon('chevron-down',11)}</button>
+            <button class="icon-btn hide-on-compact" id="btnSplitQuick" title="分屏切换">${icon('columns',15)}</button>
+            <button class="icon-btn hide-on-compact" id="btnToggleSide" title="显示 / 隐藏历史与上下文岛">${icon('panel-right',15)}</button>
+            <button class="icon-btn" id="btnSettingsOpen" title="设置">${icon('settings',16)}</button>
+            <div class="win-ctrls" aria-label="窗口控制">
+              <button title="最小化">—</button>
+              <button title="最大化">□</button>
+              <button class="close" title="关闭">✕</button>
+            </div>
+          </div>
+        </header>
+
+        <!-- 群岛主体 -->
+        <div class="archipelago" id="archi">
+          <!-- 左岛：工作区 -->
+          <aside class="nav-isle isle" id="navIsle">
+            <div class="isle-head">
+              <span class="isle-title">${icon('grid',14)}工作区</span>
+              <button class="add-orb" id="newSessionBtn" title="新建会话 / 终端">${icon('plus',15)}</button>
+            </div>
+            <div class="nav-search">${icon('search',13)}<input id="treeSearch" placeholder="筛选项目、会话或命令…"/></div>
+            <div class="nav-filters" id="treeFilters">
+              <button class="pill-chip active" data-tf="all">全部</button>
+              <button class="pill-chip" data-tf="run">活跃</button>
+              <button class="pill-chip attn" data-tf="att">待审批 <span id="attChipN">2</span></button>
+            </div>
+            <div class="tree-area" id="treeArea"></div>
+            <div class="nav-usage" id="navUsageCard" title="打开 AI 用量统计中心">
+              <div class="nu-top"><span>今日 AI 用量</span><span>查看详情 →</span></div>
+              <div class="nu-num">2.4M <span style="font-size:11px;font-weight:500;color:var(--text-3)">tokens</span></div>
+              <div class="nu-bar"><i></i></div>
+            </div>
+          </aside>
+
+          <!-- 中央主岛 -->
+          <main class="main-isle isle" id="mainIsle">
+            <div class="main-top" id="mainTop">
+              <div class="tab-track" id="tabTrack" role="tablist"></div>
+              <button class="model-cap proj-pill" id="topModelBtn" style="height:30px;font-size:12px">${icon('sparkles',12)}<span id="topModelTxt">Claude Sonnet 4.6</span>${icon('chevron-down',11)}</button>
+            </div>
+
+            <!-- 快捷运行栏 -->
+            <div class="run-bar" id="runBar">
+              <div class="crumb"><span class="crumb-proj">terminal-buddy</span><span>/</span><b id="crumbSession">修复 PTY 断线重连</b></div>
+              <div class="rb-group">
+                <span class="tag gray mono hide-on-compact" style="font-weight:500">${icon('git-branch',11)} feat/pty-reconnect</span>
+                <div class="qrun">
+                  <select id="quickCmd" aria-label="快捷命令"><option>pnpm dev:web</option><option>cargo test --lib</option><option>npm run tauri dev</option></select>
+                  <button id="quickRunBtn" title="立即运行">${icon('play',10)}运行</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="stage" id="stageViews">
+              <!-- 1. AI 对话视图 -->
+              <section class="view active" id="v-chat">
+                <div class="chat-scroll" id="chatScroll">
+                  <div class="chat-flow" id="chatFlow"></div>
+                  <button class="scroll-bottom glass-float" id="scrollBottomBtn">${icon('arrow-down',12)}<span>回到底部</span></button>
+                </div>
+                <div class="dock-wrap">
+                  <div class="dock glass-float" id="composerDock">
+                    <div class="d-chips" id="composerChips">
+                      <span class="f-chip">${icon('file',11)}@terminal_service.rs<button title="移除引用" data-rm-chip="1">×</button></span>
+                    </div>
+                    <textarea id="chatInput" rows="2" placeholder="输入消息，@ 引用文件，/ 调用命令…（Enter 发送，Shift+Enter 换行）"></textarea>
+                    <div class="d-bar">
+                      <div class="d-left">
+                        <button class="d-pill icon-only" title="添加附件">${icon('plus',15)}</button>
+                        <button class="d-pill icon-only model-hide-m" title="上传图片或文件">${icon('paperclip',13)}</button>
+                        <button class="d-pill" id="planToggleBtn" title="计划模式：先出方案再动手">Plan</button>
+                        <button class="d-pill" id="permDropdownBtn" title="工具权限模式">${icon('shield',12)}<span id="permTxt">自动编辑</span>${icon('chevron-down',10)}</button>
+                        <button class="d-pill model-hide-m" id="modelDropdownBtn" title="切换模型">${icon('sparkles',12)}<span id="modelTxt">Claude Sonnet 4.6</span>${icon('chevron-down',10)}</button>
+                      </div>
+                      <div class="d-right" id="composerRight">
+                        <span class="ctx-pill" title="上下文窗口 76.4k / 200k">
+                          <svg class="ring-mini" viewBox="0 0 18 18"><circle cx="9" cy="9" r="7" stroke="var(--fill-active)"/><circle cx="9" cy="9" r="7" stroke="var(--accent)" stroke-dasharray="44" stroke-dashoffset="27" stroke-linecap="round"/></svg>38%
+                        </span>
+                        <button class="d-send" id="sendMsgBtn" title="发送">${icon('arrow-up',17)}</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- 2. 终端与分屏视图 -->
+              <section class="view" id="v-term">
+                <div class="term-view">
+                  <div class="term-toolbar">
+                    <div class="tt-left">
+                      <span class="term-info">${icon('terminal',14)}<span id="termTitleTxt">PowerShell 7 · D:\terminal-buddy</span></span>
+                      <span class="tag green">已连接</span>
+                    </div>
+                    <div class="tt-right">
+                      <button class="pill-chip active" data-split="off" style="padding:3px 10px">单窗格</button>
+                      <button class="pill-chip" data-split="2x1" style="padding:3px 10px">左右 2 分屏</button>
+                      <button class="pill-chip" data-split="2x2" style="padding:3px 10px">2×2 四宫格</button>
+                      <button class="icon-btn" title="放大字号">${icon('plus',14)}</button>
+                    </div>
+                  </div>
+                  <div id="termSingle" class="term-screen">
+                    <div id="termLinesBox"></div>
+                    <div class="term-in"><span style="color:#56C8F5">PS D:\terminal-buddy&gt;</span><input id="termInputMain" placeholder="输入命令回车：git log --oneline -3、git status、pnpm build、ls" autocomplete="off"/></div>
+                  </div>
+                  <div id="termSplit" class="split-grid" style="display:none"></div>
+                </div>
+              </section>
+
+              <!-- 3. Git Diff 视图 -->
+              <section class="view" id="v-diff">
+                <div class="diff-wrap">
+                  <div class="commit-bar">
+                    <input class="text-in" id="commitInput" placeholder="输入提交说明，或让 AI 根据变更生成…" value="fix(terminal): 重连恢复时按 lastSeq 回放增量缓冲"/>
+                    <button class="btn sm" id="genCommitBtn">${icon('sparkles',12)}AI 生成</button>
+                    <button class="btn sm primary" id="doCommitBtn">提交</button>
+                    <button class="btn sm model-hide-m" id="doPushBtn">提交并推送</button>
+                  </div>
+                  <div class="diff-main">
+                    <div class="diff-files" id="diffFilesList"></div>
+                    <div class="diff-code-card">
+                      <div class="dc-hd">
+                        <span class="mono" id="diffFileTitle" style="font-size:12px">src/services/sessionRestore.ts</span>
+                        <span class="st-a" id="diffStatA">+42</span><span class="st-d" id="diffStatD">−6</span>
+                        <div style="margin-left:auto;display:flex;gap:6px">
+                          <button class="btn tiny" id="aiReviewDiffBtn">${icon('sparkles',11)}AI 审查变更</button>
+                          <button class="btn tiny" id="openInTermBtn">在终端打开</button>
+                        </div>
+                      </div>
+                      <div id="aiReviewBox" style="display:none;margin:10px 12px 0;padding:11px 13px;border-radius:12px;background:var(--purple-dim);border:1px solid color-mix(in srgb,var(--purple) 30%,transparent);font-size:12.5px;line-height:1.65">
+                        <strong style="color:var(--purple)">✦ AI 变更审查意见</strong>：增量回放顺序正确，先挂载再回放可避免丢字节。建议补一处边界保护：当 <code>lastSeq</code> 早于后端环形缓冲最早游标（溢出窗口）时，回退为全量快照而不是丢弃。除此之外可以提交。
+                      </div>
+                      <div class="dc-body" id="diffCodeBody"></div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- 4. 定时任务工作区标签 -->
+              <section class="view" id="v-tasks">
+                <div class="tasks-shell" id="tasksPageBox"></div>
+              </section>
+
+              <!-- 5. 移动端「我的」页面 -->
+              <section class="view" id="v-mine">
+                <div class="tasks-shell" id="minePageBox"></div>
+              </section>
+            </div>
+          </main>
+
+          <!-- 右岛：历史与上下文 -->
+          <aside class="side-isle isle" id="sideIsle">
+            <div class="seg-tabs" style="margin-top:11px" id="sideSeg">
+              <button class="active" data-sp="history">历史会话</button>
+              <button data-sp="files">文件与变更</button>
+            </div>
+            <div class="r-scroll" id="sideContent"></div>
+          </aside>
+        </div>
+
+        <!-- 底部悬浮状态胶囊 -->
+        <footer class="status-pills">
+          <div class="sf-group">
+            <span class="sf-pill">${icon('git-branch',12)}feat/pty-reconnect <span style="color:var(--amber-text)">*5</span></span>
+            <button class="sf-pill" id="sbCopyPath" title="点击复制路径">D:\terminal-buddy</button>
+          </div>
+          <div class="sf-group">
+            <button class="sf-pill warn" id="sbAttBtn">◐ <span id="sbAttTxt">2 个会话等待审批</span></button>
+            <button class="sf-pill hide-on-compact" id="sbCpuBtn" title="查看资源占用趋势">${icon('cpu',12)}CPU 12% · 内存 486M</button>
+            <button class="sf-pill hide-on-compact" id="sbWebBtn">${icon('globe',11)}Web :9600</button>
+            <button class="sf-pill" id="sbUsageBtn" title="打开 AI 用量中心">
+              <svg class="ring-quota" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" stroke="var(--fill-active)"/><circle cx="8" cy="8" r="5.5" stroke="var(--accent)" stroke-dasharray="34.5" stroke-dashoffset="11" stroke-linecap="round"/></svg>配额 68%
+            </button>
+          </div>
+        </footer>
+
+        <!-- 手机底部胶囊导航坞（仅手机模式显示） -->
+        <nav class="mobile-dock glass-float" id="mobileDock">
+          <button class="active" data-mtab="chat">${icon('sparkles',18)}<span>对话</span></button>
+          <button data-mtab="work">${icon('grid',18)}<span>工作区</span></button>
+          <button data-mtab="term">${icon('terminal',18)}<span>终端</span></button>
+          <button data-mtab="mine">${icon('settings',18)}<span>我的</span></button>
+        </nav>
+      </div>
+      <div class="phone-notch"></div>
+    </div>
+  </div>
+</div>
+
+<!-- 全局浮层挂载点（所有菜单/弹窗 portal 到这里，避免被浮岛 backdrop-filter 劫持定位） -->
+<div id="overlayRoot"></div>
+<div class="toast-stack" id="toastStack"></div>
+
+<script src="icons.js"></script>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

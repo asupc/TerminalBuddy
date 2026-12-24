@@ -1,0 +1,219 @@
+/* ==========================================================================
+   Aurora Islands · 设计令牌层（与 DESIGN.md 令牌表一一对应）
+   落地时对应：terminal-buddy/src/styles/auroraSkin.css 的 [data-skin="aurora"] 与
+              [data-skin="aurora-light"] 变量定义。
+   ========================================================================== */
+
+:root {
+  /* 字体栈：系统优先，不依赖外部网络字体 */
+  --font-ui: "Plus Jakarta Sans", "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", Consolas, "Sarasa Mono SC", "Microsoft YaHei", monospace;
+
+  /* 圆角刻度（群岛曲率体系） */
+  --r-xs: 7px;       /* 标签内小徽标、代码 inline */
+  --r-sm: 10px;      /* 小按钮、工具行 */
+  --r-md: 13px;      /* 内层卡片、会话胶囊行 */
+  --r-lg: 16px;      /* 浮岛内部卡片（Todo/变更/工具卡） */
+  --r-xl: 20px;      /* 审批大卡、右侧面板 */
+  --r-isle: 22px;    /* 主工作岛外壳 */
+  --r-topbar: 18px;  /* 顶栏胶囊岛 */
+  --r-dock: 24px;    /* 悬浮输入坞 */
+  --r-pill: 999px;   /* 胶囊：标签、筛选、按钮 */
+
+  /* 间距刻度（4px 基准） */
+  --sp-1: 4px;  --sp-2: 6px;  --sp-3: 8px;  --sp-4: 12px;
+  --sp-5: 16px; --sp-6: 20px; --sp-7: 24px; --sp-8: 32px;
+
+  /* 岛间距与尺寸 */
+  --isle-gap: 12px;
+  --stage-pad: 12px;
+  --top-isle-h: 52px;
+  --nav-isle-w: 264px;
+  --side-isle-w: 256px;
+  --status-h: 32px;
+
+  /* 模糊与不透明度（由外观设置滑块实时驱动） */
+  --glass-alpha: .64;          /* 浮岛基础不透明度（0.52 ~ 0.96） */
+  --glass-blur: 26px;          /* 外层浮岛模糊半径（0 ~ 32px） */
+  --dock-alpha: .86;           /* 输入坞与浮层菜单不透明度高，保证可读 */
+
+  /* 动效 */
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
+  --t-fast: 120ms;
+  --t-med: 180ms;
+  --t-slow: 260ms;
+
+  /* z-index 梯度（与规范 7.4 一致） */
+  --z-scene: 0;
+  --z-isle: 1;
+  --z-isle-float: 20;
+  --z-dropdown: 1200;
+  --z-modal-backdrop: 2000;
+  --z-modal: 2010;
+  --z-toast: 3000;
+}
+
+/* ── 极光色氛围 4 组（深空暗夜默认色） ── */
+:root,
+body[data-hue="aurora"] {
+  --hue-1: #38BDF8; --hue-2: #818CF8; --hue-3: #C084FC;
+  --orb-1: rgba(56, 189, 248, .30);
+  --orb-2: rgba(139, 92, 246, .28);
+  --orb-3: rgba(236, 72, 153, .16);
+  --orb-4: rgba(20, 184, 166, .20);
+  --accent: #56C8F5;
+  --accent-hover: #78D7FA;
+  --accent-2: #A78BFA;
+  --accent-contrast: #061829;
+  --grad-accent: linear-gradient(135deg, #38BDF8 0%, #818CF8 52%, #C084FC 100%);
+  --grad-btn: linear-gradient(135deg, #0369A1 0%, #4338CA 55%, #6D28D9 100%);
+  --active-grad: linear-gradient(90deg, rgba(56, 189, 248, .20), rgba(167, 139, 250, .16));
+  --active-border: rgba(99, 179, 237, .32);
+}
+body[data-hue="sunset"] {
+  --hue-1: #FB923C; --hue-2: #F43F5E; --hue-3: #A855F7;
+  --orb-1: rgba(251, 146, 60, .28); --orb-2: rgba(244, 63, 94, .24);
+  --orb-3: rgba(168, 85, 247, .20); --orb-4: rgba(236, 72, 153, .18);
+  --accent: #FB923C; --accent-hover: #FDBA74; --accent-2: #F472B6; --accent-contrast: #261004;
+  --grad-accent: linear-gradient(135deg, #FB923C 0%, #F43F5E 55%, #C084FC 100%);
+  --grad-btn: linear-gradient(135deg, #C2410C 0%, #E11D48 55%, #9333EA 100%);
+  --active-grad: linear-gradient(90deg, rgba(251, 146, 60, .20), rgba(244, 63, 94, .14));
+  --active-border: rgba(251, 146, 60, .34);
+}
+body[data-hue="emerald"] {
+  --hue-1: #34D399; --hue-2: #2DD4BF; --hue-3: #38BDF8;
+  --orb-1: rgba(16, 185, 129, .28); --orb-2: rgba(45, 212, 191, .24);
+  --orb-3: rgba(132, 204, 22, .14); --orb-4: rgba(56, 189, 248, .18);
+  --accent: #34D399; --accent-hover: #6EE7B7; --accent-2: #2DD4BF; --accent-contrast: #042117;
+  --grad-accent: linear-gradient(135deg, #34D399 0%, #2DD4BF 55%, #38BDF8 100%);
+  --grad-btn: linear-gradient(135deg, #047857 0%, #0F766E 55%, #0369A1 100%);
+  --active-grad: linear-gradient(90deg, rgba(52, 211, 153, .20), rgba(56, 189, 248, .14));
+  --active-border: rgba(52, 211, 153, .34);
+}
+body[data-hue="glacier"] {
+  --hue-1: #60A5FA; --hue-2: #38BDF8; --hue-3: #67E8F9;
+  --orb-1: rgba(59, 130, 246, .28); --orb-2: rgba(56, 189, 248, .26);
+  --orb-3: rgba(103, 232, 249, .16); --orb-4: rgba(99, 102, 241, .18);
+  --accent: #60A5FA; --accent-hover: #93C5FD; --accent-2: #38BDF8; --accent-contrast: #07192E;
+  --grad-accent: linear-gradient(135deg, #60A5FA 0%, #38BDF8 55%, #67E8F9 100%);
+  --grad-btn: linear-gradient(135deg, #1D4ED8 0%, #0369A1 55%, #0E7490 100%);
+  --active-grad: linear-gradient(90deg, rgba(96, 165, 250, .22), rgba(56, 189, 248, .14));
+  --active-border: rgba(96, 165, 250, .34);
+}
+
+/* ── 深空暗夜（aurora 皮肤，data-theme="dark"） ── */
+:root,
+body[data-mode="night"] {
+  color-scheme: dark;
+  --bg-base: #0A1020;
+  --surface-rgb: 23 32 56;             /* 浮岛底色 RGB 通道，用于拼 rgba */
+  --surface-solid: #171F38;
+  --elevated-solid: #1E2B4A;
+  --inset-bg: rgba(6, 10, 24, .56);     /* 终端、代码块、命令框底色 */
+  --inset-solid: #0B1122;
+
+  --text-1: #EEF3FF;
+  --text-2: #B3C0DE;
+  --text-3: #8290B2;
+  --text-disabled: #55617E;
+
+  --stroke-1: rgba(255, 255, 255, .12); /* 岛外描边 */
+  --stroke-2: rgba(255, 255, 255, .08); /* 岛内分隔细线 */
+  --stroke-strong: rgba(255, 255, 255, .22);
+  --fill-soft: rgba(255, 255, 255, .05);
+  --fill-hover: rgba(255, 255, 255, .09);
+  --fill-active: rgba(255, 255, 255, .13);
+  --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, .09);
+
+  --green: #34D399; --green-dim: rgba(52, 211, 153, .15);
+  --amber: #FBBF24; --amber-dim: rgba(251, 191, 36, .14); --amber-line: rgba(251, 191, 36, .38);
+  --amber-text: #FCD34D;
+  --red: #FB7185;   --red-dim: rgba(251, 113, 133, .14);
+  --blue: #38BDF8;  --blue-dim: rgba(56, 189, 248, .15);
+  --purple: #A78BFA; --purple-dim: rgba(167, 139, 250, .16);
+
+  --diff-add-bg: rgba(52, 211, 153, .11); --diff-add-fg: #6EE7B7;
+  --diff-del-bg: rgba(251, 113, 133, .10); --diff-del-fg: #FDA4AF;
+
+  --shadow-isle: 0 20px 48px rgba(2, 6, 20, .42), 0 2px 8px rgba(2, 6, 20, .2);
+  --shadow-float: 0 24px 64px rgba(2, 6, 20, .56), 0 0 0 1px rgba(255, 255, 255, .04);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+/* ── 晨雾浅色（aurora-light 皮肤，data-theme="light"） ── */
+body[data-mode="mist"] {
+  color-scheme: light;
+  --bg-base: #EDF2FB;
+  --surface-rgb: 255 255 255;
+  --surface-solid: #FFFFFF;
+  --elevated-solid: #F7F9FE;
+  --inset-bg: rgba(244, 247, 255, .92);
+  --inset-solid: #F1F5FC;
+
+  --orb-1-opacity: .28;
+  --text-1: #131D36;
+  --text-2: #3D4B69;
+  --text-3: #667594;
+
+  --stroke-1: rgba(255, 255, 255, .95);
+  --stroke-2: rgba(110, 130, 180, .14);
+  --stroke-strong: rgba(110, 130, 180, .28);
+  --fill-soft: rgba(236, 241, 252, .78);
+  --fill-hover: rgba(228, 236, 252, .92);
+  --fill-active: rgba(214, 226, 250, .92);
+  --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, .9);
+
+  --green: #059669; --green-dim: rgba(16, 185, 129, .12);
+  --amber: #B45309; --amber-dim: rgba(251, 191, 36, .18); --amber-line: rgba(217, 119, 6, .35);
+  --amber-text: #B45309;
+  --red: #E11D48;   --red-dim: rgba(225, 29, 72, .09);
+  --blue: #0284C7;  --blue-dim: rgba(14, 165, 233, .12);
+  --purple: #7C3AED; --purple-dim: rgba(139, 92, 246, .12);
+
+  --diff-add-bg: rgba(16, 185, 129, .11); --diff-add-fg: #047857;
+  --diff-del-bg: rgba(225, 29, 72, .08);  --diff-del-fg: #BE123C;
+
+  --shadow-isle: 0 20px 48px rgba(76, 100, 168, .14), 0 2px 6px rgba(76, 100, 168, .06);
+  --shadow-float: 0 28px 72px rgba(60, 80, 150, .22), 0 0 0 1px rgba(120, 140, 190, .14);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+/* 晨雾下微调氛围色，使浅色底上主色不过浅 */
+body[data-mode="mist"] {
+  --accent: #0369A1; --accent-hover: #075985; --accent-contrast: #FFFFFF;
+  --grad-accent: linear-gradient(135deg, #0EA5E9 0%, #6366F1 55%, #8B5CF6 100%);
+}
+body[data-mode="mist"][data-hue="sunset"] {
+  --accent: #EA580C; --accent-hover: #C2410C; --accent-2: #DB2777; --accent-contrast: #FFFFFF;
+  --grad-accent: linear-gradient(135deg, #F97316 0%, #E11D48 55%, #A855F7 100%);
+}
+body[data-mode="mist"][data-hue="emerald"] {
+  --accent: #059669; --accent-hover: #047857; --accent-2: #0D9488; --accent-contrast: #FFFFFF;
+  --grad-accent: linear-gradient(135deg, #10B981 0%, #14B8A6 55%, #0EA5E9 100%);
+}
+body[data-mode="mist"][data-hue="glacier"] {
+  --accent: #2563EB; --accent-hover: #1D4ED8; --accent-2: #0284C7; --accent-contrast: #FFFFFF;
+  --grad-accent: linear-gradient(135deg, #3B82F6 0%, #0EA5E9 55%, #06B6D4 100%);
+}
+body[data-mode="mist"] {
+  --active-grad: linear-gradient(90deg, color-mix(in srgb, var(--accent) 14%, transparent), color-mix(in srgb, var(--accent-2) 12%, transparent));
+  --active-border: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+body[data-mode="mist"][data-hue="sunset"] { --orb-1: rgba(251,146,60,.24); --orb-2: rgba(244,63,94,.20); --orb-3: rgba(168,85,247,.16); }
+body[data-mode="mist"][data-hue="emerald"] { --orb-1: rgba(16,185,129,.24); --orb-2: rgba(45,212,191,.20); --orb-3: rgba(132,204,22,.14); }
+body[data-mode="mist"][data-hue="glacier"] { --orb-1: rgba(59,130,246,.24); --orb-2: rgba(56,189,248,.22); --orb-3: rgba(103,232,249,.18); }
+
+/* 兼容现有应用语义变量（落地映射的直接参照） */
+:root {
+  --bg-primary: var(--bg-base);
+  --bg-secondary: rgb(var(--surface-rgb) / var(--glass-alpha));
+  --bg-tertiary: var(--fill-soft);
+  --bg-elevated: var(--surface-solid);
+  --bg-overlay: rgba(6, 10, 24, .38);
+  --text-primary: var(--text-1);
+  --text-secondary: var(--text-2);
+  --text-tertiary: var(--text-3);
+  --border: var(--stroke-2);
+  --border-subtle: var(--stroke-2);
+  --list-active-bg: var(--active-grad);
+}

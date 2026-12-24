@@ -1,0 +1,200 @@
+// Aurora Islands 演示数据（对齐 TerminalBuddy 现有业务实体与 SettingsPage 分组）
+window.AU = {
+  tabs: [
+    { id: 's-claude', kind: 'chat', icon: 'sparkles', title: '修复 PTY 断线重连', status: 'att' },
+    { id: 's-codex', kind: 'chat', icon: 'bot', title: '重构设置页布局', status: 'att' },
+    { id: 's-ps', kind: 'term', icon: 'terminal', title: 'PowerShell 7', status: 'run' },
+    { id: 's-git', kind: 'diff', icon: 'git-branch', title: '未提交变更', count: 5 },
+  ],
+
+  projects: [
+    {
+      id: 'tb', name: 'terminal-buddy', color: '#38BDF8', branch: 'feat/pty-reconnect', path: 'D:\\terminal-buddy',
+      sessions: [
+        { id: 's-claude', kind: 'chat', icon: 'sparkles', title: '修复 PTY 断线重连', sub: 'Sonnet 4.6 · 刚刚更新', status: 'att', tab: 's-claude' },
+        { id: 's-codex', kind: 'chat', icon: 'bot', title: '重构设置页布局', sub: 'Codex · 等待审批', status: 'att', tab: 's-codex' },
+        { id: 's-test', kind: 'chat', icon: 'sparkles', title: '补充会话恢复单测', sub: 'Claude Code · 已完成', status: 'done', tab: 's-claude' },
+        { id: 's-ps', kind: 'term', icon: 'terminal', title: 'PowerShell 7 · 构建', sub: '本地 · pnpm build', status: 'term', tab: 's-ps', badge: 'PS7' },
+        { id: 's-git', kind: 'git', icon: 'git-branch', title: '未提交变更', sub: '+128 −34 · 5 个文件', status: 'none', tab: 's-git', badge: '5' },
+      ],
+      commands: [
+        { name: 'Claude Code', icon: 'sparkles' },
+        { name: 'Codex CLI', icon: 'bot' },
+        { name: 'pnpm dev:web', icon: 'play' },
+        { name: 'cargo test --lib', icon: 'play' },
+      ],
+      tasks: [{ id: 'cron-1', title: '每日构建巡检', sub: '每天 09:00 · 下次明早 09:00', status: 'run' }],
+    },
+    {
+      id: 'api', name: 'api-gateway', color: '#A78BFA', branch: 'main', path: 'D:\\work\\api-gateway',
+      sessions: [
+        { id: 's-ssh', kind: 'term', icon: 'terminal', title: '生产网关 · SSH', sub: 'root@10.20.0.15:22', status: 'term', tab: 's-ps', badge: 'SSH' },
+        { id: 's-api-chat', kind: 'chat', icon: 'sparkles', title: '排查 502 网关超时', sub: 'Claude Code · 昨天', status: 'done', tab: 's-claude' },
+      ],
+      commands: [{ name: 'Docker · gateway-dev', icon: 'box' }, { name: 'K8s · ingress-pod', icon: 'cloud' }],
+      tasks: [],
+    },
+  ],
+
+  history: [
+    { group: '今天', items: [
+      { provider: 'claude', name: 'Claude Code', title: '修复 PTY 断线重连输出丢失', time: '14:32', active: true, tokens: '47.6k' },
+      { provider: 'codex', name: 'Codex', title: '重构设置页为左侧分组导航', time: '14:10', tokens: '31.2k' },
+      { provider: 'claude', name: 'Claude Code', title: '补充会话恢复 Rust 单元测试', time: '11:45', tokens: '28.4k' },
+    ]},
+    { group: '昨天', items: [
+      { provider: 'claude', name: 'Claude Code', title: 'Android 端终端输入法遮挡问题', time: '20:18', tokens: '62.1k' },
+      { provider: 'antigravity', name: 'Antigravity CLI', title: '用量统计中心接口对齐', time: '16:02', tokens: '19.8k' },
+    ]},
+  ],
+
+  filesTree: [
+    { name: 'terminal-buddy', type: 'dir', open: true },
+    { name: 'docs', type: 'dir', depth: 1 },
+    { name: 'src', type: 'dir', depth: 1, open: true },
+    { name: 'components', type: 'dir', depth: 2 },
+    { name: 'services', type: 'dir', depth: 2, open: true },
+    { name: 'sessionRestore.ts', type: 'file', depth: 3, changed: 'M' },
+    { name: 'tauri.ts', type: 'file', depth: 3 },
+    { name: 'App.tsx', type: 'file', depth: 2 },
+    { name: 'src-tauri', type: 'dir', depth: 1 },
+    { name: 'package.json', type: 'file', depth: 1 },
+  ],
+
+  gitFiles: [
+    { path: 'src/services/sessionRestore.ts', short: 'sessionRestore.ts', status: 'M', add: 42, del: 6, staged: false },
+    { path: 'src-tauri/src/services/terminal_service.rs', short: 'terminal_service.rs', status: 'M', add: 54, del: 12, staged: true },
+    { path: 'src-tauri/src/commands/terminal.rs', short: 'commands/terminal.rs', status: 'M', add: 12, del: 4, staged: false },
+    { path: 'src-tauri/tests/reconnect_replay.rs', short: 'reconnect_replay.rs', status: 'A', add: 20, del: 0, staged: true },
+    { path: 'docs/specs/session-reconnect.md', short: 'session-reconnect.md', status: 'A', add: 8, del: 0, staged: false },
+  ],
+
+  diffs: {
+    'src/services/sessionRestore.ts': [
+      { t: 'meta', s: '@@ -84,12 +84,21 @@ export async function restoreTabs(): Promise<void> {' },
+      { t: 'ctx', s: '  const backendSessions = await getBackendTerminalSessions();' },
+      { t: 'ctx', s: '  const restored = new Map<string, TerminalSession>();' },
+      { t: 'del', s: '  for (const tab of savedTabs) {' },
+      { t: 'del', s: '    const match = reconcileBackendSessions(tab, backendSessions);' },
+      { t: 'del', s: '    if (match) restored.set(tab.id, { ...tab, id: match.id });' },
+      { t: 'del', s: '  }' },
+      { t: 'add', s: '  // 先按 lastSeq 拉取断线期间的增量缓冲，再挂载 xterm，避免竞态丢字节' },
+      { t: 'add', s: '  const replayMap = await fetchTerminalReplayBatch(' },
+      { t: 'add', s: '    savedTabs.map((t) => ({ id: t.id, lastSeq: t.lastSeq ?? 0 })),' },
+      { t: 'add', s: '  );' },
+      { t: 'add', s: '  for (const tab of savedTabs) {' },
+      { t: 'add', s: '    const match = reconcileBackendSessions(tab, backendSessions);' },
+      { t: 'add', s: '    if (!match) continue;' },
+      { t: 'add', s: '    const replay = replayMap.get(match.id);' },
+      { t: 'add', s: '    restored.set(tab.id, { ...tab, id: match.id, pendingReplay: replay });' },
+      { t: 'add', s: '  }' },
+      { t: 'ctx', s: '  markStartupRestoreComplete();' },
+      { t: 'ctx', s: '  return restored;' },
+    ],
+    default: [
+      { t: 'meta', s: '@@ -110,8 +110,14 @@ pub async fn attach_terminal(' },
+      { t: 'ctx', s: '    &self,' },
+      { t: 'ctx', s: '    terminal_id: &str,' },
+      { t: 'del', s: '    _since_seq: u64,' },
+      { t: 'ctx', s: ') -> Result<AttachResponse, String> {' },
+      { t: 'add', s: '    since_seq: u64,' },
+      { t: 'add', s: ') -> Result<AttachResponse, String> {' },
+      { t: 'ctx', s: '    let session = self.get_terminal(terminal_id)?;' },
+      { t: 'add', s: '    let replay = session.scrollback_since(since_seq);' },
+      { t: 'add', s: '    let next_seq = session.current_seq();' },
+      { t: 'ctx', s: '    session.subscribe_forwarder();' },
+      { t: 'add', s: '    Ok(AttachResponse { replay, next_seq, ..Default::default() })' },
+    ],
+  },
+
+  termMain: [
+    ['cmd', 'PS D:\\terminal-buddy\\terminal-buddy> pnpm build'],
+    ['', ''],
+    ['info', '> terminal-buddy@1.4.2 build D:\\terminal-buddy\\terminal-buddy'],
+    ['info', '> tsc --noEmit && vite build'],
+    ['dim', 'vite v6.3.5 building for production...'],
+    ['dim', 'transforming (1,284) src/components/agent-chat/AgentChatPage.tsx'],
+    ['ok', '✓ 1,842 modules transformed.'],
+    ['dim', 'rendering chunks... computing gzip size...'],
+    ['info', 'dist/index.html                           0.86 kB │ gzip:   0.45 kB'],
+    ['info', 'dist/assets/index-8f3a2c1.css           248.12 kB │ gzip:  41.08 kB'],
+    ['info', 'dist/assets/xterm-vendor-a91c.js        412.60 kB │ gzip: 108.22 kB'],
+    ['info', 'dist/assets/index-c4e9b0d.js            864.31 kB │ gzip: 256.74 kB'],
+    ['ok', '✓ built in 8.42s'],
+    ['', ''],
+    ['cmd', 'PS D:\\terminal-buddy\\terminal-buddy> git status --short'],
+    ['warn', ' M src/services/sessionRestore.ts'],
+    ['warn', ' M src-tauri/src/services/terminal_service.rs'],
+    ['warn', ' M src-tauri/src/commands/terminal.rs'],
+    ['ok', '?? src-tauri/tests/reconnect_replay.rs'],
+  ],
+  termSSH: [
+    ['dim', 'OpenSSH_9.6p1, OpenSSL 3.0.13 · 已连接到 10.20.0.15:22'],
+    ['ok', 'Last login: Thu Dec 24 14:02:11 2026 from 10.20.0.2'],
+    ['cmd', 'root@prod-gw-01:~# tail -n 6 /var/log/nginx/error.log'],
+    ['err', '2026/12/24 14:31:02 [error] 1882#0: *88412 upstream timed out (110: Connection timed out) while connecting to upstream'],
+    ['warn', '2026/12/24 14:31:05 [warn] 1882#0: *88420 upstream server temporarily disabled while connecting to upstream'],
+    ['info', '2026/12/24 14:31:06 [info] 1882#0: *88421 SSL_do_handshake() succeeded'],
+    ['dim', 'root@prod-gw-01:~# █ 负载 0.42 · 内存 3.2G / 16G · 运行 42 天'],
+  ],
+  termCodex: [
+    ['info', '╭─ OpenAI Codex CLI v0.62.0 ─────────────────────╮'],
+    ['', '│ model: gpt-5.3-codex   │ dir: terminal-buddy   │'],
+    ['ok', '│ 状态：正在生成 SettingsPage.tsx 左侧导航分组… │'],
+    ['', '╰────────────────────────────────────────────────╯'],
+    ['cmd', '  › 把设置中心改成左侧分组导航'],
+    ['dim', '  • Explored src/components/settings/SettingsPage.tsx'],
+    ['dim', '  • Planning changes (8 groups, 2 new files)'],
+    ['warn', '  ? Apply patch to SettingsPage.tsx? [y/N]'],
+  ],
+  termDocker: [
+    ['cmd', '$ docker logs -f gateway-dev --tail 8'],
+    ['info', '2026-12-24T14:30:01Z INFO  [router] GET /api/sessions 200 4ms'],
+    ['info', '2026-12-24T14:30:03Z INFO  [ws] client connected (client_id=web-08)'],
+    ['warn', '2026-12-24T14:30:12Z WARN  [auth] token expiring in 600s, rotating'],
+    ['ok', '2026-12-24T14:30:12Z INFO  [auth] token rotated ok'],
+    ['info', '2026-12-24T14:30:18Z INFO  [router] POST /api/chat/send 200 11ms'],
+  ],
+
+  settingsGroups: [
+    { id: 'general', label: '常规与偏好', items: [
+      { id: 'behavior', label: '行为设置', icon: 'sliders' },
+      { id: 'appearance', label: '外观设置', icon: 'palette' },
+      { id: 'hotkeys', label: '快捷键设置', icon: 'keyboard' },
+      { id: 'data', label: '数据管理', icon: 'database' },
+    ]},
+    { id: 'terminal', label: '终端与连接', items: [
+      { id: 'profiles', label: '项目与连接', icon: 'plug' },
+      { id: 'web-auth', label: '网页认证', icon: 'shield' },
+    ]},
+    { id: 'ai', label: 'Agent & LLM', items: [
+      { id: 'agent-cli', label: 'Agent 管理', icon: 'box' },
+      { id: 'llm-providers', label: '模型供应商', icon: 'boxes' },
+      { id: 'ai-usage', label: 'AI 用量', icon: 'zap' },
+    ]},
+    { id: 'extensions', label: '扩展与服务', items: [
+      { id: 'web-management', label: 'Web 管理', icon: 'globe' },
+    ]},
+  ],
+
+  tasks: [
+    { name: '每日构建巡检', cron: '0 9 * * *', human: '每天 09:00', target: 'PowerShell 7 · pnpm build + cargo test', status: 'running', next: '13 小时后', last: '今天 09:00 成功 · 42s' },
+    { name: '依赖安全审计', cron: '0 2 * * *', human: '每天 02:00', target: 'terminal-buddy · pnpm audit', status: 'ok', next: '11 小时 24 分后', last: '今天 02:00 成功 · 18s' },
+    { name: '开发服务器健康检查', cron: '*/5 * * * *', human: '每 5 分钟', target: 'api-gateway · SSH 探活', status: 'running', next: '3 分钟后', last: '刚刚成功 · 0.8s' },
+    { name: '发布包清理', cron: '0 20 * * 5', human: '每周五 20:00', target: '本地工作区 · 清理 dist 缓存', status: 'paused', next: '已暂停', last: '上周五 20:00 成功' },
+    { name: '模型用量周报汇总', cron: '0 10 * * 1', human: '每周一 10:00', target: 'Claude Code 会话 · 生成用量摘要', status: 'ok', next: '4 天后', last: '周一 10:00 成功 · 1m 12s' },
+    { name: '文档死链巡检', cron: '0 */6 * * *', human: '每 6 小时', target: 'docs/ · 链接与锚点检查', status: 'error', next: '2 小时后', last: '上次失败 · 1 个失效锚点' },
+  ],
+
+  usageBars: [
+    { day: '周五', v: 1.4, h: 38 }, { day: '周六', v: 0.8, h: 22 }, { day: '周日', v: 0.6, h: 16 },
+    { day: '周一', v: 2.8, h: 76 }, { day: '周二', v: 3.1, h: 86 }, { day: '周三', v: 2.2, h: 60 },
+    { day: '今天', v: 2.4, h: 66, today: true },
+  ],
+  modelsShare: [
+    { name: 'Claude Sonnet 4.6', pct: 56, color: 'var(--accent)' },
+    { name: 'GPT-5.3 Codex', pct: 27, color: 'var(--green)' },
+    { name: 'Gemini 3 Pro', pct: 11, color: 'var(--purple)' },
+    { name: '其他模型', pct: 6, color: 'var(--text-3)' },
+  ],
+};
