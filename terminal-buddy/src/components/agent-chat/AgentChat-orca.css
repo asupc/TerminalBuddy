@@ -252,6 +252,98 @@
   box-shadow: 0 4px 22px rgba(0, 0, 0, 0.18), 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
+/* 宽高拖拽手柄：左右调宽（卡片始终横向居中）、上沿调输入框高度、右上角同时调宽高 */
+.agent-composer-resize-handle {
+  position: absolute;
+  z-index: 4;
+  touch-action: none;
+  user-select: none;
+}
+
+.agent-composer-resize-handle.left,
+.agent-composer-resize-handle.right {
+  top: 12px;
+  bottom: 12px;
+  width: 8px;
+  cursor: ew-resize;
+}
+
+.agent-composer-resize-handle.left { left: -4px; }
+.agent-composer-resize-handle.right { right: -4px; }
+
+.agent-composer-resize-handle.left::after,
+.agent-composer-resize-handle.right::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.agent-composer-resize-handle.left::after { left: 3px; }
+.agent-composer-resize-handle.right::after { right: 3px; }
+
+.agent-composer-resize-handle.left:hover::after,
+.agent-composer-resize-handle.right:hover::after {
+  background: color-mix(in srgb, var(--accent) 65%, transparent);
+}
+
+.agent-composer-resize-handle.top {
+  top: -4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 96px;
+  height: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+}
+
+.agent-composer-resize-grip {
+  pointer-events: none;
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 85%, transparent);
+  transition: width 120ms ease, background-color 120ms ease;
+}
+
+.agent-composer-resize-handle.top:hover .agent-composer-resize-grip,
+.agent-composer-resize-handle.top:active .agent-composer-resize-grip {
+  width: 56px;
+  background: color-mix(in srgb, var(--accent) 75%, transparent);
+}
+
+.agent-composer-resize-handle.corner {
+  top: -5px;
+  right: -5px;
+  width: 16px;
+  height: 16px;
+  cursor: nesw-resize;
+}
+
+.agent-composer-resize-handle.corner::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-top: 2px solid color-mix(in srgb, var(--border) 90%, transparent);
+  border-right: 2px solid color-mix(in srgb, var(--border) 90%, transparent);
+  border-radius: 1px;
+  opacity: 0.7;
+}
+
+.agent-composer-resize-handle.corner:hover::after {
+  border-color: var(--accent);
+  opacity: 1;
+}
+
 .agent-composer-card .agent-reply-strip,
 .agent-composer-card .agent-edit-strip {
   margin: 8px 10px 0;

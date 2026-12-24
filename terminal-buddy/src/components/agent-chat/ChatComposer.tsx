@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ClipboardEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -35,6 +35,7 @@ import { AcpConfigDropdown } from './AcpConfigDropdown';
 import { SlashCompletions, type SlashCommandItem } from './SlashCompletions';
 import { MentionCompletions, type ActiveMention } from './MentionCompletions';
 import { compact, contextPercent, contextSummary } from './UsagePanel';
+import { getAppSettings, saveAppSettings } from '../../utils/settings';
 
 export interface DraftFileAttachment {
   id: string;
@@ -114,6 +115,9 @@ interface ChatComposerProps {
 }
 
 const MAX_TEXTAREA_HEIGHT = 200;
+const MIN_TEXTAREA_HEIGHT = 38;
+
+type ComposerResizeMode = 'width-left' | 'width-right' | 'height' | 'both';
 
 /** 迷你环形上下文进度指示：直观传达占用比例，超过 80% 转琥珀色、92% 转告警红。 */
 function ContextRing({ percent }: { percent: number | null }) {
@@ -322,15 +326,150 @@ export function ChatComposer({
   inputRef,
   fileInputRef,
 }: ChatComposerProps) {
-  // 自适应输入高度：单行起步，随草稿自然撑高并在 MAX_TEXTAREA_HEIGHT 后内部滚动。
+  // 自适应输入高度：单行起步，随草稿自然撑高并在 MAX_TEXTAREA_HEIGHT 后内部滚动；
+  // 用户手动拖拽设定 inputHeight 后固定为该高度，仅调整输入框部分。
+  const [composerWidth, setComposerWidth] = useState<number | null>(
+    () => getAppSettings().agentComposerWidth,
+  );
+  const [inputHeight, setInputHeight] = useState<number | null>(
+    () => getAppSettings().agentComposerHeight,
+  );
+  const shellRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const resizeActiveRef = useRef(false);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    const sync = () => {
+      if (resizeActiveRef.current) return;
+      const settings = getAppSettings();
+      setComposerWidth(settings.agentComposerWidth);
+      setInputHeight(settings.agentComposerHeight);
+    };
+    window.addEventListener('app-settings-changed', sync);
+    return () => window.removeEventListener('app-settings-changed', sync);
+  }, []);
+
+  useEffect(() => () => resizeCleanupRef.current?.(), []);
+
   useEffect(() => {
     const el = inputRef.current;
     if (!el) return;
+    if (inputHeight != null) {
+      el.style.maxHeight = 'none';
+      el.style.height = `${inputHeight}px`;
+      el.style.overflowY = el.scrollHeight > inputHeight ? 'auto' : 'hidden';
+      return;
+    }
+    el.style.maxHeight = '';
     el.style.height = 'auto';
-    const next = Math.min(MAX_TEXTAREA_HEIGHT, Math.max(38, el.scrollHeight));
+    const next = Math.min(MAX_TEXTAREA_HEIGHT, Math.max(MIN_TEXTAREA_HEIGHT, el.scrollHeight));
     el.style.height = `${next}px`;
     el.style.overflowY = el.scrollHeight > MAX_TEXTAREA_HEIGHT ? 'auto' : 'hidden';
-  }, [draft, inputRef]);
+  }, [draft, inputRef, inputHeight]);
+
+  const persistComposerSize = useCallback((width: number | null, height: number | null) => {
+    const current = getAppSettings();
+    saveAppSettings({ ...current, agentComposerWidth: width, agentComposerHeight: height });
+  }, []);
+
+  const resetComposerWidth = useCallback(() => {
+    setComposerWidth(null);
+    persistComposerSize(null, getAppSettings().agentComposerHeight);
+  }, [persistComposerSize]);
+
+  const resetInputHeight = useCallback(() => {
+    setInputHeight(null);
+    persistComposerSize(getAppSettings().agentComposerWidth, null);
+  }, [persistComposerSize]);
+
+  const startResize = useCallback((mode: ComposerResizeMode, event: ReactPointerEvent<HTMLSpanElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const card = cardRef.current;
+    const shell = shellRef.current;
+    const textarea = inputRef.current;
+    if (!card || !shell || !textarea) return;
+
+    resizeCleanupRef.current?.();
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startWidth = shell.getBoundingClientRect().width;
+    const startHeight = textarea.getBoundingClientRect().height || MIN_TEXTAREA_HEIGHT;
+    const footer = card.closest('.agent-chat-composer') as HTMLElement | null;
+    const footerStyle = footer ? window.getComputedStyle(footer) : null;
+    const footerInnerWidth = footer
+      ? footer.clientWidth
+        - (parseFloat(footerStyle?.paddingLeft || '0') || 0)
+        - (parseFloat(footerStyle?.paddingRight || '0') || 0)
+      : window.innerWidth - 32;
+    const maxWidth = Math.max(280, footerInnerWidth);
+    const minWidth = Math.min(360, maxWidth);
+    const maxHeight = Math.max(260, Math.min(900, Math.round(window.innerHeight * 0.65)));
+    const changesWidth = mode === 'width-left' || mode === 'width-right' || mode === 'both';
+    const changesHeight = mode === 'height' || mode === 'both';
+
+    let latestWidth = startWidth;
+    let latestHeight = startHeight;
+    let latestClient = { x: startX, y: startY };
+    let frame: number | null = null;
+    resizeActiveRef.current = true;
+
+    const applySize = () => {
+      frame = null;
+      const dx = latestClient.x - startX;
+      const dy = latestClient.y - startY;
+      if (changesWidth) {
+        // 卡片始终横向居中，右缘位移 dx 对应宽度变化 2*dx，手柄始终跟随指针。
+        const rawWidth = mode === 'width-left' ? startWidth - 2 * dx : startWidth + 2 * dx;
+        latestWidth = Math.round(Math.min(maxWidth, Math.max(minWidth, rawWidth)));
+        setComposerWidth(latestWidth);
+      }
+      if (changesHeight) {
+        // 底部固定、向上撑高卡片，顶部手柄位移 -dy 与输入框高度增量一致。
+        latestHeight = Math.round(Math.min(maxHeight, Math.max(MIN_TEXTAREA_HEIGHT, startHeight - dy)));
+        setInputHeight(latestHeight);
+      }
+    };
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      latestClient = { x: moveEvent.clientX, y: moveEvent.clientY };
+      if (frame === null) frame = requestAnimationFrame(applySize);
+    };
+
+    const cleanup = () => {
+      if (frame !== null) {
+        cancelAnimationFrame(frame);
+        applySize();
+      }
+      document.removeEventListener('pointermove', handlePointerMove);
+      document.removeEventListener('pointerup', handlePointerEnd);
+      document.removeEventListener('pointercancel', handlePointerEnd);
+      window.removeEventListener('blur', cleanup);
+      document.body.style.userSelect = previousUserSelect;
+      resizeActiveRef.current = false;
+      resizeCleanupRef.current = null;
+      persistComposerSize(changesWidth ? latestWidth : getAppSettings().agentComposerWidth, changesHeight ? latestHeight : getAppSettings().agentComposerHeight);
+    };
+
+    const handlePointerEnd = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId === pointerId) cleanup();
+    };
+
+    const previousUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = 'none';
+    document.addEventListener('pointermove', handlePointerMove, { passive: true });
+    document.addEventListener('pointerup', handlePointerEnd);
+    document.addEventListener('pointercancel', handlePointerEnd);
+    window.addEventListener('blur', cleanup);
+    resizeCleanupRef.current = cleanup;
+  }, [inputRef, persistComposerSize]);
+
+  const shellStyle: CSSProperties | undefined = composerWidth != null
+    ? { width: `${composerWidth}px`, maxWidth: '100%', marginLeft: 'auto', marginRight: 'auto' }
+    : undefined;
 
   const hasContent = Boolean(draft.trim() || draftImages.length > 0 || attachedFiles.length > 0);
   const canSteer = running && (hasContent || pending.length > 0);
@@ -346,7 +485,7 @@ export function ChatComposer({
 
   return (
     <footer className="agent-chat-composer">
-      <div className="agent-composer-shell">
+      <div className="agent-composer-shell" ref={shellRef} style={shellStyle}>
         {!atBottom && (
           <button
             type="button"
@@ -407,7 +546,43 @@ export function ChatComposer({
           )}
         </div>
 
-        <div className={`agent-composer-card${dragOver ? ' is-drag-over' : ''}`}>
+        <div className={`agent-composer-card${dragOver ? ' is-drag-over' : ''}`} ref={cardRef}>
+          <span
+            className="agent-composer-resize-handle left"
+            role="separator"
+            aria-orientation="vertical"
+            title="左右拖动调整输入区宽度（保持横向居中），双击恢复默认宽度"
+            onPointerDown={event => startResize('width-left', event)}
+            onDoubleClick={resetComposerWidth}
+          />
+          <span
+            className="agent-composer-resize-handle right"
+            role="separator"
+            aria-orientation="vertical"
+            title="左右拖动调整输入区宽度（保持横向居中），双击恢复默认宽度"
+            onPointerDown={event => startResize('width-right', event)}
+            onDoubleClick={resetComposerWidth}
+          />
+          <span
+            className="agent-composer-resize-handle top"
+            role="separator"
+            aria-orientation="horizontal"
+            title="上下拖动调整输入框高度，双击恢复自适应高度"
+            onPointerDown={event => startResize('height', event)}
+            onDoubleClick={resetInputHeight}
+          >
+            <span className="agent-composer-resize-grip" aria-hidden="true" />
+          </span>
+          <span
+            className="agent-composer-resize-handle corner"
+            title="拖动同时调整输入区宽度和输入框高度，双击恢复默认"
+            onPointerDown={event => startResize('both', event)}
+            onDoubleClick={() => {
+              setComposerWidth(null);
+              setInputHeight(null);
+              persistComposerSize(null, null);
+            }}
+          />
           {dragOver && (
             <div className="agent-composer-drop-hint" aria-live="polite">
               <Upload size={15} aria-hidden="true" />

@@ -146,6 +146,10 @@ export interface AppSettings {
   agentMessageAlignment: AgentMessageAlignment;
   /** 原生会话内容宽度百分比档位：50 / 80（默认）/ 100（两边对齐）。 */
   agentChatWidth: AgentChatWidth;
+  /** 原生会话输入卡片自定义宽度（px，始终横向居中）；null 表示跟随对话内容宽度。 */
+  agentComposerWidth: number | null;
+  /** 原生会话输入框自定义高度（px，仅作用于输入框）；null 表示随内容自适应。 */
+  agentComposerHeight: number | null;
   /** Agent 历史会话自动归档：开启后把超过 N 天未使用的会话标记为已归档。 */
   agentAutoArchiveEnabled: boolean;
   agentAutoArchiveDays: number;
@@ -208,6 +212,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   agentRightHistoryPinned: false,
   agentMessageAlignment: 'right',
   agentChatWidth: 80,
+  agentComposerWidth: null,
+  agentComposerHeight: null,
   agentAutoArchiveEnabled: false,
   agentAutoArchiveDays: 30,
   agentIdleRecycleEnabled: true,
@@ -345,6 +351,16 @@ export const initAppSettings = async (): Promise<void> => {
       parsed.agentChatWidth = isAgentChatWidth(parsed.agentChatWidth)
         ? clampAgentChatWidth(parsed.agentChatWidth)
         : DEFAULT_SETTINGS.agentChatWidth;
+      parsed.agentComposerWidth = typeof parsed.agentComposerWidth === 'number'
+        && Number.isFinite(parsed.agentComposerWidth)
+        && parsed.agentComposerWidth >= 200
+        ? Math.round(parsed.agentComposerWidth)
+        : null;
+      parsed.agentComposerHeight = typeof parsed.agentComposerHeight === 'number'
+        && Number.isFinite(parsed.agentComposerHeight)
+        && parsed.agentComposerHeight >= 32
+        ? Math.round(parsed.agentComposerHeight)
+        : null;
       _cachedSettings = parsed as AppSettings;
       applyAppOpacity(getAppSettings());
       window.dispatchEvent(new CustomEvent('app-settings-changed'));
