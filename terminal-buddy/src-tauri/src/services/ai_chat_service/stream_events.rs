@@ -449,11 +449,12 @@ impl ClaudeBackgroundTasks {
             return;
         }
         if !matches!(subtype, "task_started" | "task_progress" | "task_notification") { return; }
-        if value["ambient"] == true || value["awaited"] == true { return; }
         let Some(id) = value["task_id"].as_str().filter(|id| !id.is_empty()) else { return; };
         if subtype == "task_notification" {
             self.tasks.remove(id);
-        } else if !self.has_snapshot && subtype == "task_started" && value["is_backgrounded"] != false {
+        }
+        if value["ambient"] == true || value["awaited"] == true { return; }
+        if !self.has_snapshot && subtype == "task_started" && value["is_backgrounded"] != false {
             self.tasks.insert(id.into());
         }
         let status = match subtype {

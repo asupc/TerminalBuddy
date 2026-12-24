@@ -356,6 +356,15 @@ fn emit_update(cell: &Cell) {
     }
 }
 
+/// 立即推送一次最新状态（跳过 150ms 节流窗口），用于回合结束/中断/出错/审批等关键状态切换。
+fn emit_update_immediate(cell: &Cell) {
+    if APP.get().is_none() { return; }
+    if let Ok(mut gate) = cell.emit_gate.lock() {
+        gate.last = Some(Instant::now());
+    }
+    emit_update_now(cell);
+}
+
 fn emit_update_now(cell: &Cell) {
     if cell.deleted.load(Ordering::Acquire) { return; }
     let Some(app) = APP.get() else { return; };

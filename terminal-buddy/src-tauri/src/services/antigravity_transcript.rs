@@ -194,7 +194,12 @@ fn is_mid_turn_step_type(row_type: &str) -> bool {
     matches!(
         row_type,
         "RUN_COMMAND"
+            | "EXECUTE_COMMAND"
+            | "SHELL_COMMAND"
+            | "TERMINAL_COMMAND"
             | "COMMAND_STATUS"
+            | "COMMAND_OUTPUT"
+            | "WAIT_FOR_COMMAND"
             | "SEND_COMMAND_INPUT"
             | "BACKGROUND_COMMAND"
             | "TOOL_CALL"
@@ -204,6 +209,7 @@ fn is_mid_turn_step_type(row_type: &str) -> bool {
             | "CHECKPOINT"
             | "SUBAGENT"
             | "CODE_ACTION"
+            | "USER_APPROVAL"
     )
 }
 
@@ -232,15 +238,25 @@ pub(super) fn turn_phase(content: &str) -> &'static str {
         match (row_type, source) {
             ("USER_INPUT", "USER_EXPLICIT") | ("GENERIC", "MODEL") => return "running",
             ("PLANNER_RESPONSE", "MODEL") => {
-                let has_tools = row
-                    .get("tool_calls")
-                    .and_then(Value::as_array)
-                    .is_some_and(|calls| !calls.is_empty());
+                let has_tools = ["tool_calls", "function_calls", "pending_tool_calls"]
+                    .iter()
+                    .any(|key| {
+                        row.get(*key)
+                            .and_then(Value::as_array)
+                            .is_some_and(|calls| !calls.is_empty())
+                    });
+                let stop_expects_tool = ["finish_reason", "stop_reason"]
+                    .iter()
+                    .filter_map(|key| row.get(*key).and_then(Value::as_str))
+                    .any(|reason| {
+                        let upper = reason.trim().to_ascii_uppercase();
+                        upper.contains("TOOL") || upper.contains("FUNCTION")
+                    });
                 let has_text = row
                     .get("content")
                     .and_then(Value::as_str)
                     .is_some_and(|text| !text.trim().is_empty());
-                return if has_tools || !has_text { "running" } else { "idle" };
+                return if has_tools || stop_expects_tool || !has_text { "running" } else { "idle" };
             }
             _ => continue,
         }

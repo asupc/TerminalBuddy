@@ -157,13 +157,17 @@ impl TrackedRollout {
         self.stamp = Some(stamp);
     }
 
-    /// 每秒轮询调用：当 Antigravity 候选完成态持续静默满 `ANTIGRAVITY_COMPLETE_SETTLE` 后才正式转入 completed。
-    fn settle_antigravity_completion(&mut self) {
+    /// 每秒轮询调用：当 Antigravity 候选完成态持续静默满 `ANTIGRAVITY_COMPLETE_SETTLE`
+    /// 且进程树下没有仍在执行的 Shell/构建子进程时，才正式转入 completed。
+    fn settle_antigravity_completion(&mut self, shell_busy: bool) {
         if self.provider != "antigravity" {
             return;
         }
         if let Some(since) = self.pending_complete_since {
-            if since.elapsed() >= ANTIGRAVITY_COMPLETE_SETTLE {
+            if shell_busy {
+                // Shell 命令仍在运行：重置静默计时并保持 running，等命令退出并产生后续步骤或真正静默。
+                self.pending_complete_since = Some(Instant::now());
+            } else if since.elapsed() >= ANTIGRAVITY_COMPLETE_SETTLE {
                 self.pending_complete_since = None;
                 self.state.phase = "completed";
                 self.state.summary = self.pending_summary.take();
@@ -250,6 +254,7 @@ pub fn start(app: AppHandle) {
                 activities().lock().unwrap_or_else(|error| error.into_inner()).retain(|id, _| {
                     ids.contains(id) && bindings.get(id).is_some_and(|record| is_polled_provider(&record.provider))
                 });
+                let mut agy_busy_cache: Option<HashSet<String>> = None;
                 for (id, record) in bindings {
                     if !is_polled_provider(&record.provider) || !is_live(&record.provider, &id) { continue; }
                     let entry = tracked.entry(id.clone()).or_insert_with(|| TrackedRollout {
@@ -259,7 +264,16 @@ pub fn start(app: AppHandle) {
                         ..Default::default()
                     });
                     entry.refresh(&id);
-                    entry.settle_antigravity_completion();
+                    let shell_busy = if entry.provider == "antigravity" && entry.pending_complete_since.is_some() {
+                        let busy_set = agy_busy_cache.get_or_insert_with(|| {
+                            let all_processes = crate::commands::claude_session::get_all_processes();
+                            super::terminal_task_process::antigravity_busy_terminals_with_processes(&pids, &all_processes)
+                        });
+                        busy_set.contains(&id)
+                    } else {
+                        false
+                    };
+                    entry.settle_antigravity_completion(shell_busy);
                     if entry.changed() {
                         publish(&poll_app, &id, entry, entry.state.phase);
                         entry.published = Some(entry.state.clone());

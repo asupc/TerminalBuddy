@@ -111,6 +111,70 @@ pub(super) fn antigravity_processes_with_processes(
     associate_antigravity_processes(terminal_pids, processes, inherited_terminal_id)
 }
 
+/// 判断进程名是否为 Agent 执行 Shell/构建命令时派生的活动子进程。
+/// 刻意不把通用 `node`/`python` 纳入，避免常驻 MCP 服务导致回合永远无法结算。
+fn is_active_shell_or_build_process(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    matches!(
+        stem,
+        "cmd"
+            | "powershell"
+            | "pwsh"
+            | "bash"
+            | "sh"
+            | "zsh"
+            | "fish"
+            | "dash"
+            | "git-bash"
+            | "cargo"
+            | "rustc"
+            | "make"
+            | "cmake"
+            | "ninja"
+            | "msbuild"
+            | "go"
+            | "git"
+            | "pytest"
+            | "gradle"
+            | "mvn"
+    )
+}
+
+/// 返回当前 `agy` 进程树下仍有活动 Shell/构建子进程的终端 ID 集合，
+/// 用于避免 Antigravity 在等待外部命令完成期间被误判为「已完成」。
+pub(crate) fn antigravity_busy_terminals_with_processes(
+    terminal_pids: &[(String, u32)],
+    processes: &[(u32, u32, String)],
+) -> HashSet<String> {
+    if terminal_pids.is_empty() || processes.is_empty() {
+        return HashSet::new();
+    }
+    let associated = antigravity_processes_with_processes(terminal_pids, processes);
+    if associated.is_empty() {
+        return HashSet::new();
+    }
+    let names: HashMap<u32, &str> = processes
+        .iter()
+        .map(|(pid, _, name)| (*pid, name.as_str()))
+        .collect();
+    let mut busy = HashSet::new();
+    for (terminal_id, mut agy_pids) in associated {
+        let root_pids: HashSet<u32> = agy_pids.keys().copied().collect();
+        expand_with_descendants(&mut agy_pids, processes);
+        let has_active_child = agy_pids.keys().any(|pid| {
+            !root_pids.contains(pid)
+                && names
+                    .get(pid)
+                    .is_some_and(|name| is_active_shell_or_build_process(name))
+        });
+        if has_active_child {
+            busy.insert(terminal_id);
+        }
+    }
+    busy
+}
+
 fn root_session(path: &Path) -> Option<String> {
     let line = BufReader::new(fs::File::open(path).ok()?).lines().next()?.ok()?;
     let row: serde_json::Value = serde_json::from_str(&line).ok()?;

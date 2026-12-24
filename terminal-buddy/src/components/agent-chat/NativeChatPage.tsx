@@ -1377,7 +1377,8 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       if (document.hidden || Date.now() - lastEventAtRef.current < 5000) return;
       aiSessionGet(tab.sessionId)
         .then(fresh => setSession(previous => {
-          if (previous && (previous.id !== fresh.id || fresh.revision <= previous.revision)) return previous;
+          if (previous && (previous.id !== fresh.id || fresh.revision < previous.revision)) return previous;
+          if (previous && fresh.revision === previous.revision && fresh.status === previous.status) return previous;
           return stripAnswered(fresh);
         }))
         .catch(() => {});

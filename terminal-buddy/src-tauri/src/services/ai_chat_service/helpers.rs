@@ -271,16 +271,18 @@ fn run_acp(
 
             if Some(id) == prompt_request {
                 prompt_request = None;
-                thinking_finish(cell);
                 if let Some(err) = value.get("error") {
                     let detail = err["message"].as_str().unwrap_or("ACP 执行失败");
                     if is_interrupt_notice(detail) {
-                        update(cell, |data| {
-                            usage::finish_turn(data);
+                        if let Ok(mut data) = cell.data.lock() {
+                            thinking_clear(&mut data);
+                            usage::finish_turn(&mut data);
                             data.status = "interrupted".into();
                             if !data.pending_inputs.is_empty() { data.queue_paused = true; }
-                            data.result_revision = data.revision.saturating_add(1);
-                        });
+                            touch(&mut data);
+                            data.result_revision = data.revision;
+                        }
+                        emit_update_immediate(cell);
                     } else {
                         return Err(detail.into());
                     }
@@ -288,7 +290,7 @@ fn run_acp(
                     let stop_reason = value["result"]["stopReason"].as_str().unwrap_or("end_turn");
                     let next_status = if stop_reason == "cancelled" { "interrupted" } else { "idle" };
                     let prompt_usage = parse_acp_turn_tokens(&value["result"]["usage"]);
-                    update(cell, |data| {
+                    if let Ok(mut data) = cell.data.lock() {
                         if let Some(tokens) = prompt_usage {
                             let u = data.usage.get_or_insert_with(usage::initial);
                             u.session_total.tokens = u.session_total.tokens.plus(&tokens);
@@ -300,14 +302,17 @@ fn run_acp(
                                 ended_at: Some(chrono::Utc::now().timestamp_millis()),
                             });
                         }
-                        usage::finish_turn(data);
+                        thinking_clear(&mut data);
+                        usage::finish_turn(&mut data);
                         data.approvals.clear();
                         data.status = next_status.into();
                         if next_status == "interrupted" && !data.pending_inputs.is_empty() {
                             data.queue_paused = true;
                         }
-                        data.result_revision = data.revision.saturating_add(1);
-                    });
+                        touch(&mut data);
+                        data.result_revision = data.revision;
+                    }
+                    emit_update_immediate(cell);
                 }
                 pending_approvals.clear();
                 persist(cell)?;
@@ -368,7 +373,7 @@ fn run_acp(
                     }
                 }
                 "agent_thought_chunk" => {
-                    if replaying_load { continue; }
+                    if replaying_load || prompt_request.is_none() { continue; }
                     let text = acp::extract_content_text(&update_obj["content"]);
                     if !text.is_empty() {
                         thinking_append_quiet(cell, &text);

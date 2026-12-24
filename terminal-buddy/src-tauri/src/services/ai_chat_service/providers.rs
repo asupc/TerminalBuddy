@@ -54,10 +54,13 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
                     });
                     let session_id = cell.data.lock().map_err(|_| "AI 会话状态不可用")?.thread_id.clone().unwrap_or_default();
                     write_claude_user(stdin, &session_id, &text, &images)?;
-                    // 等待审批时注入的消息不会单独产生 result（审批恢复后并回同一回合），
-                    // 那时再加计数会让 pending_results 永远多 1，回合结束后状态卡在 running。
-                    if pending.is_empty() {
-                        pending_results = pending_results.saturating_add(1);
+                    // 仅在空闲开启新回合且无待审批决策时置为 1；运行中插话或等待 Hook 审批时
+                    // Claude CLI 会将消息并入当前回合且只返回一个 result，不能累加到 2 导致永远卡在 running。
+                    let waiting_hook = cell.data.lock().ok().is_some_and(|data| {
+                        data.approvals.iter().any(|item| item.method == approval::CLAUDE_HOOK_METHOD)
+                    });
+                    if new_turn && pending.is_empty() && !waiting_hook {
+                        pending_results = 1;
                     }
                     let now = Instant::now();
                     last_event = now;
@@ -148,6 +151,7 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
             let became_idle = {
                 let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
                 if data.status == "idle" { false } else {
+                    thinking_clear(&mut data);
                     data.status = "idle".into(); touch(&mut data); data.result_revision = data.revision;
                     // 完成状态与最终正文一起落盘，通知连接读到 idle 时结果已经保存。
                     persist_data(cell, &data)?;
@@ -156,10 +160,9 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
                 }
             };
             if became_idle {
+                // 先立即推送 idle 终态再扫描标题，避免磁盘 I/O 或节流窗口拖住前端退出「思考中」。
+                emit_update_immediate(cell);
                 refresh_title(cell, true);
-                // 标题无变化时 refresh_title 不会触发推送：这里显式补一帧，
-                // 前端无需等 6 秒兜底轮询就能看到回合结束。
-                emit_update(cell);
             }
             if retire_for_config_change(cell, worker_id)? {
                 return Ok(WorkerExit::Retired);
@@ -247,8 +250,22 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
             // 否则主回合卡死时它们仍会持续刷新，手机端就一直显示「思考中」。
             if value["parent_tool_use_id"].is_null() {
                 match value["type"].as_str().unwrap_or("") {
-                    "assistant" | "user" | "result" => turn_progress = Instant::now(),
-                    "stream_event" => turn_progress = Instant::now(),
+                    "assistant" | "stream_event" => {
+                        turn_progress = Instant::now();
+                        // 仅在真正开始新消息（assistant 或 stream_event/message_start）时重新挂起计数，
+                        // 避免迟到的 message_stop/content_block_stop 尾帧把已结束的回合重新拉回 running。
+                        let starts_output = value["type"] == "assistant"
+                            || value["event"]["type"] == "message_start";
+                        if pending_results == 0 && starts_output {
+                            pending_results = 1;
+                            update(cell, |data| {
+                                if data.status == "idle" && data.approvals.is_empty() {
+                                    data.status = "running".into();
+                                }
+                            });
+                        }
+                    }
+                    "user" | "result" => turn_progress = Instant::now(),
                     _ => {}
                 }
             }
@@ -391,8 +408,23 @@ fn apply_codex_event(cell: &Cell, turn: &str, state: &mut CodexOutputState, valu
         }
         "turn/completed" => {
             state.finished = true;
+            let mut still_in_progress = HashSet::new();
             if let Some(items) = params["turn"]["items"].as_array() {
-                for item in items { state.item(cell, turn, item, true); }
+                for item in items {
+                    if item["type"] == "commandExecution" && item["status"] == "inProgress" {
+                        if let Some(id) = item["id"].as_str() {
+                            still_in_progress.insert(id.to_string());
+                        }
+                    }
+                    state.item(cell, turn, item, true);
+                }
+            }
+            // 未在 turn/completed 中显式声明为 inProgress 的命令一律视为已结束，
+            // 防止缺少终态 item/completed 时状态永久卡在 background。
+            for (id, cmd) in state.commands.iter_mut() {
+                if !still_in_progress.contains(id) {
+                    cmd.running = false;
+                }
             }
             return match params["turn"]["status"].as_str().unwrap_or("") {
                 "completed" => Ok(true), "interrupted" => Err("已中断".into()),
@@ -491,6 +523,7 @@ fn codex_request(stdin: &mut impl Write, next_id: &mut u64, method: &str, params
     Ok(id)
 }
 fn codex_status(cell: &Cell, state: &CodexOutputState, background: &CodexBackgroundState, request_id: Option<&str>, submitting: bool) {
+    let mut immediate = false;
     let mut changed = false;
     if let Ok(mut data) = cell.data.lock() {
         // 发送接口可能刚接纳了下一条消息，旧回合的迟到事件不能把它改回空闲。
@@ -498,13 +531,15 @@ fn codex_status(cell: &Cell, state: &CodexOutputState, background: &CodexBackgro
         let status = if !data.approvals.is_empty() { "approval" } else if submitting || !state.finished { "running" }
             else if background.running(state) { "background" } else { "idle" };
         if data.status != status {
+            if status == "idle" { thinking_clear(&mut data); }
             data.status = status.into(); touch(&mut data);
             if status == "idle" { data.result_revision = data.revision; }
+            immediate = status != "running";
             changed = true;
         }
     }
     if changed {
-        emit_update(cell);
+        if immediate { emit_update_immediate(cell); } else { emit_update(cell); }
     }
 }
 fn codex_default_slash_catalog() -> SlashCatalog {

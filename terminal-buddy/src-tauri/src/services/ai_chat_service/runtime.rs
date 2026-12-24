@@ -199,10 +199,10 @@ fn finish(cell: &Arc<Cell>, worker_id: u64, result: Result<()>) {
         data.result_revision = data.revision;
         let _ = persist_data(cell, &data);
     }
-    // 回合收尾后推送最终状态：解锁后再发，避免事件回调与状态锁互等。
+    // 回合收尾后立即推送最终状态：解锁后再发，避免事件回调与状态锁互等。
     drop(data);
     drop(control);
-    emit_update(cell);
+    emit_update_immediate(cell);
     // 正文终态先推送，中断路径不再被标题扫描拖住。
     if succeeded { refresh_title(cell, true); }
 }
