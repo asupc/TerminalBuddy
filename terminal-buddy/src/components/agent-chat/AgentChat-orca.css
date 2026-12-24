@@ -790,21 +790,40 @@
 .agent-tcard-stack {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 3px;
   width: 100%;
 }
 
 .agent-tcard {
-  border: 1px solid var(--border-subtle);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--text-primary) 2.5%, var(--bg-secondary));
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
   overflow: hidden;
   font-size: 12px;
-  transition: border-color 120ms ease;
+  transition: border-color 120ms ease, background 120ms ease;
 }
 
-.agent-tcard.explore {
-  background: color-mix(in srgb, var(--text-primary) 1.5%, transparent);
+.agent-tcard.open,
+.agent-tcard.command,
+.agent-tcard.edit {
+  border-color: var(--border-subtle);
+  background: color-mix(in srgb, var(--text-primary) 2%, var(--bg-secondary));
+}
+
+.agent-tcard.worklog,
+.agent-tcard.explore,
+.agent-tcard.plan,
+.agent-tcard.generic {
+  border-color: transparent;
+  background: transparent;
+}
+
+.agent-tcard.worklog.open,
+.agent-tcard.explore.open,
+.agent-tcard.plan.open,
+.agent-tcard.generic.open {
+  border-color: var(--border-subtle);
+  background: color-mix(in srgb, var(--text-primary) 1.6%, transparent);
 }
 
 .agent-tcard.error {
@@ -813,7 +832,8 @@
 }
 
 .agent-tcard.running {
-  border-color: color-mix(in srgb, var(--accent) 38%, var(--border-subtle));
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent) 3.5%, var(--bg-secondary));
 }
 
 .agent-tcard-head-row {
@@ -829,8 +849,9 @@
   flex: 1;
   min-width: 0;
   width: 100%;
-  padding: 6px 10px;
+  padding: 5px 8px;
   border: 0;
+  border-radius: 7px;
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
@@ -839,7 +860,7 @@
 }
 
 .agent-tcard-head:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 4.5%, transparent);
   color: var(--text-primary);
 }
 
@@ -869,12 +890,20 @@
   color: var(--text-tertiary);
 }
 
+.agent-tcard.worklog .agent-tcard-icon {
+  color: var(--text-secondary);
+}
+
 .agent-tcard.command .agent-tcard-icon {
   color: var(--accent);
 }
 
 .agent-tcard.edit .agent-tcard-icon {
   color: #10b981;
+}
+
+.agent-tcard.plan .agent-tcard-icon {
+  color: #a855f7;
 }
 
 .agent-tcard.error .agent-tcard-icon {
@@ -885,9 +914,19 @@
   font-weight: 500;
   color: var(--text-primary);
   flex-shrink: 0;
-  max-width: 60%;
+  max-width: 56%;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-tcard-breakdown {
+  font-size: 11px;
+  color: var(--text-secondary);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  flex-shrink: 0;
   white-space: nowrap;
 }
 
@@ -954,7 +993,7 @@
 
 .agent-tool-status.done {
   color: #10b981;
-  opacity: 0.8;
+  opacity: 0.78;
 }
 
 .agent-tool-status.error {
@@ -1044,21 +1083,33 @@
   color: var(--text-secondary);
 }
 
-/* 只读探索组子行 */
+/* 连续工作流 / 只读探索组时间线子行 */
 .agent-explore-list {
   border-top: 1px solid var(--border-subtle);
-  padding: 4px 6px;
+  padding: 4px 6px 6px 12px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+  position: relative;
+}
+
+.agent-worklog-list::before {
+  content: '';
+  position: absolute;
+  left: 14px;
+  top: 6px;
+  bottom: 8px;
+  width: 1px;
+  background: var(--border-subtle);
+  pointer-events: none;
 }
 
 .agent-explore-item-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   width: 100%;
-  padding: 4px 6px;
+  padding: 3.5px 6px 3.5px 10px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -1074,12 +1125,43 @@
   color: var(--text-primary);
 }
 
+.agent-explore-item-head:disabled {
+  cursor: default;
+}
+
+.agent-explore-item-icon {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+}
+
+.agent-explore-item-icon.kind-read {
+  color: #60a5fa;
+}
+
+.agent-explore-item-icon.kind-search {
+  color: #38bdf8;
+}
+
+.agent-explore-item-icon.kind-command {
+  color: var(--accent);
+}
+
+.agent-explore-item-icon.kind-edit {
+  color: #10b981;
+}
+
+.agent-explore-item-icon.kind-plan {
+  color: #a855f7;
+}
+
 .agent-explore-item-tool {
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 10.5px;
   padding: 1px 5px;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
   color: var(--text-secondary);
   flex-shrink: 0;
 }
@@ -1094,8 +1176,18 @@
   font-size: 11.5px;
 }
 
+.agent-explore-item-dur {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
 .agent-explore-item-detail {
-  padding: 4px 6px 6px;
+  padding: 4px 6px 6px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 /* 本轮改动汇总卡占满阅读轴线 */

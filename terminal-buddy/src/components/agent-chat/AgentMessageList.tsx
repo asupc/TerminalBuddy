@@ -834,16 +834,30 @@ export const AgentMessageList = memo(function AgentMessageList({
               }
             }
           }
-          const intermediateCount = finalAssistantIdx > i + 1 ? finalAssistantIdx - (i + 1) : 0;
+          let intermediateStepCount = 0;
+          if (finalAssistantIdx > i + 1) {
+            for (let k = i + 1; k < finalAssistantIdx; k++) {
+              const bk = blocks[k];
+              if (bk.kind === 'tools') {
+                let calls = 0;
+                for (const m of bk.messages) {
+                  if (parseToolMessageId(m.id).role !== 'result') calls++;
+                }
+                intermediateStepCount += Math.max(1, calls);
+              } else {
+                intermediateStepCount += 1;
+              }
+            }
+          }
           const workExpanded = expandedWorkTurns.has(turnId);
-          const showWorkSummary = isTurnComplete && finalAssistantIdx >= 0 && (intermediateCount > 0 || durationMs >= 1000);
+          const showWorkSummary = isTurnComplete && finalAssistantIdx >= 0 && (intermediateStepCount > 0 || durationMs >= 1000);
 
           if (showWorkSummary) {
             result.push({
               kind: 'workSummary',
               turnId,
               durationMs,
-              stepCount: intermediateCount,
+              stepCount: intermediateStepCount,
               expanded: workExpanded,
             });
             if (workExpanded) {
@@ -1232,7 +1246,11 @@ export const AgentMessageList = memo(function AgentMessageList({
                     onClick={() => toggleWorkSteps(block.turnId)}
                     title={block.expanded ? '收起本轮工具执行过程' : `展开查看本轮 ${block.stepCount} 步执行过程`}
                   >
-                    <span>工作了 {formatWorkDuration(block.durationMs)}</span>
+                    <span>
+                      {block.durationMs >= 1000
+                        ? `工作了 ${formatWorkDuration(block.durationMs)} · ${block.stepCount} 步`
+                        : `已完成 ${block.stepCount} 步`}
+                    </span>
                     {block.expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
                   </button>
                 ) : (

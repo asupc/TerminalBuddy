@@ -1,15 +1,22 @@
 import type { AiMessage } from '../../services/tauri';
 
-export type ToolCategory = 'explore' | 'command' | 'edit' | 'subagent' | 'generic';
+export type ToolCategory = 'explore' | 'command' | 'edit' | 'plan' | 'subagent' | 'generic';
+
+export type ToolActionKind = 'read' | 'search' | 'command' | 'edit' | 'plan' | 'subagent' | 'tool';
 
 export interface PairedToolCall {
   /** 稳定 React key（优先调用消息 id）。 */
   id: string;
   toolUseId: string | null;
+  /** 清洗后的工具名（已去除 ACP 状态后缀）。 */
   toolName: string;
   category: ToolCategory;
+  /** 细粒度动作类型，用于语义图标与聚合摘要文案。 */
+  actionKind: ToolActionKind;
   /** 单行可读摘要（文件路径、命令首行、检索词、描述等，已缩短项目前缀）。 */
   summary: string;
+  /** 完整命令文本（仅命令类工具使用，供复制与展开详情）。 */
+  fullCommand: string;
   /** 可选补充说明（如 Bash 的 description 或 Task 的 description）。 */
   description: string;
   /** 解析后的 JSON 入参对象（如有）。 */
@@ -26,22 +33,34 @@ export interface PairedToolCall {
   callMessage: AiMessage;
   /** 是否出现明显执行错误。 */
   isError: boolean;
-  /** 执行状态：running 仅用于活跃会话末尾尚未收到结果的调用。 */
+  /** 执行状态：running 仅用于活跃会话末尾尚未收到结果的调用或显式执行中条目。 */
   status: 'running' | 'done' | 'error';
+  /** 调用耗时（毫秒，若有起止时间戳则可展示）。 */
+  durationMs?: number;
 }
 
 export type ToolDisplayItem =
+  | { kind: 'workLog'; id: string; items: PairedToolCall[] }
   | { kind: 'exploreGroup'; id: string; items: PairedToolCall[] }
   | { kind: 'single'; item: PairedToolCall };
 
-const EXPLORE_TOOLS = new Set([
+const EXPLORE_READ_TOOLS = new Set([
   'Read',
   'FileRead',
+  'ReadFile',
+  'ViewFile',
+  'OpenFile',
+]);
+
+const EXPLORE_SEARCH_TOOLS = new Set([
   'Glob',
   'Grep',
   'LS',
   'ListDir',
   'Find',
+  'FindFiles',
+  'Search',
+  'Ripgrep',
   'WebFetch',
   'WebSearch',
 ]);
@@ -56,6 +75,7 @@ const COMMAND_TOOLS = new Set([
   'RunCommand',
   'run_command',
   'execute_command',
+  'ExecuteCommand',
   'run_shell_command',
   'exec_command',
   'BashOutput',
@@ -68,28 +88,80 @@ const EDIT_TOOLS = new Set([
   'MultiEdit',
   'Write',
   'FileWrite',
+  'WriteFile',
   'NotebookEdit',
+  'ApplyPatch',
+  'ReplaceFile',
   '文件变更',
 ]);
 
+const PLAN_TOOLS = new Set([
+  'TodoWrite',
+  'UpdatePlan',
+  'update_plan',
+  'update_steps',
+  'task_boundary',
+]);
+
 const SUBAGENT_TOOLS = new Set(['Task', 'Agent']);
+
+/** 识别 ACP 后端拼接在工具标题末尾的状态后缀（如 `（已完成）`、`（执行中）`、`（失败）`）。 */
+const ACP_STATUS_SUFFIX_RE = /\s*(?:（(等待中|执行中|已完成|失败)）|\((pending|in_progress|running|completed|failed)\))\s*$/i;
+
+/** 识别 Antigravity / PowerShell / Unix 的只读搜索或列目录命令。 */
+const READONLY_SEARCH_CMD_RE = /^(?:Get-ChildItem|Select-String|rg|grep|egrep|fgrep|find|fd|ls|dir|tree|git\s+(?:status|log|diff|show|branch|grep))\b/i;
+
+/** 识别只读文件查看命令。 */
+const READONLY_FILE_CMD_RE = /^(?:Get-Content|cat|head|tail|sed\s+-n|wc)\b/i;
+
+/** 识别常见 Shell/构建命令前缀（用于无工具名封装、直接把命令作为标题的场景）。 */
+const SHELL_CMD_HEAD_RE = /^(?:cd|pushd|popd|cargo|rustc|npm|pnpm|yarn|npx|bun|node|deno|python|python3|pip|pytest|uv|go|dotnet|make|cmake|ninja|msbuild|pwsh|powershell|cmd|sh|bash|zsh|git|gh|docker|kubectl|curl|wget|tsc|vite|tauri|eslint|prettier|biome|vitest|jest|echo|export|set|env|mkdir|rm|cp|mv|chmod|chown|tar|zip|unzip|Test-Path|Set-Location|Remove-Item|Copy-Item|Move-Item|New-Item)\b/i;
 
 function normalizeSlashes(value: string): string {
   return value.replace(/\\/g, '/');
 }
 
+/** 归一化 `/D:/path` 这类带前导斜杠的 Windows 绝对路径。 */
+export function normalizeLeadingDriveSlash(value: string): string {
+  return value.replace(/(^|[\s"'`([,])\/([A-Za-z]:[\\/])/g, '$1$2');
+}
+
 export function shortenProjectPath(text: string, projectPath?: string): string {
-  if (!projectPath || !text) return text;
-  const normProj = normalizeSlashes(projectPath).replace(/\/+$/, '');
-  if (!normProj) return text;
-  const normText = normalizeSlashes(text);
-  const lowerProj = normProj.toLowerCase();
-  const lowerText = normText.toLowerCase();
-  const idx = lowerText.indexOf(`${lowerProj}/`);
-  if (idx >= 0) {
-    return `${normText.slice(0, idx)}${normText.slice(idx + normProj.length + 1)}`;
+  if (!text) return text;
+  const cleaned = normalizeLeadingDriveSlash(text);
+  if (!projectPath) return cleaned;
+  const normProj = normalizeLeadingDriveSlash(normalizeSlashes(projectPath)).replace(/\/+$/, '');
+  if (!normProj) return cleaned;
+
+  // 支持同一段文本里出现多次项目路径（例如 PowerShell `-Path D:\proj\a, D:\proj\b`），并兼容 `\` 和 `/`
+  const escaped = normProj
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/\//g, '[\\\\/]');
+  const prefixRe = new RegExp(`${escaped}[\\\\/]`, 'gi');
+  const shortened = cleaned.replace(prefixRe, '');
+  if (shortened !== cleaned) {
+    return normalizeSlashes(shortened);
   }
-  return text;
+  return cleaned;
+}
+
+function extractAcpStatusSuffix(rawTitle: string): {
+  cleanTitle: string;
+  explicitStatus: PairedToolCall['status'] | null;
+} {
+  const match = rawTitle.match(ACP_STATUS_SUFFIX_RE);
+  if (!match) return { cleanTitle: rawTitle.trim(), explicitStatus: null };
+  const token = (match[1] || match[2] || '').toLowerCase();
+  let explicitStatus: PairedToolCall['status'] | null = null;
+  if (token === '等待中' || token === '执行中' || token === 'pending' || token === 'in_progress' || token === 'running') {
+    explicitStatus = 'running';
+  } else if (token === '失败' || token === 'failed') {
+    explicitStatus = 'error';
+  } else if (token === '已完成' || token === 'completed') {
+    explicitStatus = 'done';
+  }
+  const cleanTitle = rawTitle.slice(0, match.index).trim();
+  return { cleanTitle: cleanTitle || rawTitle.trim(), explicitStatus };
 }
 
 /** 从消息 id 解析 tool_use_id 与调用/结果/实时进度角色；可选传入 subagentKey 精确剥离含 `-` 的 parent 前缀。 */
@@ -143,14 +215,82 @@ export function parseToolMessageId(id: string, subagentKey?: string | null): { r
   return { role: 'other', toolUseId: null };
 }
 
-export function classifyToolName(toolName: string, messageId: string): ToolCategory {
-  if (SUBAGENT_TOOLS.has(toolName)) return 'subagent';
-  if (EXPLORE_TOOLS.has(toolName)) return 'explore';
-  if (EDIT_TOOLS.has(toolName)) return 'edit';
-  if (COMMAND_TOOLS.has(toolName)) return 'command';
+function classifyToolDetailed(
+  cleanTitle: string,
+  messageId: string,
+  rawInput: string,
+): { category: ToolCategory; actionKind: ToolActionKind; displayName: string; inlineArg: string } {
+  if (SUBAGENT_TOOLS.has(cleanTitle)) {
+    return { category: 'subagent', actionKind: 'subagent', displayName: cleanTitle, inlineArg: '' };
+  }
+  if (PLAN_TOOLS.has(cleanTitle) || /^Run\s+(?:update_steps|update_plan|task_boundary)\b/i.test(cleanTitle)) {
+    return { category: 'plan', actionKind: 'plan', displayName: '更新计划', inlineArg: '' };
+  }
+  if (EXPLORE_READ_TOOLS.has(cleanTitle)) {
+    return { category: 'explore', actionKind: 'read', displayName: '读取', inlineArg: '' };
+  }
+  if (EXPLORE_SEARCH_TOOLS.has(cleanTitle)) {
+    return { category: 'explore', actionKind: 'search', displayName: cleanTitle, inlineArg: '' };
+  }
+  if (EDIT_TOOLS.has(cleanTitle)) {
+    return { category: 'edit', actionKind: 'edit', displayName: cleanTitle, inlineArg: '' };
+  }
+  if (COMMAND_TOOLS.has(cleanTitle)) {
+    return { category: 'command', actionKind: 'command', displayName: '命令', inlineArg: '' };
+  }
+
+  // Antigravity ACP 文件读取：`File /D:/github/...` 或 `Read /D:/...` / `View /D:/...`
+  const filePrefixMatch = cleanTitle.match(/^(?:File|Read|View|Open)\s+(.+)$/i);
+  if (filePrefixMatch) {
+    const target = filePrefixMatch[1].trim();
+    if (/[\\/.]/.test(target)) {
+      return { category: 'explore', actionKind: 'read', displayName: '读取', inlineArg: target };
+    }
+  }
+
+  // Antigravity ACP 编辑类标题：`Edit /D:/...` / `Write /D:/...` / `Modify /D:/...` 或正文带 `修改文件：`
+  const editPrefixMatch = cleanTitle.match(/^(?:Edit|Write|Create|Modify|Patch|Update File|修改文件|写入文件)\s+(.+)$/i);
+  if (editPrefixMatch && /[\\/.]/.test(editPrefixMatch[1])) {
+    return { category: 'edit', actionKind: 'edit', displayName: cleanTitle.split(/\s+/)[0], inlineArg: editPrefixMatch[1].trim() };
+  }
+  if (rawInput.includes('修改文件：')) {
+    return { category: 'edit', actionKind: 'edit', displayName: '修改', inlineArg: cleanTitle };
+  }
+
+  // 只读搜索 / 列目录命令（PowerShell Get-ChildItem / Select-String 或 Unix rg / grep / find / ls）
+  if (READONLY_SEARCH_CMD_RE.test(cleanTitle)) {
+    return { category: 'explore', actionKind: 'search', displayName: '检索', inlineArg: cleanTitle };
+  }
+  if (READONLY_FILE_CMD_RE.test(cleanTitle)) {
+    return { category: 'explore', actionKind: 'read', displayName: '读取', inlineArg: cleanTitle };
+  }
+
+  // Antigravity `Run <something>` 形式
+  const runPrefixMatch = cleanTitle.match(/^Run\s+(.+)$/i);
+  if (runPrefixMatch) {
+    const target = runPrefixMatch[1].trim();
+    if (READONLY_SEARCH_CMD_RE.test(target)) {
+      return { category: 'explore', actionKind: 'search', displayName: '检索', inlineArg: target };
+    }
+    return { category: 'command', actionKind: 'command', displayName: '运行', inlineArg: target };
+  }
+
+  // 直接以 Shell/构建命令开头的标题（如 `cd D:\...; cargo --version`）或正文首行为 `$ <cmd>`
+  if (SHELL_CMD_HEAD_RE.test(cleanTitle) || rawInput.trimStart().startsWith('$ ')) {
+    return { category: 'command', actionKind: 'command', displayName: '命令', inlineArg: cleanTitle };
+  }
+
   // Codex 命令执行消息 id 形如 `{turn}-item-{id}`，标题即命令本身
-  if (messageId.includes('-item-') && !toolName.startsWith('协作任务')) return 'command';
-  return 'generic';
+  if (messageId.includes('-item-') && !cleanTitle.startsWith('协作任务')) {
+    return { category: 'command', actionKind: 'command', displayName: '命令', inlineArg: cleanTitle };
+  }
+
+  return { category: 'generic', actionKind: 'tool', displayName: cleanTitle, inlineArg: '' };
+}
+
+export function classifyToolName(toolName: string, messageId: string): ToolCategory {
+  const { cleanTitle } = extractAcpStatusSuffix(toolName);
+  return classifyToolDetailed(cleanTitle, messageId, '').category;
 }
 
 function tryParseJsonObject(raw: string): Record<string, unknown> | null {
@@ -183,45 +323,122 @@ function detectResultError(resultText: string | null): boolean {
   return /^(Error:|Exit code [1-9]|Command failed|Permission denied|ENOENT|EACCES|<tool_use_error>)/i.test(head);
 }
 
+/** 提炼长 PowerShell / Shell 检索命令的单行可读摘要。 */
+function condenseSearchCommand(cmd: string, projectPath?: string): string {
+  const shortened = shortenProjectPath(cmd, projectPath).replace(/\s+/g, ' ').trim();
+  // Select-String -Path <path> -Pattern '<pat>' ...
+  if (/^Select-String\b/i.test(shortened)) {
+    const patternMatch = shortened.match(/-Pattern\s+(?:'([^']+)'|"([^"]+)"|(\S+))/i);
+    const pathMatch = shortened.match(/-Path\s+([^-\s][^|]*?)(?=\s+-|\s*\||$)/i);
+    const pattern = patternMatch?.[1] || patternMatch?.[2] || patternMatch?.[3] || '';
+    const pathPart = pathMatch?.[1]?.trim() || '';
+    if (pattern && pathPart) return `搜索 "${pattern}" · ${pathPart}`.slice(0, 140);
+    if (pattern) return `搜索 "${pattern}"`.slice(0, 140);
+  }
+  // Get-ChildItem -Path <path> ... | Select-String ...
+  if (/^Get-ChildItem\b/i.test(shortened)) {
+    const pathMatch = shortened.match(/-Path\s+([^-\s][^|]*?)(?=\s+-|\s*\||$)/i);
+    const includeMatch = shortened.match(/-Include\s+([^\s|]+)/i);
+    const pathPart = pathMatch?.[1]?.trim() || '';
+    if (/\|\s*Select-String\b/i.test(shortened)) {
+      return `递归搜索 ${pathPart || '目录'}${includeMatch ? ` (${includeMatch[1]})` : ''}`.slice(0, 140);
+    }
+    if (pathPart) {
+      return `列出 ${pathPart}${includeMatch ? ` (${includeMatch[1]})` : ''}`.slice(0, 140);
+    }
+  }
+  return shortened.slice(0, 140);
+}
+
+/** 清理命令前缀中多余的 `cd <项目路径>; `，只保留核心执行命令。 */
+function condenseShellCommand(cmd: string, projectPath?: string): string {
+  let text = shortenProjectPath(cmd, projectPath).replace(/\s+/g, ' ').trim();
+  if (projectPath) {
+    const normProj = normalizeLeadingDriveSlash(normalizeSlashes(projectPath)).replace(/\/+$/, '');
+    if (normProj) {
+      const escaped = normProj.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\//g, '[\\\\/]');
+      // `cd D:\proj; <rest>` -> `<rest>`
+      text = text.replace(new RegExp(`^cd\\s+["']?${escaped}["']?\\s*(?:&&|;)\\s*`, 'i'), '');
+    }
+  }
+  return text.slice(0, 160);
+}
+
+function extractAcpRawCommand(rawInput: string): string {
+  const firstLine = rawInput.split('\n')[0]?.trim() || '';
+  if (firstLine.startsWith('$ ')) return firstLine.slice(2).trim();
+  return '';
+}
+
 function buildSummary(
-  toolName: string,
+  cleanTitle: string,
+  displayName: string,
+  inlineArg: string,
   category: ToolCategory,
+  actionKind: ToolActionKind,
   inputObj: Record<string, unknown> | null,
   rawInput: string,
   projectPath?: string,
-): { summary: string; description: string } {
+): { summary: string; fullCommand: string; description: string } {
   const description = pickStr(inputObj, ['description']);
   if (category === 'subagent') {
     const name = pickStr(inputObj, ['subagent_type', 'name']) || '子代理';
-    return { summary: name, description };
+    return { summary: name, fullCommand: '', description };
+  }
+  if (category === 'plan') {
+    const detail = pickStr(inputObj, ['summary', 'explanation', 'status']) || description;
+    return { summary: detail || '同步任务步骤', fullCommand: '', description: '' };
   }
   if (category === 'command') {
-    const cmd = pickStr(inputObj, ['command']) || (toolName !== 'Bash' && toolName !== '执行命令' ? toolName : '');
-    const firstLine = (cmd || rawInput.split('\n')[0] || '').trim();
+    const rawCmd = pickStr(inputObj, ['command'])
+      || extractAcpRawCommand(rawInput)
+      || inlineArg
+      || (!COMMAND_TOOLS.has(cleanTitle) ? cleanTitle : '');
+    const firstLine = (rawCmd || rawInput.split('\n')[0] || '').trim();
     return {
-      summary: shortenProjectPath(firstLine, projectPath).slice(0, 160),
+      summary: condenseShellCommand(firstLine, projectPath),
+      fullCommand: rawCmd || firstLine,
       description,
     };
   }
   if (category === 'edit') {
-    const path = pickStr(inputObj, ['file_path', 'path']);
+    const path = pickStr(inputObj, ['file_path', 'path']) || inlineArg;
     if (path) {
-      return { summary: shortenProjectPath(path, projectPath), description };
+      return { summary: shortenProjectPath(path, projectPath), fullCommand: '', description };
     }
     // Codex 文件变更：rawInput 为数组 JSON
-    if (toolName === '文件变更' && rawInput.trim().startsWith('[')) {
+    if (cleanTitle === '文件变更' && rawInput.trim().startsWith('[')) {
       try {
         const arr = JSON.parse(rawInput) as { path?: string; filePath?: string }[];
         const paths = arr.map(item => item.path || item.filePath || '').filter(Boolean);
-        if (paths.length === 1) return { summary: shortenProjectPath(paths[0], projectPath), description };
-        if (paths.length > 1) return { summary: `${shortenProjectPath(paths[0], projectPath)} 等 ${paths.length} 个文件`, description };
+        if (paths.length === 1) return { summary: shortenProjectPath(paths[0], projectPath), fullCommand: '', description };
+        if (paths.length > 1) return { summary: `${shortenProjectPath(paths[0], projectPath)} 等 ${paths.length} 个文件`, fullCommand: '', description };
       } catch {
         // 忽略解析失败
       }
     }
-    return { summary: toolName, description };
+    const diffLine = rawInput.split('\n').find(l => l.startsWith('修改文件：'));
+    if (diffLine) {
+      return { summary: shortenProjectPath(diffLine.slice('修改文件：'.length).trim(), projectPath), fullCommand: '', description };
+    }
+    return { summary: displayName, fullCommand: '', description };
   }
   if (category === 'explore') {
+    if (inlineArg) {
+      if (actionKind === 'search') {
+        const rawCmd = extractAcpRawCommand(rawInput) || inlineArg;
+        return {
+          summary: condenseSearchCommand(rawCmd, projectPath),
+          fullCommand: rawCmd,
+          description,
+        };
+      }
+      return {
+        summary: shortenProjectPath(inlineArg, projectPath),
+        fullCommand: '',
+        description,
+      };
+    }
     const primary = pickStr(inputObj, ['file_path', 'path', 'pattern', 'query', 'url']);
     const secondary = primary && inputObj && typeof inputObj.path === 'string' && primary !== inputObj.path
       ? shortenProjectPath(inputObj.path, projectPath)
@@ -229,6 +446,7 @@ function buildSummary(
     const shortPrimary = shortenProjectPath(primary, projectPath);
     return {
       summary: secondary ? `${shortPrimary} · ${secondary}` : shortPrimary,
+      fullCommand: '',
       description,
     };
   }
@@ -236,6 +454,7 @@ function buildSummary(
     || description;
   return {
     summary: shortenProjectPath(fallback, projectPath).slice(0, 160),
+    fullCommand: '',
     description: fallback === description ? '' : description,
   };
 }
@@ -309,6 +528,9 @@ export function pairToolMessages(
         existing.resultText = msg.text;
         existing.isError = detectResultError(msg.text);
         existing.status = existing.isError ? 'error' : 'done';
+        if (msg.createdAt && existing.callMessage.createdAt && msg.createdAt >= existing.callMessage.createdAt) {
+          existing.durationMs = msg.createdAt - existing.callMessage.createdAt;
+        }
         continue;
       }
       // 孤立的 tool_result（如历史截断）：兜底为普通条目，避免丢信息
@@ -319,7 +541,9 @@ export function pairToolMessages(
         toolUseId: parsedId.toolUseId,
         toolName: '工具结果',
         category: 'generic',
-        summary: firstLine,
+        actionKind: 'tool',
+        summary: shortenProjectPath(firstLine, projectPath),
+        fullCommand: '',
         description: '',
         inputObj: null,
         rawInput: '',
@@ -334,40 +558,48 @@ export function pairToolMessages(
     }
 
     const newline = msg.text.indexOf('\n');
-    const rawToolName = (newline >= 0 ? msg.text.slice(0, newline) : msg.text).trim() || '工具调用';
+    const rawTitle = (newline >= 0 ? msg.text.slice(0, newline) : msg.text).trim() || '工具调用';
     const rawInput = newline >= 0 ? msg.text.slice(newline + 1) : '';
+    const { cleanTitle, explicitStatus } = extractAcpStatusSuffix(rawTitle);
     const inputObj = tryParseJsonObject(rawInput);
-    const isAcpTool = msg.id.includes(':tool:') || /（(?:等待中|执行中|已完成|失败)）$/.test(rawToolName);
+    const isAcpTool = msg.id.includes(':tool:') || explicitStatus !== null;
 
     if (isAcpTool) {
-      const acp = parseAcpToolText(rawToolName, rawInput);
-      let category = classifyToolName(acp.title, msg.id);
-      if (acp.command && category === 'generic') category = 'command';
+      const acp = parseAcpToolText(rawTitle, rawInput);
+      const effectiveTitle = cleanTitle || acp.title;
+      const detailed = classifyToolDetailed(effectiveTitle, msg.id, acp.command ? '' : rawInput);
+      const category = (acp.command && detailed.category === 'generic') ? 'command' : detailed.category;
+      const actionKind = (acp.command && detailed.actionKind === 'tool') ? 'command' : detailed.actionKind;
       const effectiveInput: Record<string, unknown> | null = acp.command
         ? { ...(inputObj ?? {}), command: acp.command }
         : inputObj;
-      const { summary, description } = buildSummary(
-        acp.title,
+      const { summary, fullCommand, description } = buildSummary(
+        effectiveTitle,
+        detailed.displayName,
+        detailed.inlineArg,
         category,
+        actionKind,
         effectiveInput,
         acp.command ? '' : rawInput,
         projectPath,
       );
-      const running = Boolean(msg.toolRunning);
-      const isErr = acp.failed || (!running && detectResultError(acp.output || null));
+      const running = Boolean(msg.toolRunning) || explicitStatus === 'running';
+      const isErr = acp.failed || explicitStatus === 'error' || (!running && detectResultError(acp.output || null));
       const entry: PairedToolCall = {
         id: msg.id,
         toolUseId: parsedId.toolUseId,
-        toolName: acp.title,
+        toolName: detailed.displayName,
         category,
+        actionKind,
         summary,
+        fullCommand: fullCommand || acp.command || '',
         description,
         inputObj: effectiveInput,
         rawInput: acp.command ? '' : rawInput,
         // 已完成但无输出的 ACP 调用保留空串：非 null 可避免被尾部 isTailRunning 误判为执行中。
         resultText: running ? null : acp.output,
         liveOutput: running ? acp.output || null : null,
-        commandText: category === 'command' ? (acp.command || summary) : null,
+        commandText: category === 'command' ? (fullCommand || acp.command || summary) : null,
         callMessage: msg,
         isError: isErr,
         status: isErr ? 'error' : (running ? 'running' : 'done'),
@@ -377,22 +609,34 @@ export function pairToolMessages(
       continue;
     }
 
-    const toolName = rawToolName;
-    const category = classifyToolName(toolName, msg.id);
-    const { summary, description } = buildSummary(toolName, category, inputObj, rawInput, projectPath);
+    const { category, actionKind, displayName, inlineArg } = classifyToolDetailed(cleanTitle, msg.id, rawInput);
+    const { summary, fullCommand, description } = buildSummary(
+      cleanTitle,
+      displayName,
+      inlineArg,
+      category,
+      actionKind,
+      inputObj,
+      rawInput,
+      projectPath,
+    );
     const isCodexInlineOutput = parsedId.role === 'other' && category === 'command' && !inputObj && rawInput.length > 0;
     const initialResult = isCodexInlineOutput ? rawInput : null;
-    const isErr = !msg.toolRunning && detectResultError(initialResult);
-    const fullCommand = category === 'command'
-      ? (fullCommandFromInput(inputObj) || summary)
-      : null;
+    const isErr = explicitStatus === 'error' || (!msg.toolRunning && detectResultError(initialResult));
+    const initialStatus: PairedToolCall['status'] = isErr
+      ? 'error'
+      : (msg.toolRunning || explicitStatus === 'running')
+        ? 'running'
+        : 'done';
 
     const entry: PairedToolCall = {
       id: msg.id,
       toolUseId: parsedId.toolUseId,
-      toolName,
+      toolName: displayName,
       category,
+      actionKind,
       summary,
+      fullCommand,
       description,
       inputObj,
       rawInput: isCodexInlineOutput ? '' : rawInput,
@@ -401,7 +645,7 @@ export function pairToolMessages(
       commandText: fullCommand,
       callMessage: msg,
       isError: isErr,
-      status: isErr ? 'error' : (msg.toolRunning ? 'running' : 'done'),
+      status: initialStatus,
     };
     if (parsedId.toolUseId) {
       byToolId.set(parsedId.toolUseId, entry);
@@ -415,13 +659,15 @@ export function pairToolMessages(
     if (live !== undefined) entry.liveOutput = live;
   }
 
-  // 会话仍在执行时，尾部尚未收到 result 的非子代理调用标为 running
+  // 会话仍在执行时，尾部尚未收到 result 且未显式标为 done 的非子代理调用标为 running
   if (isTailRunning && result.length > 0) {
     for (let i = result.length - 1; i >= 0; i--) {
       const item = result[i];
-      if (item.resultText == null && item.toolUseId && item.category !== 'subagent') {
+      if (item.status === 'running') continue;
+      const hadExplicitDone = ACP_STATUS_SUFFIX_RE.test(item.callMessage.text.split('\n')[0] || '');
+      if (item.resultText == null && item.toolUseId && item.category !== 'subagent' && !hadExplicitDone) {
         item.status = 'running';
-      } else if (item.resultText != null) {
+      } else if (item.resultText != null || hadExplicitDone) {
         break;
       }
     }
@@ -431,51 +677,98 @@ export function pairToolMessages(
 }
 
 /**
- * 将配对后的工具调用按语义归并展示项：
- * - 连续相邻的、无错误的只读探索类工具（Read/Glob/Grep/LS/Web*）聚合成一条紧凑 `exploreGroup`；
- * - Bash 命令、文件编辑、子代理派发、报错调用和其他工具保持各自独立卡片。
+ * 将配对后的工具调用按语义归并展示项（借鉴 T3 Code Work Log 与 Orca 连续步骤折叠）：
+ * - 报错项、正在运行项、子代理派发、文件编辑卡片保持外露；
+ * - 连续 2 条及以上已完成且无错误的非编辑/非子代理步骤（读文件、检索、命令、计划、通用工具）
+ *   自动聚合成一条紧凑可展开的 `workLog`，避免长任务过程刷屏；
+ * - 单条纯探索调用仍以紧凑 `exploreGroup` 呈现，单条命令/通用工具以单行呈现。
  */
 export function groupPairedToolCalls(calls: readonly PairedToolCall[]): ToolDisplayItem[] {
   const output: ToolDisplayItem[] = [];
-  for (const call of calls) {
-    const canFoldExplore = call.category === 'explore' && !call.isError;
-    if (canFoldExplore) {
-      const last = output[output.length - 1];
-      if (last?.kind === 'exploreGroup') {
-        last.items.push(call);
-        continue;
+  let pendingGroup: PairedToolCall[] = [];
+
+  const flushPending = () => {
+    if (pendingGroup.length === 0) return;
+    if (pendingGroup.length === 1) {
+      const only = pendingGroup[0];
+      if (only.category === 'explore') {
+        output.push({ kind: 'exploreGroup', id: `explore-${only.id}`, items: [only] });
+      } else {
+        output.push({ kind: 'single', item: only });
       }
-      output.push({ kind: 'exploreGroup', id: `explore-${call.id}`, items: [call] });
+    } else {
+      const allExplore = pendingGroup.every(item => item.category === 'explore');
+      output.push({
+        kind: allExplore ? 'exploreGroup' : 'workLog',
+        id: `${allExplore ? 'explore' : 'worklog'}-${pendingGroup[0].id}`,
+        items: pendingGroup,
+      });
+    }
+    pendingGroup = [];
+  };
+
+  for (const call of calls) {
+    const canFoldIntoWorkLog = !call.isError
+      && call.status !== 'running'
+      && call.category !== 'subagent'
+      && call.category !== 'edit';
+    if (canFoldIntoWorkLog) {
+      pendingGroup.push(call);
       continue;
     }
+    flushPending();
     output.push({ kind: 'single', item: call });
   }
+  flushPending();
   return output;
 }
 
-/** 为一组只读探索工具生成简洁可读的标题（如「已浏览 4 个文件」「已执行 3 次检索」）。 */
+/** 为一组只读探索工具生成简洁可读的标题（如「已探索：读取 4 个文件、检索 3 次」）。 */
 export function formatExploreGroupLabel(items: readonly PairedToolCall[]): string {
-  const reads = items.filter(i => i.toolName === 'Read' || i.toolName === 'FileRead').length;
-  const searches = items.filter(i => i.toolName === 'Grep' || i.toolName === 'Glob' || i.toolName === 'Find' || i.toolName === 'WebSearch').length;
+  const reads = items.filter(i => i.actionKind === 'read').length;
+  const searches = items.filter(i => i.actionKind === 'search').length;
   const isRunning = items.some(i => i.status === 'running');
   if (items.length === 1) {
     const only = items[0];
-    if (only.toolName === 'Read' || only.toolName === 'FileRead') {
+    if (only.actionKind === 'read') {
       return isRunning ? `正在读取 ${only.summary || '文件'}` : `读取 ${only.summary || '文件'}`;
     }
-    if (only.toolName === 'Grep') {
-      return isRunning ? `正在搜索 ${only.summary}` : `搜索 ${only.summary}`;
-    }
-    if (only.toolName === 'Glob' || only.toolName === 'Find') {
-      return isRunning ? `正在查找 ${only.summary}` : `查找 ${only.summary}`;
+    if (only.actionKind === 'search') {
+      return isRunning ? `正在检索 ${only.summary}` : `检索 ${only.summary}`;
     }
     return `${only.toolName}${only.summary ? ` · ${only.summary}` : ''}`;
   }
   const parts: string[] = [];
   if (reads > 0) parts.push(`读取 ${reads} 个文件`);
-  if (searches > 0) parts.push(`${searches} 次检索`);
+  if (searches > 0) parts.push(`检索 ${searches} 次`);
   const rest = items.length - reads - searches;
   if (rest > 0) parts.push(`${rest} 项浏览`);
   const prefix = isRunning ? '正在探索：' : '已探索：';
-  return `${prefix}${parts.join('、')}`;
+  return `${prefix}${parts.join(' · ')}`;
+}
+
+/** 为连续混合工作流分组生成自然语言摘要（如「已执行 24 步 · 读取 15 个文件 · 检索 4 次 · 命令 2 条」）。 */
+export function formatWorkLogLabel(items: readonly PairedToolCall[]): { title: string; breakdown: string } {
+  let reads = 0;
+  let searches = 0;
+  let commands = 0;
+  let plans = 0;
+  let others = 0;
+  for (const item of items) {
+    if (item.actionKind === 'read') reads++;
+    else if (item.actionKind === 'search') searches++;
+    else if (item.actionKind === 'command') commands++;
+    else if (item.actionKind === 'plan') plans++;
+    else others++;
+  }
+  const parts: string[] = [];
+  if (reads > 0) parts.push(`读取 ${reads} 个文件`);
+  if (searches > 0) parts.push(`检索 ${searches} 次`);
+  if (commands > 0) parts.push(`命令 ${commands} 条`);
+  if (plans > 0) parts.push(`更新计划 ${plans} 次`);
+  if (others > 0) parts.push(`其他 ${others} 步`);
+  return {
+    title: `已执行 ${items.length} 步`,
+    breakdown: parts.join(' · '),
+  };
 }
