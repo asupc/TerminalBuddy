@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>方案 D · 极光浮岛 — TerminalBuddy UI 重设计</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<style>
+:root{
+  --bg:#0B1020;
+  --orb1:rgba(56,189,248,.32); --orb2:rgba(139,92,246,.30); --orb3:rgba(236,72,153,.18); --orb4:rgba(20,184,166,.22);
+  --glass:rgba(21,29,52,.58); --glass-strong:rgba(26,36,62,.78); --glass-soft:rgba(255,255,255,.05); --glass-hover:rgba(255,255,255,.09);
+  --stroke:rgba(255,255,255,.11); --stroke-strong:rgba(255,255,255,.2);
+  --text:#EDF2FF; --text2:#A5B1D1; --muted:#6E7C9E;
+  --acc:#56C8F5; --acc2:#A78BFA; --pink:#F472B6;
+  --grad:linear-gradient(135deg,#38BDF8 0%,#818CF8 50%,#C084FC 100%);
+  --active-bg:linear-gradient(90deg,rgba(56,189,248,.2),rgba(167,139,250,.16));
+  --amber:#FBBF24; --amber-glow:rgba(251,191,36,.16); --green:#34D399; --red:#FB7185;
+  --code-bg:rgba(6,10,24,.5);
+  --shadow:0 24px 60px rgba(2,6,23,.42);
+  --font:"Plus Jakarta Sans","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"JetBrains Mono","Cascadia Code",Consolas,monospace;
+}
+body.mist{
+  --bg:#EEF3FC;
+  --orb1:rgba(56,189,248,.26); --orb2:rgba(167,139,250,.22); --orb3:rgba(244,114,182,.16); --orb4:rgba(45,212,191,.2);
+  --glass:rgba(255,255,255,.82); --glass-strong:rgba(255,255,255,.92); --glass-soft:rgba(255,255,255,.72); --glass-hover:rgba(255,255,255,.95);
+  --stroke:rgba(255,255,255,.95); --stroke-strong:rgba(110,130,180,.22);
+  --text:#131C33; --text2:#3B4866; --muted:#677594;
+  --code-bg:rgba(244,247,255,.85);
+  --active-bg:linear-gradient(90deg,rgba(56,189,248,.18),rgba(167,139,250,.18));
+  --amber:#B45309; --amber-glow:rgba(251,191,36,.2); --green:#059669; --red:#E11D48;
+  --shadow:0 22px 55px rgba(70,95,170,.16);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;color:var(--text);font:13.5px/1.55 var(--font);background:var(--bg);-webkit-font-smoothing:antialiased}
+button,input,textarea{font:inherit;color:inherit;background:none;border:none;outline:none}
+button{cursor:pointer}
+::-webkit-scrollbar{width:7px;height:7px}
+::-webkit-scrollbar-thumb{background:rgba(140,160,220,.25);border-radius:99px}
+
+/* 极光背景层 */
+.bg-scene{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none;background:var(--bg);transition:background .4s}
+.orb{position:absolute;border-radius:50%;filter:blur(90px);transition:background 1s}
+.orb.o1{width:55vw;height:55vw;left:-12vw;top:-18vw;background:var(--orb1)}
+.orb.o2{width:50vw;height:50vw;right:-10vw;top:-12vw;background:var(--orb2)}
+.orb.o3{width:42vw;height:42vw;left:28vw;bottom:-22vw;background:var(--orb3)}
+.orb.o4{width:34vw;height:34vw;right:12vw;bottom:-8vw;background:var(--orb4)}
+@media (prefers-reduced-motion: no-preference) {
+  .orb.o1{animation:float1 28s ease-in-out infinite alternate}
+  .orb.o2{animation:float2 32s ease-in-out infinite alternate}
+}
+@keyframes float1{to{transform:translate(8vw,6vh) scale(1.08)}}
+@keyframes float2{to{transform:translate(-7vw,8vh) scale(1.05)}}
+
+.app{position:relative;z-index:1;height:100vh;display:flex;flex-direction:column;padding:10px 12px 0;gap:10px}
+.glass{background:var(--glass);backdrop-filter:blur(28px) saturate(160%);-webkit-backdrop-filter:blur(28px) saturate(160%);border:1px solid var(--stroke);box-shadow:var(--shadow)}
+
+/* 顶部悬浮胶囊 */
+.topbar{height:52px;border-radius:18px;display:flex;align-items:center;justify-content:space-between;padding:0 12px 0 16px;flex-shrink:0}
+.tb-l,.tb-r{display:flex;align-items:center;gap:8px}
+.logo-orb{width:30px;height:30px;border-radius:10px;background:var(--grad);display:grid;place-items:center;color:#fff;font-weight:800;box-shadow:0 4px 16px rgba(99,102,241,.4);font-size:15px}
+.brand-name{font-weight:800;font-size:14.5px;letter-spacing:-.3px}
+.proj-switch{display:flex;align-items:center;gap:7px;padding:6px 11px;border-radius:999px;background:var(--glass-soft);border:1px solid var(--stroke);font-weight:600;font-size:12.5px}
+.proj-switch:hover{background:var(--glass-hover)}
+.search-pill{width:246px;flex-shrink:0;height:32px;border-radius:999px;background:var(--glass-soft);border:1px solid var(--stroke);display:flex;align-items:center;gap:8px;padding:0 12px;color:var(--muted);font-size:12px;cursor:pointer}
+.search-pill:hover{border-color:var(--stroke-strong)}
+.search-pill kbd{margin-left:auto;font:10px var(--mono);background:var(--glass-soft);border:1px solid var(--stroke);padding:1px 5px;border-radius:6px}
+.cbtn{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:var(--text2);transition:all .15s;position:relative}
+.cbtn:hover{background:var(--glass-hover);color:var(--text)}
+.cbtn.on{background:var(--glass-hover);color:var(--acc);border:1px solid var(--stroke)}
+.cbtn.pill{display:inline-flex;align-items:center;justify-content:center;width:auto;border-radius:999px;padding:0 11px;font-size:12px;font-weight:600;gap:5px;white-space:nowrap;flex-shrink:0}
+.wctl{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;color:var(--text2)}
+.wctl:hover{background:var(--glass-hover)}
+.wctl.cl:hover{background:var(--red);color:#fff}
+
+/* 群岛布局 */
+.archipelago{flex:1;min-height:0;display:grid;grid-template-columns:262px 1fr 250px;gap:12px;padding-bottom:0}
+.archipelago.hide-l{grid-template-columns:0 1fr 250px}
+.archipelago.hide-r{grid-template-columns:262px 1fr 0}
+.archipelago.hide-l.hide-r{grid-template-columns:0 1fr 0}
+.archipelago.hide-l .left-isle,.archipelago.hide-r .right-isle{opacity:0;pointer-events:none;overflow:hidden;padding:0;border-width:0}
+.left-isle,.right-isle{border-radius:20px;display:flex;flex-direction:column;min-height:0;overflow:hidden;transition:opacity .2s}
+
+/* 左岛 */
+.isle-hd{display:flex;align-items:center;justify-content:space-between;padding:16px 16px 10px;font-weight:700;font-size:13px}
+.add-orb{width:26px;height:26px;border-radius:50%;background:var(--grad);color:#fff;display:grid;place-items:center;box-shadow:0 4px 12px rgba(56,189,248,.3)}
+.search-cap{margin:0 12px 10px;height:32px;border-radius:12px;background:var(--glass-soft);border:1px solid var(--stroke);display:flex;align-items:center;gap:7px;padding:0 10px}
+.search-cap input{width:100%;font-size:12px}
+.search-cap input::placeholder{color:var(--muted)}
+.chips-row{display:flex;gap:6px;padding:0 12px 10px}
+.chip-pill{padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;color:var(--text2);background:var(--glass-soft);border:1px solid transparent}
+.chip-pill.active{background:var(--glass-hover);color:var(--text);border-color:var(--stroke-strong)}
+.chip-pill.att{color:var(--amber)}
+.tree-scroll{flex:1;overflow-y:auto;padding:2px 10px 10px}
+.p-label{display:flex;align-items:center;gap:6px;padding:8px 8px 5px;font-size:11.5px;font-weight:700;color:var(--text2)}
+.p-label span.cnt{margin-left:auto;font-size:10px;color:var(--muted);font-weight:500}
+.s-pill{display:flex;align-items:flex-start;gap:9px;width:100%;text-align:left;padding:9px 10px;border-radius:14px;color:var(--text2);margin-bottom:3px;border:1px solid transparent;transition:all .15s}
+.s-pill:hover{background:var(--glass-soft);color:var(--text)}
+.s-pill.active{background:var(--active-bg);border-color:rgba(99,179,237,.28);color:var(--text);box-shadow:0 6px 20px rgba(56,189,248,.1)}
+.s-pill.attn:not(.active){background:rgba(251,191,36,.07);border-color:rgba(251,191,36,.2)}
+.s-glow{width:8px;height:8px;border-radius:50%;margin-top:5px;flex-shrink:0;background:var(--muted)}
+.s-glow.run{background:var(--acc);box-shadow:0 0 10px var(--acc)}
+.s-glow.att{background:var(--amber);box-shadow:0 0 10px var(--amber)}
+.s-glow.ok{background:var(--green);box-shadow:0 0 8px var(--green)}
+.s-name{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s-sub{font-size:11px;color:var(--muted);margin-top:1px}
+.isle-foot{margin:0 12px 12px;padding:12px;border-radius:16px;background:linear-gradient(135deg,rgba(56,189,248,.12),rgba(167,139,250,.14));border:1px solid var(--stroke)}
+.usage-top{display:flex;justify-content:space-between;font-size:11.5px;font-weight:600;color:var(--text2)}
+.usage-num{font-size:20px;font-weight:800;letter-spacing:-.5px;margin:4px 0 8px;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;width:fit-content}
+.u-bar{height:5px;border-radius:99px;background:var(--glass-soft);overflow:hidden}
+.u-bar i{display:block;height:100%;width:42%;border-radius:99px;background:var(--grad)}
+
+/* 中央主岛 */
+.main-isle{border-radius:22px;display:flex;flex-direction:column;min-height:0;overflow:hidden;position:relative}
+.main-top{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 10px;gap:10px;flex-wrap:wrap}
+.tab-track{display:flex;align-items:center;gap:3px;padding:4px;border-radius:999px;background:var(--glass-soft);border:1px solid var(--stroke);overflow-x:auto;scrollbar-width:none}
+.t-pill{display:flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:600;color:var(--text2);white-space:nowrap;transition:all .18s}
+.t-pill:hover{color:var(--text)}
+.t-pill.active{background:var(--glass-hover);color:var(--text);box-shadow:0 4px 14px rgba(0,0,0,.14),inset 0 1px 0 rgba(255,255,255,.12);border:1px solid var(--stroke-strong)}
+.t-dot{width:6px;height:6px;border-radius:50%;background:var(--green);box-shadow:0 0 8px currentColor}
+.t-dot.att{background:var(--amber)}
+.model-cap{display:flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;background:var(--glass-soft);border:1px solid var(--stroke);font-size:12px;font-weight:600;cursor:pointer}
+.model-cap:hover{background:var(--glass-hover)}
+
+.stage{flex:1;min-height:0;display:flex;flex-direction:column}
+.view{display:none;flex:1;min-height:0;flex-direction:column}
+.view.active{display:flex}
+.chat-scroll{flex:1;overflow-y:auto;padding:14px 28px 8px}
+.chat-flow{max-width:780px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+.u-bubble{align-self:flex-end;max-width:78%;padding:12px 17px;border-radius:20px 20px 6px 20px;background:linear-gradient(135deg,rgba(56,189,248,.24),rgba(139,92,246,.28));border:1px solid rgba(139,92,246,.3);line-height:1.7;font-size:13.5px;box-shadow:0 10px 28px rgba(99,102,241,.12)}
+.ai-sec{display:flex;flex-direction:column;gap:11px}
+.ai-head{display:flex;align-items:center;gap:9px;font-weight:700;font-size:13px}
+.ai-orb{width:24px;height:24px;border-radius:9px;background:var(--grad);display:grid;place-items:center;color:#fff;font-size:12px;box-shadow:0 4px 14px rgba(129,140,248,.4)}
+.ai-sub{font-weight:500;font-size:11.5px;color:var(--muted)}
+.think-pill{display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border-radius:999px;background:var(--glass-soft);border:1px solid var(--stroke);color:var(--text2);font-size:12px;cursor:pointer;width:fit-content}
+.think-pill:hover{background:var(--glass-hover)}
+.tool-strip{border-radius:16px;background:var(--glass-soft);border:1px solid var(--stroke);padding:6px 8px}
+.ts-hd{display:flex;align-items:center;gap:8px;padding:4px 8px 6px;font-size:11.5px;font-weight:600;color:var(--text2)}
+.tool-line{display:flex;align-items:center;gap:10px;padding:7px 8px;border-radius:10px;font-size:12px}
+.tool-line:hover{background:var(--glass-soft)}
+.t-badge{padding:1px 7px;border-radius:7px;font:600 10.5px var(--mono);background:rgba(167,139,250,.16);color:var(--acc2)}
+body.mist .t-badge{color:#6D28D9}
+.t-path{font:12px var(--mono);color:var(--text);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.t-meta{font-size:11px;color:var(--muted)}
+.prose{font-size:14px;line-height:1.8;color:var(--text)}
+.prose p{margin-bottom:9px}
+.prose ol{list-style:none;padding-left:0;display:flex;flex-direction:column;gap:5px;counter-reset:step}
+.prose ol li{counter-increment:step;position:relative;padding-left:26px}
+.prose ol li::before{content:counter(step) ".";position:absolute;left:0;color:var(--acc);font-weight:700}
+.prose code{font:12.5px var(--mono);background:rgba(56,189,248,.12);color:var(--acc);padding:2px 6px;border-radius:7px}
+body.mist .prose code{color:#0369A1}
+body.mist .prose{color:#131C33}
+body.mist .prose .fl{color:#1D4ED8}
+body.mist .t-pill.active,body.mist .s-pill,body.mist .s-pill.active,body.mist .s-pill .s-name{color:#131C33}
+.prose .fl{color:var(--acc);font-family:var(--mono);font-size:12.5px;border-bottom:1px solid rgba(56,189,248,.4);cursor:pointer}
+
+.todo-glass{border-radius:16px;background:var(--glass-soft);border:1px solid var(--stroke);padding:12px 14px;max-width:540px}
+.tg-h{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;font-weight:700;margin-bottom:9px}
+.tg-h span:last-child{font-weight:500;color:var(--muted);font-size:11.5px}
+.ti-g{display:flex;align-items:center;gap:9px;padding:4px 0;font-size:12.5px;color:var(--text2)}
+.ti-g.done{color:var(--muted);text-decoration:line-through}
+.ck-orb{width:17px;height:17px;border-radius:50%;border:1.5px solid var(--stroke-strong);display:grid;place-items:center;flex-shrink:0}
+.ti-g.done .ck-orb{background:var(--grad);border-color:transparent;color:#fff}
+.ti-g.now .ck-orb{border-color:var(--acc);box-shadow:0 0 8px rgba(56,189,248,.5)}
+
+.appr-glass{border-radius:20px;padding:16px;background:linear-gradient(145deg,rgba(251,191,36,.13),rgba(251,191,36,.03));border:1px solid rgba(251,191,36,.36);box-shadow:0 16px 40px rgba(251,191,36,.08)}
+.appr-glass.done{background:var(--glass-soft);border-color:var(--stroke);box-shadow:none}
+.appr-glass.rej{background:var(--glass-soft);border-color:rgba(251,113,133,.3);box-shadow:none}
+.ag-hd{display:flex;align-items:center;gap:10px;font-weight:700;font-size:13.5px;color:var(--amber);margin-bottom:12px}
+.ag-ic{width:28px;height:28px;border-radius:10px;background:var(--amber-glow);display:grid;place-items:center}
+.ag-tag{margin-left:auto;font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;background:var(--amber-glow)}
+.ag-cmd{border-radius:12px;background:var(--code-bg);border:1px solid var(--stroke);padding:11px 13px;font:12.5px var(--mono);margin-bottom:10px}
+.ag-why{font-size:12.5px;color:var(--text2);margin-bottom:13px}
+.ag-btns{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.g-btn{height:34px;padding:0 15px;border-radius:999px;font-size:12.5px;font-weight:700;display:inline-flex;align-items:center;gap:6px;background:var(--glass-soft);border:1px solid var(--stroke-strong);color:var(--text);transition:all .15s}
+.g-btn:hover{background:var(--glass-hover)}
+.g-btn.primary{background:var(--grad);color:#fff;border:none;box-shadow:0 8px 20px rgba(99,102,241,.32)}
+.g-btn.primary:hover{filter:brightness(1.08)}
+.g-btn.danger{color:var(--red);border-color:rgba(251,113,133,.3)}
+.ag-out{margin-top:10px;border-radius:12px;background:var(--code-bg);padding:10px 12px;font:12px/1.6 var(--mono);color:var(--green);white-space:pre-wrap}
+
+.ch-glass{border-radius:18px;background:var(--glass-soft);border:1px solid var(--stroke);overflow:hidden;max-width:640px}
+.chg-hd{display:flex;align-items:center;gap:9px;padding:11px 14px;font-size:12.5px;font-weight:700;border-bottom:1px solid var(--stroke)}
+.pill-mini{padding:2px 8px;border-radius:99px;font-size:11px;font-weight:600}
+.pill-mini.ok{background:rgba(52,211,153,.15);color:var(--green)}
+.pill-mini.go{margin-left:auto;background:var(--glass-hover);color:var(--text);border:1px solid var(--stroke);cursor:pointer;padding:4px 10px}
+.chg-r{display:flex;align-items:center;gap:10px;padding:9px 14px;font-size:12px;cursor:pointer}
+.chg-r:hover{background:var(--glass-soft)}
+.chg-r .p{font-family:var(--mono);font-size:12px;flex:1;color:var(--text2)}
+.stat-a{color:var(--green);font-family:var(--mono);font-size:11.5px}
+.stat-d{color:var(--red);font-family:var(--mono);font-size:11.5px}
+
+/* 悬浮输入坞 */
+.dock-wrap{padding:8px 20px 14px;display:flex;justify-content:center}
+.dock{width:100%;max-width:780px;border-radius:24px;background:var(--glass-strong);border:1px solid var(--stroke-strong);box-shadow:0 20px 50px rgba(2,6,23,.35),inset 0 1px 0 rgba(255,255,255,.08);padding:10px 14px 10px;transition:box-shadow .2s,border-color .2s}
+body.mist .dock{box-shadow:0 20px 50px rgba(70,95,170,.18)}
+.dock:focus-within{border-color:rgba(56,189,248,.55);box-shadow:0 0 0 4px rgba(56,189,248,.14),0 24px 56px rgba(2,6,23,.38)}
+.dock-top{display:flex;gap:7px;align-items:center;padding-bottom:4px}
+.f-chip{padding:2px 10px;border-radius:999px;background:rgba(56,189,248,.14);color:var(--acc);font:600 11px var(--mono);border:1px solid rgba(56,189,248,.22)}
+.dock textarea{width:100%;background:none;border:none;resize:none;min-height:44px;padding:6px 2px;font-size:14px;line-height:1.6;color:var(--text)}
+.dock textarea::placeholder{color:var(--muted)}
+.dock-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.dbl,.dbr{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.d-pill{height:28px;padding:0 10px;border-radius:999px;font-size:12px;font-weight:600;color:var(--text2);display:inline-flex;align-items:center;gap:5px}
+.d-pill:hover{background:var(--glass-soft);color:var(--text)}
+.d-pill.plan-on{background:rgba(167,139,250,.2);color:var(--acc2)}
+.d-send{width:34px;height:34px;border-radius:50%;background:var(--grad);color:#fff;display:grid;place-items:center;box-shadow:0 6px 18px rgba(56,189,248,.38);transition:transform .15s}
+.d-send:hover{transform:scale(1.07)}
+
+/* 右岛 */
+.r-scroll{flex:1;overflow-y:auto;padding:4px 12px 14px}
+.r-sec-t{font-size:11px;font-weight:700;color:var(--muted);margin:10px 4px 7px;letter-spacing:.3px}
+.h-card{padding:10px 11px;border-radius:13px;background:var(--glass-soft);border:1px solid transparent;margin-bottom:6px;cursor:pointer}
+.h-card:hover{background:var(--glass-hover);border-color:var(--stroke)}
+.h-card .t{font-size:12px;font-weight:600;line-height:1.4}
+.h-card .m{font-size:10.5px;color:var(--muted);margin-top:3px}
+.stat-card{border-radius:16px;padding:12px;background:var(--glass-soft);border:1px solid var(--stroke);margin-top:8px}
+.ring-row{display:flex;align-items:center;gap:12px}
+.ring-svg{width:46px;height:46px;transform:rotate(-90deg)}
+.ring-svg circle{fill:none;stroke-width:4.5}
+.ring-val{font-size:13px;font-weight:800}
+.ring-sub{font-size:11px;color:var(--muted)}
+
+/* 终端 / Diff 玻璃化 */
+.term-glass{flex:1;overflow-y:auto;margin:4px 18px 14px;border-radius:16px;background:var(--code-bg);border:1px solid var(--stroke);padding:16px;font:12.5px/1.65 var(--mono)}
+.diff-glass{flex:1;overflow:auto;margin:4px 18px 14px;border-radius:16px;background:var(--code-bg);border:1px solid var(--stroke);font:12px/1.65 var(--mono);padding:10px 0}
+.dl{display:flex;padding:0 14px 0 0;white-space:pre}
+.dl .ln{width:40px;text-align:right;padding-right:10px;color:var(--muted)}
+.dl.add{background:rgba(52,211,153,.12);color:#6EE7B7}
+.dl.del{background:rgba(251,113,133,.11);color:#FDA4AF}
+.dl.meta{color:var(--acc);padding:4px 0;font-weight:600}
+
+/* 底部浮动状态胶囊（无通栏状态条） */
+.status-float{display:flex;align-items:center;justify-content:space-between;padding:0 2px 10px;pointer-events:none}
+.sf-group{display:flex;align-items:center;gap:8px;pointer-events:auto}
+.sf-pill{height:30px;padding:0 13px;border-radius:999px;display:inline-flex;align-items:center;gap:7px;font-size:11.5px;font-weight:600;color:var(--text2);background:var(--glass);backdrop-filter:blur(20px);border:1px solid var(--stroke);box-shadow:0 8px 24px rgba(0,0,0,.2)}
+button.sf-pill:hover{color:var(--text);border-color:var(--stroke-strong)}
+.sf-pill.warn{color:var(--amber);border-color:rgba(251,191,36,.35);background:rgba(251,191,36,.1)}
+.sf-dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green)}
+</style>
+</head>
+<body data-style-code="D">
+<div class="bg-scene"><div class="orb o1"></div><div class="orb o2"></div><div class="orb o3"></div><div class="orb o4"></div></div>
+
+<div class="app">
+  <!-- 顶部悬浮胶囊 -->
+  <header class="topbar glass">
+    <div class="tb-l">
+      <div class="logo-orb">❯</div>
+      <span class="brand-name">TerminalBuddy</span>
+      <button class="proj-switch" id="btnLeft">${icon('folder',13)}terminal-buddy ${icon('chevron-down',12)}</button>
+      <button class="cbtn pill" id="btnLPanel" title="折叠/展开左侧岛">${icon('panel-left',14)}工作区</button>
+    </div>
+    <button class="search-pill">${icon('search',13)}<span>搜索文件、会话、命令…</span><kbd>Ctrl K</kbd></button>
+    <div class="tb-r">
+      <button class="cbtn pill" id="themeBtn" title="切换深空 / 晨雾">${icon('sun',14)}<span id="themeTxt">晨雾浅色</span></button>
+      <button class="cbtn pill" id="hueBtn" title="切换极光色彩氛围">${icon('palette',14)}<span id="hueTxt">极光青紫</span></button>
+      <button class="cbtn on" id="btnRPanel" title="折叠/展开右侧岛">${icon('panel-right',15)}</button>
+      <button class="cbtn" title="设置">${icon('settings',15)}</button>
+      <div style="display:flex;align-items:center;margin-left:4px">
+        <button class="wctl">—</button><button class="wctl">□</button><button class="wctl cl">✕</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 群岛 -->
+  <div class="archipelago" id="archi">
+    <!-- 左岛 -->
+    <aside class="left-isle glass">
+      <div class="isle-hd"><span>工作区</span><button class="add-orb" title="新建会话">${icon('plus',15)}</button></div>
+      <div class="search-cap">${icon('search',13)}<input id="fInput" placeholder="筛选会话…"/></div>
+      <div class="chips-row">
+        <button class="chip-pill active" data-f="all">全部</button>
+        <button class="chip-pill" data-f="run">运行中</button>
+        <button class="chip-pill att" data-f="att">待审批 <span id="attCntChip">2</span></button>
+      </div>
+      <div class="tree-scroll" id="treeBox"></div>
+      <div class="isle-foot">
+        <div class="usage-top"><span>今日 AI 用量</span><span>自动续额</span></div>
+        <div class="usage-num">2.4M tokens</div>
+        <div class="u-bar"><i></i></div>
+      </div>
+    </aside>
+
+    <!-- 中央主岛 -->
+    <main class="main-isle glass">
+      <div class="main-top">
+        <div class="tab-track" id="tabTrack"></div>
+        <button class="model-cap" id="modelCap">${icon('sparkles',13)}<span id="modelName">Claude Sonnet 4.6</span>${icon('chevron-down',12)}</button>
+      </div>
+
+      <div class="stage">
+        <section class="view active" id="view-chat">
+          <div class="chat-scroll" id="chatScroll"><div class="chat-flow" id="chatFlow"></div></div>
+          <div class="dock-wrap">
+            <div class="dock">
+              <div class="dock-top"><span class="f-chip">@terminal_service.rs</span></div>
+              <textarea id="chatInput" placeholder="发消息给 Buddy…  @ 引用文件，/ 调用命令"></textarea>
+              <div class="dock-bar">
+                <div class="dbl">
+                  <button class="d-pill">${icon('plus',14)}</button>
+                  <button class="d-pill">${icon('paperclip',13)}</button>
+                  <button class="d-pill" id="planBtn">Plan</button>
+                  <button class="d-pill" id="permBtn">${icon('shield',12)}<span id="permTxt">自动编辑</span></button>
+                </div>
+                <div class="dbr">
+                  <span style="font-size:11.5px;color:var(--muted);font-weight:600">上下文 38%</span>
+                  <button class="d-send" id="sendBtn" title="发送">${icon('arrow-up',18)}</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="view" id="view-terminal">
+          <div class="term-glass" id="termBox"></div>
+        </section>
+
+        <section class="view" id="view-diff">
+          <div class="diff-glass" id="diffBox"></div>
+        </section>
+      </div>
+    </main>
+
+    <!-- 右岛 -->
+    <aside class="right-isle glass">
+      <div class="isle-hd"><span>动态与上下文</span><button class="cbtn" id="closeR">${icon('x',14)}</button></div>
+      <div class="r-scroll">
+        <div class="r-sec-t">未提交变更 · 5</div>
+        <div id="gitMini"></div>
+        <div class="r-sec-t">最近会话</div>
+        <div id="histMini"></div>
+        <div class="stat-card">
+          <div class="ring-row">
+            <svg class="ring-svg" viewBox="0 0 46 46"><circle cx="23" cy="23" r="18" stroke="rgba(140,160,220,.18)"/><circle cx="23" cy="23" r="18" stroke="#38BDF8" stroke-dasharray="113" stroke-dashoffset="70" stroke-linecap="round"/></svg>
+            <div><div class="ring-val">38% 上下文</div><div class="ring-sub">76.4k / 200k tokens</div></div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 浮动状态胶囊 -->
+  <footer class="status-float">
+    <div class="sf-group">
+      <span class="sf-pill">${icon('git-branch',12)}feat/pty-reconnect <span style="color:var(--amber)">*5</span></span>
+      <span class="sf-pill">D:\terminal-buddy</span>
+    </div>
+    <div class="sf-group">
+      <button class="sf-pill warn" id="sbAppr">◐ 2 个会话等待审批</button>
+      <span class="sf-pill">CPU 12% · 内存 486 MB</span>
+      <span class="sf-pill"><i class="sf-dot"></i>Web :9600</span>
+    </div>
+  </footer>
+</div>
+
+<script src="icons.js"></script>
+<script src="mock-data.js"></script>
+<script>
+const M = window.TB_MOCK;
+let activeTab = 's-claude', filter = 'all', modelIdx = 0, permIdx = 1, hueIdx = 0;
+let apClaude = { id:'ap-1', tool:'Bash', command:'cargo test --lib services::terminal', reason:'编译并运行 Rust 单元测试，验证重连增量回放逻辑', status:'pending' };
+let apCodex = { id:'ap-2', tool:'Edit', command:'写入 SettingsPage.tsx（+186 −240）', reason:'调整设置页为左侧分组导航布局', status:'pending' };
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+
+function renderTree() {
+  const q = $('#fInput').value.toLowerCase();
+  $('#treeBox').innerHTML = M.projects.map(p => {
+    const list = p.sessions.filter(s => {
+      if (filter === 'run' && s.status === 'none') return false;
+      if (filter === 'att') {
+        const att = s.status === 'attention' || (s.id === 's-claude' && apClaude.status === 'pending');
+        if (!att) return false;
+      }
+      if (q && !s.title.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if (filter !== 'all' && list.length === 0) return '';
+    return `<div class="p-label"><span style="color:${p.color}">●</span>${p.name}<span class="cnt">${list.length}</span></div>` +
+      list.map(s => {
+        const att = (s.id === 's-claude' && apClaude.status === 'pending') || (s.id === 's-codex' && apCodex.status === 'pending');
+        const gcls = att ? 'att' : s.status === 'running' ? 'run' : s.status === 'done' ? 'ok' : s.kind === 'terminal' ? 'run' : '';
+        return `<button class="s-pill ${s.id===activeTab?'active':''} ${att?'attn':''}" data-sid="${s.id}">
+          <span class="s-glow ${gcls}"></span>
+          <div style="flex:1;min-width:0"><div class="s-name">${s.title}</div><div class="s-sub">${att ? '等待审批 · 点击处理' : s.meta}</div></div>
+        </button>`;
+      }).join('');
+  }).join('');
+  $$('#treeBox [data-sid]').forEach(el => el.onclick = () => {
+    const id = el.dataset.sid;
+    if (['s-claude','s-codex','s-ps','s-git'].includes(id)) switchTab(id);
+    else switchTab('s-claude');
+  });
+}
+
+function renderTabs() {
+  $('#tabTrack').innerHTML = M.tabs.map(t => {
+    const att = (t.id==='s-claude' && apClaude.status==='pending') || (t.id==='s-codex' && apCodex.status==='pending');
+    return `<button class="t-pill ${t.id===activeTab?'active':''}" data-tid="${t.id}">
+      ${t.view==='chat' ? `<span class="t-dot ${att?'att':''}"></span>` : icon(t.icon,12)}
+      <span>${t.title}</span>${t.count?`<span style="font-size:10px;color:var(--amber)">${t.count}</span>`:''}
+    </button>`;
+  }).join('') + `<button class="t-pill" title="新建标签">${icon('plus',13)}</button>`;
+  $$('#tabTrack [data-tid]').forEach(b => b.onclick = () => switchTab(b.dataset.tid));
+}
+
+function apprHTML(ap, kind) {
+  const st = ap.status;
+  const cls = st === 'approved' ? 'done' : st === 'rejected' ? 'rej' : '';
+  const title = st === 'pending' ? `${ap.tool} · 请求你的许可` : st === 'approved' ? `${ap.tool} · 已允许执行` : `${ap.tool} · 已拒绝`;
+  return `<div class="appr-glass ${cls}">
+    <div class="ag-hd"><span class="ag-ic" style="${st!=='pending'?'color:var(--text2)':''}">${icon(st==='pending'?'zap':st==='approved'?'check':'x',15)}</span><span>${title}</span>${st==='pending'?'<span class="ag-tag">等待确认</span>':''}</div>
+    <div class="ag-cmd">$ ${ap.command}</div>
+    ${st === 'pending' ? `<div class="ag-why">${ap.reason}</div>
+      <div class="ag-btns">
+        <button class="g-btn primary" data-k="${kind}" data-a="y">允许一次</button>
+        <button class="g-btn" data-k="${kind}" data-a="a">本会话不再询问</button>
+        <button class="g-btn danger" data-k="${kind}" data-a="n">拒绝</button>
+      </div>` : st === 'approved' ? `<div class="ag-out">${ap.out || '正在执行…'}</div>` : `<div style="font-size:12px;color:var(--text2)">已拒绝此操作，Agent 将调整执行方式。</div>`}
+  </div>`;
+}
+
+function renderChat(mode) {
+  if (mode === 'codex') {
+    $('#chatFlow').innerHTML = `<div class="u-bubble">把设置中心改成左侧分组导航，保留原有的所有配置项和搜索过滤，样式简洁一点。</div>
+      <div class="ai-sec"><div class="ai-head"><span class="ai-orb">${icon('bot',14)}</span>Codex<span class="ai-sub">GPT-5.3 Codex · 14:10</span></div>
+      <div class="prose"><p>已梳理全部 8 个设置分组，准备写入主布局文件并调整弹窗宽度至 880px：</p></div>
+      ${apprHTML(apCodex,'codex')}</div>`;
+  } else {
+    $('#chatFlow').innerHTML = `
+      <div class="u-bubble">${M.userPrompt}</div>
+      <div class="ai-sec">
+        <div class="ai-head"><span class="ai-orb">✦</span>Claude Code<span class="ai-sub">${M.modelOptions[modelIdx]} · 刚刚完成</span></div>
+        <div class="think-pill" id="thP">${icon('sparkles',12)}已思考 12 秒 · 阅读了 4 个相关文件 ${icon('chevron-down',12)}</div>
+        <div id="thBody" style="display:none;padding:12px 14px;border-radius:14px;background:var(--glass-soft);border:1px solid var(--stroke);font-size:12.5px;color:var(--text2)">问题不在 PTY 补丁层，而是重连时序：后端滚动缓冲仍在，但前端恢复标签时没有携带 lastSeq 拉取增量字节，且 starting 状态清除过早。</div>
+        <div class="tool-strip">
+          <div class="ts-hd">${icon('code',13)}执行了 3 个工具 · 耗时 4.2s</div>
+          <div class="tool-line"><span class="t-badge">Read</span><span class="t-path">src/services/sessionRestore.ts</span><span class="t-meta">214 行</span></div>
+          <div class="tool-line"><span class="t-badge">Grep</span><span class="t-path">reconnect | scrollback | buffer</span><span class="t-meta">12 处</span></div>
+          <div class="tool-line"><span class="t-badge">Edit</span><span class="t-path">src-tauri/src/services/terminal_service.rs</span><span class="stat-a">+54</span><span class="stat-d">−12</span></div>
+        </div>
+        <div class="prose">
+          <p>问题根因找到了：<code>reconcileBackendSessions</code> 在重连时覆盖了会话句柄，但恢复时漏掉了后端环形缓冲区的增量字节回放。</p>
+          <ol>
+            <li><code>attach_terminal</code> 返回 <code>last_seq</code> 之后的增量输出。</li>
+            <li><span class="fl" data-d="1">sessionRestore.ts</span> 先挂载 xterm 再回放历史字节，保证顺序不丢字节。</li>
+            <li>新增 Rust 单测覆盖断线重连全流程。</li>
+          </ol>
+        </div>
+        <div class="todo-glass">
+          <div class="tg-h"><span>任务清单</span><span>已完成 2 / 3</span></div>
+          <div class="ti-g done"><span class="ck-orb">✓</span>定位重连后增量输出丢失的根因</div>
+          <div class="ti-g done"><span class="ck-orb">✓</span>实现 attach 增量回放与前端时序对齐</div>
+          <div class="ti-g now"><span class="ck-orb"></span>运行 cargo test 验证重连与并发写入</div>
+        </div>
+        ${apprHTML(apClaude,'claude')}
+        <div class="ch-glass">
+          <div class="chg-hd">${icon('diff',14)}本轮已修改 2 个文件<span class="pill-mini ok">+96</span><span class="stat-d">−18</span><button class="pill-mini go" id="goDiff">查看变更 →</button></div>
+          ${M.chatItems[5].files.map(f => `<div class="chg-r" data-d="1">${icon('file',13)}<span class="p">${f.path}</span><span class="stat-a">+${f.add}</span><span class="stat-d">−${f.del}</span></div>`).join('')}
+        </div>
+      </div>`;
+  }
+  const th = $('#thP');
+  if (th) th.onclick = () => { const b = $('#thBody'); b.style.display = b.style.display === 'none' ? 'block' : 'none'; };
+  $$('#chatFlow [data-d]').forEach(el => el.onclick = () => switchTab('s-git'));
+  const gd = $('#goDiff'); if (gd) gd.onclick = () => switchTab('s-git');
+  $$('#chatFlow [data-a]').forEach(b => b.onclick = () => {
+    const ap = b.dataset.k === 'codex' ? apCodex : apClaude;
+    if (b.dataset.a === 'n') ap.status = 'rejected';
+    else {
+      ap.status = 'approved';
+      ap.out = ap.tool === 'Bash' ? 'test terminal::replay_after_reconnect ... ok\ntest result: ok. 24 passed; 0 failed (1.84s)' : '✓ SettingsPage.tsx 写入完成，tsc --noEmit 通过。';
+    }
+    renderAll();
+  });
+}
+
+function renderSideMinis() {
+  $('#gitMini').innerHTML = [['sessionRestore.ts','+42','−6'],['terminal_service.rs','+54','−12'],['commands/terminal.rs','+12','−4']].map(f => `<div class="h-card" data-d="1" style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px"><span style="font:11px var(--mono);overflow:hidden;text-overflow:ellipsis">${f[0]}</span><span style="font:10.5px var(--mono)"><span class="stat-a">${f[1]}</span> <span class="stat-d">${f[2]}</span></span></div>`).join('');
+  $$('#gitMini [data-d]').forEach(el => el.onclick = () => switchTab('s-git'));
+  $('#histMini').innerHTML = M.history[0].items.map(h => `<div class="h-card"><div class="t">${h.title}</div><div class="m">${h.provider==='codex'?'Codex':'Claude Code'} · ${h.time}</div></div>`).join('');
+}
+
+function updateStatus() {
+  const n = (apClaude.status==='pending'?1:0) + (apCodex.status==='pending'?1:0);
+  $('#sbAppr').textContent = n > 0 ? `◐ ${n} 个会话等待审批` : '✓ 所有审批已处理';
+  $('#sbAppr').style.color = n > 0 ? 'var(--amber)' : 'var(--green)';
+  $('#attCntChip').textContent = n;
+}
+$('#sbAppr').onclick = () => switchTab(apClaude.status === 'pending' ? 's-claude' : 's-codex');
+
+function switchTab(id) {
+  activeTab = id;
+  const t = M.tabs.find(x => x.id === id) || M.tabs[0];
+  $$('.view').forEach(v => v.classList.remove('active'));
+  $('#view-' + t.view).classList.add('active');
+  $('#modelCap').style.display = t.view === 'chat' ? '' : 'none';
+  if (t.view === 'chat') renderChat(id === 's-codex' ? 'codex' : 'claude');
+  renderTabs(); renderTree();
+}
+function renderAll() {
+  if ($('#view-chat').classList.contains('active')) renderChat(activeTab === 's-codex' ? 'codex' : 'claude');
+  renderTabs(); renderTree(); updateStatus();
+}
+
+// 终端 / diff
+const mT = { cmd:'', dim:'', ok:'', warn:'', path:'', info:'', out:'' };
+$('#termBox').innerHTML = M.terminalLines.map(l => `<div style="color:${l.t==='cmd'?'var(--text)':l.t==='ok'?'var(--green)':l.t==='dim'?'var(--muted)':l.t==='warn'?'var(--amber)':l.t==='path'?'var(--acc)':'var(--text2)'}">${l.text.replace(/</g,'&lt;') || '&nbsp;'}</div>`).join('') +
+  `<div style="display:flex;gap:8px;margin-top:6px;color:var(--acc)">❯<input id="termIn" style="flex:1;color:var(--text);background:none;border:none;outline:none;font:inherit" placeholder="输入命令…" autocomplete="off"/></div>`;
+$('#termIn').addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || !e.target.value.trim()) return;
+  e.target.insertAdjacentHTML('beforebegin', `<div style="color:var(--text)">❯ ${e.target.value.replace(/</g,'&lt;')}</div><div style="color:var(--acc)">✓ 执行完成</div>`);
+  e.target.value = '';
+});
+
+$('#diffBox').innerHTML = M.diffLines.map((l,i) => `<div class="dl ${l.type}"><span class="ln">${l.type==='meta'?'':84+i}</span><span>${l.type==='meta'?l.text.replace(/</g,'&lt;'):(l.type==='add'?'+ ':l.type==='del'?'- ':'  ')+l.text.replace(/</g,'&lt;')}</span></div>`).join('');
+
+// 主题与极光色彩
+$('#themeBtn').onclick = () => {
+  const mist = document.body.classList.toggle('mist');
+  $('#themeTxt').textContent = mist ? '深空暗夜' : '晨雾浅色';
+  $('#themeBtn').querySelector('svg') ? $('#themeBtn').innerHTML = icon(mist ? 'moon' : 'sun', 14) + `<span id="themeTxt">${mist ? '深空暗夜' : '晨雾浅色'}</span>` : null;
+};
+const hues = [
+  { name:'极光青紫', a:'', orbs:null },
+  { name:'日落霞光', a:'', orbs:['rgba(251,146,60,.32)','rgba(244,63,94,.26)','rgba(168,85,247,.22)','rgba(236,72,153,.22)'] },
+  { name:'翡翠秘境', a:'', orbs:['rgba(16,185,129,.3)','rgba(45,212,191,.25)','rgba(132,204,22,.18)','rgba(56,189,248,.2)'] },
+];
+$('#hueBtn').onclick = () => {
+  hueIdx = (hueIdx + 1) % hues.length;
+  const h = hues[hueIdx];
+  $('#hueTxt').textContent = h.name;
+  ['.o1','.o2','.o3','.o4'].forEach((s,i) => { document.querySelector(s).style.background = h.orbs ? h.orbs[i] : ''; });
+};
+
+// 面板折叠
+const syncGrid = () => {
+  const a = $('#archi');
+  a.classList.toggle('hide-l', $('#btnLPanel').dataset.off === '1');
+  a.classList.toggle('hide-r', $('#btnRPanel').dataset.off === '1');
+  $('#btnRPanel').classList.toggle('on', $('#btnRPanel').dataset.off !== '1');
+};
+$('#btnLPanel').onclick = () => { $('#btnLPanel').dataset.off = $('#btnLPanel').dataset.off === '1' ? '0' : '1'; syncGrid(); };
+$('#btnLeft').onclick = $('#btnLPanel').onclick;
+$('#btnRPanel').onclick = () => { $('#btnRPanel').dataset.off = $('#btnRPanel').dataset.off === '1' ? '0' : '1'; syncGrid(); };
+$('#closeR').onclick = $('#btnRPanel').onclick;
+
+// 输入区交互
+$('#fInput').addEventListener('input', renderTree);
+$$('.chip-pill').forEach(b => b.onclick = () => { filter = b.dataset.f; $$('.chip-pill').forEach(x => x.classList.toggle('active', x===b)); renderTree(); });
+$('#planBtn').onclick = () => $('#planBtn').classList.toggle('plan-on');
+$('#permBtn').onclick = () => { permIdx = (permIdx+1)%M.permOptions.length; $('#permTxt').textContent = M.permOptions[permIdx].label; };
+$('#modelCap').onclick = () => { modelIdx = (modelIdx+1)%M.modelOptions.length; $('#modelName').textContent = M.modelOptions[modelIdx]; if (activeTab==='s-claude') renderChat('claude'); };
+
+function sendMsg() {
+  const inp = $('#chatInput');
+  const t = inp.value.trim();
+  if (!t) return;
+  if (activeTab !== 's-claude') switchTab('s-claude');
+  $('#chatFlow').insertAdjacentHTML('beforeend', `<div class="u-bubble">${t.replace(/</g,'&lt;')}</div><div class="ai-sec" id="s${Date.now()}"><div class="ai-head"><span class="ai-orb">✦</span>Claude Code</div><div class="prose" style="color:var(--text2)">正在思考并检索上下文…</div></div>`);
+  inp.value = '';
+  $('#chatScroll').scrollTop = 99999;
+  setTimeout(() => {
+    const el = $('#chatFlow').lastElementChild;
+    if (el) el.querySelector('.prose').innerHTML = `<p>明白，我会先围绕这个需求梳理最小改动方案${$('#planBtn').classList.contains('plan-on') ? '（<strong>Plan 模式已开启</strong>，先给你确认计划再动手）' : ''}，完成后附上变更文件与测试结果。</p>`;
+    $('#chatScroll').scrollTop = 99999;
+  }, 700);
+}
+$('#sendBtn').onclick = sendMsg;
+$('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(); } });
+
+renderTree(); renderTabs(); renderChat('claude'); renderSideMinis(); updateStatus();
+$('#chatScroll').scrollTop = $('#chatScroll').scrollHeight;
+</script>
+<script src="preview-nav.js"></script>
+</body>
+</html>

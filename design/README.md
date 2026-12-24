@@ -17,3 +17,4 @@
 | [`statusbar-preview.html`](statusbar-preview.html) | 底部状态栏预览 | — |
 | [`tablet-landscape-preview/index.html`](tablet-landscape-preview/index.html) | 平板横屏布局预览 | — |
 | [`ui-polish-preview/index.html`](ui-polish-preview/index.html) | 界面细节打磨预览 | — |
+| [`ui-redesign-concepts/index.html`](ui-redesign-concepts/index.html) | 整体 UI 重设计 5 套风格方向对比（精密仪器 / 磷光 TUI / 包豪斯 / 极光浮岛 / 并行指挥舱） | 待确认方向后细化 |

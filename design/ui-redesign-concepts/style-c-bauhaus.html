@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>方案 C · 包豪斯工坊 — TerminalBuddy UI 重设计</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+<style>
+:root{
+  --paper:#EFF0EB; --white:#FFFFFF; --ink:#161616;
+  --blue:#1F4BFF; --blue-soft:#DCE4FF; --yellow:#FFC61A; --yellow-soft:#FFF3C8; --red:#E83228; --red-soft:#FBE2DF;
+  --muted:#5A5D58; --line:2px solid var(--ink);
+  --shadow:4px 4px 0 var(--ink); --shadow-sm:2px 2px 0 var(--ink); --shadow-lg:6px 6px 0 var(--ink);
+  --sans:"Archivo","PingFang SC","Microsoft YaHei","Segoe UI",sans-serif;
+  --mono:"JetBrains Mono","Cascadia Code",Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0;border-radius:0}
+html,body{height:100%;overflow:hidden;background:var(--paper);color:var(--ink);font:13px/1.5 var(--sans)}
+button,input,textarea{font:inherit;color:inherit;background:none;border:none;outline:none}
+button{cursor:pointer}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--ink);border:2px solid var(--paper)}
+
+.app{display:grid;grid-template-rows:52px 1fr 30px;height:100vh}
+
+/* 标题栏 */
+.tb{display:flex;align-items:center;justify-content:space-between;background:var(--white);border-bottom:var(--line);padding:0 14px;gap:12px}
+.brand{display:flex;align-items:center;gap:10px}
+.brand-name{font-weight:900;font-size:17px;letter-spacing:-.5px}
+.brand-tag{background:var(--yellow);border:1.5px solid var(--ink);padding:1px 7px;font-size:11px;font-weight:800}
+.searchbox{display:flex;align-items:center;gap:8px;width:340px;height:32px;padding:0 10px;background:var(--white);border:var(--line);box-shadow:var(--shadow-sm);cursor:pointer;font-size:12.5px;font-weight:500}
+.searchbox span.txt{color:var(--muted)}
+.searchbox kbd{margin-left:auto;background:var(--paper);border:1.5px solid var(--ink);padding:0 5px;font:700 10px var(--mono)}
+.tb-r{display:flex;align-items:center;gap:8px}
+.hbtn{height:32px;padding:0 10px;border:var(--line);background:var(--white);display:inline-flex;align-items:center;gap:6px;font-weight:700;font-size:12px;box-shadow:var(--shadow-sm);transition:transform .08s,box-shadow .08s,background .12s}
+.hbtn:hover{transform:translate(-1px,-1px);box-shadow:3px 3px 0 var(--ink)}
+.hbtn:active{transform:translate(2px,2px);box-shadow:0 0 0 var(--ink)}
+.hbtn.yellow{background:var(--yellow)}
+.hbtn.blue{background:var(--blue);color:#fff}
+.hbtn.icon-only{width:32px;padding:0;justify-content:center}
+.wins{display:flex;margin-left:4px;border:var(--line);height:32px}
+.wins button{width:36px;display:grid;place-items:center;font-weight:800;border-left:1.5px solid var(--ink);background:var(--white)}
+.wins button:first-child{border-left:none}
+.wins button:hover{background:var(--yellow)}
+.wins button.cl:hover{background:var(--red);color:#fff}
+
+/* 主体 */
+.body{display:grid;grid-template-columns:284px 1fr 0;min-height:0;transition:grid-template-columns .2s}
+.body.with-drawer{grid-template-columns:284px 1fr 300px}
+.body.no-left{grid-template-columns:0 1fr 0}
+.body.no-left.with-drawer{grid-template-columns:0 1fr 300px}
+.body.no-left .sidebar,.body:not(.with-drawer) .drawer{overflow:hidden;opacity:0;border-width:0;pointer-events:none}
+
+/* 左侧栏 */
+.sidebar{background:var(--white);border-right:var(--line);display:flex;flex-direction:column;min-height:0}
+.sb-banner{background:var(--ink);color:#fff;padding:10px 14px;display:flex;align-items:center;justify-content:space-between}
+.sb-banner .t{font-weight:800;font-size:13px;letter-spacing:1px}
+.sb-banner .shapes{display:flex;gap:5px;align-items:center}
+.s-in{width:28px;height:26px;background:var(--paper);border-bottom:var(--line);display:flex;align-items:center;padding:0 8px;gap:6px;margin:0 10px;position:relative;top:0;transform:translateY(0)}
+.s-search{margin:10px 12px 8px;display:flex;align-items:center;gap:6px;height:32px;border:1.5px solid var(--ink);padding:0 8px;background:var(--paper)}
+.s-search input{width:100%;font-size:12px}
+.s-search input::placeholder{color:var(--muted)}
+.filters{display:flex;gap:6px;padding:0 12px 12px}
+.fbtn{flex:1;padding:4px 0;border:1.5px solid var(--ink);font-size:11.5px;font-weight:800;background:var(--white)}
+.fbtn.active{background:var(--yellow);box-shadow:2px 2px 0 var(--ink)}
+.tree{flex:1;overflow-y:auto;padding:0 10px 10px}
+.pblock{margin-bottom:10px;border:1.5px solid var(--ink);background:var(--white)}
+.ph{display:flex;align-items:center;gap:8px;padding:7px 9px;background:var(--paper);border-bottom:1.5px solid var(--ink);cursor:pointer;font-weight:800;font-size:13px}
+.ph .cnt{margin-left:auto;font:700 10px var(--mono);background:var(--white);border:1px solid var(--ink);padding:0 5px}
+.geo-c{width:11px;height:11px;border-radius:50%;background:var(--blue);flex-shrink:0}
+.geo-s{width:11px;height:11px;background:var(--yellow);border:1.5px solid var(--ink);flex-shrink:0}
+.geo-t{width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:11px solid var(--red);flex-shrink:0}
+.srow{width:100%;display:flex;align-items:center;gap:8px;padding:7px 9px;text-align:left;border-bottom:1px dashed rgba(22,22,22,.2);font-size:12.5px;background:var(--white)}
+.srow:last-child{border-bottom:none}
+.srow:hover{background:var(--yellow-soft)}
+.srow.active{background:var(--blue);color:#fff}
+.srow.active .sm{color:rgba(255,255,255,.85)}.srow.active .sg.circle{background:#fff}
+.srow.active .sg{filter:invert(1)}
+.sg{width:10px;height:10px;flex-shrink:0}
+.sg.circle{background:var(--blue);border-radius:50%}
+.sg.tri{width:0;height:0;background:none;border-left:5.5px solid transparent;border-right:5.5px solid transparent;border-bottom:10px solid var(--yellow)}
+.srow:not(.active) .sg.tri{border-bottom-color:var(--ink)}
+.srow.attn .sg.tri{border-bottom-color:var(--yellow);filter:drop-shadow(0 0 1px #000)}
+.srow.attn{background:var(--yellow-soft)}
+.srow.attn.active{background:var(--yellow);color:var(--ink)}
+.srow.attn.active .sm{color:var(--ink)}
+.sg.sq{background:var(--ink)}
+.sg.dia{background:var(--red);transform:rotate(45deg);width:9px;height:9px}
+.stext{flex:1;min-width:0}
+.st{font-weight:700;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sm{font-size:10.5px;color:var(--muted);font-weight:500}
+.sbadge{font:700 10px var(--mono);border:1.5px solid currentColor;padding:0 4px}
+
+/* 快速启动工具板 */
+.launch-pad{padding:10px 12px;border-top:var(--line);background:var(--paper)}
+.lp-title{font-size:11px;font-weight:900;margin-bottom:7px;display:flex;justify-content:space-between;letter-spacing:.5px}
+.lp-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.lp-btn{border:1.5px solid var(--ink);background:var(--white);height:36px;display:flex;align-items:center;gap:7px;padding:0 9px;font-weight:800;font-size:12px;box-shadow:2px 2px 0 var(--ink);transition:transform .08s,box-shadow .08s}
+.lp-btn:hover{transform:translate(-1px,-1px);box-shadow:3px 3px 0 var(--ink)}
+.lp-btn:active{transform:translate(2px,2px);box-shadow:none}
+.lp-btn.b1{background:var(--blue);color:#fff}
+.lp-btn.b2{background:var(--yellow)}
+.lp-btn.b3{background:var(--ink);color:#fff}
+.legend{padding:8px 12px;border-top:1.5px solid var(--ink);font-size:10.5px;font-weight:700;color:var(--muted);display:flex;gap:10px;align-items:center;background:var(--white)}
+
+/* 中央区 */
+.center{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--paper)}
+.tabs{display:flex;align-items:flex-end;gap:0;height:42px;background:var(--white);border-bottom:var(--line);padding:0 12px;overflow-x:auto;scrollbar-width:none}
+.tab{display:flex;align-items:center;gap:8px;height:33px;padding:0 14px;border:2px solid var(--ink);border-bottom:none;background:var(--paper);font-weight:700;font-size:12.5px;margin-right:-2px;position:relative;z-index:1;cursor:pointer;white-space:nowrap}
+.tab:hover{background:var(--yellow-soft)}
+.tab.active{background:var(--blue);color:#fff;height:37px;z-index:3;box-shadow:3px -3px 0 rgba(22,22,22,.12)}
+.tab .cnt{background:var(--yellow);color:var(--ink);border:1.5px solid var(--ink);font:700 10px var(--mono);padding:0 4px}
+.tab .x{opacity:.55;font-weight:900}
+.tab .x:hover{opacity:1}
+.tab-new{height:33px;margin-left:8px;padding:0 12px;border:2px solid var(--ink);background:var(--yellow);font-weight:900;margin-bottom:0}
+
+.runbar{display:flex;align-items:center;justify-content:space-between;padding:7px 16px;border-bottom:var(--line);background:var(--paper);gap:8px;flex-wrap:wrap}
+.rb-l,.rb-r{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rb-title{font-weight:900;font-size:13.5px;letter-spacing:-.2px}
+.pill{border:1.5px solid var(--ink);background:var(--white);padding:2px 8px;font-size:11.5px;font-weight:700;display:inline-flex;align-items:center;gap:5px}
+.pill.b{background:var(--blue-soft)}
+.pill.y{background:var(--yellow-soft)}
+.pill.dark{background:var(--ink);color:#fff;font-family:var(--mono);font-size:11px}
+.run-btn{background:var(--ink);color:#fff;border:1.5px solid var(--ink);height:26px;padding:0 10px;font-size:11.5px;font-weight:800;display:inline-flex;align-items:center;gap:6px;box-shadow:2px 2px 0 var(--blue)}
+.run-btn:hover{transform:translate(-1px,-1px);box-shadow:3px 3px 0 var(--blue)}
+
+.stage{flex:1;min-height:0;display:flex;flex-direction:column}
+.view{display:none;flex:1;min-height:0;flex-direction:column}
+.view.active{display:flex}
+.chat-scroll{flex:1;overflow-y:auto;padding:24px 28px 18px}
+.chat-box{max-width:880px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+
+.u-msg{align-self:flex-end;max-width:76%;background:var(--blue);color:#fff;border:var(--line);box-shadow:var(--shadow);padding:12px 15px;font-size:13.5px;line-height:1.65;font-weight:500}
+.u-tag{font-size:10px;font-weight:900;letter-spacing:1px;background:var(--yellow);color:var(--ink);border:1.5px solid var(--ink);padding:0 5px;display:table;margin-bottom:7px}
+.ai-wrap{display:flex;flex-direction:column;gap:12px}
+.ai-hd{display:flex;align-items:center;gap:10px}
+.ai-mark{width:32px;height:32px;background:var(--ink);display:grid;place-items:center;color:var(--yellow);font-size:17px;flex-shrink:0;border:2px solid var(--ink)}
+.ai-name{font-weight:900;font-size:15px;letter-spacing:-.3px}
+.ai-meta{font-size:11px;color:var(--muted);margin-left:auto;font-weight:700}
+.think-bar{display:inline-flex;align-items:center;gap:8px;background:var(--white);border:1.5px solid var(--ink);padding:4px 10px;font-size:12px;font-weight:700;cursor:pointer;box-shadow:var(--shadow-sm);width:fit-content}
+.tools-card{background:var(--white);border:var(--line);box-shadow:var(--shadow)}
+.tc-hd{padding:7px 12px;background:var(--paper);border-bottom:1.5px solid var(--ink);font-size:12px;font-weight:800;display:flex;justify-content:space-between}
+.t-row{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid rgba(22,22,22,.12);font-size:12.5px}
+.t-row:last-child{border-bottom:none}
+.t-name{background:var(--ink);color:#fff;font:700 11px var(--mono);padding:1px 7px;min-width:50px;text-align:center}
+.t-file{font:600 12px var(--mono);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.t-ok{width:18px;height:18px;border-radius:50%;background:var(--blue);color:#fff;display:grid;place-items:center;font-size:11px;font-weight:900}
+.prose{font-size:14px;line-height:1.8;background:transparent}
+.prose p{margin-bottom:8px}
+.prose ol{list-style:none;padding:0}
+.prose ol li{display:flex;gap:10px;margin-bottom:6px}
+.n-badge{width:22px;height:22px;background:var(--yellow);border:1.5px solid var(--ink);font-weight:900;font-size:12px;display:inline-grid;place-items:center;flex-shrink:0;margin-top:2px}
+.prose code{font:600 12.5px var(--mono);background:var(--blue-soft);border:1px solid rgba(31,75,255,.25);padding:0 5px;color:#1230B8}
+.prose .fl{color:var(--blue);font-weight:700;text-decoration:underline;text-decoration-thickness:2px;cursor:pointer;font-family:var(--mono);font-size:12.5px}
+
+.todo-card{background:var(--yellow-soft);border:var(--line);box-shadow:var(--shadow);max-width:600px}
+.todo-h{padding:8px 12px;border-bottom:1.5px solid var(--ink);font-weight:900;font-size:12.5px;display:flex;justify-content:space-between;align-items:center}
+.todo-list{padding:8px 12px}
+.ti{display:flex;align-items:center;gap:10px;padding:4px 0;font-size:13px;font-weight:600}
+.ti.done{color:var(--muted);text-decoration:line-through;text-decoration-thickness:2px}
+.tbox{width:16px;height:16px;border:2px solid var(--ink);background:var(--white);display:grid;place-items:center;flex-shrink:0;font-size:11px;color:#fff}
+.ti.done .tbox{background:var(--blue)}
+.ti.cur .tbox{background:var(--yellow)}
+
+.appr-card{border:2.5px solid var(--ink);background:var(--yellow);box-shadow:6px 6px 0 var(--ink);overflow:hidden}
+.appr-card.ok{background:var(--white)}
+.appr-card.no{background:var(--white);border-color:var(--red)}
+.ap-hd{display:flex;align-items:center;gap:10px;padding:9px 14px;font-weight:900;font-size:14px;border-bottom:2px solid var(--ink)}
+.ap-badge{background:var(--red);color:#fff;padding:2px 8px;font-size:11px;font-weight:900;border:1.5px solid var(--ink);letter-spacing:.5px}
+.appr-card.ok .ap-badge{background:var(--blue)}
+.appr-card.no .ap-badge{background:var(--ink)}
+.ap-hd .sp{margin-left:auto;font:700 11px var(--mono)}
+.ap-bd{padding:13px 14px}
+.ap-cmd{background:var(--white);border:2px solid var(--ink);padding:10px 12px;font:700 13px var(--mono);display:flex;align-items:center;gap:10px;margin-bottom:9px}
+.ap-why{font-size:12.5px;font-weight:600;margin-bottom:12px}
+.ap-btns{display:flex;gap:10px;flex-wrap:wrap}
+.bbtn{height:34px;padding:0 14px;border:2px solid var(--ink);font-weight:900;font-size:12.5px;box-shadow:var(--shadow-sm);transition:transform .08s,box-shadow .08s;display:inline-flex;align-items:center;gap:6px;background:var(--white)}
+.bbtn:hover{transform:translate(-1px,-1px);box-shadow:3px 3px 0 var(--ink)}
+.bbtn:active{transform:translate(2px,2px);box-shadow:none}
+.bbtn.blue{background:var(--blue);color:#fff}
+.bbtn.red{background:var(--red);color:#fff}
+.bbtn.yellow{background:var(--yellow)}
+.bbtn.ink{background:var(--ink);color:#fff}
+.ap-out{margin-top:12px;background:var(--ink);color:#fff;padding:10px 12px;font:12px/1.6 var(--mono);white-space:pre-wrap}
+
+.ch-card{background:var(--white);border:var(--line);box-shadow:var(--shadow);max-width:680px}
+.ch-h{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1.5px solid var(--ink);font-weight:900;font-size:13px}
+.ch-f{display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid rgba(22,22,22,.12);cursor:pointer;font-size:12.5px}
+.ch-f:last-child{border-bottom:none}
+.ch-f:hover{background:var(--blue-soft)}
+.mono{font-family:var(--mono)}
+.add{color:var(--blue);font-weight:800;font-family:var(--mono)}
+.del{color:var(--red);font-weight:800;font-family:var(--mono)}
+.bar2{margin-left:auto;width:64px;height:8px;display:flex;border:1.5px solid var(--ink)}
+.bar2 i.b{background:var(--blue)}
+.bar2 i.r{background:var(--red)}
+
+/* Composer */
+.comp-wrap{padding:10px 28px 18px}
+.comp-inner{max-width:880px;margin:0 auto;background:var(--white);border:2.5px solid var(--ink);box-shadow:var(--shadow-lg);transition:box-shadow .12s,border-color .12s}
+.comp-inner:focus-within{border-color:var(--blue);box-shadow:6px 6px 0 var(--blue)}
+.comp-chips{display:flex;align-items:center;gap:8px;padding:9px 12px 0}
+.cchip{background:var(--yellow);border:1.5px solid var(--ink);padding:1px 8px;font:700 11px var(--mono);display:inline-flex;align-items:center;gap:5px}
+.comp-inner textarea{display:block;width:100%;background:transparent;border:none;resize:none;min-height:52px;padding:10px 12px 4px;font-size:14px;line-height:1.55;font-weight:500}
+.comp-inner textarea::placeholder{color:var(--muted)}
+.comp-bar{display:flex;align-items:center;justify-content:space-between;padding:4px 12px 11px;gap:8px;flex-wrap:wrap}
+.cbl,.cbr{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.cb{height:30px;padding:0 10px;border:1.5px solid var(--ink);font-size:12px;font-weight:800;display:inline-flex;align-items:center;gap:5px;background:var(--white)}
+.cb:hover{background:var(--paper)}
+.cb.plan-on{background:var(--yellow)}
+.cb.sq{width:30px;padding:0;justify-content:center}
+.ctx-chip{font:700 11px var(--mono);background:var(--paper);border:1.5px solid var(--ink);padding:3px 7px}
+.send-circle{width:38px;height:38px;border-radius:50%!important;border:2px solid var(--ink);background:var(--blue);color:#fff;display:grid;place-items:center;box-shadow:2px 2px 0 var(--ink);transition:transform .1s}
+.send-circle:hover{transform:scale(1.05)}
+.send-circle:active{transform:translate(2px,2px);box-shadow:none}
+
+/* 终端与 Diff */
+.term-box{flex:1;overflow-y:auto;margin:16px;background:var(--ink);color:#F4F4F0;border:var(--line);box-shadow:var(--shadow-lg);padding:16px 18px;font:12.5px/1.65 var(--mono)}
+.tl-w{color:#fff;font-weight:700}
+.tl-d{color:#9A9E97}
+.tl-b{color:#7DA0FF;font-weight:700}
+.tl-y{color:#FFD24D}
+.tl-r{color:#FF8A80}
+.term-in{display:flex;gap:8px;padding-top:4px}
+.term-in input{flex:1;color:#fff;font:inherit}
+.diff-wrap{flex:1;display:flex;flex-direction:column;margin:16px;border:var(--line);background:var(--white);box-shadow:var(--shadow-lg);min-height:0}
+.diff-hd{padding:10px 14px;background:var(--yellow);border-bottom:var(--line);font-weight:900;font-size:13px;display:flex;gap:12px;align-items:center}
+.diff-scroll{flex:1;overflow:auto;font:12px/1.65 var(--mono);padding:8px 0}
+.dl{display:flex;padding:0 12px 0 0;white-space:pre}
+.dl .ln{width:42px;text-align:right;padding-right:10px;color:#888;user-select:none}
+.dl.add{background:#DFF5E2;color:#124A1C}
+.dl.del{background:#FCE1DE;color:#8C1D14}
+.dl.meta{background:var(--blue-soft);color:var(--blue);font-weight:700;margin:4px 0}
+
+/* 抽屉 */
+.drawer{background:var(--white);border-left:var(--line);display:flex;flex-direction:column;min-height:0;transition:opacity .15s}
+.dw-tabs{display:flex;border-bottom:var(--line)}
+.dw-tabs button{flex:1;padding:9px 0;font-weight:900;font-size:12px;border-right:1.5px solid var(--ink)}
+.dw-tabs button:last-child{border-right:none}
+.dw-tabs button.active{background:var(--yellow)}
+.dw-bd{flex:1;overflow-y:auto;padding:12px}
+.gf{display:flex;align-items:center;gap:8px;padding:7px 6px;border-bottom:1px dashed rgba(22,22,22,.2);cursor:pointer;font-size:12px}
+.gf:hover{background:var(--paper)}
+.gfb{font:700 10px var(--mono);background:var(--ink);color:#fff;padding:1px 5px}
+
+/* 底栏 */
+.sb{display:flex;align-items:center;justify-content:space-between;background:var(--white);border-top:var(--line);font-size:11.5px;font-weight:700;height:30px}
+.sbl,.sbr{display:flex;align-items:center;height:100%}
+.si{display:flex;align-items:center;gap:5px;padding:0 12px;height:100%;border-right:1.5px solid var(--ink);white-space:nowrap}
+.si:hover{background:var(--paper)}
+.si.black{background:var(--ink);color:#fff}
+.si.yellow{background:var(--yellow)}
+.sbr .si{border-right:none;border-left:1.5px solid var(--ink)}
+</style>
+</head>
+<body data-style-code="C">
+<div class="app">
+  <header class="tb">
+    <div class="brand">
+      <svg width="30" height="28" viewBox="0 0 34 30" aria-hidden="true">
+        <circle cx="10" cy="15" r="9" fill="#1F4BFF" stroke="#161616" stroke-width="2"/>
+        <rect x="17" y="6" width="16" height="18" fill="#FFC61A" stroke="#161616" stroke-width="2"/>
+      </svg>
+      <span class="brand-name">TerminalBuddy</span>
+      <span class="brand-tag">包豪斯工坊</span>
+      <button class="hbtn icon-only" id="btnLeft" title="显示/隐藏侧栏" style="margin-left:8px">☰</button>
+    </div>
+    <button class="searchbox">${icon('search',14)}<span class="txt">搜索文件、会话或执行命令…</span><kbd>Ctrl K</kbd></button>
+    <div class="tb-r">
+      <button class="hbtn" id="btnDrawer">${icon('layout',14)}检查器</button>
+      <button class="hbtn yellow">${icon('palette',14)}皮肤</button>
+      <button class="hbtn blue">${icon('plus',14)}新建会话</button>
+      <div class="wins"><button>—</button><button>□</button><button class="cl">✕</button></div>
+    </div>
+  </header>
+
+  <div class="body" id="bodyGrid">
+    <aside class="sidebar">
+      <div class="sb-banner">
+        <span class="t">工作区 WORKSPACE</span>
+        <div class="shapes"><span class="geo-c" style="background:var(--blue);border:1px solid #fff"></span><span class="geo-s"></span><span class="geo-t" style="border-bottom-color:var(--red)"></span></div>
+      </div>
+      <div class="s-search">${icon('search',13)}<input id="fInput" placeholder="过滤项目或会话…"/></div>
+      <div class="filters">
+        <button class="fbtn active" data-f="all">全部</button>
+        <button class="fbtn" data-f="run">运行中</button>
+        <button class="fbtn" data-f="att">待审批</button>
+      </div>
+      <div class="tree" id="tree"></div>
+      <div class="launch-pad">
+        <div class="lp-title"><span>快速启动台</span><span style="color:var(--muted)">QUICK LAUNCH</span></div>
+        <div class="lp-grid">
+          <button class="lp-btn b1">${icon('sparkles',14)}Claude</button>
+          <button class="lp-btn b2">${icon('bot',14)}Codex</button>
+          <button class="lp-btn b3" id="lpTerm">${icon('terminal',14)}PowerShell</button>
+          <button class="lp-btn">${icon('plus',14)}更多命令</button>
+        </div>
+      </div>
+      <div class="legend">
+        <span class="geo-c"></span>运行
+        <span class="sg tri" style="margin-left:4px"></span>审批
+        <span class="sg sq" style="margin-left:4px"></span>终端
+        <span class="sg dia" style="margin-left:4px"></span>Git
+      </div>
+    </aside>
+
+    <main class="center">
+      <div class="tabs" id="tabs"></div>
+      <div class="runbar">
+        <div class="rb-l">
+          <span class="rb-title" id="rbTitle">修复 PTY 断线重连</span>
+          <span class="pill b" id="rbModel">${icon('sparkles',11)}Claude Sonnet 4.6</span>
+          <span class="pill dark">⎇ feat/pty-reconnect</span>
+        </div>
+        <div class="rb-r">
+          <span class="pill y">权限：自动编辑</span>
+          <button class="run-btn" id="runQuick">${icon('play',11)} 运行 pnpm dev:web</button>
+        </div>
+      </div>
+
+      <div class="stage">
+        <section class="view active" id="view-chat">
+          <div class="chat-scroll" id="chatScroll"><div class="chat-box" id="chatBox"></div></div>
+          <div class="comp-wrap">
+            <div class="comp-inner">
+              <div class="comp-chips">
+                <span class="cchip">@terminal_service.rs <b style="cursor:pointer">×</b></span>
+                <span style="font-size:11px;color:var(--muted);font-weight:600">拖入文件即可引用</span>
+              </div>
+              <textarea id="chatInput" placeholder="说点什么，让 Buddy 帮你干活…"></textarea>
+              <div class="comp-bar">
+                <div class="cbl">
+                  <button class="cb sq" title="附件">${icon('paperclip',14)}</button>
+                  <button class="cb" id="planBtn">Plan 模式</button>
+                  <button class="cb" id="permBtn">${icon('shield',12)}自动编辑 ▾</button>
+                  <button class="cb" id="modelBtn">${icon('sparkles',12)}Claude Sonnet 4.6 ▾</button>
+                </div>
+                <div class="cbr">
+                  <span class="ctx-chip">CTX 38%</span>
+                  <button class="send-circle" id="sendBtn" title="发送">${icon('arrow-up',20)}</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="view" id="view-terminal">
+          <div class="term-box" id="termBox"></div>
+        </section>
+
+        <section class="view" id="view-diff">
+          <div class="diff-wrap">
+            <div class="diff-hd"><span>未提交变更 · sessionRestore.ts</span><span class="add">+42</span><span class="del">−6</span><button class="bbtn blue" style="margin-left:auto;height:28px;font-size:12px">暂存并提交</button></div>
+            <div class="diff-scroll" id="diffBox"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <aside class="drawer">
+      <div class="dw-tabs"><button class="active" id="dwT1">Git 变更 (5)</button><button id="dwT2">会话历史</button></div>
+      <div class="dw-bd" id="dwBody"></div>
+    </aside>
+  </div>
+
+  <footer class="sb">
+    <div class="sbl">
+      <span class="si black">⎇ feat/pty-reconnect</span>
+      <span class="si yellow">5 个变更文件</span>
+      <button class="si" id="sbAppr" style="background:var(--red);color:#fff">▲ 2 个会话等待审批 · 点击处理</button>
+    </div>
+    <div class="sbr">
+      <span class="si">CPU 12%</span>
+      <span class="si">内存 486 MB</span>
+      <span class="si"><span class="geo-c" style="width:8px;height:8px"></span>Web :9600</span>
+      <span class="si">UTF-8</span>
+    </div>
+  </footer>
+</div>
+
+<script src="icons.js"></script>
+<script src="mock-data.js"></script>
+<script>
+const M = window.TB_MOCK;
+let activeTab = 's-claude', filter = 'all', drawerMode = 'git';
+let permIdx = 1, modelIdx = 0;
+let apClaude = { id:'ap-1', tool:'Bash', command:'cargo test --lib services::terminal', reason:'编译并运行 Rust 单元测试，验证重连回放逻辑（约 30–60 秒）', status:'pending' };
+let apCodex = { id:'ap-2', tool:'Edit', command:'写入 SettingsPage.tsx（+186 −240）', reason:'重构设置中心为左侧分组导航，调整 3 处组件引用路径', status:'pending' };
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+
+function shapeHTML(s) {
+  if (s.kind === 'git') return '<span class="sg dia"></span>';
+  if (s.kind === 'terminal') return '<span class="sg sq"></span>';
+  if (s.status === 'attention') return '<span class="sg tri"></span>';
+  return '<span class="sg circle"></span>';
+}
+
+function renderTree() {
+  const q = $('#fInput').value.toLowerCase();
+  const shapes = ['geo-c','geo-s','geo-t'];
+  $('#tree').innerHTML = M.projects.map((p, pi) => {
+    const list = p.sessions.filter(s => {
+      if (filter === 'run' && s.status === 'none') return false;
+      if (filter === 'att') {
+        const isAtt = s.status === 'attention' || (s.id === 's-claude' && apClaude.status === 'pending');
+        if (!isAtt) return false;
+      }
+      if (q && !s.title.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if (filter !== 'all' && list.length === 0) return '';
+    return `<div class="pblock">
+      <div class="ph"><span class="${shapes[pi]}"></span><span>${p.name}</span><span class="cnt">${list.length}</span></div>
+      ${list.map(s => {
+        const att = (s.id === 's-claude' && apClaude.status === 'pending') || (s.id === 's-codex' && apCodex.status === 'pending');
+        return `<button class="srow ${s.id===activeTab?'active':(att?'attn':'')}" data-sid="${s.id}">
+          ${shapeHTML(s)}
+          <span class="stext"><div class="st">${s.title}</div><div class="sm">${att ? '等待人工审批 · 点击处理' : s.meta}</div></span>
+          ${s.kind==='terminal' && s.badge ? `<span class="sbadge">${s.badge}</span>` : ''}
+        </button>`;
+      }).join('')}
+    </div>`;
+  }).join('');
+  $$('#tree [data-sid]').forEach(el => el.onclick = () => {
+    const id = el.dataset.sid;
+    if (['s-claude','s-codex','s-ps','s-git'].includes(id)) switchTab(id);
+    else switchTab('s-claude');
+  });
+}
+
+function renderTabs() {
+  $('#tabs').innerHTML = M.tabs.map(t => `<div class="tab ${t.id===activeTab?'active':''}" data-tid="${t.id}">
+    <span style="display:inline-flex">${icon(t.icon,14)}</span><span>${t.title}</span>${t.count?`<span class="cnt">${t.count}</span>`:''}<span class="x">×</span>
+  </div>`).join('') + `<button class="tab-new" title="新建标签">＋</button>`;
+  $$('#tabs .tab').forEach(el => el.onclick = () => switchTab(el.dataset.tid));
+}
+
+function apprHTML(ap, kind) {
+  const cls = ap.status === 'approved' ? 'ok' : ap.status === 'rejected' ? 'no' : '';
+  const badge = ap.status === 'pending' ? '需要审批' : ap.status === 'approved' ? '已允许 ✓' : '已拒绝';
+  return `<div class="appr-card ${cls}">
+    <div class="ap-hd"><span class="ap-badge">${badge}</span><span>${ap.tool} 工具调用</span><span class="sp">${ap.status==='pending'?'等待你的决定':'已处理'}</span></div>
+    <div class="ap-bd">
+      <div class="ap-cmd"><span style="color:var(--blue)">▸</span><span>${ap.command}</span></div>
+      ${ap.status === 'pending' ? `
+        <div class="ap-why">${ap.reason}</div>
+        <div class="ap-btns">
+          <button class="bbtn blue" data-k="${kind}" data-a="y">允许一次 ✓</button>
+          <button class="bbtn" data-k="${kind}" data-a="a">本会话允许此类操作</button>
+          <button class="bbtn red" data-k="${kind}" data-a="n">拒绝 ✕</button>
+        </div>` : ap.status === 'approved' ? `<div class="ap-out">${ap.out || '✓ 已授权，正在执行…'}</div>` : `<div style="font-weight:700;font-size:12.5px">已拒绝。Agent 将换一种更稳妥的方式继续。</div>`}
+    </div>
+  </div>`;
+}
+
+function renderChat(mode) {
+  let html = '';
+  if (mode === 'codex') {
+    html = `<div class="u-msg"><div class="u-tag">你 · CODEX</div>把设置中心改成左侧分组导航，保留原有的所有配置项和搜索过滤，样式简洁一点。</div>
+      <div class="ai-wrap">
+        <div class="ai-hd"><span class="ai-mark" style="color:var(--blue)">C</span><span class="ai-name">Codex</span><span class="pill dark">GPT-5.3</span><span class="ai-meta">14:10</span></div>
+        <div class="prose"><p>已经梳理好全部 8 个设置分组，接下来准备写入主布局文件并调整宽度为 880px：</p></div>
+        ${apprHTML(apCodex, 'codex')}
+      </div>`;
+  } else {
+    html = `
+      <div class="u-msg"><div class="u-tag">你 · CLAUDE CODE</div>${M.userPrompt}</div>
+      <div class="ai-wrap">
+        <div class="ai-hd"><span class="ai-mark">✦</span><span class="ai-name">Claude Code</span><span class="pill dark">${M.modelOptions[modelIdx]}</span><span class="ai-meta">14:32 · 耗时 48s</span></div>
+        <div class="think-bar" id="thBtn">◔ 已思考 12s · 阅读 4 个文件 <span style="color:var(--blue)">展开 ▾</span></div>
+        <div id="thBody" style="display:none;padding:10px 14px;background:var(--white);border:1.5px solid var(--ink);font-size:12.5px">定位到问题属于重连时序与增量游标缺失：后端缓冲还在，但恢复标签时未请求 lastSeq 之后的增量字节。无需改动 portable-pty-patched。</div>
+        <div class="tools-card">
+          <div class="tc-hd"><span>工具调用记录</span><span>3 项完成 ✓</span></div>
+          <div class="t-row"><span class="t-name">Read</span><span class="t-file">src/services/sessionRestore.ts</span><span style="color:var(--muted);font-size:11px">214 行</span><span class="t-ok">✓</span></div>
+          <div class="t-row"><span class="t-name">Grep</span><span class="t-file">reconnect | scrollback | buffer</span><span style="color:var(--muted);font-size:11px">12 处匹配</span><span class="t-ok">✓</span></div>
+          <div class="t-row"><span class="t-name">Edit</span><span class="t-file">src-tauri/src/services/terminal_service.rs</span><span class="add">+54 −12</span><span class="t-ok">✓</span></div>
+        </div>
+        <div class="prose">
+          <p><strong>根因很明确：</strong>重连时 <code>reconcileBackendSessions</code> 直接覆盖了会话句柄，但恢复标签时漏掉了后端环形缓冲区的增量回放。</p>
+          <ol>
+            <li><span class="n-badge">1</span><span><code>attach_terminal</code> 增加返回 <code>last_seq</code> 之后的增量字节序列。</span></li>
+            <li><span class="n-badge">2</span><span><span class="fl" data-d="1">sessionRestore.ts</span> 先挂载 xterm 再按序回放缓冲，避免竞态丢字节。</span></li>
+            <li><span class="n-badge">3</span><span>补充 Rust 单测覆盖断线重连场景。</span></li>
+          </ol>
+        </div>
+        <div class="todo-card">
+          <div class="todo-h"><span>■ 任务清单</span><span>2 / 3 已完成</span></div>
+          <div class="todo-list">
+            <div class="ti done"><span class="tbox">✓</span>定位重连后增量输出丢失的根因</div>
+            <div class="ti done"><span class="tbox">✓</span>实现 attach 增量回放与前端时序对齐</div>
+            <div class="ti cur"><span class="tbox"></span>运行 cargo test 验证重连与并发写入</div>
+          </div>
+        </div>
+        ${apprHTML(apClaude, 'claude')}
+        <div class="ch-card">
+          <div class="ch-h"><span style="width:22px;height:22px;background:var(--blue);display:inline-grid;place-items:center;color:#fff">${icon('diff',13)}</span>本轮已修改 2 个文件<span class="add">+96</span><span class="del">−18</span><button class="bbtn yellow" style="margin-left:auto;height:28px;font-size:11.5px" id="goDiff">查看全部变更 →</button></div>
+          ${M.chatItems[5].files.map(f => `<div class="ch-f" data-d="1"><span class="mono" style="flex:1;font-size:12px">${f.path}</span><span class="add">+${f.add}</span><span class="del">−${f.del}</span><span class="bar2"><i class="b" style="flex:${f.add}"></i><i class="r" style="flex:${f.del}"></i></span></div>`).join('')}
+        </div>
+      </div>`;
+  }
+  $('#chatBox').innerHTML = html;
+  const th = $('#thBtn');
+  if (th) th.onclick = () => { const b = $('#thBody'); b.style.display = b.style.display === 'none' ? 'block' : 'none'; };
+  $$('#chatBox [data-d]').forEach(el => el.onclick = () => switchTab('s-git'));
+  const gd = $('#goDiff'); if (gd) gd.onclick = () => switchTab('s-git');
+  $$('#chatBox [data-a]').forEach(b => b.onclick = () => {
+    const ap = b.dataset.k === 'codex' ? apCodex : apClaude;
+    if (b.dataset.a === 'n') ap.status = 'rejected';
+    else {
+      ap.status = 'approved';
+      ap.out = ap.tool === 'Bash'
+        ? 'Compiling terminal-buddy v1.4.2 ...\ntest terminal::replay_after_reconnect ... ok\ntest result: ok. 24 passed; 0 failed (1.84s)'
+        : '✓ 已写入 SettingsPage.tsx 等 3 个文件，tsc --noEmit 通过。';
+    }
+    renderAll();
+  });
+}
+
+function pendingCount() {
+  return (apClaude.status === 'pending' ? 1 : 0) + (apCodex.status === 'pending' ? 1 : 0);
+}
+function renderStatus() {
+  const n = pendingCount();
+  const b = $('#sbAppr');
+  b.textContent = n > 0 ? `▲ ${n} 个会话等待审批 · 点击处理` : '✓ 所有审批已处理';
+  b.style.background = n > 0 ? 'var(--red)' : 'var(--white)';
+  b.style.color = n > 0 ? '#fff' : 'var(--ink)';
+}
+$('#sbAppr').onclick = () => switchTab(apClaude.status === 'pending' ? 's-claude' : 's-codex');
+$('#tbAppr') && ($('#tbAppr').onclick = $('#sbAppr').onclick);
+
+function switchTab(id) {
+  activeTab = id;
+  const t = M.tabs.find(x => x.id === id) || M.tabs[0];
+  $$('.view').forEach(v => v.classList.remove('active'));
+  $('#view-' + t.view).classList.add('active');
+  $('#rbTitle').textContent = t.title;
+  $('#rbModel').style.display = t.view === 'chat' ? '' : 'none';
+  if (t.view === 'chat') renderChat(id === 's-codex' ? 'codex' : 'claude');
+  renderTabs(); renderTree();
+}
+function renderAll() {
+  if ($('#view-chat').classList.contains('active')) renderChat(activeTab === 's-codex' ? 'codex' : 'claude');
+  renderTabs(); renderTree(); renderStatus();
+  renderDrawer();
+}
+
+// 终端
+const mapT = { cmd:'tl-w', dim:'tl-d', ok:'tl-b', warn:'tl-y', path:'', info:'tl-d', out:'' };
+$('#termBox').innerHTML = M.terminalLines.map(l => `<div class="${mapT[l.t]||''}">${l.text.replace(/</g,'&lt;') || '&nbsp;'}</div>`).join('') +
+  `<div class="term-in"><span class="tl-b">PS D:\terminal-buddy&gt;</span><input id="termIn" autocomplete="off" placeholder="输入命令后回车…"/></div>`;
+$('#termIn').addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || !e.target.value.trim()) return;
+  const v = e.target.value.trim();
+  e.target.insertAdjacentHTML('beforebegin', `<div class="tl-w">PS D:\\terminal-buddy\\terminal-buddy&gt; ${v.replace(/</g,'&lt;')}</div><div class="tl-b">✓ 执行完成（演示环境）</div>`);
+  e.target.value = '';
+  $('#termBox').scrollTop = 99999;
+});
+
+// Diff
+$('#diffBox').innerHTML = M.diffLines.map((l,i) => {
+  const cls = l.type === 'add' ? 'add' : l.type === 'del' ? 'del' : l.type === 'meta' ? 'meta' : '';
+  const sign = l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' ';
+  return `<div class="dl ${cls}"><span class="ln">${l.type==='meta'?'':84+i}</span><span>${l.type==='meta'?l.text.replace(/</g,'&lt;'):sign+' '+l.text.replace(/</g,'&lt;')}</span></div>`;
+}).join('');
+
+function renderDrawer() {
+  if (drawerMode === 'git') {
+    $('#dwBody').innerHTML = `<div style="background:var(--ink);color:#fff;padding:8px 10px;font-weight:800;margin-bottom:10px;font-size:12px">⎇ feat/pty-reconnect → master</div>` +
+      [['M','sessionRestore.ts','+42 −6'],['M','terminal_service.rs','+54 −12'],['M','commands/terminal.rs','+12 −4'],['A','reconnect_replay.rs','+20'],['A','session-reconnect.md','新增']].map(f => `<div class="gf"><span class="gfb">${f[0]}</span><span class="mono" style="font-size:11.5px;flex:1;overflow:hidden;text-overflow:ellipsis">${f[1]}</span><span class="mono" style="font-size:10.5px;font-weight:700">${f[2]}</span></div>`).join('');
+    $$('#dwBody .gf').forEach(el => el.onclick = () => switchTab('s-git'));
+  } else {
+    $('#dwBody').innerHTML = M.history.map(g => `<div style="font-weight:900;font-size:11px;color:var(--muted);margin:8px 0 4px">— ${g.group} —</div>` + g.items.map(h => `<div style="padding:8px 6px;border:1.5px solid var(--ink);margin-bottom:6px;cursor:pointer;background:var(--white)"><div style="font-weight:800;font-size:12px">${h.title}</div><div style="font-size:11px;color:var(--muted);font-weight:600">${h.provider} · ${h.time}</div></div>`).join('')).join('');
+  }
+}
+$('#dwT1').onclick = () => { drawerMode='git'; $('#dwT1').classList.add('active'); $('#dwT2').classList.remove('active'); renderDrawer(); };
+$('#dwT2').onclick = () => { drawerMode='hist'; $('#dwT2').classList.add('active'); $('#dwT1').classList.remove('active'); renderDrawer(); };
+
+// 按钮交互
+$('#btnLeft').onclick = () => $('#bodyGrid').classList.toggle('no-left');
+$('#btnDrawer').onclick = () => { $('#bodyGrid').classList.toggle('with-drawer'); $('#btnDrawer').classList.toggle('yellow', $('#bodyGrid').classList.contains('with-drawer')); renderDrawer(); };
+$('#runQuick').onclick = () => switchTab('s-ps');
+$('#lpTerm').onclick = () => switchTab('s-ps');
+$('#fInput').addEventListener('input', renderTree);
+$$('.fbtn').forEach(b => b.onclick = () => { filter = b.dataset.f; $$('.fbtn').forEach(x => x.classList.toggle('active', x===b)); renderTree(); });
+$('#planBtn').onclick = () => $('#planBtn').classList.toggle('plan-on');
+$('#permBtn').onclick = () => { permIdx = (permIdx+1)%M.permOptions.length; $('#permBtn').innerHTML = icon('shield',12) + M.permOptions[permIdx].label + ' ▾'; };
+$('#modelBtn').onclick = () => { modelIdx = (modelIdx+1)%M.modelOptions.length; $('#modelBtn').innerHTML = icon('sparkles',12) + M.modelOptions[modelIdx] + ' ▾'; $('#rbModel').innerHTML = icon('sparkles',11) + M.modelOptions[modelIdx]; };
+
+function sendMsg() {
+  const inp = $('#chatInput');
+  const t = inp.value.trim();
+  if (!t) return;
+  if (activeTab !== 's-claude') switchTab('s-claude');
+  const box = $('#chatBox');
+  box.insertAdjacentHTML('beforeend', `<div class="u-msg"><div class="u-tag">你 · 刚刚</div>${t.replace(/</g,'&lt;')}</div>`);
+  inp.value = '';
+  const id = 'm' + Date.now();
+  box.insertAdjacentHTML('beforeend', `<div class="ai-wrap" id="${id}"><div class="ai-hd"><span class="ai-mark">✦</span><span class="ai-name">Claude Code</span><span class="ai-meta">正在思考…</span></div><div class="prose" style="color:var(--muted)">正在读取相关文件上下文…</div></div>`);
+  $('#chatScroll').scrollTop = 99999;
+  setTimeout(() => {
+    const el = document.getElementById(id);
+    if (el) el.querySelector('.prose').innerHTML = `<p>收到！我会围绕「${t.replace(/</g,'&lt;').slice(0,24)}」先给出改动清单${$('#planBtn').classList.contains('plan-on') ? '（当前已开启 <strong>Plan 模式</strong>，确认计划后再执行）' : ''}，完成后运行测试并在这里汇报结果。</p>`;
+    $('#chatScroll').scrollTop = 99999;
+  }, 700);
+}
+$('#sendBtn').onclick = sendMsg;
+$('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(); } });
+
+renderTree(); renderTabs(); renderChat('claude'); renderDrawer(); renderStatus();
+$('#chatScroll').scrollTop = $('#chatScroll').scrollHeight;
+</script>
+<script src="preview-nav.js"></script>
+</body>
+</html>

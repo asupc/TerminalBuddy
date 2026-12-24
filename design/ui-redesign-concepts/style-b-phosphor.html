@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>方案 B · 磷光矩阵 TUI — TerminalBuddy UI 重设计</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
+<style>
+:root{
+  --bg:#060B07; --panel:#09110B; --elev:#0E1B12;
+  --phos:#4AF58A; --phos-rgb:74,245,138;
+  --fg:#C9F7D8; --dim:#5E9270; --faint:#2E573B;
+  --line:rgba(var(--phos-rgb),.3); --line-strong:rgba(var(--phos-rgb),.65);
+  --warn:#FFB000; --warn-rgb:255,176,0; --danger:#FF5D5D;
+  --sel-bg:var(--phos); --sel-fg:#04160A;
+  --mono:"JetBrains Mono","Cascadia Mono","Cascadia Code",Consolas,"Microsoft YaHei","PingFang SC",monospace;
+}
+body.theme-amber{
+  --bg:#0C0903; --panel:#120D04; --elev:#1A1306;
+  --phos:#FFB000; --phos-rgb:255,176,0;
+  --fg:#FFE3AD; --dim:#A88443; --faint:#59421A;
+  --warn:#FF6B35; --warn-rgb:255,107,53; --danger:#FF5D5D;
+  --sel-fg:#1A0F00;
+}
+body.theme-ice{
+  --bg:#040910; --panel:#070E19; --elev:#0B1626;
+  --phos:#4CC9FF; --phos-rgb:76,201,255;
+  --fg:#CBEFFF; --dim:#5A8CB0; --faint:#274B66;
+  --warn:#FFB000; --warn-rgb:255,176,0; --danger:#FF5D7A;
+  --sel-fg:#021320;
+}
+*{box-sizing:border-box;margin:0;padding:0;border-radius:0!important}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--fg);font:12.5px/1.55 var(--mono);font-variant-ligatures:none}
+button,input,textarea,select{font:inherit;color:inherit;background:none;border:none;outline:none}
+button{cursor:pointer}
+::selection{background:var(--phos);color:var(--sel-fg)}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:var(--bg)}
+::-webkit-scrollbar-thumb{background:var(--faint)}
+::-webkit-scrollbar-thumb:hover{background:var(--phos)}
+
+.crt-overlay{pointer-events:none;position:fixed;inset:0;z-index:9998;display:none;background:repeating-linear-gradient(0deg,rgba(0,0,0,.18) 0,rgba(0,0,0,.18) 1px,transparent 1px,transparent 3px)}
+body.crt .crt-overlay{display:block}
+
+.app{display:grid;grid-template-rows:32px 30px 1fr 26px;height:100vh;position:relative}
+
+/* 菜单栏 */
+.menubar{display:flex;align-items:center;justify-content:space-between;padding:0 10px;border-bottom:1px solid var(--line);background:var(--panel);font-size:12px}
+.mb-l,.mb-r{display:flex;align-items:center;gap:2px;height:100%}
+.logo-txt{color:var(--phos);font-weight:700;letter-spacing:1px;margin-right:14px}
+.mitem{padding:0 10px;height:100%;display:flex;align-items:center;color:var(--fg);font-size:12px}
+.mitem:hover,.mitem.on{background:var(--sel-bg);color:var(--sel-fg)}
+.mitem u{text-decoration:underline;text-underline-offset:3px;color:var(--phos)}
+.mitem:hover u{color:var(--sel-fg)}
+.tbadge{padding:0 9px;height:22px;margin-left:4px;display:inline-flex;align-items:center;border:1px solid var(--line);color:var(--dim);font-size:11px}
+.tbadge:hover{border-color:var(--phos);color:var(--phos)}
+.tbadge.active{background:var(--sel-bg);color:var(--sel-fg);border-color:var(--sel-bg);font-weight:700}
+.wctl{padding:0 11px;height:100%;display:flex;align-items:center;font-size:14px;color:var(--fg)}
+.wctl:hover{background:var(--sel-bg);color:var(--sel-fg)}
+
+/* tmux 窗口标签条 */
+.winbar{display:flex;align-items:center;background:var(--bg);border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
+.win{display:flex;align-items:center;gap:7px;padding:0 13px;height:100%;border-right:1px solid var(--line);color:var(--dim);white-space:nowrap;font-size:12px}
+.win .idx{color:var(--phos)}
+.win:hover{color:var(--fg);background:var(--elev)}
+.win.active{background:var(--sel-bg);color:var(--sel-fg);font-weight:700}
+.win.active .idx{color:var(--sel-fg)}
+.win.attn .flag{color:var(--warn);font-weight:700}
+.win.right-info{margin-left:auto;border-right:none;border-left:1px solid var(--line);color:var(--dim);font-size:11px;gap:14px}
+.win.right-info b{color:var(--warn);font-weight:700}
+.win-add{padding:0 12px;height:100%;color:var(--phos)}
+
+/* 主网格 */
+.main{display:grid;grid-template-columns:286px 1fr 232px;min-height:0;padding:7px 7px 5px;gap:9px}
+.main.no-right{grid-template-columns:286px 1fr 0}
+.main.no-left{grid-template-columns:0 1fr 232px}
+.main.no-left.no-right{grid-template-columns:0 1fr 0}
+
+/* TUI 边框面板：标题嵌在边框线上 */
+.tpane{border:1px solid var(--line);position:relative;background:var(--panel);min-height:0;min-width:0;display:flex;flex-direction:column}
+.tpane:focus-within,.tpane.active-pane{border-color:var(--line-strong)}
+.pane-label{position:absolute;top:-9px;left:10px;background:var(--bg);padding:0 5px;color:var(--phos);font-size:11.5px;font-weight:700;letter-spacing:.5px;z-index:2}
+.pane-label::before{content:'┤ '}
+.pane-label::after{content:' ├'}
+.pane-meta{position:absolute;top:-8px;right:8px;background:var(--bg);padding:0 5px;color:var(--dim);font-size:10.5px;z-index:2}
+.pane-inner{flex:1;overflow-y:auto;padding:10px 8px 8px}
+
+/* 左侧树 */
+.side-pad{padding:11px 8px 8px;flex:1;overflow-y:auto}
+.tree-hd{color:var(--dim);font-size:11.5px;padding:2px 4px 8px;border-bottom:1px dashed var(--line);margin-bottom:6px;display:flex;justify-content:space-between}
+.tree-hd b{color:var(--phos)}
+.pitem{padding:5px 6px;cursor:pointer;color:var(--fg);margin-bottom:1px}
+.pitem:hover{background:var(--elev)}
+.pitem.sel{background:var(--sel-bg);color:var(--sel-fg)}
+.pitem.sel *{color:var(--sel-fg)!important}
+.prow-top{display:flex;align-items:center;justify-content:space-between;gap:6px;white-space:nowrap;overflow:hidden}
+.prow-name{overflow:hidden;text-overflow:ellipsis}
+.st-tag{font-size:10px;padding:0 4px;border:1px solid currentColor;line-height:15px;flex-shrink:0}
+.st-tag.run{color:var(--phos)}
+.st-tag.att{color:var(--warn);background:rgba(var(--warn-rgb),.12);font-weight:700}
+.st-tag.ok{color:var(--dim)}
+.st-tag.pty{color:var(--phos);border-style:dashed}
+.pitem.sel .st-tag{border-color:var(--sel-fg);background:var(--sel-fg)!important;color:var(--sel-bg)!important}
+.prow-sub{font-size:11px;color:var(--dim);padding-left:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pgroup-h{padding:7px 6px 3px;color:var(--phos);font-weight:700;font-size:12px;cursor:pointer}
+.pgroup-h span.dim{color:var(--dim);font-weight:400}
+.cmd-row{padding:2px 6px 2px 20px;color:var(--dim);font-size:11.5px;cursor:pointer;display:flex;justify-content:space-between}
+.cmd-row:hover{background:var(--elev);color:var(--fg)}
+.cmd-row:hover .ckey{color:var(--phos)}
+.ckey{color:var(--faint)}
+
+.keyhelp{border-top:1px solid var(--line);padding:8px 10px;font-size:11px;line-height:1.7;color:var(--dim);background:var(--bg)}
+.keyhelp .kh-title{color:var(--phos);margin-bottom:2px}
+.keyhelp .row{display:flex;justify-content:space-between}
+.keyhelp kbd{color:var(--fg);font-family:inherit;background:var(--elev);padding:0 4px}
+
+/* 对话转录（终端流而非气泡） */
+.chat-stream{padding:14px 20px 10px;font-size:13px;line-height:1.65}
+.turn{margin-bottom:18px}
+.t-meta{display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--dim);margin-bottom:5px}
+.t-meta .who{color:var(--phos);font-weight:700}
+.t-meta .who.ai{color:var(--fg);background:var(--sel-bg);color:var(--sel-fg);padding:0 6px}
+.user-body{border-left:2px solid var(--phos);padding:2px 0 2px 12px;color:var(--fg);margin-left:2px;white-space:pre-wrap}
+.think-line{color:var(--dim);cursor:pointer;padding:2px 0;font-size:12px}
+.think-line:hover{color:var(--phos)}
+.think-detail{color:var(--dim);border-left:1px dashed var(--faint);margin:4px 0 6px 6px;padding:4px 10px;font-size:12px;display:none}
+.tool-trace{margin:8px 0 10px 0;font-size:12px}
+.tt-row{display:flex;align-items:baseline;gap:8px;padding:1px 0}
+.tt-tool{color:var(--phos);font-weight:700;width:48px;flex-shrink:0}
+.tt-target{color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tt-leader{flex:1;border-bottom:1px dotted var(--faint);min-width:12px;transform:translateY(-3px)}
+.tt-ok{color:var(--phos);flex-shrink:0}
+.prose-mono{color:var(--fg);margin:6px 0}
+.prose-mono p{margin-bottom:7px}
+.prose-mono ol{list-style:none;padding-left:0}
+.prose-mono ol li{padding-left:24px;position:relative;margin-bottom:4px}
+.prose-mono ol li::before{content:attr(data-n) ')';position:absolute;left:4px;color:var(--phos);font-weight:700}
+.prose-mono code{color:var(--phos);background:rgba(var(--phos-rgb),.1);padding:0 4px}
+.prose-mono .flink{color:var(--phos);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+
+.ascii-box{border:1px solid var(--line);margin:10px 0;padding:9px 12px;background:var(--bg);max-width:680px}
+.ab-hd{display:flex;justify-content:space-between;color:var(--phos);font-weight:700;font-size:12px;margin-bottom:6px}
+.todo-ascii-bar{letter-spacing:1px;color:var(--phos);font-size:12px;margin-bottom:6px}
+.todo-ascii-bar .empty{color:var(--faint)}
+.td-row{display:flex;gap:8px;font-size:12.5px;padding:1px 0;color:var(--fg);cursor:pointer}
+.td-row.done{color:var(--dim)}
+.td-row .box{color:var(--phos)}
+
+.appr-box{border:2px solid var(--warn);margin:12px 0;padding:0;background:rgba(var(--warn-rgb),.04);max-width:760px}
+.appr-box.done{border-color:var(--phos);background:var(--bg)}
+.appr-box.rej{border-color:var(--danger);background:var(--bg)}
+.appr-hd{background:var(--warn);color:#140C00;font-weight:700;padding:3px 10px;display:flex;justify-content:space-between;font-size:12px}
+.appr-box.done .appr-hd{background:var(--phos);color:var(--sel-fg)}
+.appr-box.rej .appr-hd{background:var(--danger);color:#1B0000}
+.appr-bd{padding:9px 12px}
+.appr-cmd{color:var(--fg);font-weight:700;font-size:13px;margin-bottom:4px}
+.appr-cmd .dollar{color:var(--warn);margin-right:8px}
+.appr-box.done .appr-cmd .dollar,.appr-box.rej .appr-cmd .dollar{color:var(--dim)}
+.appr-why{color:var(--dim);font-size:12px;margin-bottom:9px}
+.appr-btns{display:flex;flex-wrap:wrap;gap:10px}
+.abtn{padding:2px 10px;border:1px solid var(--line-strong);color:var(--fg);font-size:12px}
+.abtn.primary{background:var(--warn);color:#140C00;border-color:var(--warn);font-weight:700}
+.appr-box.done .abtn.primary{background:var(--phos);border-color:var(--phos);color:var(--sel-fg)}
+.abtn:hover{background:var(--sel-bg);color:var(--sel-fg);border-color:var(--sel-bg)}
+.abtn.danger{color:var(--danger);border-color:var(--danger)}
+.appr-out{margin-top:8px;font-size:12px;color:var(--phos);white-space:pre-wrap;border-top:1px dashed var(--line);padding-top:6px}
+
+.chg-table{margin:10px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);max-width:700px;font-size:12px}
+.chg-hd{display:flex;justify-content:space-between;padding:5px 2px;color:var(--phos);font-weight:700}
+.chg-r{display:flex;gap:12px;padding:3px 2px;border-top:1px dashed var(--line);color:var(--fg)}
+.chg-r:hover{background:var(--elev)}
+.chg-r .p{flex:1;overflow:hidden;text-overflow:ellipsis;cursor:pointer;color:var(--phos)}
+
+/* 输入缓冲区 */
+.composer-pane{margin:0 7px 0 7px;border:1px solid var(--line-strong);background:var(--bg);position:relative;padding:8px 12px 6px}
+.comp-top{display:flex;align-items:flex-start;gap:8px}
+.prompt-sym{color:var(--phos);font-weight:700;font-size:15px;line-height:1.6}
+.composer-pane textarea{flex:1;background:none;border:none;resize:none;height:46px;color:var(--fg);font-size:13.5px;line-height:1.6;caret-color:var(--phos)}
+.composer-pane textarea::placeholder{color:var(--dim)}
+.mode-line{display:flex;align-items:center;gap:12px;font-size:11px;color:var(--dim);border-top:1px dashed var(--faint);padding-top:5px;margin-top:2px;flex-wrap:wrap}
+.mode-tag{background:var(--sel-bg);color:var(--sel-fg);font-weight:700;padding:0 6px}
+.mode-btn{color:var(--fg);border:1px solid var(--line);padding:0 6px;font-size:11px}
+.mode-btn.on{color:var(--phos);border-color:var(--phos)}
+.mode-btn:hover{background:var(--sel-bg);color:var(--sel-fg)}
+.mode-bar-graph{color:var(--phos);letter-spacing:-1px}
+.ml-right{margin-left:auto;display:flex;gap:10px;align-items:center}
+
+/* 右侧面板 */
+.rside{display:flex;flex-direction:column;gap:9px;min-height:0}
+.rpane{flex:1;min-height:0}
+.rpane-h{position:absolute;top:-9px;left:10px;background:var(--bg);padding:0 5px;color:var(--phos);font-size:11px;font-weight:700;z-index:2}
+.h-row{padding:5px 4px;border-bottom:1px dashed var(--line);cursor:pointer;font-size:11.5px}
+.h-row:hover{background:var(--elev)}
+.h-row .t{color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.h-row .m{color:var(--dim);font-size:10.5px;margin-top:2px}
+.stat-kv{display:flex;justify-content:space-between;font-size:11.5px;padding:3px 2px}
+.stat-kv span:first-child{color:var(--dim)}
+
+/* 终端 / diff 视图 */
+.term-full{flex:1;overflow-y:auto;padding:14px 18px;font-size:13px;line-height:1.6}
+.term-full .c{color:var(--fg);font-weight:700}
+.term-full .d{color:var(--dim)}
+.term-full .g{color:var(--phos)}
+.term-full .w{color:var(--warn)}
+.term-input{display:flex;gap:8px;padding:4px 18px 12px}
+.term-input span{color:var(--phos);font-weight:700;white-space:nowrap}
+.term-input input{flex:1;color:var(--fg)}
+.view{display:none;flex:1;min-height:0;flex-direction:column}
+.view.active{display:flex}
+.center-col{display:flex;flex-direction:column;min-height:0;min-width:0;gap:9px}
+.center-paneslot{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+
+.diff-full{flex:1;overflow:auto;padding:10px 0;font-size:12.5px;line-height:1.65}
+.dl{display:flex;padding:0 14px 0 0;white-space:pre}
+.dl .ln{width:44px;text-align:right;padding-right:12px;color:var(--faint);user-select:none}
+.dl.add{color:var(--phos);background:rgba(var(--phos-rgb),.1)}
+.dl.del{color:var(--danger);background:rgba(255,93,93,.09)}
+.dl.meta{color:var(--phos);font-weight:700;background:rgba(var(--phos-rgb),.08);margin:4px 0}
+.dl.ctx{color:var(--dim)}
+
+/* tmux 底部状态栏 */
+.tmuxbar{display:flex;align-items:center;justify-content:space-between;background:var(--panel);border-top:1px solid var(--line-strong);padding:0 6px;font-size:11.5px;height:26px;user-select:none}
+.tm-l,.tm-r{display:flex;align-items:center;height:100%;gap:0}
+.tmseg{padding:0 10px;height:100%;display:flex;align-items:center;gap:5px;border-right:1px solid var(--line);color:var(--fg)}
+button.tmseg:hover{background:var(--elev)}
+.tmseg.inv{background:var(--sel-bg);color:var(--sel-fg);font-weight:700}
+.tmseg.warnseg{background:rgba(var(--warn-rgb),.18);color:var(--warn);font-weight:700;cursor:pointer}
+.tmseg.dim{color:var(--dim)}
+.tmclock{background:var(--sel-bg);color:var(--sel-fg);height:100%;padding:0 10px;display:flex;align-items:center;font-weight:700}
+</style>
+</head>
+<body data-style-code="B">
+<div class="crt-overlay"></div>
+<div class="app">
+  <!-- 菜单栏 -->
+  <header class="menubar">
+    <div class="mb-l">
+      <span class="logo-txt">▰ TERMINAL-BUDDY</span>
+      <button class="mitem on">文件</button>
+      <button class="mitem">会话</button>
+      <button class="mitem">编辑</button>
+      <button class="mitem" id="mView">视图</button>
+      <button class="mitem">工具</button>
+      <button class="mitem">帮助</button>
+    </div>
+    <div class="mb-r">
+      <button class="tbadge active" data-t="green" style="margin-left:4px">绿磷</button>
+      <button class="tbadge" data-t="amber">琥珀磷</button>
+      <button class="tbadge" data-t="ice">冰蓝磷</button>
+      <button class="tbadge" id="crtBtn" title="切换 CRT 扫描线滤镜">CRT:关</button>
+      <span style="width:8px"></span>
+      <button class="wctl" title="最小化">─</button>
+      <button class="wctl" title="最大化">□</button>
+      <button class="wctl" title="关闭">×</button>
+    </div>
+  </header>
+
+  <!-- 窗口标签（tmux 风格） -->
+  <div class="winbar" id="winBar"></div>
+
+  <!-- 主体 -->
+  <div class="main" id="mainGrid">
+    <!-- 左：会话树 -->
+    <aside class="tpane" style="overflow:visible">
+      <span class="pane-label">会话树 · sessions</span>
+      <span class="pane-meta" id="treeMeta">9 nodes</span>
+      <div class="side-pad" id="treeBox"></div>
+      <div class="keyhelp">
+        <div class="kh-title">── 前缀键 C-b ──</div>
+        <div class="row"><span><kbd>C-b</kbd> <kbd>c</kbd></span><span>新建 AI 会话</span></div>
+        <div class="row"><span><kbd>C-b</kbd> <kbd>n</kbd>/<kbd>p</kbd></span><span>切换窗口</span></div>
+        <div class="row"><span><kbd>C-b</kbd> <kbd>%</kbd></span><span>左右分屏</span></div>
+        <div class="row"><span><kbd>Alt</kbd>+<kbd>A</kbd></span><span>允许当前审批</span></div>
+        <div class="row"><span><kbd>Alt</kbd>+<kbd>E</kbd></span><span>收起/展开右栏</span></div>
+      </div>
+    </aside>
+
+    <!-- 中：内容窗格 + 输入缓冲 -->
+    <div class="center-col">
+      <div class="center-paneslot">
+        <div class="tpane active-pane" style="flex:1">
+          <span class="pane-label" id="centerLabel">claude :: 修复 PTY 断线重连</span>
+          <span class="pane-meta" id="paneSizeMeta">142×44 UTF-8</span>
+
+          <!-- AI 对话 -->
+          <div class="view active" id="view-chat" style="overflow-y:auto">
+            <div class="chat-stream" id="chatStream"></div>
+          </div>
+
+          <!-- 终端 -->
+          <div class="view" id="view-terminal">
+            <div class="term-full" id="termBox"></div>
+            <div class="term-input"><span>PS D:\terminal-buddy&gt;</span><input id="termInput" autocomplete="off" spellcheck="false" placeholder="输入命令并回车…"/></div>
+          </div>
+
+          <!-- Diff -->
+          <div class="view" id="view-diff">
+            <div class="diff-full" id="diffBox"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 输入缓冲（终端视图时也可用于向终端发送） -->
+      <div class="composer-pane">
+        <div class="comp-top">
+          <span class="prompt-sym">❯</span>
+          <textarea id="chatInput" placeholder="输入指令… @文件 引用上下文，/ 执行斜杠命令"></textarea>
+        </div>
+        <div class="mode-line">
+          <span class="mode-tag" id="modeTag">INSERT</span>
+          <button class="mode-btn" id="planBtn" title="切换计划模式">mode: NORMAL</button>
+          <button class="mode-btn" id="permBtn" title="点击切换权限模式">perm: 自动编辑</button>
+          <button class="mode-btn" id="modelBtn" title="点击切换模型">model: Sonnet 4.6</button>
+          <span class="mode-bar-graph" title="上下文已使用 38%">ctx <span style="color:var(--phos)">[######</span><span style="color:var(--faint)">..........]</span> 38%</span>
+          <div class="ml-right">
+            <span>Enter 发送 · Alt+Enter 换行</span>
+            <button class="abtn primary" id="sendBtn">发送 ↵</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右：历史与指标 -->
+    <aside class="rside">
+      <div class="tpane" style="flex:1.15">
+        <span class="rpane-h">┤ 历史会话 ├</span>
+        <div class="pane-inner" id="histBox" style="padding-top:12px"></div>
+      </div>
+      <div class="tpane" style="flex:1">
+        <span class="rpane-h">┤ 遥测指标 ├</span>
+        <div class="pane-inner" style="padding-top:12px">
+          <div class="stat-kv"><span>provider</span><span id="rProv">claude-code</span></div>
+          <div class="stat-kv"><span>model</span><span id="rModel">sonnet-4.6</span></div>
+          <div class="stat-kv"><span>tokens/in</span><span>38,412</span></div>
+          <div class="stat-kv"><span>tokens/out</span><span>9,204</span></div>
+          <div class="stat-kv"><span>cache_hit</span><span>91.2%</span></div>
+          <div class="stat-kv"><span>tool_calls</span><span>14</span></div>
+          <div style="border-top:1px dashed var(--line);margin:6px 0"></div>
+          <div class="stat-kv"><span>cpu</span><span>12.4%</span></div>
+          <div class="stat-kv"><span>mem</span><span>486 MiB</span></div>
+          <div class="stat-kv"><span>pty_count</span><span>5 active</span></div>
+          <div class="stat-kv"><span>ws_clients</span><span>1 (web:9600)</span></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- tmux 底栏 -->
+  <footer class="tmuxbar">
+    <div class="tm-l">
+      <span class="tmseg inv">terminal-buddy</span>
+      <button class="tmseg">⎇ feat/pty-reconnect</button>
+      <button class="tmseg" id="tmDiffBtn">± 5 (+128/−34)</button>
+      <button class="tmseg warnseg" id="tmApproval">◐ 2 待审批</button>
+    </div>
+    <div class="tm-r">
+      <span class="tmseg dim">CPU 12% · MEM 486M</span>
+      <span class="tmseg dim">UTF-8 · Ln 142</span>
+      <button class="tmseg">⚡ 2.4M tok</button>
+      <span class="tmclock" id="clock">14:32:08</span>
+    </div>
+  </footer>
+</div>
+
+<script src="icons.js"></script>
+<script src="mock-data.js"></script>
+<script>
+const M = window.TB_MOCK;
+let activeTab = 's-claude';
+let permIdx = 1;
+let modelIdx = 0;
+let apClaude = { id:'ap-1', tool:'Bash', command:'cargo test --lib services::terminal', reason:'编译并运行 Rust 单元测试，验证断线重连后的增量回放逻辑', status:'pending' };
+let apCodex = { id:'ap-2', tool:'Edit', command:'Write src/components/settings/SettingsPage.tsx', reason:'写入左侧分组导航布局（+186 −240），需修改 3 处引用', status:'pending' };
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+
+function renderWinBar() {
+  $('#winBar').innerHTML = M.tabs.map((t, i) => {
+    const attn = (t.id === 's-codex' && apCodex.status === 'pending') || (t.id === 's-claude' && apClaude.status === 'pending');
+    const flag = t.view === 'chat' ? (attn ? '!' : '*') : '-';
+    const shortName = t.id === 's-claude' ? 'claude' : t.id === 's-codex' ? 'codex' : t.id === 's-ps' ? 'pwsh' : 'git';
+    return `<button class="win ${t.id===activeTab?'active':''} ${attn?'attn':''}" data-tid="${t.id}"><span class="idx">${i}:</span><span>${shortName}</span><span class="flag">${flag}</span></button>`;
+  }).join('') + `<button class="win-add" title="新建窗口">+ new [C-b c]</button>
+  <div class="win right-info"><span><b>${(apClaude.status==='pending'?1:0)+(apCodex.status==='pending'?1:0)}</b> 会话等待审批</span><span>zoom: 100%</span></div>`;
+  $$('#winBar [data-tid]').forEach(b => b.onclick = () => switchTab(b.dataset.tid));
+}
+
+function renderTree() {
+  let html = `<div class="tree-hd"><span>PROJECTS / 3</span><b>[all ▾]</b></div>`;
+  M.projects.forEach((p, pi) => {
+    const open = pi === 0 || (window._openP && window._openP.has(p.id));
+    html += `<div class="pgroup-h" data-pg="${p.id}">${open?'▾':'▸'} ${p.name} <span class="dim" style="float:right;max-width:112px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${p.branch||'—'}</span></div>`;
+    if (!open) return;
+    p.sessions.forEach(s => {
+      const sel = s.id === activeTab;
+      let tag = '<span class="st-tag ok">IDLE</span>';
+      if (s.status === 'running') tag = '<span class="st-tag run">RUN</span>';
+      if (s.status === 'attention' || (s.id==='s-claude' && apClaude.status==='pending')) tag = '<span class="st-tag att">ASK!</span>';
+      if (s.kind === 'terminal') tag = `<span class="st-tag pty">${s.badge || 'SH'}</span>`;
+      if (s.kind === 'git') tag = '<span class="st-tag ok">DIFF</span>';
+      html += `<div class="pitem ${sel?'sel':''}" data-sid="${s.id}">
+        <div class="prow-top"><span class="prow-name">${s.status==='attention'?'◐':s.kind==='agent'?'●':s.kind==='git'?'±':'▸'} ${s.title}</span>${tag}</div>
+        <div class="prow-sub">${s.meta}</div>
+      </div>`;
+    });
+    html += `<div class="cmd-row" style="color:var(--faint)">└─ 快捷命令 ${p.commands.length} 项 <span class="ckey">[+]</span></div>`;
+  });
+  $('#treeBox').innerHTML = html;
+  $$('#treeBox [data-pg]').forEach(el => el.onclick = () => {
+    window._openP = window._openP || new Set();
+    window._openP.has(el.dataset.pg) ? window._openP.delete(el.dataset.pg) : window._openP.add(el.dataset.pg);
+    renderTree();
+  });
+  $$('#treeBox [data-sid]').forEach(el => el.onclick = () => {
+    const id = el.dataset.sid;
+    if (['s-claude','s-codex','s-ps','s-git'].includes(id)) switchTab(id);
+    else switchTab('s-claude');
+  });
+  $('#treeMeta').textContent = '3 proj · 8 sess';
+}
+
+function approvalHTML(ap, kind) {
+  const st = ap.status;
+  return `<div class="appr-box ${st==='approved'?'done':st==='rejected'?'rej':''}" id="box-${ap.id}">
+    <div class="appr-hd"><span>╔══ ${st==='pending'?'权限请求 PERMISSION':st==='approved'?'已授权 APPROVED':'已拒绝 DENIED'} · ${ap.tool}</span><span>${st==='pending'?'[AWAITING INPUT]':'[OK]'}</span></div>
+    <div class="appr-bd">
+      <div class="appr-cmd"><span class="dollar">$</span>${ap.command}</div>
+      ${st==='pending' ? `
+        <div class="appr-why">; ${ap.reason}</div>
+        <div class="appr-btns">
+          <button class="abtn primary" data-k="${kind}" data-a="y">[y] 允许一次</button>
+          <button class="abtn" data-k="${kind}" data-a="a">[a] 本会话总是允许</button>
+          <button class="abtn danger" data-k="${kind}" data-a="n">[n] 拒绝</button>
+        </div>` : st==='approved' ? `<div class="appr-out">${ap.out || '→ 已授权，任务执行中…'}</div>` : `<div class="appr-out" style="color:var(--dim)">! 用户拒绝了本次工具调用。</div>`}
+    </div>
+  </div>`;
+}
+
+function renderChat(mode) {
+  const s = $('#view-chat');
+  let inner = '';
+  if (mode === 'codex') {
+    inner = `
+      <div class="turn"><div class="t-meta"><span class="who">用户 USER</span><span>14:09:58 · session codex-4412</span></div><div class="user-body">把设置中心改成左侧分组导航，保留原有的所有配置项和搜索过滤，样式简洁一点。</div></div>
+      <div class="turn"><div class="t-meta"><span class="who ai">CODEX</span><span>gpt-5.3-codex · 14:10:44</span></div>
+        <div class="prose-mono"><p>已梳理全部 8 个设置分组。计划调整弹窗宽度至 880px 并新增左侧锚点导航，请求写入主布局文件：</p></div>
+        ${approvalHTML(apCodex, 'codex')}
+      </div>`;
+  } else {
+    const doneCount = 2;
+    inner = `
+      <div class="turn">
+        <div class="t-meta"><span class="who">用户 USER</span><span>14:31:52 · session claude-8f21 · cwd D:\\terminal-buddy</span></div>
+        <div class="user-body">${M.userPrompt}</div>
+      </div>
+      <div class="turn">
+        <div class="t-meta"><span class="who ai">CLAUDE</span><span>${M.modelOptions[modelIdx]} · 14:32:08 · tok 1,284</span></div>
+        <div class="think-line" id="thinkL">▸ thinking (12.4s) — 分析了 sessionRestore.ts、terminal_service.rs 等 4 个文件… <span style="color:var(--faint)">[点击展开]</span></div>
+        <div class="think-detail" id="thinkD">对比 reconcileBackendSessions 与 attach_terminal 调用顺序：WebSocket 重连回调直接覆盖 PTY 句柄，未按 lastSeq 拉取断线期间环形缓冲，属于增量游标缺失，无需修改 PTY 补丁层。</div>
+        <div class="tool-trace">
+          <div class="tt-row"><span class="tt-tool">[Read]</span><span class="tt-target">src/services/sessionRestore.ts</span><span class="tt-leader"></span><span class="tt-ok">OK · 214L</span></div>
+          <div class="tt-row"><span class="tt-tool">[Grep]</span><span class="tt-target">reconnect | scrollback | buffer</span><span class="tt-leader"></span><span class="tt-ok">OK · 12 hit</span></div>
+          <div class="tt-row"><span class="tt-tool">[Edit]</span><span class="tt-target">src-tauri/src/services/terminal_service.rs</span><span class="tt-leader"></span><span class="tt-ok">OK · +54 −12</span></div>
+        </div>
+        <div class="prose-mono">
+          <p>根因已定位：重连时 <code>reconcileBackendSessions</code> 覆盖了会话句柄，但前端恢复标签时未回放后端环形缓冲区里的增量字节。</p>
+          <p>最小修复方案（不改 <code>portable-pty-patched/</code>）：</p>
+          <ol>
+            <li data-n="1"><code>attach_terminal</code> 返回 <code>last_seq</code> 之后的增量字节序列。</li>
+            <li data-n="2"><span class="flink" data-d="1">sessionRestore.ts</span> 先挂载 xterm 再按序回放缓冲，最后清除 <code>starting</code> 标记。</li>
+            <li data-n="3">新增 Rust 单测覆盖「断线期间输出 → 重连 → 完整回放」场景。</li>
+          </ol>
+        </div>
+        <div class="ascii-box">
+          <div class="ab-hd"><span>TODO · 任务进度</span><span>2/3</span></div>
+          <div class="todo-ascii-bar">[██████████████████████░░░░░░] <span class="empty"></span></div>
+          <div class="td-row done"><span class="box">[x]</span><span>定位重连后增量输出丢失的根因</span></div>
+          <div class="td-row done"><span class="box">[x]</span><span>实现 attach 增量回放与前端时序对齐</span></div>
+          <div class="td-row"><span class="box">&gt; </span><span style="color:var(--phos)">运行 cargo test 验证重连与并发写入</span></div>
+        </div>
+        ${approvalHTML(apClaude, 'claude')}
+        <div class="chg-table">
+          <div class="chg-hd"><span>MODIFIED FILES (2)</span><span>+96 / −18</span></div>
+          <div class="chg-r" data-d="1" style="cursor:pointer"><span class="p">~ src/services/sessionRestore.ts</span><span class="tt-ok">+42</span><span style="color:var(--danger)">−6</span></div>
+          <div class="chg-r" data-d="1" style="cursor:pointer"><span class="p">~ src-tauri/src/services/terminal_service.rs</span><span class="tt-ok">+54</span><span style="color:var(--danger)">−12</span></div>
+        </div>
+      </div>`;
+  }
+  s.innerHTML = '<div class="chat-stream">' + inner + '</div>';
+  $('#thinkL') && ($('#thinkL').onclick = () => {
+    const d = $('#thinkD');
+    const open = d.style.display === 'block';
+    d.style.display = open ? 'none' : 'block';
+  });
+  $$('#view-chat [data-d]').forEach(el => el.onclick = () => switchTab('s-git'));
+  $$('#view-chat [data-a]').forEach(b => b.onclick = () => handleApproval(b.dataset.k, b.dataset.a));
+}
+
+function handleApproval(kind, act) {
+  const ap = kind === 'codex' ? apCodex : apClaude;
+  if (ap.status !== 'pending') return;
+  if (act === 'n') { ap.status = 'rejected'; }
+  else {
+    ap.status = 'approved';
+    ap.out = ap.tool === 'Bash'
+      ? '→ Compiling terminal-buddy v1.4.2 ...\n→ Running unittests src\\lib.rs\n  test terminal::replay_after_reconnect ... ok\n  test terminal::concurrent_write_seq ... ok\ntest result: ok. 24 passed; 0 failed (1.84s)'
+      : '→ 写入完成：SettingsPage.tsx (+186 −240)，类型检查通过。';
+  }
+  renderAll();
+  $('#view-chat').scrollTop = 420;
+}
+
+function switchTab(id) {
+  activeTab = id;
+  const t = M.tabs.find(x => x.id === id) || M.tabs[0];
+  $$('.view').forEach(v => v.classList.remove('active'));
+  $('#view-' + t.view).classList.add('active');
+  $('#centerLabel').textContent = (t.view === 'chat' ? (id === 's-codex' ? 'codex' : 'claude') : t.view) + ' :: ' + t.title;
+  $('#paneSizeMeta').textContent = (t.view === 'terminal' ? 'zsh/pwsh' : 'UTF-8') + ' · 142×44';
+  $('#rProv').textContent = id === 's-codex' ? 'codex-cli' : t.view === 'chat' ? 'claude-code' : 'pty-local';
+  if (t.view === 'chat') renderChat(id === 's-codex' ? 'codex' : 'claude');
+  renderWinBar();
+  renderTree();
+  updateStatusBar();
+}
+
+function renderAll() {
+  if ($('#view-chat').classList.contains('active')) renderChat(activeTab === 's-codex' ? 'codex' : 'claude');
+  renderWinBar(); renderTree(); updateStatusBar();
+}
+
+function updateStatusBar() {
+  const n = (apClaude.status === 'pending' ? 1 : 0) + (apCodex.status === 'pending' ? 1 : 0);
+  const el = $('#tmApproval');
+  el.textContent = n > 0 ? `◐ ${n} 待审批` : '✓ 无待审批';
+  el.style.background = n > 0 ? 'rgba(var(--warn-rgb),.18)' : 'transparent';
+  el.style.color = n > 0 ? 'var(--warn)' : 'var(--phos)';
+}
+$('#tmApproval').onclick = () => {
+  switchTab(apClaude.status === 'pending' ? 's-claude' : 's-codex');
+  const box = document.querySelector('.appr-box');
+  if (box) box.scrollIntoView({ block: 'center' });
+};
+$('#tmDiffBtn').onclick = () => switchTab('s-git');
+
+// 终端
+function tLine(l) {
+  const map = { cmd:'c', dim:'d', ok:'g', warn:'w', path:'', info:'d', out:'' };
+  return `<div class="${map[l.t]||''}">${l.text.replace(/</g,'&lt;') || '&nbsp;'}</div>`;
+}
+$('#termBox').innerHTML = M.terminalLines.map(tLine).join('');
+$('#termInput').addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || !e.target.value.trim()) return;
+  const v = e.target.value.trim();
+  $('#termBox').insertAdjacentHTML('beforeend', tLine({t:'cmd', text:'PS D:\\terminal-buddy\\terminal-buddy> ' + v}));
+  if (v.startsWith('git log')) {
+    $('#termBox').insertAdjacentHTML('beforeend', `<div class="g">8d06ff94</div><div>chore: update ai_chat.rs, ai_catalog_service.rs 等 16 个文件</div><div class="g">e26e7ef5</div><div>chore: update SessionChangedFilesCard.tsx 等 5 个文件</div>`);
+  } else {
+    $('#termBox').insertAdjacentHTML('beforeend', `<div class="g">执行完成（exit code 0）</div>`);
+  }
+  e.target.value = '';
+  $('#termBox').scrollTop = 99999;
+});
+
+// diff
+$('#diffBox').innerHTML = M.diffLines.map((l,i) => {
+  const cls = l.type === 'add' ? 'add' : l.type === 'del' ? 'del' : l.type === 'meta' ? 'meta' : 'ctx';
+  const sign = l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' ';
+  return `<div class="dl ${cls}"><span class="ln">${l.type==='meta'?'@@':(l.type==='del'?83+i-2:85+i-3)}</span><span>${l.type==='meta' ? l.text.replace(/</g,'&lt;') : sign + ' ' + l.text.replace(/</g,'&lt;')}</span></div>`;
+}).join('');
+
+// 历史
+$('#histBox').innerHTML = M.history.map(g => `<div style="color:var(--dim);font-size:10.5px;margin:4px 0">── ${g.group} ──</div>` + g.items.map(h => `<div class="h-row"><div class="t">${h.title}</div><div class="m">${h.provider} · ${h.time}</div></div>`).join('')).join('');
+
+// 主题与 CRT
+$$('[data-t]').forEach(b => b.onclick = () => {
+  document.body.classList.remove('theme-amber','theme-ice');
+  if (b.dataset.t === 'amber') document.body.classList.add('theme-amber');
+  if (b.dataset.t === 'ice') document.body.classList.add('theme-ice');
+  $$('[data-t]').forEach(x => x.classList.toggle('active', x === b));
+});
+$('#crtBtn').onclick = () => {
+  document.body.classList.toggle('crt');
+  $('#crtBtn').textContent = document.body.classList.contains('crt') ? 'CRT:开' : 'CRT:关';
+  $('#crtBtn').classList.toggle('active', document.body.classList.contains('crt'));
+};
+$('#mView').onclick = () => { $('#mainGrid').classList.toggle('no-right'); };
+
+// 模式行
+$('#planBtn').onclick = () => {
+  const on = $('#planBtn').classList.toggle('on');
+  $('#planBtn').textContent = on ? 'mode: PLAN' : 'mode: NORMAL';
+  $('#modeTag').textContent = on ? 'PLAN' : 'INSERT';
+};
+$('#permBtn').onclick = () => { permIdx = (permIdx + 1) % M.permOptions.length; $('#permBtn').textContent = 'perm: ' + M.permOptions[permIdx].label; };
+$('#modelBtn').onclick = () => { modelIdx = (modelIdx + 1) % M.modelOptions.length; $('#modelBtn').textContent = 'model: ' + M.modelOptions[modelIdx].replace('Claude ',''); $('#rModel').textContent = M.modelOptions[modelIdx].toLowerCase().replace(/ /g,'-'); if (activeTab==='s-claude') renderChat('claude'); };
+
+// 发送（打字机流式输出，符合 TUI 气质）
+let typing = false;
+function sendMsg() {
+  const inp = $('#chatInput');
+  const text = inp.value.trim();
+  if (!text || typing) return;
+  if (activeTab !== 's-claude') switchTab('s-claude');
+  const s = $('#view-chat');
+  s.querySelector(".chat-stream").insertAdjacentHTML('beforeend', `<div class="turn"><div class="t-meta"><span class="who">用户 USER</span><span>刚刚</span></div><div class="user-body">${text.replace(/</g,'&lt;')}</div></div>`);
+  inp.value = '';
+  const id = 'tw-' + Date.now();
+  s.querySelector(".chat-stream").insertAdjacentHTML('beforeend', `<div class="turn"><div class="t-meta"><span class="who ai">CLAUDE</span><span>streaming…</span></div><div class="prose-mono" id="${id}"></div></div>`);
+  s.scrollTop = 99999;
+  const full = '已收到指令。正在检查当前会话改动与测试覆盖范围，接下来会先补充边界条件测试，再运行 cargo test --lib 验证。输出完成后会自动汇总变更文件供你审阅。';
+  const el = document.getElementById(id);
+  let i = 0; typing = true;
+  const timer = setInterval(() => {
+    i += 3;
+    el.textContent = full.slice(0, i) + (i < full.length ? '█' : '');
+    s.scrollTop = 99999;
+    if (i >= full.length) { clearInterval(timer); typing = false; }
+  }, 24);
+}
+$('#sendBtn').onclick = sendMsg;
+$('#chatInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.altKey && !e.shiftKey) { e.preventDefault(); sendMsg(); }
+});
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  if (e.altKey && e.key.toLowerCase() === 'e') { e.preventDefault(); $('#mainGrid').classList.toggle('no-right'); }
+  if (e.altKey && e.key.toLowerCase() === 'a') {
+    if (activeTab === 's-codex' && apCodex.status === 'pending') handleApproval('codex', 'y');
+    else if (apClaude.status === 'pending') { switchTab('s-claude'); handleApproval('claude', 'y'); }
+  }
+  if (e.key.toLowerCase() === 'y' && $('#view-chat').classList.contains('active')) {
+    if (activeTab === 's-codex') handleApproval('codex','y'); else handleApproval('claude','y');
+  }
+  if (e.key.toLowerCase() === 'n' && $('#view-chat').classList.contains('active')) {
+    if (activeTab === 's-codex') handleApproval('codex','n'); else handleApproval('claude','n');
+  }
+});
+setInterval(() => {
+  const d = new Date();
+  $('#clock').textContent = [d.getHours(), d.getMinutes(), d.getSeconds()].map(x => String(x).padStart(2,'0')).join(':');
+}, 1000);
+
+switchTab('s-claude');
+$('#view-chat').scrollTop = 380;
+</script>
+<script src="preview-nav.js"></script>
+</body>
+</html>

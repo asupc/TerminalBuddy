@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>TerminalBuddy UI 重设计 · 5 套风格原型预览</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<style>
+:root{
+  --bg:#0E1219; --card:#161C27; --card2:#1D2634; --line:rgba(255,255,255,.09); --line2:rgba(255,255,255,.17);
+  --text:#EAEFF8; --text2:#9BA8BE; --muted:#67748C; --acc:#56C8F5;
+  --font:"Inter","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono:"JetBrains Mono",Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{background:radial-gradient(1200px 600px at 80% -10%,rgba(86,200,245,.09),transparent 60%),var(--bg);color:var(--text);font:14px/1.65 var(--font);min-height:100vh}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+.wrap{max-width:1560px;margin:0 auto;padding:36px 32px 80px}
+header.hero{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;margin-bottom:28px;flex-wrap:wrap}
+.eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--acc);letter-spacing:.06em;margin-bottom:10px}
+.eyebrow i{width:7px;height:7px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
+h1{font-size:32px;font-weight:800;letter-spacing:-.8px;line-height:1.2}
+.sub{color:var(--text2);margin-top:10px;max-width:760px;font-size:14px}
+.hero-actions{display:flex;gap:10px;flex-wrap:wrap}
+.btn{height:38px;padding:0 16px;border-radius:10px;border:1px solid var(--line2);background:var(--card);font-weight:600;font-size:13px;display:inline-flex;align-items:center;gap:7px;transition:all .15s}
+.btn:hover{border-color:var(--acc);color:var(--acc)}
+.btn.primary{background:var(--acc);color:#07202B;border-color:transparent}
+.btn.primary:hover{background:#74D8F7;color:#07202B}
+
+/* 提示条 */
+.guide{display:flex;gap:20px;flex-wrap:wrap;padding:12px 18px;border:1px solid var(--line);background:rgba(255,255,255,.025);border-radius:12px;margin-bottom:26px;font-size:12.5px;color:var(--text2)}
+.guide b{color:var(--text);font-weight:600}
+.guide code{font-family:var(--mono);background:rgba(255,255,255,.07);padding:1px 6px;border-radius:5px;color:var(--text)}
+
+/* 卡片网格 */
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:26px}
+@media (max-width:1150px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden;transition:border-color .2s,transform .2s;display:flex;flex-direction:column}
+.card:hover{border-color:var(--line2)}
+.card-top{display:flex;justify-content:space-between;align-items:flex-start;padding:20px 22px 16px;gap:14px}
+.code-badge{font:800 13px var(--mono);padding:3px 10px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;margin-right:10px}
+.card-title-row{display:flex;align-items:center;margin-bottom:6px}
+.card-title{font-size:19px;font-weight:700;letter-spacing:-.3px}
+.card-tagline{font-size:13px;color:var(--text2)}
+.swatches{display:flex;gap:5px;flex-shrink:0;padding-top:4px}
+.sw{width:20px;height:20px;border-radius:6px;border:1px solid rgba(255,255,255,.15)}
+
+/* 实时缩略预览 */
+.shot-box{position:relative;width:100%;aspect-ratio:16/10;background:#0B0F16;overflow:hidden;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.shot-frame{position:absolute;left:0;top:0;width:1440px;height:900px;transform-origin:0 0;border:none;pointer-events:none}
+.shot-overlay{position:absolute;inset:0;cursor:pointer;background:transparent;transition:background .2s;display:flex;align-items:center;justify-content:center}
+.shot-overlay span{opacity:0;padding:10px 18px;border-radius:999px;background:rgba(14,18,25,.88);border:1px solid rgba(255,255,255,.25);color:#fff;font-weight:600;font-size:13.5px;transition:opacity .2s;backdrop-filter:blur(8px)}
+.shot-overlay:hover{background:rgba(8,12,20,.35)}
+.shot-overlay:hover span{opacity:1}
+.shot-tag{position:absolute;top:12px;left:12px;font:600 11px var(--mono);background:rgba(10,14,22,.8);border:1px solid rgba(255,255,255,.15);padding:3px 9px;border-radius:99px;color:#B8C5DA;pointer-events:none}
+
+.card-body{padding:18px 22px 20px;display:flex;flex-direction:column;gap:12px;flex:1}
+.points{list-style:none;display:flex;flex-direction:column;gap:6px;color:var(--text2);font-size:13px}
+.points li{display:flex;gap:8px;line-height:1.55}
+.points li::before{content:'▸';color:var(--acc);font-weight:700}
+.meta-tags{display:flex;gap:6px;flex-wrap:wrap}
+.mt{font-size:11.5px;color:var(--text2);background:var(--card2);border:1px solid var(--line);padding:2px 9px;border-radius:99px}
+.card-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:auto;padding-top:4px}
+.ca-l{display:flex;gap:8px}
+.link-btn{color:var(--acc);font-weight:600;font-size:13px;padding:6px 8px;border-radius:8px}
+.link-btn:hover{background:rgba(86,200,245,.1)}
+
+/* 全屏预览覆盖层 */
+.overlay{position:fixed;inset:0;background:#0A0E14;z-index:1000;display:none;flex-direction:column}
+.overlay.open{display:flex}
+.ov-bar{height:50px;display:flex;align-items:center;justify-content:space-between;padding:0 14px;background:#121823;border-bottom:1px solid var(--line);gap:12px;flex-shrink:0}
+.ov-tabs{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.ov-tab{padding:6px 12px;border-radius:8px;font-size:12.5px;font-weight:600;color:var(--text2);border:1px solid transparent}
+.ov-tab:hover{background:rgba(255,255,255,.05);color:var(--text)}
+.ov-tab.active{background:var(--acc);color:#07202B}
+.ov-tab b{font-family:var(--mono);margin-right:4px}
+.ov-body{flex:1;min-height:0;display:grid;grid-template-columns:1fr}
+.ov-body.split2{grid-template-columns:1fr 1fr}
+.ov-cell{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
+.ov-cell:last-child{border-right:none}
+.ov-cell-hd{height:34px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;background:#121823;font-size:12px;color:var(--text2);border-bottom:1px solid var(--line);flex-shrink:0}
+.ov-cell-hd select{background:#1D2634;border:1px solid var(--line2);color:var(--text);border-radius:6px;padding:2px 8px;font-size:12px}
+.ov-frame{flex:1;width:100%;border:none;background:#000}
+.close-ov{padding:6px 13px;border-radius:8px;background:var(--card2);border:1px solid var(--line2);font-size:12.5px;font-weight:600}
+.close-ov:hover{border-color:var(--coral,#fb7185)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div>
+      <div class="eyebrow"><i></i>TERMINAL BUDDY · UI REDESIGN CONCEPTS</div>
+      <h1>5 套桌面工作台 UI 风格方向</h1>
+      <p class="sub">基于现有真实功能（项目与会话树、Claude / Codex 原生对话、审批卡、Todo 与变更文件、终端、Git Diff、快捷运行栏与状态栏）设计。所有预览均为<strong>实时运行的 HTML 原型</strong>，不是静态截图。</p>
+    </div>
+    <div class="hero-actions">
+      <button class="btn" id="btnCompareTop">◫ 双风格并排对比</button>
+      <button class="btn primary" id="btnFullTop">⤢ 全屏预览器（快捷键 1–5）</button>
+    </div>
+  </header>
+
+  <div class="guide">
+    <span><b>怎么选：</b>先看整体布局骨架与信息密度，再看配色材质。</span>
+    <span><b>可交互：</b>全屏预览里可切换标签、点审批按钮、发消息、敲终端、切主题。</span>
+    <span><b>快捷键：</b>预览器内按 <code>1–5</code> 切换风格，<code>Esc</code> 返回总览。</span>
+  </div>
+
+  <div class="grid" id="grid"></div>
+</div>
+
+<!-- 全屏 / 对比 预览器 -->
+<div class="overlay" id="overlay">
+  <div class="ov-bar">
+    <div class="ov-tabs" id="ovTabs"></div>
+    <div style="display:flex;align-items:center;gap:10px">
+      <span style="font-size:12px;color:var(--muted)" id="ovHint">按 1–5 切换风格</span>
+      <button class="close-ov" id="closeOv">关闭预览 Esc</button>
+    </div>
+  </div>
+  <div class="ov-body" id="ovBody"></div>
+</div>
+
+<script>
+const styles = [
+  {
+    code: 'A', file: 'style-a-instrument.html', name: '精密仪器', en: 'Instrument Deck',
+    tagline: '深色冷钢 · 高密度专业开发者工作台',
+    swatches: ['#10161F', '#1D2938', '#4CC9E0', '#FFB224', '#DCE6F2'],
+    badgeBg: 'rgba(76,201,224,.15)', badgeColor: '#4CC9E0',
+    points: [
+      '经典三栏的高精度重构：细发丝分隔线、通道式标签页、信号色只用在状态与审批上，长时间盯屏不吵眼睛。',
+      '右侧「上下文检查器」整合 Git 变更、会话历史与 Token/工具遥测，默认收起可一键展开。',
+      '信息密度最高，最接近专业 IDE / Raycast / Linear 的冷峻手感。'
+    ],
+    tags: ['深色', '高密度', '三栏 + 检查器', '低干扰'],
+  },
+  {
+    code: 'B', file: 'style-b-phosphor.html', name: '磷光矩阵 TUI', en: 'Phosphor Matrix',
+    tagline: '把 GUI 做成超精致的终端复用器（tmux 风）',
+    swatches: ['#060B07', '#09110B', '#4AF58A', '#FFB000', '#C9F7D8'],
+    badgeBg: 'rgba(74,245,138,.14)', badgeColor: '#4AF58A',
+    points: [
+      '全等宽字体、零圆角、标题嵌在边框线上、键位提示直接印在侧栏，键盘流用户零学习成本。',
+      '对话流渲染成终端转录（点线引导符 + 状态标签），审批支持键盘 y/n 直接拍板，回复有打字机流式效果。',
+      '内置绿磷 / 琥珀磷 / 冰蓝磷三种荧光配色，外加可开关的 CRT 扫描线滤镜。'
+    ],
+    tags: ['极客向', '全键盘', '零圆角', '磷光主题切换'],
+  },
+  {
+    code: 'C', file: 'style-c-bauhaus.html', name: '包豪斯工坊', en: 'Bauhaus Workshop',
+    tagline: '浅色纸白 · 墨线硬框 · 蓝黄红原色几何',
+    swatches: ['#EFF0EB', '#FFFFFF', '#161616', '#1F4BFF', '#FFC61A'],
+    badgeBg: 'rgba(31,75,255,.2)', badgeColor: '#8AA8FF',
+    points: [
+      '与暗色 IDE 彻底拉开辨识度：2px 墨线框、硬投影、按钮有真实按压回弹感，状态用圆/三角/方/菱形区分。',
+      '审批卡用整张明黄卡 + 红黑徽章，视觉优先级最高，多任务切屏时一眼锁定「哪里需要我拍板」。',
+      '左下「快速启动台」四宫格，适合把高频命令做成顺手工具按钮。'
+    ],
+    tags: ['浅色', '几何原色', '高辨识度', '强反馈'],
+  },
+  {
+    code: 'D', file: 'style-d-aurora.html', name: '极光浮岛', en: 'Aurora Islands',
+    tagline: '环境极光光晕 · 毛玻璃悬浮群岛 · 沉浸式对话',
+    swatches: ['#0B1020', '#38BDF8', '#A78BFA', '#F472B6', '#EDF2FF'],
+    badgeBg: 'rgba(167,139,250,.2)', badgeColor: '#C4B5FD',
+    points: [
+      '打破贯穿屏幕的硬分割：顶栏、左岛、对话主岛、右岛、输入坞和状态胶囊都是独立悬浮的玻璃岛。',
+      '支持「深空暗夜 / 晨雾浅色」一键切换，还可切换极光青紫 / 日落霞光 / 翡翠秘境三种环境光氛围。',
+      '对话区留白最舒展，适合以 AI 对话为主、终端为辅的使用重心。'
+    ],
+    tags: ['毛玻璃', '深浅双模式', '氛围感', '呼吸感'],
+  },
+  {
+    code: 'E', file: 'style-e-bento.html', name: '并行指挥舱', en: 'Bento Command Deck',
+    tagline: '结构创新：一屏监控多个并行 AI Agent',
+    swatches: ['#10141B', '#171D27', '#8B7CFF', '#3EE6A8', '#FBBF24'],
+    badgeBg: 'rgba(139,124,255,.2)', badgeColor: '#BDB3FF',
+    points: [
+      '不是换皮而是改信息架构：主对话大卡 + 审批收件箱 + 构建终端实况 + 变更与自动化卡片组成 Bento 网格。',
+      '「审批收件箱」把所有会话的人工确认收拢到一处批量允许/拒绝，状态与卡片内审批实时同步。',
+      '一键切换「专注单会话」回到经典树 + 宽对话布局；点左侧项目轨可切换不同项目上下文。'
+    ],
+    tags: ['多 Agent 并行', 'Bento 网格', '审批聚合', '双模式切换'],
+  },
+];
+
+const grid = document.getElementById('grid');
+grid.innerHTML = styles.map(s => `
+  <article class="card">
+    <div class="card-top">
+      <div>
+        <div class="card-title-row">
+          <span class="code-badge" style="background:${s.badgeBg};color:${s.badgeColor}">方案 ${s.code}</span>
+          <span class="card-title">${s.name}</span>
+          <span style="color:var(--muted);font-size:12px;margin-left:10px;font-weight:500">${s.en}</span>
+        </div>
+        <div class="card-tagline">${s.tagline}</div>
+      </div>
+      <div class="swatches">${s.swatches.map(c => `<span class="sw" style="background:${c}" title="${c}"></span>`).join('')}</div>
+    </div>
+    <div class="shot-box" data-shot="${s.code}">
+      <iframe class="shot-frame" src="${s.file}?embed=1" loading="lazy" title="方案 ${s.code} 缩略预览" scrolling="no"></iframe>
+      <span class="shot-tag">LIVE · 1440×900</span>
+      <div class="shot-overlay" data-open="${s.code}"><span>⤢ 点击进入全屏交互预览</span></div>
+    </div>
+    <div class="card-body">
+      <ul class="points">${s.points.map(p => `<li>${p}</li>`).join('')}</ul>
+      <div class="meta-tags">${s.tags.map(t => `<span class="mt">${t}</span>`).join('')}</div>
+      <div class="card-actions">
+        <div class="ca-l">
+          <button class="btn primary" data-open="${s.code}">全屏预览方案 ${s.code} →</button>
+          <button class="link-btn" data-compare="${s.code}">与其他方案对比</button>
+        </div>
+        <a class="link-btn" href="${s.file}" target="_blank" rel="noopener">新标签打开 ↗</a>
+      </div>
+    </div>
+  </article>
+`).join('');
+
+// 等比缩放 iframe 缩略预览
+function fitShots() {
+  document.querySelectorAll('.shot-box').forEach(box => {
+    const scale = box.clientWidth / 1440;
+    const frame = box.querySelector('.shot-frame');
+    frame.style.transform = `scale(${scale})`;
+    frame.style.height = (box.clientHeight / scale) + 'px';
+  });
+}
+window.addEventListener('resize', fitShots);
+fitShots();
+setTimeout(fitShots, 500);
+
+const overlay = document.getElementById('overlay');
+const ovBody = document.getElementById('ovBody');
+const ovTabs = document.getElementById('ovTabs');
+let ovMode = 'single';
+let singleIdx = 0, leftIdx = 0, rightIdx = 1;
+
+function renderTabs() {
+  ovTabs.innerHTML = styles.map((s, i) => `<button class="ov-tab ${(ovMode==='single' && i===singleIdx) || (ovMode==='split' && (i===leftIdx||i===rightIdx)) ? 'active' : ''}" data-i="${i}"><b>${s.code}</b>${s.name}</button>`).join('');
+  ovTabs.querySelectorAll('.ov-tab').forEach(b => b.onclick = () => {
+    const i = +b.dataset.i;
+    if (ovMode === 'single') singleIdx = i;
+    else { leftIdx = i; rightIdx = (i + 1) % styles.length; }
+    renderBody(); renderTabs();
+  });
+}
+function cellHTML(idx, side) {
+  const s = styles[idx];
+  return `<div class="ov-cell">
+    <div class="ov-cell-hd">
+      <span>方案 ${s.code} · ${s.name} <span style="color:var(--muted)">（可直接在画面内点击操作）</span></span>
+      ${side ? `<select data-side="${side}" style="margin-left:auto">${styles.map((x,j)=>`<option value="${j}" ${x.code===s.code?'selected':''}>${x.code} · ${x.name}</option>`).join('')}</select>` : ''}
+    </div>
+    <iframe class="ov-frame" src="${s.file}?embed=1" title="${s.name}"></iframe>
+  </div>`;
+}
+function renderBody() {
+  ovBody.className = 'ov-body' + (ovMode === 'split' ? ' split2' : '');
+  document.getElementById('ovHint').textContent = ovMode === 'single' ? '按 1–5 切换风格' : '左右两侧可独立操作';
+  if (ovMode === 'single') {
+    ovBody.innerHTML = cellHTML(singleIdx, null);
+  } else {
+    ovBody.innerHTML = cellHTML(leftIdx, 'L') + cellHTML(rightIdx, 'R');
+    ovBody.querySelectorAll('select').forEach(sel => sel.onchange = () => {
+      if (sel.dataset.side === 'L') leftIdx = +sel.value; else rightIdx = +sel.value;
+      renderBody(); renderTabs();
+    });
+  }
+}
+function openOverlay(m, a, b) {
+  ovMode = m;
+  if (m === 'single') singleIdx = a ?? 0;
+  else { leftIdx = a ?? 0; rightIdx = b ?? (leftIdx + 1) % styles.length; }
+  renderBody(); renderTabs();
+  overlay.classList.add('open');
+}
+document.addEventListener('click', e => {
+  const op = e.target.closest('[data-open]');
+  if (op) openOverlay('single', styles.findIndex(s => s.code === op.dataset.open));
+  const cp = e.target.closest('[data-compare]');
+  if (cp) {
+    const idx = styles.findIndex(s => s.code === cp.dataset.compare);
+    openOverlay('split', idx, (idx + 1) % styles.length);
+  }
+});
+document.getElementById('btnFullTop').onclick = () => openOverlay('single', 0);
+document.getElementById('btnCompareTop').onclick = () => openOverlay('split', 0, 4);
+document.getElementById('closeOv').onclick = () => {
+  overlay.classList.remove('open');
+  ovBody.innerHTML = ''; // 卸载 iframe，停止后台脚本
+};
+document.addEventListener('keydown', e => {
+  if (!overlay.classList.contains('open')) return;
+  if (e.key === 'Escape') document.getElementById('closeOv').click();
+  const n = parseInt(e.key, 10);
+  if (n >= 1 && n <= 5) {
+    ovMode = 'single'; singleIdx = n - 1;
+    renderBody(); renderTabs();
+  }
+});
+</script>
+</body>
+</html>
