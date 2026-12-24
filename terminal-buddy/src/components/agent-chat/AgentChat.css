@@ -200,13 +200,39 @@
   opacity: 1;
 }
 .agent-file-link {
+  display: inline;
+  padding: 1px 5px;
+  margin: 0 1px;
+  border-radius: 4px;
   color: var(--accent, #60a5fa);
-  text-decoration: underline;
-  text-decoration-style: dotted;
+  background: color-mix(in srgb, var(--accent, #3b82f6) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 24%, transparent);
+  text-decoration: none;
   cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  word-break: break-all;
 }
 .agent-file-link:hover {
-  text-decoration-style: solid;
+  background: color-mix(in srgb, var(--accent, #3b82f6) 20%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #3b82f6) 46%, transparent);
+  text-decoration: underline;
+}
+.agent-chat-markdown code > .agent-file-link {
+  padding: 0 2px;
+  margin: 0;
+  border: none;
+  background: transparent;
+}
+.agent-url-link {
+  color: var(--accent, #60a5fa);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, var(--accent, #60a5fa) 55%, transparent);
+  cursor: pointer;
+  word-break: break-all;
+}
+.agent-url-link:hover {
+  text-decoration-color: currentColor;
 }
 .agent-approval-feedback {
   display: flex;

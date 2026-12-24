@@ -1,0 +1,353 @@
+import { isPreviewableFilePath } from '../../services/preview';
+
+export const escapeHtml = (value: string): string => value
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
+
+const unescapeHtmlEntities = (value: string): string => value
+  .replace(/&amp;/g, '&')
+  .replace(/&lt;/g, '<')
+  .replace(/&gt;/g, '>')
+  .replace(/&quot;/g, '"')
+  .replace(/&#39;/g, "'");
+
+export const isMacPlatform = (): boolean =>
+  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+
+export const getUrlOpenHint = (url: string): string => {
+  const mod = isMacPlatform() ? '⌘' : 'Ctrl';
+  return `${mod}+左键打开网址：${url}`;
+};
+
+export interface ParsedFileRef {
+  filePath: string;
+  line?: string;
+  endLine?: string;
+}
+
+/** 解析 `file:///...` URI，兼容 Windows 盘符、UNC 路径、URL 编码字符以及 `#L704-L725` / `:42` 行号后缀。 */
+export function parseFileUri(rawHref: string): ParsedFileRef | null {
+  const trimmed = rawHref.trim();
+  if (!/^file:\/\//i.test(trimmed)) return null;
+  let rest = trimmed.slice('file://'.length);
+  let hash = '';
+  const hashIdx = rest.indexOf('#');
+  if (hashIdx >= 0) {
+    hash = rest.slice(hashIdx + 1);
+    rest = rest.slice(0, hashIdx);
+  }
+  const queryIdx = rest.indexOf('?');
+  if (queryIdx >= 0) {
+    rest = rest.slice(0, queryIdx);
+  }
+  try {
+    rest = decodeURIComponent(rest);
+  } catch {
+    // 编码不规范时保留原串。
+  }
+  if (rest.toLowerCase().startsWith('localhost/')) {
+    rest = rest.slice('localhost'.length);
+  }
+  let filePath = rest;
+  if (/^\/[A-Za-z]:[\\/]/.test(filePath)) {
+    filePath = filePath.slice(1);
+  } else if (!filePath.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(filePath)) {
+    filePath = `//${filePath}`;
+  }
+  filePath = filePath.replace(/\\/g, '/');
+  if (!filePath || filePath.includes('..')) return null;
+
+  let line: string | undefined;
+  let endLine: string | undefined;
+  const lineMatch = hash.match(/^L(\d+)(?:-L?(\d+))?$/i);
+  if (lineMatch) {
+    line = lineMatch[1];
+    endLine = lineMatch[2];
+  } else {
+    const colonMatch = filePath.match(/:(\d+)(?::\d+)?$/);
+    if (colonMatch) {
+      line = colonMatch[1];
+      filePath = filePath.slice(0, filePath.length - colonMatch[0].length);
+    }
+  }
+  return { filePath, line, endLine };
+}
+
+/** 从普通文件路径末尾提取可选的 `:line[:col]` 或 `#Lline[-Lend]` 定位信息。 */
+function splitPathAndLine(raw: string): ParsedFileRef {
+  const hashMatch = raw.match(/#L(\d+)(?:-L?(\d+))?$/i);
+  if (hashMatch) {
+    return {
+      filePath: raw.slice(0, raw.length - hashMatch[0].length),
+      line: hashMatch[1],
+      endLine: hashMatch[2],
+    };
+  }
+  // 避免把 Windows 盘符 `D:` 当成行号
+  const colonMatch = raw.match(/^(.+?):(\d+)(?::\d+)?$/);
+  if (colonMatch && !/^[A-Za-z]$/.test(colonMatch[1])) {
+    return {
+      filePath: colonMatch[1],
+      line: colonMatch[2],
+    };
+  }
+  return { filePath: raw };
+}
+
+export function buildFileLinkTooltip(filePath: string, line?: string, endLine?: string): string {
+  const lineSuffix = line ? (endLine ? `#L${line}-L${endLine}` : `:${line}`) : '';
+  return `${filePath}${lineSuffix}（左键打开，右键更多操作）`;
+}
+
+export function renderFileAnchorHtml(labelHtml: string, parsed: ParsedFileRef): string {
+  const previewable = !parsed.line && isPreviewableFilePath(parsed.filePath);
+  const safePath = escapeHtml(parsed.filePath);
+  const safeLine = escapeHtml(parsed.line ?? '');
+  const safeEndLine = escapeHtml(parsed.endLine ?? '');
+  const title = escapeHtml(buildFileLinkTooltip(parsed.filePath, parsed.line, parsed.endLine));
+  const cls = previewable ? 'agent-file-link is-previewable' : 'agent-file-link';
+  const previewAttr = previewable ? ' data-previewable="1"' : '';
+  const endLineAttr = safeEndLine ? ` data-file-end-line="${safeEndLine}"` : '';
+  return `<a href="#" class="${cls}" data-file-path="${safePath}" data-file-line="${safeLine}"${endLineAttr}${previewAttr} title="${title}">${labelHtml}</a>`;
+}
+
+export function renderUrlAnchorHtml(labelHtml: string, rawUrl: string): string {
+  const safeUrl = escapeHtml(rawUrl);
+  const safeTitle = escapeHtml(getUrlOpenHint(rawUrl));
+  return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="agent-url-link" data-external-url="${safeUrl}" title="${safeTitle}">${labelHtml}</a>`;
+}
+
+const KNOWN_FILE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs|rs|kt|kts|java|py|go|rb|php|cs|swift|c|cc|cpp|cxx|h|hh|hpp|css|scss|less|html|htm|xml|json|jsonc|jsonl|toml|yaml|yml|ini|cfg|conf|env|md|markdown|txt|log|csv|sql|sh|bash|zsh|ps1|psm1|bat|cmd|vue|svelte|astro|exe|dll|so|dylib|msi|dmg|pkg|deb|rpm|appimage|zip|tar|gz|tgz|7z|rar|bz2|xz|pdf|png|jpg|jpeg|gif|webp|avif|bmp|ico|svg|lnk|lock|cmake|gradle|mk)$/i;
+const UUID_PREFIX_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:[\\/]|$)/i;
+const DATE_LIKE_RE = /^\d{2,4}\/\d{1,2}\/\d{1,2}$/;
+
+const TRAILING_PUNCT_RE = /[.,;:!?)\]'"`]+$/;
+const BOUNDARY_CHARS = '([{\'"`（【「《：，；、';
+
+/** 校验纯文本候选路径，过滤越界、UUID、日期、占位符及常见误判。 */
+function isValidPlainPathCandidate(raw: string, allowSpaces = false): boolean {
+  const { filePath } = splitPathAndLine(raw);
+  if (!filePath || filePath.length < 3 || filePath.includes('..')) return false;
+  if (/^https?:\/\//i.test(filePath) || filePath.startsWith('//')) return false;
+  if (/[<>|*?"]/.test(filePath)) return false;
+  if (!allowSpaces && /\s/.test(filePath)) return false;
+  if (UUID_PREFIX_RE.test(filePath) || DATE_LIKE_RE.test(filePath)) return false;
+
+  // 1. Windows 盘符绝对路径（如 D:\github\... 或 C:/Users/...）
+  if (/^[A-Za-z]:[\\/][^\\/]+/.test(filePath)) {
+    return true;
+  }
+
+  // 2. 显式相对路径（如 .\scripts\build.ps1 或 ./src/app.ts）
+  if (/^\.[\\/][^\\/]+/.test(filePath)) {
+    return true;
+  }
+
+  // 3. Unix 绝对路径（至少两段，如 /usr/local/bin/node 或 /home/user/app.rs）
+  if (/^\/[A-Za-z0-9._-]+\/[^\s<>|*?"]+/.test(filePath)) {
+    return true;
+  }
+
+  const hasSep = /[\\/]/.test(filePath);
+  const { line } = splitPathAndLine(raw);
+
+  // 4. 带行号的代码文件引用（如 ChatMarkdown.tsx:42 或 src/main.rs#L10）
+  if (line && KNOWN_FILE_EXT_RE.test(filePath)) {
+    return true;
+  }
+
+  // 5. 可直接预览的文件（如 diagram.svg、output.pdf、report.html）
+  if (isPreviewableFilePath(filePath)) {
+    return true;
+  }
+
+  // 6. 带路径分隔符的已知扩展名文件（如 scripts/build-windows-portable.ps1）
+  if (hasSep && KNOWN_FILE_EXT_RE.test(filePath)) {
+    return true;
+  }
+
+  // 7. 多级相对目录路径（至少 3 段，如 build/snow-shot-msvc-release/snow_shot/Release/assets/ocr）
+  if (hasSep) {
+    const segments = filePath.replace(/\\/g, '/').replace(/\/+$/, '').split('/').filter(Boolean);
+    if (segments.length >= 3 && segments.every(seg => /^[A-Za-z0-9._-]+$/.test(seg)) && !segments.every(seg => /^\d+$/.test(seg))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/** 剥离 URL 末尾的句子标点，同时保留成对括号（如 Wikipedia 链接）。 */
+function trimUrlTrailingPunctuation(raw: string): { url: string; trailing: string } {
+  let url = raw;
+  let trailing = '';
+  while (url.length > 0) {
+    const last = url[url.length - 1];
+    if (/[.,;:!?'"`]/.test(last)) {
+      trailing = last + trailing;
+      url = url.slice(0, -1);
+      continue;
+    }
+    if (last === ')') {
+      const opens = (url.match(/\(/g) ?? []).length;
+      const closes = (url.match(/\)/g) ?? []).length;
+      if (closes > opens) {
+        trailing = last + trailing;
+        url = url.slice(0, -1);
+        continue;
+      }
+    }
+    if (last === ']') {
+      const opens = (url.match(/\[/g) ?? []).length;
+      const closes = (url.match(/\]/g) ?? []).length;
+      if (closes > opens) {
+        trailing = last + trailing;
+        url = url.slice(0, -1);
+        continue;
+      }
+    }
+    break;
+  }
+  return { url, trailing };
+}
+
+// 纯文本 URL 识别（避开 HTML 实体、空白、中英文闭合标点）
+const PLAIN_URL_RE = /https?:\/\/[^\s<>"'`（）【】「」《》，。；！？、]+/gi;
+
+// 纯文本 file:/// URI 识别
+const PLAIN_FILE_URI_RE = /file:\/\/\/[^\s<>"'`（）【】「」《》，。；！？、]+/gi;
+
+// 纯文本路径候选：
+// - Windows 盘符路径：D:\... / C:/...
+// - 显式相对路径：.\... / ./...
+// - Unix 绝对路径：/foo/bar...
+// - 相对路径或带行号/预览扩展名的文件名：build/a/b/c、src/foo.ts:12、report.pdf
+const PLAIN_PATH_RE = /(?:^|[\s([{\'"`（【「《：，；、])((?:[A-Za-z]:[\\/][^\s<>"'`（）【】「」《》，。；：！？、]+|\.[\\/][^\s<>"'`（）【】「」《》，。；：！？、]+|\/[A-Za-z0-9._-]+\/[^\s<>"'`（）【】「」《》，。；：！？、]+|[A-Za-z0-9_.\-/\\]+(?:[\\/][A-Za-z0-9_.\-]+)+(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?|[A-Za-z0-9_.\-/\\]+\.[A-Za-z0-9]+(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)))/g;
+
+function linkifyTextNode(escapedText: string): string {
+  // 1. 先处理纯文本 http(s):// URL，避免被路径正则拆碎
+  let result = escapedText.replace(PLAIN_URL_RE, (full) => {
+    const rawDecoded = unescapeHtmlEntities(full);
+    const { url, trailing } = trimUrlTrailingPunctuation(rawDecoded);
+    if (!url || url.length < 10) return full;
+    return `${renderUrlAnchorHtml(escapeHtml(url), url)}${escapeHtml(trailing)}`;
+  });
+
+  // 2. 跳过刚生成的 <a>，处理纯文本 file:/// URI 与本地文件/目录路径
+  const segments = result.split(/(<a\b[\s\S]*?<\/a>)/gi);
+  result = segments.map((seg, idx) => {
+    if (idx % 2 === 1) return seg;
+
+    // 2a. 裸露的 file:///... URI
+    let next = seg.replace(PLAIN_FILE_URI_RE, (full) => {
+      const rawDecoded = unescapeHtmlEntities(full);
+      const { url, trailing } = trimUrlTrailingPunctuation(rawDecoded);
+      const parsed = parseFileUri(url);
+      if (!parsed) return full;
+      return `${renderFileAnchorHtml(escapeHtml(url), parsed)}${escapeHtml(trailing)}`;
+    });
+
+    // 2b. 普通文件/目录路径
+    const subSegments = next.split(/(<a\b[\s\S]*?<\/a>)/gi);
+    next = subSegments.map((sub, subIdx) => {
+      if (subIdx % 2 === 1) return sub;
+      return sub.replace(PLAIN_PATH_RE, (full, candidate: string) => {
+        const leadingChar = full.length > candidate.length ? full.slice(0, full.length - candidate.length) : '';
+        if (leadingChar && !/\s/.test(leadingChar) && !BOUNDARY_CHARS.includes(leadingChar)) {
+          return full;
+        }
+        // 含 HTML 实体（如 &lt;arch&gt;）时说明原文本有尖括号等非法路径字符
+        if (/&(?:lt|gt|quot);/i.test(candidate)) {
+          return full;
+        }
+        const decoded = unescapeHtmlEntities(candidate);
+        const stripped = decoded.replace(TRAILING_PUNCT_RE, '');
+        const trailing = decoded.slice(stripped.length);
+        if (!isValidPlainPathCandidate(stripped, false)) {
+          return full;
+        }
+        const parsed = splitPathAndLine(stripped);
+        return `${leadingChar}${renderFileAnchorHtml(escapeHtml(stripped), parsed)}${escapeHtml(trailing)}`;
+      });
+    }).join('');
+
+    return next;
+  }).join('');
+
+  return result;
+}
+
+/** 处理行内 `<code>...</code>`：整段为单个 URL 或文件路径（允许空格，如 Windows 目录）时高亮为可交互链接。 */
+function linkifyInlineCode(codeBlockHtml: string): string {
+  const match = codeBlockHtml.match(/^(<code\b[^>]*>)([\s\S]*?)(<\/code>)$/);
+  if (!match) return codeBlockHtml;
+  const [, openTag, innerHtml, closeTag] = match;
+  if (/<[a-z]/i.test(innerHtml)) return codeBlockHtml;
+
+  const decoded = unescapeHtmlEntities(innerHtml).trim();
+  if (!decoded || decoded.includes('\n')) return codeBlockHtml;
+
+  if (/^https?:\/\/\S+$/i.test(decoded)) {
+    const { url, trailing } = trimUrlTrailingPunctuation(decoded);
+    if (url.length >= 10) {
+      return `${openTag}${renderUrlAnchorHtml(escapeHtml(url), url)}${escapeHtml(trailing)}${closeTag}`;
+    }
+  }
+
+  if (/^file:\/\/\/\S+$/i.test(decoded)) {
+    const parsed = parseFileUri(decoded);
+    if (parsed) {
+      return `${openTag}${renderFileAnchorHtml(escapeHtml(decoded), parsed)}${closeTag}`;
+    }
+  }
+
+  if (isValidPlainPathCandidate(decoded, true)) {
+    const parsed = splitPathAndLine(decoded);
+    return `${openTag}${renderFileAnchorHtml(escapeHtml(decoded), parsed)}${closeTag}`;
+  }
+
+  return codeBlockHtml;
+}
+
+/**
+ * 统一增强聊天 Markdown 的外链与文件路径：
+ * - 已有 `http(s)://` 链接打上 `agent-url-link` 与 Ctrl+左键提示；
+ * - 行内 `<code>` 与纯文本中的 URL、裸 `file:///`、Windows/Unix/相对文件及目录路径自动高亮；
+ * - 跳过 `<pre>` 代码块、`<img>` 与标签属性，避免破坏结构或误伤代码。
+ */
+export function enhanceChatMarkdownLinks(html: string): string {
+  // 先为 markdown-it 生成的外部 http(s) <a> 统一附加 class / data-external-url / title
+  const withExternalMeta = html.replace(
+    /<a\b([^>]*?)href="(https?:\/\/[^"]+)"([^>]*)>/gi,
+    (full, before: string, encodedHref: string, after: string) => {
+      if (/\bclass="[^"]*\bagent-url-link\b/.test(full)) return full;
+      const decodedUrl = unescapeHtmlEntities(encodedHref);
+      const safeTitle = escapeHtml(getUrlOpenHint(decodedUrl));
+      const attrs = `${before}${after}`;
+      const hasClass = /\bclass="/i.test(attrs);
+      const nextAttrs = hasClass
+        ? attrs.replace(/\bclass="([^"]*)"/i, 'class="$1 agent-url-link"')
+        : `${attrs} class="agent-url-link"`;
+      const withTitle = /\btitle="/i.test(nextAttrs)
+        ? nextAttrs
+        : `${nextAttrs} title="${safeTitle}"`;
+      return `<a target="_blank" rel="noopener noreferrer" href="${encodedHref}" data-external-url="${encodedHref}"${withTitle}>`;
+    },
+  );
+
+  // 分离保护区（<pre>、<a>、<img>、行内 <code>）与普通 HTML
+  const blocks = withExternalMeta.split(/(<pre[\s\S]*?<\/pre>|<a\b[\s\S]*?<\/a>|<img\b[^>]*>|<code\b[^>]*>[\s\S]*?<\/code>)/gi);
+  return blocks.map((block, idx) => {
+    if (idx % 2 === 1) {
+      if (/^<code\b/i.test(block)) {
+        return linkifyInlineCode(block);
+      }
+      return block;
+    }
+    // 普通 HTML 中仅处理标签外的纯文本节点
+    const tokens = block.split(/(<[^>]+>)/g);
+    return tokens.map((tok, tokIdx) => (tokIdx % 2 === 1 ? tok : linkifyTextNode(tok))).join('');
+  }).join('');
+}

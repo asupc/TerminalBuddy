@@ -1,24 +1,31 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import DOMPurify from 'dompurify';
 import hljs from '../../utils/hljs';
 import MarkdownIt from 'markdown-it';
 import { convertFileSrc } from '../../services/runtimeBridge/core';
 import {
+  getFileBaseName,
   isPreviewableFilePath,
   parseLocalhostUrl,
   resolveSessionFilePath,
 } from '../../services/preview';
+import { openInExplorer, openPath, openUrl } from '../../services/tauri';
+import { supportsSystemExplorerOpen } from '../../services/platform';
+import { fitContextMenuToViewport } from '../../utils/contextMenu';
+import { useAppStore } from '../../stores/appStore';
+import {
+  buildFileLinkTooltip,
+  enhanceChatMarkdownLinks,
+  escapeHtml,
+  isMacPlatform,
+  parseFileUri,
+} from './chatMarkdownLinks';
 
-/** 聊天消息专用的轻量 Markdown 渲染：无滚动同步，仅做安全 HTML，并支持文件/图片/HTML/远程端口预览入口。 */
-const escapeHtml = (value: string): string => value
-  .replace(/&/g, '&amp;')
-  .replace(/</g, '&lt;')
-  .replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;');
-
+/** 聊天消息专用的轻量 Markdown 渲染：无滚动同步，仅做安全 HTML，并支持文件路径高亮/右键菜单、URL Ctrl+左键打开、图片/HTML/远程端口预览入口。 */
 const markdown = new MarkdownIt({
   html: false,
-  linkify: true,
+  linkify: false,
   breaks: true,
   highlight(code: string, language: string): string {
     const langLabel = language.trim().toLowerCase();
@@ -52,9 +59,41 @@ markdown.renderer.rules.fence = (tokens, idx) => {
   return markdown.options.highlight?.(token.content, langName, '') ?? `<pre class="hljs"><code>${escapeHtml(token.content)}</code></pre>`;
 };
 
-// `.md` 是有效国家顶级域名：fuzzy link 会把 AGENTS.md 之类的文件名识别成网址并跳转。
-// 只保留带协议（http://、https:// 等）的显式链接。
-markdown.linkify.set({ fuzzyLink: false });
+// 允许解析 Markdown 中的 `[name](file:///...)` 本地文件链接（仍拦截 javascript:/vbscript:/data:）。
+const defaultValidateLink = markdown.validateLink.bind(markdown);
+markdown.validateLink = (url: string): boolean => {
+  if (/^file:\/\//i.test(url.trim())) return true;
+  return defaultValidateLink(url);
+};
+
+// 将 Markdown 的 `file:///` 链接在消毒前转为安全的 `agent-file-link` 锚点，避免 DOMPurify 丢弃 file: 协议。
+const defaultLinkOpenRender = markdown.renderer.rules.link_open
+  ?? ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+
+markdown.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+  const token = tokens[idx];
+  const rawHref = token.attrGet('href') ?? '';
+  if (/^file:\/\//i.test(rawHref.trim())) {
+    const parsed = parseFileUri(rawHref);
+    if (parsed) {
+      const previewable = !parsed.line && isPreviewableFilePath(parsed.filePath);
+      token.attrSet('href', '#');
+      token.attrJoin('class', previewable ? 'agent-file-link is-previewable' : 'agent-file-link');
+      token.attrSet('data-file-path', parsed.filePath);
+      token.attrSet('data-file-line', parsed.line ?? '');
+      if (parsed.endLine) {
+        token.attrSet('data-file-end-line', parsed.endLine);
+      }
+      if (previewable) {
+        token.attrSet('data-previewable', '1');
+      }
+      token.attrSet('title', buildFileLinkTooltip(parsed.filePath, parsed.line, parsed.endLine));
+    }
+  }
+  return defaultLinkOpenRender(tokens, idx, options, env, self);
+};
+
+// 纯文本 URL 统一交给 enhanceChatMarkdownLinks 识别，避免 linkify-it 吞掉中文标点（如 `）`、`。`）或漏掉紧贴中文的网址。
 
 /** 单条消息正文的渲染上限：超长回复（巨型代码块/日志）整段渲染会带来海量 DOM 节点。 */
 const MARKDOWN_RENDER_LIMIT = 24000;
@@ -77,51 +116,6 @@ function truncateForRender(text: string): string {
 
 /** 流式文本渲染节流间隔（ms）：避免每个 token chunk 都触发 O(L²) 全量 Markdown 解析与消毒。 */
 const STREAM_THROTTLE_MS = 80;
-
-// 代码文件需带 :行号 或 #L行号；图片 / HTML / SVG / PDF 可直接按路径识别并一键预览。
-const CODE_FILE_REF_RE = /(?:^|[\s(`'"])([A-Za-z0-9_.\-/\\]+?\.(?:ts|tsx|js|jsx|mjs|cjs|rs|kt|kts|java|py|go|css|scss|html|htm|json|toml|yaml|yml|md|sh|sql|vue|svelte|c|cpp|h|hpp))(?::(\d+)(?::(\d+))?|#L(\d+))(?=[\s)`'",.;:!?]|$)/g;
-const PREVIEW_FILE_REF_RE = /(?:^|[\s(`'"])((?:[A-Za-z]:)?[A-Za-z0-9_.\-/\\]+?\.(?:html|htm|png|jpg|jpeg|gif|webp|avif|svg|pdf))(?=[\s)`'",.;:!?]|$)/gi;
-
-/** 把正文中安全的 `path/to/file.ext:line` 与可预览文件路径转为可点击锚点（排除 URL 与 `..` 越界）。 */
-function linkifyFileRefs(html: string): string {
-  // 跳过 <pre>...</pre>、<img> 与已有 <a>...</a> 内部
-  const parts = html.split(/(<pre[\s\S]*?<\/pre>|<a\b[\s\S]*?<\/a>|<img\b[^>]*>)/gi);
-  return parts.map((part, idx) => {
-    if (idx % 2 === 1) return part;
-    let next = part.replace(CODE_FILE_REF_RE, (full, filePath: string, line1?: string, _col?: string, line2?: string) => {
-      if (filePath.includes('..') || filePath.startsWith('http://') || filePath.startsWith('https://')) {
-        return full;
-      }
-      const line = line1 || line2 || '';
-      const prefixLen = full.indexOf(filePath);
-      const prefix = prefixLen > 0 ? full.slice(0, prefixLen) : '';
-      const label = full.slice(prefixLen);
-      const safePath = escapeHtml(filePath);
-      const safeLine = escapeHtml(line);
-      return `${prefix}<a href="#" class="agent-file-link" data-file-path="${safePath}" data-file-line="${safeLine}" title="打开 ${safePath}${safeLine ? `:${safeLine}` : ''}">${escapeHtml(label)}</a>`;
-    });
-    // 第二轮跳过刚生成的 <a>
-    const subParts = next.split(/(<a\b[\s\S]*?<\/a>)/gi);
-    next = subParts.map((sub, subIdx) => {
-      if (subIdx % 2 === 1) return sub;
-      return sub.replace(PREVIEW_FILE_REF_RE, (full, filePath: string) => {
-        if (
-          filePath.includes('..')
-          || filePath.startsWith('http://')
-          || filePath.startsWith('https://')
-          || filePath.startsWith('//')
-        ) {
-          return full;
-        }
-        const prefixLen = full.indexOf(filePath);
-        const prefix = prefixLen > 0 ? full.slice(0, prefixLen) : '';
-        const safePath = escapeHtml(filePath);
-        return `${prefix}<a href="#" class="agent-file-link is-previewable" data-file-path="${safePath}" data-previewable="1" title="内置预览 ${safePath}">${safePath}</a>`;
-      });
-    }).join('');
-    return next;
-  }).join('');
-}
 
 /** 将 Markdown 中的本地/远程文件路径图片转为可加载的缩略图，点击可直接拉起内置预览。 */
 function rewriteInlineImages(html: string, projectPath?: string): string {
@@ -157,6 +151,32 @@ function enhanceLocalhostLinks(html: string): string {
   });
 }
 
+type LinkContextMenuState =
+  | {
+    kind: 'file';
+    x: number;
+    y: number;
+    rawPath: string;
+    fullPath: string;
+    name: string;
+    canPreview: boolean;
+  }
+  | {
+    kind: 'url';
+    x: number;
+    y: number;
+    url: string;
+  };
+
+async function copyTextWithToast(text: string, label: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    useAppStore.getState().showToast(`已复制${label}`, 'success');
+  } catch (err) {
+    useAppStore.getState().showToast(`复制${label}失败：${String(err)}`, 'error');
+  }
+}
+
 /** memo：流式期间只有正在增长的消息文本变化，历史消息按 text 引用直接跳过重渲染。 */
 export const ChatMarkdown = memo(function ChatMarkdown({
   text,
@@ -177,7 +197,10 @@ export const ChatMarkdown = memo(function ChatMarkdown({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [throttledText, setThrottledText] = useState(text);
+  const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const lastRenderAtRef = useRef(0);
+
   useEffect(() => {
     if (!streaming) {
       lastRenderAtRef.current = performance.now();
@@ -196,6 +219,37 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     }, STREAM_THROTTLE_MS - elapsed);
     return () => window.clearTimeout(timer);
   }, [text, streaming]);
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close();
+    };
+    document.addEventListener('click', close);
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('wheel', close, { passive: true });
+    return () => {
+      document.removeEventListener('click', close);
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('wheel', close);
+    };
+  }, [ctxMenu]);
+
+  const adjustMenuPosition = useCallback(() => {
+    const menu = menuRef.current;
+    if (!menu || !ctxMenu) return;
+    const { width, height } = menu.getBoundingClientRect();
+    const next = fitContextMenuToViewport(ctxMenu.x, ctxMenu.y, width, height);
+    if (next.x !== ctxMenu.x || next.y !== ctxMenu.y) {
+      setCtxMenu(prev => (prev ? { ...prev, ...next } : prev));
+    }
+  }, [ctxMenu]);
+
+  useLayoutEffect(() => {
+    if (ctxMenu) adjustMenuPosition();
+  }, [ctxMenu, adjustMenuPosition]);
+
   const activeText = streaming ? throttledText : text;
   // 流式尾块豁免截断（审查 V-3）：正在增长的消息被截断时，贴底观看的正文
   // 会冻结、只剩字符计数在跳，等流结束再截断。
@@ -203,19 +257,40 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   const source = truncated ? truncateForRender(activeText) : activeText;
   const html = useMemo(() => {
     let clean = DOMPurify.sanitize(markdown.render(source), {
-      ADD_ATTR: ['data-preview-format'],
-    })
-      // 聊天里的外链不在当前页面跳走（Tauri WebView 里尤其危险）：统一新窗口打开。
-      .replace(/<a href=/g, '<a target="_blank" rel="noopener noreferrer" href=');
+      ADD_ATTR: [
+        'data-preview-format',
+        'data-file-path',
+        'data-file-line',
+        'data-file-end-line',
+        'data-previewable',
+        'data-external-url',
+      ],
+    });
     clean = rewriteInlineImages(clean, projectPath);
+    clean = enhanceChatMarkdownLinks(clean);
     if (onPreviewPort) {
       clean = enhanceLocalhostLinks(clean);
     }
-    if (onOpenFileLink || onPreviewFile) {
-      clean = linkifyFileRefs(clean);
-    }
     return clean;
-  }, [source, projectPath, onOpenFileLink, onPreviewFile, onPreviewPort]);
+  }, [source, projectPath, onPreviewPort]);
+
+  const openExternalUrl = (url: string) => {
+    void openUrl(url).catch(err => {
+      useAppStore.getState().showToast(`打开网址失败：${String(err)}`, 'error');
+    });
+  };
+
+  const openSystemPath = (fullPath: string) => {
+    void openPath(fullPath).catch(err => {
+      useAppStore.getState().showToast(`打开文件失败：${String(err)}`, 'error');
+    });
+  };
+
+  const revealInExplorer = (fullPath: string) => {
+    void openInExplorer(fullPath).catch(err => {
+      useAppStore.getState().showToast(`在文件管理器中查看失败：${String(err)}`, 'error');
+    });
+  };
 
   const handleMarkdownClick = (event: React.MouseEvent<HTMLDivElement>) => {
     const el = event.target as HTMLElement | null;
@@ -267,9 +342,26 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       }
     }
 
+    const urlAnchor = el.closest<HTMLAnchorElement>('a.agent-url-link');
+    if (urlAnchor) {
+      event.preventDefault();
+      const url = urlAnchor.dataset.externalUrl || urlAnchor.getAttribute('href') || '';
+      if (!url) return;
+      if (event.ctrlKey || event.metaKey) {
+        openExternalUrl(url);
+        return;
+      }
+      if (!window.getSelection()?.toString()) {
+        const mod = isMacPlatform() ? '⌘' : 'Ctrl';
+        useAppStore.getState().showToast(`按住 ${mod} + 鼠标左键打开网址`, 'info');
+      }
+      return;
+    }
+
     const anchor = el.closest<HTMLAnchorElement>('a.agent-file-link');
     if (!anchor) return;
     event.preventDefault();
+    if (window.getSelection()?.toString()) return;
     const filePath = anchor.dataset.filePath;
     const lineRaw = anchor.dataset.fileLine;
     if (!filePath) return;
@@ -279,6 +371,51 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     }
     if (onOpenFileLink) {
       onOpenFileLink(filePath, lineRaw ? Number(lineRaw) : undefined);
+      return;
+    }
+    const fullPath = resolveSessionFilePath(filePath, projectPath) || filePath;
+    if (fullPath && !fullPath.includes('..')) {
+      openSystemPath(fullPath);
+    }
+  };
+
+  const handleMarkdownContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
+    const el = event.target as HTMLElement | null;
+    if (!el) return;
+
+    const fileAnchor = el.closest<HTMLAnchorElement>('a.agent-file-link');
+    if (fileAnchor) {
+      const rawPath = fileAnchor.dataset.filePath;
+      if (!rawPath) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const fullPath = resolveSessionFilePath(rawPath, projectPath) || rawPath;
+      const name = getFileBaseName(fullPath);
+      const canPreview = Boolean(onPreviewFile && isPreviewableFilePath(fullPath));
+      setCtxMenu({
+        kind: 'file',
+        x: event.clientX,
+        y: event.clientY,
+        rawPath,
+        fullPath,
+        name,
+        canPreview,
+      });
+      return;
+    }
+
+    const urlAnchor = el.closest<HTMLAnchorElement>('a.agent-url-link');
+    if (urlAnchor) {
+      const url = urlAnchor.dataset.externalUrl || urlAnchor.getAttribute('href') || '';
+      if (!url) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setCtxMenu({
+        kind: 'url',
+        x: event.clientX,
+        y: event.clientY,
+        url,
+      });
     }
   };
 
@@ -287,12 +424,107 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       <div
         className="agent-chat-markdown"
         onClick={handleMarkdownClick}
+        onContextMenu={handleMarkdownContextMenu}
         dangerouslySetInnerHTML={{ __html: html }}
       />
       {truncated && (
         <button type="button" className="agent-btn small agent-expand-full" onClick={() => setExpanded(true)}>
           展开全部（{text.length} 字符）
         </button>
+      )}
+      {ctxMenu && createPortal(
+        <div
+          ref={menuRef}
+          className="context-menu"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          onClick={event => event.stopPropagation()}
+        >
+          {ctxMenu.kind === 'file' ? (
+            <>
+              <div
+                className="context-menu-item"
+                onClick={() => {
+                  const target = ctxMenu.fullPath;
+                  setCtxMenu(null);
+                  openSystemPath(target);
+                }}
+              >
+                打开
+              </div>
+              {ctxMenu.canPreview && (
+                <div
+                  className="context-menu-item"
+                  onClick={() => {
+                    const target = ctxMenu.fullPath;
+                    setCtxMenu(null);
+                    onPreviewFile?.(target);
+                  }}
+                >
+                  内置预览
+                </div>
+              )}
+              {supportsSystemExplorerOpen() && (
+                <div
+                  className="context-menu-item"
+                  onClick={() => {
+                    const target = ctxMenu.fullPath;
+                    setCtxMenu(null);
+                    revealInExplorer(target);
+                  }}
+                >
+                  在文件管理器中查看
+                </div>
+              )}
+              <div className="context-menu-separator" />
+              <div
+                className="context-menu-item"
+                onClick={() => {
+                  const target = ctxMenu.fullPath;
+                  setCtxMenu(null);
+                  void copyTextWithToast(target, '路径');
+                }}
+              >
+                复制路径
+              </div>
+              {ctxMenu.name && ctxMenu.name !== ctxMenu.fullPath && (
+                <div
+                  className="context-menu-item"
+                  onClick={() => {
+                    const name = ctxMenu.name;
+                    setCtxMenu(null);
+                    void copyTextWithToast(name, '文件名');
+                  }}
+                >
+                  复制文件名
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div
+                className="context-menu-item"
+                onClick={() => {
+                  const url = ctxMenu.url;
+                  setCtxMenu(null);
+                  openExternalUrl(url);
+                }}
+              >
+                打开网址
+              </div>
+              <div
+                className="context-menu-item"
+                onClick={() => {
+                  const url = ctxMenu.url;
+                  setCtxMenu(null);
+                  void copyTextWithToast(url, '链接地址');
+                }}
+              >
+                复制链接地址
+              </div>
+            </>
+          )}
+        </div>,
+        document.body,
       )}
     </>
   );

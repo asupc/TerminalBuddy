@@ -488,7 +488,7 @@ const SubagentGroup = memo(function SubagentGroup({ name, messages, projectPath 
             ? <PairedToolList key={message.id} messages={[message]} projectPath={projectPath} />
             : (
               <div key={message.id} className="agent-bubble-row assistant agent-subagent-row">
-                <div className="agent-bubble assistant agent-subagent-bubble"><ChatMarkdown text={message.text} /></div>
+                <div className="agent-bubble assistant agent-subagent-bubble"><ChatMarkdown text={message.text} projectPath={projectPath} /></div>
               </div>
             ))}
         </div>
