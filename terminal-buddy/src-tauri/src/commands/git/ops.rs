@@ -653,6 +653,26 @@ pub async fn git_commit_paths(
     git_task(move || git_commit_paths_impl(path, message, paths)).await
 }
 
+/// 构造按路径提交的参数：只提交指定 paths，避免把工作区其他已暂存但无关的文件一并提交。
+fn build_commit_args<'a>(
+    message: &'a str,
+    amend: bool,
+    normalized_paths: &'a [String],
+) -> Vec<&'a str> {
+    let mut args = if amend {
+        vec!["commit", "--amend", "-m", message]
+    } else {
+        vec!["commit", "-m", message]
+    };
+    if !normalized_paths.is_empty() {
+        args.push("--");
+        for item in normalized_paths {
+            args.push(item.as_str());
+        }
+    }
+    args
+}
+
 fn git_commit_paths_impl(
     path: String,
     message: String,
@@ -678,7 +698,7 @@ fn git_commit_paths_impl(
         add_args.push(path.as_str());
     }
     run_git(&root, &add_args)?;
-    run_git(&root, &["commit", "-m", message])
+    run_git(&root, &build_commit_args(message, false, &normalized_paths))
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]

@@ -13,7 +13,7 @@ fn git_commit_paths_with_options_impl(
     if paths.is_empty() && !amend {
         return Err("请至少选择一个文件".to_string());
     }
-    if !paths.is_empty() {
+    let normalized_paths = if !paths.is_empty() {
         let normalized_paths = paths
             .iter()
             .map(|item| normalize_commit_pathspec(&root, &base, item))
@@ -23,12 +23,11 @@ fn git_commit_paths_with_options_impl(
             add_args.push(item.as_str());
         }
         run_git(&root, &add_args)?;
-    }
-    if amend {
-        run_git(&root, &["commit", "--amend", "-m", message])
+        normalized_paths
     } else {
-        run_git(&root, &["commit", "-m", message])
-    }
+        Vec::new()
+    };
+    run_git(&root, &build_commit_args(message, amend, &normalized_paths))
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]

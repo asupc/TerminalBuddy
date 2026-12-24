@@ -1,6 +1,6 @@
 use super::{
-    build_push_args, drain_git_channel_until, ensure_repo_relative_path, looks_binary,
-    push_log_args, GitDrainOutcome, GitPushOptions,
+    build_commit_args, build_push_args, drain_git_channel_until, ensure_repo_relative_path,
+    looks_binary, push_log_args, GitDrainOutcome, GitPushOptions,
 };
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -16,6 +16,27 @@ fn push_options() -> GitPushOptions {
         force_with_lease: false,
         operation_id: None,
     }
+}
+
+#[test]
+fn build_commit_args_limits_commit_to_selected_paths() {
+    let paths = vec!["src/a.ts".to_string(), "src/b.ts".to_string()];
+    assert_eq!(
+        build_commit_args("feat: update", false, &paths),
+        vec!["commit", "-m", "feat: update", "--", "src/a.ts", "src/b.ts"]
+    );
+    assert_eq!(
+        build_commit_args("fix: amend", true, &paths),
+        vec!["commit", "--amend", "-m", "fix: amend", "--", "src/a.ts", "src/b.ts"]
+    );
+}
+
+#[test]
+fn build_commit_args_amend_without_paths_keeps_message_only_amend() {
+    assert_eq!(
+        build_commit_args("docs: reword", true, &[]),
+        vec!["commit", "--amend", "-m", "docs: reword"]
+    );
 }
 
 #[test]

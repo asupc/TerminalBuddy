@@ -4,12 +4,13 @@ import { ChevronDown, ChevronRight, Eye, FileCode2, GitCommitHorizontal, Upload 
 import {
   getGitRepositoryStatus,
   gitCommitPaths,
+  gitGetChangedFiles,
   gitPushWithOptions,
   openInExplorer,
   openPath,
   type GitChangedFile,
 } from '../../services/tauri';
-import { loadGitRepositoryStatus } from '../../services/gitStatusCache';
+import { loadGitRepositoryStatus, subscribeGitRepositoryStatus } from '../../services/gitStatusCache';
 import { isPreviewableFilePath } from '../../services/preview';
 import { supportsSystemExplorerOpen } from '../../services/platform';
 import { isBinaryFile } from '../../utils/fileExtensions';
@@ -48,6 +49,19 @@ function splitFileDisplay(repoRoot: string, relPath: string): { name: string; di
   return { name, dirDisplay, ext };
 }
 
+function normalizeChangedKey(rawPath: string): string {
+  const clean = rawPath.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  return /^[A-Za-z]:/.test(clean) ? `${clean[0].toLowerCase()}${clean.slice(1)}` : clean;
+}
+
+/** git 在没有可提交内容时退出码为 1，这类提示不应把已提交状态误报为失败。 */
+function isNothingToCommitError(err: unknown): boolean {
+  const text = String(err ?? '');
+  return text.includes('nothing added to commit')
+    || text.includes('nothing to commit')
+    || text.includes('no changes added to commit');
+}
+
 async function copyTextWithToast(text: string, label: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
@@ -77,6 +91,12 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
   const [commitOpen, setCommitOpen] = useState(false);
   const [commitMsg, setCommitMsg] = useState('');
   const [gitBusy, setGitBusy] = useState<'commit' | 'commit-push' | 'push' | null>(null);
+  // null 表示首次真实状态尚未返回；返回后与 Git 工作区实时对齐，已提交的文件不再显示为可提交。
+  const [liveDirtyPaths, setLiveDirtyPaths] = useState<Set<string> | null>(null);
+  const [branchAhead, setBranchAhead] = useState<number | null>(null);
+  const refreshSeqRef = useRef(0);
+  const refreshRunningRef = useRef(false);
+  const refreshQueuedRef = useRef(false);
   const [ctxMenu, setCtxMenu] = useState<FileContextMenuState | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -89,6 +109,50 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
     }),
     [files, repoRoot],
   );
+
+  const refreshLiveGitState = useCallback(async (syncCache = false) => {
+    if (refreshRunningRef.current) {
+      refreshQueuedRef.current = true;
+      return;
+    }
+    refreshRunningRef.current = true;
+    const seq = ++refreshSeqRef.current;
+    try {
+      const [dirtyFiles, status] = await Promise.all([
+        gitGetChangedFiles(repoRoot),
+        getGitRepositoryStatus(repoRoot).catch(() => null),
+      ]);
+      if (seq === refreshSeqRef.current) {
+        setLiveDirtyPaths(new Set(dirtyFiles.map(f => normalizeChangedKey(f.path))));
+        setBranchAhead(status ? status.ahead : null);
+      }
+      if (syncCache) {
+        void loadGitRepositoryStatus(repoRoot, { force: true, exact: true }).catch(() => {});
+      }
+    } catch {
+      // 查询失败时保持上一次已知状态，避免把卡片误切为全部已提交。
+    } finally {
+      refreshRunningRef.current = false;
+      if (refreshQueuedRef.current) {
+        refreshQueuedRef.current = false;
+        void refreshLiveGitState();
+      }
+    }
+  }, [repoRoot]);
+
+  useEffect(() => {
+    setLiveDirtyPaths(null);
+    void refreshLiveGitState();
+    const unsubscribe = subscribeGitRepositoryStatus(() => {
+      void refreshLiveGitState();
+    });
+    const onFocus = () => { void refreshLiveGitState(); };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [refreshLiveGitState]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -119,6 +183,15 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
   useLayoutEffect(() => {
     if (ctxMenu) adjustMenuPosition();
   }, [ctxMenu, adjustMenuPosition]);
+
+  const uncommittedCount = liveDirtyPaths
+    ? visibleFiles.reduce((sum, file) => sum + (liveDirtyPaths.has(normalizeChangedKey(file.path)) ? 1 : 0), 0)
+    : visibleFiles.length;
+  const allCommitted = liveDirtyPaths !== null && visibleFiles.length > 0 && uncommittedCount === 0;
+
+  useEffect(() => {
+    if (allCommitted) setCommitOpen(false);
+  }, [allCommitted]);
 
   if (visibleFiles.length === 0) return null;
 
@@ -170,25 +243,57 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
 
   const handleQuickCommit = async (andPush: boolean) => {
     const msg = commitMsg.trim();
-    if (!msg) {
-      useAppStore.getState().showToast('请输入提交信息', 'info');
-      return;
-    }
     setGitBusy(andPush ? 'commit-push' : 'commit');
     try {
-      const paths = visibleFiles.map(f => f.path);
-      await gitCommitPaths(repoRoot, msg, paths);
+      // 提交前实时查询 Git 脏文件，只提交本轮记录中仍未提交的子集，避免重复提交报错。
+      const dirtySet = await gitGetChangedFiles(repoRoot)
+        .then(list => new Set(list.map(f => normalizeChangedKey(f.path))))
+        .catch(() => liveDirtyPaths);
+      const dirtyTargets = (dirtySet
+        ? visibleFiles.filter(f => dirtySet.has(normalizeChangedKey(f.path)))
+        : visibleFiles).map(f => f.path);
+
+      if (dirtyTargets.length > 0 && !msg.trim()) {
+        useAppStore.getState().showToast('请输入提交信息', 'info');
+        return;
+      }
+
+      let committedCount = 0;
+      if (dirtyTargets.length > 0) {
+        try {
+          await gitCommitPaths(repoRoot, msg.trim(), dirtyTargets);
+          committedCount = dirtyTargets.length;
+        } catch (commitErr) {
+          // 并发或外部已提交导致“nothing to commit”时视为已提交，继续执行推送。
+          if (!isNothingToCommitError(commitErr)) throw commitErr;
+        }
+      } else if (!andPush) {
+        setCommitMsg('');
+        setCommitOpen(false);
+        await loadGitRepositoryStatus(repoRoot, { force: true, exact: true }).catch(() => null);
+        await refreshLiveGitState(true);
+        useAppStore.getState().showToast('本轮文件均已提交，没有可提交的更改', 'info');
+        onGitMutated?.();
+        return;
+      }
+
       if (andPush) {
         await runPush();
-        useAppStore.getState().showToast('已提交并推送到远端', 'success');
+        useAppStore.getState().showToast(
+          committedCount > 0 ? '已提交并推送到远端' : '本轮文件均已提交，已同步到远端',
+          'success',
+        );
       } else {
-        useAppStore.getState().showToast(`已提交 ${paths.length} 个文件`, 'success');
+        useAppStore.getState().showToast(`已提交 ${committedCount} 个文件`, 'success');
       }
       setCommitMsg('');
       setCommitOpen(false);
-      void loadGitRepositoryStatus(repoRoot, { force: true }).catch(() => {});
+      await loadGitRepositoryStatus(repoRoot, { force: true, exact: true }).catch(() => null);
+      await refreshLiveGitState(true);
       onGitMutated?.();
     } catch (err) {
+      void loadGitRepositoryStatus(repoRoot, { force: true, exact: true }).catch(() => {});
+      void refreshLiveGitState();
       useAppStore.getState().showToast(`${andPush ? '提交或推送' : '提交'}失败：${String(err)}`, 'error');
     } finally {
       setGitBusy(null);
@@ -200,7 +305,8 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
     try {
       await runPush();
       useAppStore.getState().showToast('已推送到远端', 'success');
-      void loadGitRepositoryStatus(repoRoot, { force: true }).catch(() => {});
+      await loadGitRepositoryStatus(repoRoot, { force: true, exact: true }).catch(() => null);
+      await refreshLiveGitState(true);
       onGitMutated?.();
     } catch (err) {
       useAppStore.getState().showToast(`推送失败：${String(err)}`, 'error');
@@ -223,6 +329,11 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
             {totalAdded > 0 && <span className="agent-diff-add">+{totalAdded}</span>}
             {totalRemoved > 0 && <span className="agent-diff-del">-{totalRemoved}</span>}
           </span>
+          {allCommitted && (
+            <span className="agent-session-changed-clean-tag" title="本轮更改的文件均已提交到本地 Git">
+              均已提交
+            </span>
+          )}
           <span className="agent-session-changed-toggle" aria-hidden="true">
             {expanded ? <ChevronDown /> : <ChevronRight />}
           </span>
@@ -231,8 +342,10 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
           <button
             type="button"
             className={`agent-session-git-btn${commitOpen ? ' active' : ''}`}
-            disabled={gitBusy !== null}
-            title="一键提交本轮更改的文件"
+            disabled={gitBusy !== null || uncommittedCount === 0}
+            title={uncommittedCount === 0
+              ? '本轮文件均已提交，没有待提交的更改'
+              : `一键提交本轮尚未提交的 ${uncommittedCount} 个更改文件`}
             onClick={() => {
               setCommitOpen(prev => {
                 const next = !prev;
@@ -248,7 +361,9 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
             type="button"
             className="agent-session-git-btn"
             disabled={gitBusy !== null}
-            title="推送当前分支到远端"
+            title={branchAhead != null && branchAhead > 0
+              ? `推送当前分支到远端（${branchAhead} 个未推送提交）`
+              : '推送当前分支到远端'}
             onClick={() => { void handleQuickPush(); }}
           >
             <Upload size={13} aria-hidden="true" />
@@ -299,12 +414,17 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
             const binary = isBinaryFile(file.path);
             const canPreview = Boolean(onPreviewFile && isPreviewableFilePath(file.path));
             const fullPath = `${repoRoot.replace(/\\/g, '/').replace(/\/+$/, '')}/${file.path.replace(/\\/g, '/').replace(/^\/+/, '')}`;
+            const isCommitted = liveDirtyPaths !== null && !liveDirtyPaths.has(normalizeChangedKey(file.path));
             return (
               <div key={file.path} className="agent-session-changed-row-wrap">
                 <button
                   type="button"
                   className="agent-session-changed-row"
-                  title={binary ? `点击使用系统默认方式打开 ${file.path}` : `点击使用 Git 对比 ${file.path}`}
+                  title={isCommitted
+                    ? `${file.path}（已提交到本地）`
+                    : binary
+                      ? `点击使用系统默认方式打开 ${file.path}`
+                      : `点击使用 Git 对比 ${file.path}`}
                   onClick={() => {
                     if (binary) openWithSystemDefault(fullPath);
                     else onOpenGitDiff(file.path);
@@ -329,7 +449,9 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
                   <span className="agent-session-changed-meta">
                     {(file.additions ?? 0) > 0 && <span className="agent-diff-add">+{file.additions}</span>}
                     {(file.deletions ?? 0) > 0 && <span className="agent-diff-del">-{file.deletions}</span>}
-                    {ext && <span className="agent-session-changed-ext">· {ext}</span>}
+                    {isCommitted
+                      ? <span className="agent-session-changed-clean-tag compact">已提交</span>
+                      : ext && <span className="agent-session-changed-ext">· {ext}</span>}
                   </span>
                   <ChevronRight className="agent-session-changed-arrow" aria-hidden="true" />
                 </button>
