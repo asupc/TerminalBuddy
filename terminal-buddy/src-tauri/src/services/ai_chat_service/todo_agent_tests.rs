@@ -890,3 +890,119 @@ fn queue_pauses_on_failure_and_flush_all_merges_pending_inputs() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn task_update_matches_real_id_across_turns_and_supports_delete() {
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+
+    // 第 1 轮：创建 #1~#2 并全部完成。
+    for (tool_id, num, title) in [("t1", 1, "旧任务一"), ("t2", 2, "旧任务二")] {
+        apply_claude_event(&cell, "turn-1", &mut state, &task_use(tool_id, "TaskCreate", json!({"subject": title}))).unwrap();
+        apply_claude_event(&cell, "turn-1", &mut state,
+            &task_result(tool_id, &format!("Task #{num} created successfully: {title}"))).unwrap();
+        apply_claude_event(&cell, "turn-1", &mut state,
+            &task_use(&format!("{tool_id}-done"), "TaskUpdate", json!({"taskId": num.to_string(), "status": "completed"}))).unwrap();
+    }
+    {
+        let mut data = cell.data.lock().unwrap();
+        data.status = "idle".into();
+        // 开启新回合：上一轮全部已完成，清单应被清空。
+        accept_input(&mut data, "req-2", "开始下一阶段", &[]);
+        assert!(data.todos.is_empty(), "全部完成后的新回合应清空旧清单");
+    }
+
+    // 第 2 轮：CLI 任务编号跨回合继续递增（#5~#9 共 5 项，刻意让 #5 与数组长度 5 重叠以防下标误改）。
+    // 同时模拟 #6 先于 #5 返回结果（并发乱序）。
+    apply_claude_event(&cell, "turn-2", &mut state, &task_use("c5", "TaskCreate", json!({"subject": "任务五"}))).unwrap();
+    apply_claude_event(&cell, "turn-2", &mut state, &task_use("c6", "TaskCreate", json!({"subject": "任务六"}))).unwrap();
+    apply_claude_event(&cell, "turn-2", &mut state, &task_result("c6", "Task #6 created successfully: 任务六")).unwrap();
+    apply_claude_event(&cell, "turn-2", &mut state, &task_result("c5", "Task #5 created successfully: 任务五")).unwrap();
+    for (tool_id, num, title) in [("c7", 7, "任务七"), ("c8", 8, "任务八"), ("c9", 9, "任务九")] {
+        apply_claude_event(&cell, "turn-2", &mut state, &task_use(tool_id, "TaskCreate", json!({"subject": title}))).unwrap();
+        apply_claude_event(&cell, "turn-2", &mut state,
+            &task_result(tool_id, &format!("Task #{num} created successfully: {title}"))).unwrap();
+    }
+    {
+        let data = cell.data.lock().unwrap();
+        let ids: Vec<Option<&str>> = data.todos.iter().map(|t| t.id.as_deref()).collect();
+        assert_eq!(ids, vec![Some("5"), Some("6"), Some("7"), Some("8"), Some("9")], "乱序返回仍按数字编号归位");
+    }
+
+    // 更新 #5 时必须改 index 0（任务五），绝不能错改到 index 4（任务九）。
+    apply_claude_event(&cell, "turn-2", &mut state,
+        &task_use("u5", "TaskUpdate", json!({"taskId": "5", "status": "completed"}))).unwrap();
+    // 删除 #6 后，更新 #7 与 #9 仍精准命中各自条目。
+    apply_claude_event(&cell, "turn-2", &mut state,
+        &task_use("u6", "TaskUpdate", json!({"taskId": "6", "status": "deleted"}))).unwrap();
+    apply_claude_event(&cell, "turn-2", &mut state,
+        &task_use("u7", "TaskUpdate", json!({"taskId": "#7", "status": "in_progress"}))).unwrap();
+    apply_claude_event(&cell, "turn-2", &mut state,
+        &task_use("u9", "TaskUpdate", json!({"taskId": 9, "status": "completed"}))).unwrap();
+    // 已不存在的旧编号 #2 不得误落到下标 1。
+    apply_claude_event(&cell, "turn-2", &mut state,
+        &task_use("u2", "TaskUpdate", json!({"taskId": "2", "status": "completed"}))).unwrap();
+
+    {
+        let data = cell.data.lock().unwrap();
+        assert_eq!(data.todos.len(), 4);
+        assert_eq!((data.todos[0].id.as_deref(), data.todos[0].status.as_str()), (Some("5"), "completed"));
+        assert_eq!((data.todos[1].id.as_deref(), data.todos[1].status.as_str()), (Some("7"), "in_progress"));
+        assert_eq!((data.todos[2].id.as_deref(), data.todos[2].status.as_str()), (Some("8"), "pending"));
+        assert_eq!((data.todos[3].id.as_deref(), data.todos[3].status.as_str()), (Some("9"), "completed"));
+    }
+
+    // 未全部完成时发送「任务继续」：清单应保留，后续 TaskUpdate 能继续推进 #7/#8。
+    {
+        let mut data = cell.data.lock().unwrap();
+        data.status = "idle".into();
+        accept_input(&mut data, "req-3", "任务继续", &[]);
+        assert_eq!(data.todos.len(), 4, "未完成清单在续跑回合应保留");
+    }
+    apply_claude_event(&cell, "turn-3", &mut state,
+        &task_use("u7-done", "TaskUpdate", json!({"taskId": "7", "status": "completed"}))).unwrap();
+    assert_eq!(cell.data.lock().unwrap().todos[1].status, "completed");
+}
+
+#[test]
+fn task_calls_backfill_multi_turn_with_offset_ids() {
+    let entry = |id: &str, role: &str, text: &str, todo: bool| AiMessage {
+        id: id.into(), role: role.into(), text: text.into(), created_at: 0,
+        skill_name: None, model_switch: None, subagent_key: None, subagent: None,
+        images: Vec::new(), todo, system_notice: None,
+    };
+    let history = vec![
+        entry("u1", "user", "第一轮", false),
+        entry("t1", "tool", "TaskCreate\n{\"subject\":\"旧一\"}", true),
+        entry("t1-r", "tool", "Task #1 created successfully: 旧一", true),
+        entry("t1-u", "tool", "TaskUpdate\n{\"taskId\":\"1\",\"status\":\"completed\"}", true),
+        entry("u2", "user", "第二轮（中断后续跑）", false),
+        entry("t15", "tool", "TaskCreate\n{\"subject\":\"方案 A\",\"activeForm\":\"实现方案 A\"}", true),
+        entry("t15-r", "tool", "Task #15 created successfully: 方案 A", true),
+        entry("t16", "tool", "TaskCreate\n{\"subject\":\"方案 E\",\"activeForm\":\"实现方案 E\"}", true),
+        entry("t16-r", "tool", "Task #16 created successfully: 方案 E", true),
+        entry("t15-u", "tool", "TaskUpdate\n{\"taskId\":\"15\",\"status\":\"completed\"}", true),
+        entry("u3", "user", "任务继续", false),
+        entry("t16-u", "tool", "TaskUpdate\n{\"taskId\":\"16\",\"status\":\"in_progress\"}", true),
+    ];
+    let todos = todos_from_messages(&history);
+    assert_eq!(todos.len(), 2, "第一轮已完成的旧任务被新回合清空，第二轮未完成任务跨续跑保留");
+    assert_eq!(todos[0].id.as_deref(), Some("15"));
+    assert_eq!(todos[0].content, "方案 A");
+    assert_eq!(todos[0].status, "completed");
+    assert_eq!(todos[1].id.as_deref(), Some("16"));
+    assert_eq!(todos[1].content, "方案 E");
+    assert_eq!(todos[1].status, "in_progress");
+    assert_eq!(todos[1].active_form.as_deref(), Some("实现方案 E"));
+}
+
+#[test]
+fn task_update_falls_back_to_index_for_legacy_todos_without_id() {
+    let mut todos = vec![
+        AiTodo { id: None, content: "旧任务 1".into(), status: "pending".into(), active_form: None },
+        AiTodo { id: None, content: "旧任务 2".into(), status: "pending".into(), active_form: None },
+    ];
+    apply_task_update(&mut todos, "2", Some("completed"), None, None);
+    assert_eq!(todos[0].status, "pending");
+    assert_eq!(todos[1].status, "completed");
+}

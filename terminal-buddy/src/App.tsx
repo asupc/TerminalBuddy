@@ -7,6 +7,8 @@ import { lazy, memo, Suspense, useEffect, useState, useCallback, useRef } from '
 import { getCurrentWindow } from './services/remoteWorkspace/window';
 import { listen } from './services/remoteWorkspace/events';
 import { TitleBar } from "./components/shell/TitleBar";
+import { InstrumentInspectorHost } from "./components/shell/ContextInspectorPanel";
+import { ParallelDeckShell } from "./components/deck/ParallelDeckShell";
 import { AppStatusBar } from "./components/shell/AppStatusBar";
 import { ConfigNav } from "./components/profile-config/ConfigNav";
 import { UnifiedWorkspaceNav } from "./components/workspace/UnifiedWorkspaceNav";
@@ -462,17 +464,30 @@ function App() {
   });
 
   useEffect(() => {
-    const handler = () => setEnableTabNav(getAppSettings().enableTabNavigation);
+    const handler = () => {
+      const enabled = getAppSettings().enableTabNavigation;
+      setEnableTabNav(enabled);
+      // 切回纵向标签时同步激活侧栏的会话标签槽位，避免开关已开但面板未激活而看不到标签。
+      if (enabled) setSidebarPanel('tabs');
+    };
     window.addEventListener('tab-navigation-changed', handler);
     return () => window.removeEventListener('tab-navigation-changed', handler);
   }, []);
 
+  // 关闭纵向会话标签后不再让 sidebarPanel 停留在 'tabs'（该槽位内已无 TabNav）。
+  useEffect(() => {
+    if (!enableTabNav) {
+      setSidebarPanel(current => (current === 'tabs' ? 'config' : current));
+    }
+  }, [enableTabNav]);
+
   useEffect(() => {
     const handler = () => {
       const settings = getAppSettings();
-      // 设置页会在 setState 的 updater 里保存设置并同步派发 app-settings-changed；
-      // 这里延迟到微任务，避免在 SettingsPage 渲染期间更新 App 状态。
+      // 延迟到微任务更新 App 状态，避免与设置页批量更新交错；同时同步 enableTabNav，
+      // 保证只派发 app-settings-changed 的调用方也不会让左侧 TabNav 与顶部 TerminalTabBar 状态分叉。
       queueMicrotask(() => {
+        setEnableTabNav(settings.enableTabNavigation);
         setWorkspaceLayoutMode(settings.workspaceLayoutMode);
         setUiStyle(settings.uiStyle);
         setShowStatusBar(settings.showStatusBar);
@@ -952,7 +967,9 @@ function App() {
             />
           </Suspense>
         )}
+        <InstrumentInspectorHost />
       </div>
+      <ParallelDeckShell onStartTerminal={handleStartTerminal} />
       {showStatusBar && windowMode !== 'panels-hidden' && <AppStatusBar />}
       <div className="cartoon-anime1-overlay" aria-hidden="true">
         <span className="cartoon-anime1-left" />

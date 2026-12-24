@@ -87,7 +87,7 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
   onPreviewFile,
   onGitMutated,
 }: SessionChangedFilesCardProps) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const [commitOpen, setCommitOpen] = useState(false);
   const [commitMsg, setCommitMsg] = useState('');
   const [gitBusy, setGitBusy] = useState<'commit' | 'commit-push' | 'push' | null>(null);

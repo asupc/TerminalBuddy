@@ -39,8 +39,10 @@ export interface AiSystemNotice {
   decision?: 'accept' | 'decline' | string | null;
 }
 
-/** 会话当前任务清单：TodoWrite 全量快照的直接投影。 */
+/** 会话当前任务清单：TodoWrite 全量快照或 TaskCreate/TaskUpdate 增量投影。 */
 export interface AiTodo {
+  /** 任务真实编号（如 TaskCreate 返回的 "15"）；无独立编号时省略。 */
+  id?: string | null;
   /** 命令式文案，如「修复登录跳转」。 */
   content: string;
   status: 'pending' | 'in_progress' | 'completed' | string;

@@ -11,6 +11,9 @@ import { installRendererMemoryGuard } from './utils/rendererMemoryGuard';
 import { isBrowserClient } from './services/platform';
 import './styles/global.css';
 import './styles/cartoonAnime1.css';
+import './styles/auroraSkin.css';
+import './styles/instrumentSkin.css';
+import './styles/commandDeckSkin.css';
 import './components/browser/WebEntry.css';
 
 // 正式桌面模式渲染远程工作区入口；browser-demo 直接渲染使用 Mock 的桌面 App。

@@ -480,6 +480,7 @@ pub(super) fn parse_plan_entries(entries: &Value) -> Vec<AiTodo> {
                         _ => "pending",
                     };
                     Some(AiTodo {
+                        id: None,
                         content: content.to_string(),
                         status: status.to_string(),
                         active_form: None,

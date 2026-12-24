@@ -1,8 +1,29 @@
 import { setTaskSummaryEnabled, useTaskSummaryStore } from '../../stores/taskSummaryStore';
-import { FC, useRef } from 'react';
+import { FC, useEffect, useRef, useState } from 'react';
 import { BREATHING_LIGHT_COLORS } from '../../types';
 import { BarChart3, Check, Cloud, Columns2, Info, Palette, PanelRightOpen, RefreshCw, type LucideIcon } from 'lucide-react';
-import { getTitlebarButtons, type AppSettings, type BreathingLightColorMode, type TitlebarButtonsVisibility, type WorkspaceLayoutMode } from '../../utils/settings';
+import {
+  applyTheme,
+  getTitlebarButtons,
+  isAuroraSkin,
+  isInstrumentSkin,
+  saveTheme,
+  type AppSettings,
+  type AuroraHue,
+  type InstrumentAccent,
+  type BreathingLightColorMode,
+  type DeckLayout,
+  type TitlebarButtonsVisibility,
+  type WorkbenchMode,
+  type WorkspaceLayoutMode,
+} from '../../utils/settings';
+
+const AURORA_HUE_OPTIONS: ReadonlyArray<{ id: AuroraHue; label: string; desc: string; swatch: string }> = [
+  { id: 'aurora', label: '极光青紫', desc: '冰青、蓝紫与柔粉光晕', swatch: 'linear-gradient(135deg, #38BDF8, #818CF8, #C084FC)' },
+  { id: 'sunset', label: '日落霞光', desc: '暖橙、绯红与晚霞紫', swatch: 'linear-gradient(135deg, #FB923C, #F43F5E, #C084FC)' },
+  { id: 'emerald', label: '翡翠秘境', desc: '薄荷绿、青碧与天蓝', swatch: 'linear-gradient(135deg, #34D399, #2DD4BF, #38BDF8)' },
+  { id: 'glacier', label: '冰川蓝调', desc: '清透冰蓝与冷白光感', swatch: 'linear-gradient(135deg, #60A5FA, #38BDF8, #67E8F9)' },
+];
 
 interface AppearanceSettingsProps {
   settings: AppSettings;
@@ -148,7 +169,22 @@ const LayoutSchemeThumbnail: FC<{ mode: LayoutSchemeOption }> = ({ mode }) => {
   );
 };
 
+const INSTRUMENT_ACCENT_OPTIONS: ReadonlyArray<{ id: InstrumentAccent; label: string; desc: string; swatch: string }> = [
+  { id: 'cyan', label: '冰青仪表', desc: '标准示波器冰青，状态色无干扰', swatch: '#4CC9E0' },
+  { id: 'cobalt', label: '钴蓝信号', desc: '冷峻钴蓝交互强调与焦点环', swatch: '#3B82F6' },
+  { id: 'phosphor', label: '磷光绿辉', desc: 'CRT 磷光绿，低面积点缀', swatch: '#22C55E' },
+  { id: 'amber', label: '琥珀校准', desc: '校准琥珀黄，运行绿语义不变', swatch: '#F59E0B' },
+];
+
 export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, updateSetting }) => {
+  const [effectiveSkinAttr, setEffectiveSkinAttr] = useState<string | null>(() => document.documentElement.getAttribute('data-skin'));
+  useEffect(() => {
+    const syncSkin = () => setEffectiveSkinAttr(document.documentElement.getAttribute('data-skin'));
+    window.addEventListener('app-theme-changed', syncSkin);
+    return () => window.removeEventListener('app-theme-changed', syncSkin);
+  }, []);
+  const auroraActive = isAuroraSkin(effectiveSkinAttr);
+  const instrumentActive = isInstrumentSkin(effectiveSkinAttr);
   // 自定义列表选中色的文本框允许输入中间态，但失焦时必须回退到最近一次合法颜色，
   // 否则非法值会直接写进设置并被 CSS 静默忽略。
   const lastValidColors = useRef({
@@ -397,6 +433,292 @@ export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, upda
               />
               <span className="settings-sr-only">终端跟随应用主题</span>
             </label>
+          </div>
+        </div>
+      </div>
+
+      {/* 卡片组: 极光浮岛（Aurora）专属氛围与性能 */}
+      <div className="settings-card-group aurora-appearance-group">
+        <div className="card-group-header">
+          <span className="card-group-title">极光浮岛（Aurora）专属氛围</span>
+        </div>
+        <div className="settings-row settings-row--column">
+          <div className="settings-row-info">
+            <div className="settings-row-title">极光环境色氛围</div>
+            <p className="settings-row-desc">
+              仅对「极光浮岛 · 深空」与「极光浮岛 · 晨雾」皮肤生效。调整背景极光光斑色与选中胶囊色彩，按钮始终使用高对比深色渐变。
+            </p>
+            {!auroraActive && (
+              <p className="settings-row-desc" style={{ color: 'var(--accent)', marginTop: 4 }}>
+                当前未启用极光浮岛皮肤，设置已保存；可在标题栏皮肤图标中切换，或点击下方按钮立即试用。
+              </p>
+            )}
+          </div>
+          <div className="aurora-hue-grid" role="radiogroup" aria-label="极光环境色氛围">
+            {AURORA_HUE_OPTIONS.map(option => {
+              const active = (settings.auroraHue ?? 'aurora') === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  className={`aurora-hue-card${active ? ' active' : ''}`}
+                  onClick={() => updateSetting('auroraHue', option.id)}
+                >
+                  <span className="aurora-hue-swatch" style={{ background: option.swatch }} aria-hidden="true" />
+                  <span className="aurora-hue-meta">
+                    <span className="aurora-hue-label">{option.label}</span>
+                    {active && <Check size={13} aria-hidden="true" />}
+                  </span>
+                  <span className="aurora-hue-desc">{option.desc}</span>
+                </button>
+              );
+            })}
+          </div>
+          {!isAuroraSkin(document.documentElement.getAttribute('data-skin')) && (
+            <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ minHeight: 28, fontSize: 12, borderRadius: 999, padding: '0 14px' }}
+                onClick={() => {
+                  saveTheme('aurora');
+                  applyTheme('aurora');
+                }}
+              >
+                立即启用极光浮岛 · 深空
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ minHeight: 28, fontSize: 12, borderRadius: 999, padding: '0 14px' }}
+                onClick={() => {
+                  saveTheme('aurora-light');
+                  applyTheme('aurora-light');
+                }}
+              >
+                立即启用极光浮岛 · 晨雾
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <div className="settings-row-title">低负载纯色模式（省电）</div>
+            <p className="settings-row-desc">
+              关闭浮岛毛玻璃模糊并提高背板不透明度，适合远程桌面、集显或高负载场景；界面浮岛几何与胶囊样式保持不变。
+            </p>
+          </div>
+          <div className="settings-row-ctrl">
+            <label className="settings-toggle">
+              <input
+                type="checkbox"
+                aria-label="极光浮岛低负载纯色模式"
+                checked={Boolean(settings.auroraLowPerf)}
+                onChange={e => updateSetting('auroraLowPerf', e.target.checked)}
+              />
+            </label>
+          </div>
+        </div>
+      </div>
+
+      {/* 卡片组: 精密仪器（Instrument）校准 */}
+      <div className="settings-card-group instrument-appearance-group">
+        <div className="card-group-header">
+          <span className="card-group-title">精密仪器（Instrument）校准</span>
+        </div>
+        <div className="settings-row settings-row--column">
+          <div className="settings-row-info">
+            <div className="settings-row-title">强调色校准</div>
+            <p className="settings-row-desc">
+              仅对「精密仪器 · 暗室」与「精密仪器 · 白昼」皮肤生效。只调整交互强调色与焦点环，运行绿、审批琥珀、危险红等状态语义保持固定。终端测量屏始终为实色暗屏。
+            </p>
+            {!instrumentActive && (
+              <p className="settings-row-desc" style={{ color: 'var(--accent)', marginTop: 4 }}>
+                当前未启用精密仪器皮肤，设置已保存；可点击下方按钮立即切换体验。
+              </p>
+            )}
+          </div>
+          <div className="instrument-accent-grid" role="radiogroup" aria-label="精密仪器强调色校准">
+            {INSTRUMENT_ACCENT_OPTIONS.map(option => {
+              const active = (settings.instrumentAccent ?? 'cyan') === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  className={`instrument-accent-card${active ? ' active' : ''}`}
+                  onClick={() => updateSetting('instrumentAccent', option.id)}
+                >
+                  <span className="instrument-accent-swatch" style={{ background: option.swatch }} aria-hidden="true" />
+                  <span className="instrument-accent-meta">
+                    <span className="instrument-accent-label">{option.label}</span>
+                    {active && <Check size={13} aria-hidden="true" />}
+                  </span>
+                  <span className="instrument-accent-desc">{option.desc}</span>
+                </button>
+              );
+            })}
+          </div>
+          {!instrumentActive && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn-secondary instrument-enable-btn"
+                onClick={() => {
+                  saveTheme('instrument');
+                  applyTheme('instrument');
+                }}
+              >
+                立即启用精密仪器 · 暗室
+              </button>
+              <button
+                type="button"
+                className="btn-secondary instrument-enable-btn"
+                onClick={() => {
+                  saveTheme('instrument-light');
+                  applyTheme('instrument-light');
+                }}
+              >
+                立即启用精密仪器 · 白昼
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <div className="settings-row-title">紧凑读数密度</div>
+            <p className="settings-row-desc">收窄左导航宽度、压缩会话行内边距并降低标签与运行栏高度，在单屏内呈现更多并行读数。</p>
+          </div>
+          <div className="settings-row-ctrl">
+            <label className="settings-toggle">
+              <input
+                type="checkbox"
+                aria-label="精密仪器紧凑读数密度"
+                checked={Boolean(settings.instrumentCompact)}
+                onChange={e => updateSetting('instrumentCompact', e.target.checked)}
+              />
+            </label>
+          </div>
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <div className="settings-row-title">右侧上下文检查器</div>
+            <p className="settings-row-desc">在精密仪器皮肤下于右侧显示「变更 / 历史 / 遥测」常驻检查器，方便随时核对未提交改动、历史会话与上下文用量。</p>
+          </div>
+          <div className="settings-row-ctrl">
+            <label className="settings-toggle">
+              <input
+                type="checkbox"
+                aria-label="显示上下文检查器"
+                checked={settings.instrumentInspector !== false}
+                onChange={e => updateSetting('instrumentInspector', e.target.checked)}
+              />
+            </label>
+          </div>
+        </div>
+      </div>
+
+      {/* 卡片组: 并行指挥舱（Command Deck）工作台 */}
+      <div className="settings-card-group command-deck-appearance-group">
+        <div className="card-group-header">
+          <span className="card-group-title">并行指挥舱（Command Deck）工作台</span>
+        </div>
+        <div className="settings-row settings-row--column">
+          <div className="settings-row-info">
+            <div className="settings-row-title">工作台模式</div>
+            <p className="settings-row-desc">
+              并行指挥舱提供跨项目 Bento 看板、全局审批收件箱与专注单会话三栏。它与配色皮肤解耦，切换工作台不会重启终端或丢失对话。
+            </p>
+          </div>
+          <div className="pd-setting-grid" role="radiogroup" aria-label="工作台模式">
+            {([
+              { id: 'standard' as WorkbenchMode, title: '经典工作台', desc: '保留当前导航树、标签与终端/对话布局，适合单线深度操作。' },
+              { id: 'parallel-deck' as WorkbenchMode, title: '并行指挥舱', desc: '跨会话审批聚合、Bento 多卡态势、专注三栏与手机审批 Tab。' },
+            ]).map(opt => (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={(settings.workbenchMode ?? 'standard') === opt.id}
+                className={`pd-setting-card${(settings.workbenchMode ?? 'standard') === opt.id ? ' active' : ''}`}
+                onClick={() => updateSetting('workbenchMode', opt.id)}
+              >
+                <strong>{(settings.workbenchMode ?? 'standard') === opt.id && <Check size={13} />}{opt.title}</strong>
+                <span>{opt.desc}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="settings-row settings-row--column">
+          <div className="settings-row-info">
+            <div className="settings-row-title">看板默认布局预设</div>
+            <p className="settings-row-desc">进入并行指挥舱「看板」视图时默认采用的卡片排布，也可在看板头部随时切换。</p>
+          </div>
+          <div className="pd-setting-grid cols-3" role="radiogroup" aria-label="看板默认布局预设">
+            {([
+              { id: 'bento' as DeckLayout, title: '标准 Bento', desc: '主会话卡 + 收件箱 + 终端实况 + 变更摘要均衡排布。' },
+              { id: 'inbox' as DeckLayout, title: '审批优先', desc: '审批收件箱放大为主区域，适合集中清审批队列。' },
+              { id: 'wall' as DeckLayout, title: '监控墙', desc: '多卡片紧凑并列，方便同时观察多条并行线路。' },
+            ]).map(opt => (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={(settings.deckLayout ?? 'bento') === opt.id}
+                className={`pd-setting-card${(settings.deckLayout ?? 'bento') === opt.id ? ' active' : ''}`}
+                onClick={() => updateSetting('deckLayout', opt.id)}
+              >
+                <strong>{(settings.deckLayout ?? 'bento') === opt.id && <Check size={13} />}{opt.title}</strong>
+                <span>{opt.desc}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <div className="settings-row-title">指挥舱紧凑卡片密度</div>
+            <p className="settings-row-desc">收窄卡片内边距与行间距，在单屏内同时显示更多审批项与卡片。</p>
+          </div>
+          <div className="settings-row-ctrl">
+            <label className="settings-toggle">
+              <input
+                type="checkbox"
+                aria-label="指挥舱紧凑卡片密度"
+                checked={(settings.deckDensity ?? 'standard') === 'compact'}
+                onChange={e => updateSetting('deckDensity', e.target.checked ? 'compact' : 'standard')}
+              />
+            </label>
+          </div>
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <div className="settings-row-title">指挥舱配色皮肤</div>
+            <p className="settings-row-desc">夜幕指挥舱（深紫哑光）与日光作战室（浅紫白卡片）可独立使用，无需切换工作台模式。</p>
+          </div>
+          <div className="settings-row-ctrl" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn-secondary instrument-enable-btn"
+              onClick={() => {
+                saveTheme('command-deck');
+                applyTheme('command-deck');
+              }}
+            >
+              启用夜幕指挥舱
+            </button>
+            <button
+              type="button"
+              className="btn-secondary instrument-enable-btn"
+              onClick={() => {
+                saveTheme('command-deck-light');
+                applyTheme('command-deck-light');
+              }}
+            >
+              启用日光作战室
+            </button>
           </div>
         </div>
       </div>

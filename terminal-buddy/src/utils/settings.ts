@@ -1,19 +1,61 @@
 import { readClientData, writeClientData } from '../services/tauri';
 import type { HotkeyActionId } from '../services/hotkeys';
 
-export type ThemeSkin = 'dark' | 'light' | 'cartoon' | 'starry' | 'cyber' | 'sakura';
+export type ThemeSkin = 'dark' | 'light' | 'cartoon' | 'starry' | 'cyber' | 'sakura' | 'aurora' | 'aurora-light' | 'instrument' | 'instrument-light' | 'command-deck' | 'command-deck-light';
 export type ThemeMode = ThemeSkin | 'system';
-export type DecorativeThemeSkin = 'cartoon' | 'starry' | 'cyber' | 'sakura';
+export type DecorativeThemeSkin = 'cartoon' | 'starry' | 'cyber' | 'sakura' | 'aurora' | 'aurora-light';
+export type AuroraHue = 'aurora' | 'sunset' | 'emerald' | 'glacier';
+export type InstrumentAccent = 'cyan' | 'cobalt' | 'phosphor' | 'amber';
+export type WorkbenchMode = 'standard' | 'parallel-deck';
+export type DeckLayout = 'bento' | 'inbox' | 'wall';
+export type DeckDensity = 'standard' | 'compact';
+
+export const AURORA_SKINS: ReadonlyArray<DecorativeThemeSkin> = ['aurora', 'aurora-light'];
 
 export const DECORATIVE_THEME_SKINS: ReadonlyArray<DecorativeThemeSkin> = [
   'cartoon',
   'starry',
   'cyber',
   'sakura',
+  'aurora',
+  'aurora-light',
 ];
 
 export const isDecorativeThemeSkin = (value: ThemeSkin): value is DecorativeThemeSkin => (
   value === 'cartoon' || value === 'starry' || value === 'cyber' || value === 'sakura'
+  || value === 'aurora' || value === 'aurora-light'
+);
+
+export const isAuroraSkin = (value: unknown): value is DecorativeThemeSkin => (
+  value === 'aurora' || value === 'aurora-light'
+);
+
+export const isAuroraHue = (value: unknown): value is AuroraHue => (
+  value === 'aurora' || value === 'sunset' || value === 'emerald' || value === 'glacier'
+);
+
+export const isInstrumentSkin = (value: unknown): value is 'instrument' | 'instrument-light' => (
+  value === 'instrument' || value === 'instrument-light'
+);
+
+export const isInstrumentAccent = (value: unknown): value is InstrumentAccent => (
+  value === 'cyan' || value === 'cobalt' || value === 'phosphor' || value === 'amber'
+);
+
+export const isCommandDeckSkin = (value: unknown): value is 'command-deck' | 'command-deck-light' => (
+  value === 'command-deck' || value === 'command-deck-light'
+);
+
+export const isWorkbenchMode = (value: unknown): value is WorkbenchMode => (
+  value === 'standard' || value === 'parallel-deck'
+);
+
+export const isDeckLayout = (value: unknown): value is DeckLayout => (
+  value === 'bento' || value === 'inbox' || value === 'wall'
+);
+
+export const isDeckDensity = (value: unknown): value is DeckDensity => (
+  value === 'standard' || value === 'compact'
 );
 
 export const isThemeSkin = (value: unknown): value is ThemeSkin => (
@@ -23,6 +65,12 @@ export const isThemeSkin = (value: unknown): value is ThemeSkin => (
   || value === 'starry'
   || value === 'cyber'
   || value === 'sakura'
+  || value === 'aurora'
+  || value === 'aurora-light'
+  || value === 'instrument'
+  || value === 'instrument-light'
+  || value === 'command-deck'
+  || value === 'command-deck-light'
 );
 
 const normalizeThemeMode = (value: unknown): ThemeMode => (
@@ -186,6 +234,22 @@ export interface AppSettings {
   showProjectConfigs: boolean;
   /** 整体界面表面不透明度百分比：0 为完全透明，最大值为 80。 */
   appOpacityBySkin: Record<DecorativeThemeSkin, number>;
+  /** 极光浮岛环境光氛围色（仅 aurora / aurora-light 皮肤下生效）。 */
+  auroraHue: AuroraHue;
+  /** 极光浮岛低负载纯色模式：关闭 backdrop-filter 模糊并提高背板不透明度。 */
+  auroraLowPerf: boolean;
+  /** 精密仪器强调色校准（仅 instrument / instrument-light 皮肤下生效）。 */
+  instrumentAccent: InstrumentAccent;
+  /** 精密仪器紧凑读数密度：收窄导航与标签轨道高度。 */
+  instrumentCompact: boolean;
+  /** 精密仪器右侧上下文检查器展开状态。 */
+  instrumentInspector: boolean;
+  /** 工作台形态：现有经典/统一工作台 或 并行指挥舱工作台。 */
+  workbenchMode: WorkbenchMode;
+  /** 并行指挥舱看板布局预设：标准 Bento / 审批优先 / 监控墙。 */
+  deckLayout: DeckLayout;
+  /** 并行指挥舱卡片信息密度。 */
+  deckDensity: DeckDensity;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -251,7 +315,17 @@ const DEFAULT_SETTINGS: AppSettings = {
     starry: 0,
     cyber: 0,
     sakura: 0,
+    aurora: 64,
+    'aurora-light': 78,
   },
+  auroraHue: 'aurora',
+  auroraLowPerf: false,
+  instrumentAccent: 'cyan',
+  instrumentCompact: false,
+  instrumentInspector: true,
+  workbenchMode: 'standard',
+  deckLayout: 'bento',
+  deckDensity: 'standard',
 };
 
 let _cachedSettings: AppSettings | null = null;
@@ -294,6 +368,9 @@ export const getAppOpacities = (
     starry: normalizeAppOpacity(stored?.starry),
     cyber: normalizeAppOpacity(stored?.cyber),
     sakura: normalizeAppOpacity(stored?.sakura),
+    // 老配置缺少 Aurora 字段时回退到各自的玻璃默认不透明度，而非 0% 全透明。
+    aurora: stored?.aurora === undefined ? DEFAULT_SETTINGS.appOpacityBySkin.aurora : normalizeAppOpacity(stored.aurora),
+    'aurora-light': stored?.['aurora-light'] === undefined ? DEFAULT_SETTINGS.appOpacityBySkin['aurora-light'] : normalizeAppOpacity(stored['aurora-light']),
   };
 };
 
@@ -318,6 +395,24 @@ const applyAppOpacityValue = (skin: ThemeSkin, opacity: number) => {
 
 export const applyAppOpacity = (settings: AppSettings, skin: ThemeSkin = getEffectiveThemeSkin()) => {
   applyAppOpacityValue(skin, getAppOpacity(settings, skin));
+};
+
+/** 同步 Aurora 专属外观属性到根节点（非 Aurora 皮肤下保留属性但样式不命中，切回时无需重算）。 */
+export const applyAuroraSkinAttributes = (settings: AppSettings) => {
+  const root = document.documentElement;
+  const hue = isAuroraHue(settings.auroraHue) ? settings.auroraHue : DEFAULT_SETTINGS.auroraHue;
+  root.setAttribute('data-aurora-hue', hue);
+  if (settings.auroraLowPerf) root.setAttribute('data-aurora-perf', 'low');
+  else root.removeAttribute('data-aurora-perf');
+};
+
+/** 同步精密仪器外观校准属性到根节点（非精密仪器皮肤下样式不命中，切回即恢复）。 */
+export const applyInstrumentSkinAttributes = (settings: AppSettings) => {
+  const root = document.documentElement;
+  const accent = isInstrumentAccent(settings.instrumentAccent) ? settings.instrumentAccent : DEFAULT_SETTINGS.instrumentAccent;
+  root.setAttribute('data-instrument-accent', accent);
+  if (settings.instrumentCompact) root.setAttribute('data-instrument-density', 'compact');
+  else root.removeAttribute('data-instrument-density');
 };
 
 export const previewAppOpacity = (skin: DecorativeThemeSkin, opacity: number) => {
@@ -374,8 +469,13 @@ export const initAppSettings = async (): Promise<void> => {
         ? Math.round(parsed.agentComposerHeight)
         : null;
       parsed.defaultAgentPermissionMode = normalizeAgentDefaultPermissionMode(parsed.defaultAgentPermissionMode);
+      if (!isWorkbenchMode(parsed.workbenchMode)) parsed.workbenchMode = DEFAULT_SETTINGS.workbenchMode;
+      if (!isDeckLayout(parsed.deckLayout)) parsed.deckLayout = DEFAULT_SETTINGS.deckLayout;
+      if (!isDeckDensity(parsed.deckDensity)) parsed.deckDensity = DEFAULT_SETTINGS.deckDensity;
       _cachedSettings = parsed as AppSettings;
       applyAppOpacity(getAppSettings());
+      applyAuroraSkinAttributes(getAppSettings());
+      applyInstrumentSkinAttributes(getAppSettings());
       window.dispatchEvent(new CustomEvent('app-settings-changed'));
     }
   } catch {
@@ -393,6 +493,8 @@ export const saveAppSettings = (settings: AppSettings) => {
   };
   _cachedSettings = normalizedSettings;
   applyAppOpacity(normalizedSettings);
+  applyAuroraSkinAttributes(normalizedSettings);
+  applyInstrumentSkinAttributes(normalizedSettings);
   // 串行写入，避免快速切换面板时较早的请求最后完成、覆盖最新布局。
   const content = JSON.stringify(normalizedSettings);
   _pendingSettingsSave = _pendingSettingsSave.catch(() => {})
@@ -476,11 +578,13 @@ export const applyTheme = (theme: ThemeMode) => {
     skin = theme;
   }
 
-  const mode = skin === 'dark' || skin === 'starry' || skin === 'cyber' ? 'dark' : 'light';
+  const mode = skin === 'dark' || skin === 'starry' || skin === 'cyber' || skin === 'aurora' || skin === 'instrument' || skin === 'command-deck' ? 'dark' : 'light';
   root.setAttribute('data-theme', mode);
   if (skin !== 'dark' && skin !== 'light') root.setAttribute('data-skin', skin);
   else root.removeAttribute('data-skin');
   applyAppOpacity(getAppSettings(), skin);
+  applyAuroraSkinAttributes(getAppSettings());
+  applyInstrumentSkinAttributes(getAppSettings());
 
   // 广播当前生效主题，供终端等组件跟随应用主题切换
   window.dispatchEvent(new CustomEvent<ThemeChangeDetail>('app-theme-changed', { detail: { mode, skin } }));
@@ -500,6 +604,12 @@ export const applyListSelectionStyle = (s: AppSettings) => {
     starry: { ideaBg: 'rgba(192, 138, 255, 0.24)', ideaFg: '#fff9ff', defaultBg: '#373477', defaultFg: '#fff9ff' },
     cyber: { ideaBg: 'rgba(255, 45, 186, 0.2)', ideaFg: '#f8e9ff', defaultBg: '#321332', defaultFg: '#f8e9ff' },
     sakura: { ideaBg: 'rgba(228, 85, 104, 0.18)', ideaFg: '#873742', defaultBg: '#f9dfd3', defaultFg: '#74383e' },
+    aurora: { ideaBg: 'rgba(56, 189, 248, 0.20)', ideaFg: '#eef3ff', defaultBg: '#1f2e4d', defaultFg: '#eef3ff' },
+    'aurora-light': { ideaBg: 'rgba(3, 105, 161, 0.14)', ideaFg: '#075985', defaultBg: '#dde8f8', defaultFg: '#131d36' },
+    instrument: { ideaBg: 'rgba(76, 201, 224, 0.14)', ideaFg: '#DCE6F2', defaultBg: '#213044', defaultFg: '#DCE6F2' },
+    'instrument-light': { ideaBg: 'rgba(14, 116, 144, 0.10)', ideaFg: '#0B5C73', defaultBg: '#E5ECF5', defaultFg: '#162334' },
+    'command-deck': { ideaBg: 'rgba(167, 157, 255, 0.18)', ideaFg: '#E9EEF7', defaultBg: '#232C3C', defaultFg: '#E9EEF7' },
+    'command-deck-light': { ideaBg: 'rgba(109, 40, 217, 0.10)', ideaFg: '#5B21B6', defaultBg: '#E7ECF7', defaultFg: '#161D31' },
   };
   const palette = skinPalette[skin];
   let bg = palette.ideaBg;

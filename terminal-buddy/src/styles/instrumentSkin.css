@@ -1,0 +1,1414 @@
+/* ==========================================================================
+   精密仪器（Precision Instrument）皮肤
+   - instrument        仪器暗室（data-theme="dark"）
+   - instrument-light  白昼实验台（data-theme="light"）
+
+   所有皮肤规则严格限定在 [data-skin="instrument"] / [data-skin="instrument-light"] 下。
+   材质原则：哑光实面、1px 细刻度线、4–8px 微倒角、零 backdrop-filter、状态色与交互强调色解耦。
+   ========================================================================== */
+
+/* ---------- 1. 双主题令牌层 ---------- */
+[data-skin="instrument"] {
+  color-scheme: dark;
+  --ins-bg: #10161F;
+  --ins-chrome: #0C1219;
+  --ins-panel: #141C26;
+  --ins-panel-2: #18222E;
+  --ins-elev: #1D2938;
+  --ins-hover: #213044;
+  --ins-inset: #0B1118;
+  --ins-line: rgba(148, 178, 210, .12);
+  --ins-line-strong: rgba(148, 178, 210, .22);
+  --ins-line-faint: rgba(148, 178, 210, .065);
+
+  --ins-text: #DCE6F2;
+  --ins-text-2: #9CB0C8;
+  --ins-muted: #7D8FA8;
+
+  --ins-accent: #56CDE4;
+  --ins-accent-solid: #4CC9E0;
+  --ins-accent-ink: #062129;
+  --ins-accent-dim: rgba(76, 201, 224, .12);
+  --ins-accent-line: rgba(76, 201, 224, .34);
+  --ins-accent-text: #8BE3F3;
+
+  --ins-green: #3DDC97;
+  --ins-green-dim: rgba(61, 220, 151, .12);
+  --ins-green-line: rgba(61, 220, 151, .3);
+  --ins-amber: #FFB224;
+  --ins-amber-dim: rgba(255, 178, 36, .1);
+  --ins-amber-line: rgba(255, 178, 36, .34);
+  --ins-amber-text: #FFD066;
+  --ins-red: #FF6B6B;
+  --ins-red-dim: rgba(255, 107, 107, .1);
+  --ins-red-line: rgba(255, 107, 107, .32);
+  --ins-purple: #B8A4FF;
+
+  --ins-scrim: rgba(4, 8, 14, .62);
+  --ins-shadow-pop: 0 10px 28px rgba(0, 0, 0, .42), 0 0 0 1px rgba(0, 0, 0, .2);
+  --ins-shadow-dialog: 0 24px 64px rgba(0, 0, 0, .55), 0 0 0 1px rgba(0, 0, 0, .3);
+
+  --ins-act-w: 46px;
+  --ins-nav-w: 264px;
+  --ins-insp-w: 268px;
+  --ins-tabs-h: 36px;
+  --ins-runbar-h: 34px;
+  --ins-row-py: 6px;
+
+  /* 映射到项目全局 CSS 变量 */
+  --bg-primary: var(--ins-bg);
+  --bg-secondary: var(--ins-panel);
+  --bg-tertiary: var(--ins-panel-2);
+  --bg-elevated: var(--ins-elev);
+  --bg-overlay: var(--ins-scrim);
+  --text-primary: var(--ins-text);
+  --text-secondary: var(--ins-text-2);
+  --text-tertiary: var(--ins-muted);
+  --accent: var(--ins-accent);
+  --accent-hover: var(--ins-accent-text);
+  --accent-contrast: var(--ins-accent-ink);
+  --border: var(--ins-line-strong);
+  --border-subtle: var(--ins-line);
+  --accent-color: var(--ins-accent);
+  --border-color: var(--ins-line-strong);
+  --danger: var(--ins-red);
+  --success: var(--ins-green);
+  --warning: var(--ins-amber);
+  --list-hover-bg: var(--ins-panel-2);
+  --surface-card: var(--ins-panel);
+  --surface-card-header: var(--ins-panel-2);
+  --surface-control: var(--ins-panel-2);
+  --surface-input: var(--ins-inset);
+  --scrollbar-bg: transparent;
+  --scrollbar-thumb: rgba(124, 145, 170, .28);
+  --scrollbar-thumb-hover: rgba(124, 145, 170, .46);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, .22);
+  --shadow-menu: var(--ins-shadow-pop);
+  --shadow-dialog: var(--ins-shadow-dialog);
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 5px;
+  --radius-lg: 6px;
+}
+
+[data-skin="instrument-light"] {
+  color-scheme: light;
+  --ins-bg: #F1F4F8;
+  --ins-chrome: #E7ECF3;
+  --ins-panel: #FFFFFF;
+  --ins-panel-2: #F7F9FC;
+  --ins-elev: #EBF1F8;
+  --ins-hover: #E5ECF5;
+  --ins-inset: #F1F5FA;
+  --ins-line: rgba(22, 42, 70, .11);
+  --ins-line-strong: rgba(22, 42, 70, .2);
+  --ins-line-faint: rgba(22, 42, 70, .06);
+
+  --ins-text: #162334;
+  --ins-text-2: #3B4E66;
+  --ins-muted: #5B6E86;
+
+  --ins-accent: #0E7490;
+  --ins-accent-solid: #0E7490;
+  --ins-accent-ink: #FFFFFF;
+  --ins-accent-dim: rgba(14, 116, 144, .09);
+  --ins-accent-line: rgba(14, 116, 144, .3);
+  --ins-accent-text: #0B5C73;
+
+  --ins-green: #15803D;
+  --ins-green-dim: rgba(21, 128, 61, .09);
+  --ins-green-line: rgba(21, 128, 61, .28);
+  --ins-amber: #B45309;
+  --ins-amber-dim: rgba(180, 83, 9, .08);
+  --ins-amber-line: rgba(180, 83, 9, .3);
+  --ins-amber-text: #92400E;
+  --ins-red: #DC2626;
+  --ins-red-dim: rgba(220, 38, 38, .07);
+  --ins-red-line: rgba(220, 38, 38, .28);
+  --ins-purple: #6D28D9;
+
+  --ins-scrim: rgba(15, 26, 42, .34);
+  --ins-shadow-pop: 0 10px 28px rgba(20, 40, 70, .16), 0 0 0 1px rgba(22, 42, 70, .06);
+  --ins-shadow-dialog: 0 24px 64px rgba(20, 40, 70, .24), 0 0 0 1px rgba(22, 42, 70, .08);
+
+  --ins-act-w: 46px;
+  --ins-nav-w: 264px;
+  --ins-insp-w: 268px;
+  --ins-tabs-h: 36px;
+  --ins-runbar-h: 34px;
+  --ins-row-py: 6px;
+
+  --bg-primary: var(--ins-bg);
+  --bg-secondary: var(--ins-panel);
+  --bg-tertiary: var(--ins-panel-2);
+  --bg-elevated: var(--ins-elev);
+  --bg-overlay: var(--ins-scrim);
+  --text-primary: var(--ins-text);
+  --text-secondary: var(--ins-text-2);
+  --text-tertiary: var(--ins-muted);
+  --accent: var(--ins-accent);
+  --accent-hover: var(--ins-accent-text);
+  --accent-contrast: var(--ins-accent-ink);
+  --border: var(--ins-line-strong);
+  --border-subtle: var(--ins-line);
+  --accent-color: var(--ins-accent);
+  --border-color: var(--ins-line-strong);
+  --danger: var(--ins-red);
+  --success: var(--ins-green);
+  --warning: var(--ins-amber);
+  --list-hover-bg: var(--ins-hover);
+  --surface-card: var(--ins-panel);
+  --surface-card-header: var(--ins-panel-2);
+  --surface-control: var(--ins-panel-2);
+  --surface-input: var(--ins-inset);
+  --scrollbar-bg: transparent;
+  --scrollbar-thumb: rgba(60, 82, 110, .24);
+  --scrollbar-thumb-hover: rgba(60, 82, 110, .4);
+  --shadow-card: 0 1px 2px rgba(20, 40, 70, .05);
+  --shadow-menu: var(--ins-shadow-pop);
+  --shadow-dialog: var(--ins-shadow-dialog);
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 5px;
+  --radius-lg: 6px;
+}
+
+/* 强调色校准预设：仅改 --ins-accent 族，--ins-green / --ins-amber / --ins-red 语义不变 */
+:is([data-skin="instrument"], [data-skin="instrument-light"])[data-instrument-accent="cobalt"] {
+  --ins-accent: #60A5FA;
+  --ins-accent-solid: #2563EB;
+  --ins-accent-ink: #FFFFFF;
+  --ins-accent-dim: rgba(96, 165, 250, .13);
+  --ins-accent-line: rgba(96, 165, 250, .36);
+  --ins-accent-text: #93C5FD;
+}
+:is([data-skin="instrument-light"])[data-instrument-accent="cobalt"] {
+  --ins-accent: #1D4ED8;
+  --ins-accent-solid: #1D4ED8;
+  --ins-accent-ink: #FFFFFF;
+  --ins-accent-dim: rgba(29, 78, 216, .08);
+  --ins-accent-line: rgba(29, 78, 216, .3);
+  --ins-accent-text: #1E40AF;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"])[data-instrument-accent="phosphor"] {
+  --ins-accent: #4ADE80;
+  --ins-accent-solid: #22C55E;
+  --ins-accent-ink: #052E16;
+  --ins-accent-dim: rgba(74, 222, 128, .12);
+  --ins-accent-line: rgba(74, 222, 128, .34);
+  --ins-accent-text: #86EFAC;
+}
+:is([data-skin="instrument-light"])[data-instrument-accent="phosphor"] {
+  --ins-accent: #15803D;
+  --ins-accent-solid: #15803D;
+  --ins-accent-ink: #FFFFFF;
+  --ins-accent-dim: rgba(21, 128, 61, .09);
+  --ins-accent-line: rgba(21, 128, 61, .3);
+  --ins-accent-text: #166534;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"])[data-instrument-accent="amber"] {
+  --ins-accent: #FBBF24;
+  --ins-accent-solid: #F59E0B;
+  --ins-accent-ink: #1F1300;
+  --ins-accent-dim: rgba(251, 191, 36, .12);
+  --ins-accent-line: rgba(251, 191, 36, .36);
+  --ins-accent-text: #FCD34D;
+}
+:is([data-skin="instrument-light"])[data-instrument-accent="amber"] {
+  --ins-accent: #B45309;
+  --ins-accent-solid: #B45309;
+  --ins-accent-ink: #FFFFFF;
+  --ins-accent-dim: rgba(180, 83, 9, .09);
+  --ins-accent-line: rgba(180, 83, 9, .3);
+  --ins-accent-text: #92400E;
+}
+
+/* 紧凑读数密度 */
+:is([data-skin="instrument"], [data-skin="instrument-light"])[data-instrument-density="compact"] {
+  --ins-nav-w: 244px;
+  --ins-insp-w: 248px;
+  --ins-tabs-h: 33px;
+  --ins-runbar-h: 30px;
+  --ins-row-py: 4px;
+}
+
+/* ---------- 2. 外层骨架：零间隙贴合工程网格、零毛玻璃 ---------- */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .cartoon-anime1-overlay {
+  display: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .app-container {
+  padding: 0;
+  row-gap: 0;
+  background: var(--ins-bg);
+  color: var(--ins-text);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .main-content {
+  gap: 0;
+  padding: 0;
+  background: var(--ins-bg);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .app-container,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .main-content,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-sidebar,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .config-nav,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .file-nav,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .tab-nav,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .claude-hist,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-panel,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .activity-bar,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .context-inspector,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .app-statusbar {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 顶栏：36px 实色 --ins-chrome */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar {
+  height: 36px;
+  min-height: 36px;
+  background: var(--ins-chrome) !important;
+  border: none;
+  border-bottom: 1px solid var(--ins-line);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0 8px 0 12px;
+  overflow: visible;
+  z-index: 50;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar::before {
+  display: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-logo {
+  width: 20px;
+  height: 20px;
+  border-radius: 3px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: .1px;
+  color: var(--ins-text);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-version {
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--ins-muted);
+  background: var(--ins-panel-2);
+  border: 1px solid var(--ins-line);
+  border-radius: 3px;
+  padding: 1px 5px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-nav-btn,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-btn {
+  border-radius: 4px;
+  color: var(--ins-text-2);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-nav-btn.active,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-btn.active,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-action-btn.active {
+  background: var(--ins-accent-dim) !important;
+  color: var(--ins-accent-text) !important;
+  border-color: var(--ins-accent-line) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-btn:hover,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-nav-btn:hover {
+  background: var(--ins-hover);
+  color: var(--ins-text);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-window-btn {
+  width: 34px;
+  height: 28px;
+  border-radius: 3px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-window-controls {
+  gap: 2px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .theme-skin-popover {
+  background: var(--ins-elev);
+  border: 1px solid var(--ins-line-strong);
+  border-radius: 6px;
+  box-shadow: var(--ins-shadow-pop);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .theme-skin-option {
+  border-radius: 4px;
+}
+
+/* 左导航：264px（紧凑 244px）面板 */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-sidebar,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .config-nav,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .file-nav,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .tab-nav,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .nav-panel-slot > .uwn-sidebar {
+  background: var(--ins-panel) !important;
+  border: none !important;
+  border-right: 1px solid var(--ins-line) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  overflow: hidden;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-sidebar,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .nav-panel-slot > .uwn-sidebar {
+  width: var(--ins-nav-w) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-sidebar::before,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .config-nav::before,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .tab-nav::before,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .claude-hist::before,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-panel::before {
+  display: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .activity-bar {
+  width: var(--ins-act-w) !important;
+  background: var(--ins-chrome) !important;
+  border: none !important;
+  border-right: 1px solid var(--ins-line) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .activity-bar-button {
+  border-radius: 4px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .activity-bar-button.active {
+  background: var(--ins-accent-dim);
+  color: var(--ins-accent-text);
+}
+
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .panel-titlebar {
+  background: var(--ins-chrome) !important;
+  border-bottom: 1px solid var(--ins-line) !important;
+  min-height: 34px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-controls {
+  background: var(--ins-panel);
+  border-bottom: 1px solid var(--ins-line);
+  padding: 8px 10px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-search-wrap,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .tab-nav-search,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .config-nav-search,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .file-nav-search,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-search-input {
+  border-radius: 4px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-search-input,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .config-nav-search input,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .file-nav-search input {
+  background: var(--ins-inset) !important;
+  border: 1px solid var(--ins-line) !important;
+  color: var(--ins-text);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-search-input:focus {
+  border-color: var(--ins-accent-line) !important;
+  box-shadow: 0 0 0 2px var(--ins-accent-dim);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-icon-btn,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .wrb-icon-btn {
+  border-radius: 4px;
+}
+
+/* 筛选胶囊改为仪器分段器外观 */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-filter-pills {
+  gap: 4px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-pill {
+  border-radius: 4px;
+  background: var(--ins-inset);
+  border: 1px solid var(--ins-line);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ins-text-2);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-pill.active {
+  background: var(--ins-accent-dim);
+  border-color: var(--ins-accent-line);
+  color: var(--ins-accent-text);
+}
+
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-tree {
+  padding: 4px 6px 10px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-project-row,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .tree-item {
+  border-radius: 4px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-project-row.selected {
+  background: var(--ins-accent-dim);
+  color: var(--ins-accent-text);
+  box-shadow: none;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-session-row {
+  position: relative;
+  border-radius: 5px;
+  min-height: 30px;
+  height: auto;
+  padding: var(--ins-row-py) 8px;
+  margin-bottom: 1px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  color: var(--ins-text-2);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-session-row:hover {
+  background: var(--ins-panel-2);
+  color: var(--ins-text);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-session-row.active {
+  background: var(--ins-accent-dim) !important;
+  border-color: var(--ins-accent-line) !important;
+  color: var(--ins-text) !important;
+  box-shadow: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-session-row.active::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 5px;
+  bottom: 5px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--ins-accent);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-session-row.active .uwn-session-title {
+  color: var(--ins-text);
+  font-weight: 600;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-status-dot {
+  box-shadow: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-type-badge {
+  border-radius: 3px;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 10px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-cmd-item,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-cmd-row {
+  border-radius: 4px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .tree-item.selected {
+  background: var(--list-active-bg) !important;
+  color: var(--list-active-fg);
+  border-color: transparent;
+}
+
+/* ---------- 3. 中央舞台：TerminalPanel / 标签页 / 运行栏 ---------- */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-panel {
+  background: var(--ins-bg) !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  margin: 0;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-panel .terminal-content,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-panel .terminal-tab-content,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-panel .agent-chat-tab-content,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-panel .agent-chat-page,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-panel .git-history-tab-content {
+  background: var(--ins-bg);
+}
+
+/* classic 横向标签：文件夹页签 */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-tab-bar {
+  height: var(--ins-tabs-h);
+  background: var(--ins-chrome) !important;
+  border: none;
+  border-bottom: 1px solid var(--ins-line);
+  border-radius: 0;
+  margin: 0;
+  padding: 4px 8px 0;
+  gap: 2px;
+  backdrop-filter: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-tab {
+  height: calc(var(--ins-tabs-h) - 4px);
+  border-radius: 5px 5px 0 0;
+  border: 1px solid transparent;
+  border-bottom: none;
+  background: transparent;
+  color: var(--ins-text-2);
+  font-size: 12px;
+  position: relative;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-tab:hover {
+  background: var(--ins-panel-2);
+  color: var(--ins-text);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-tab.active {
+  background: var(--ins-bg) !important;
+  border-color: var(--ins-line-strong) !important;
+  color: var(--ins-text) !important;
+  box-shadow: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-tab.active::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: -1px;
+  height: 2px;
+  background: var(--ins-accent);
+  border-radius: 0 0 2px 2px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-tab-close {
+  border-radius: 3px;
+}
+
+/* 侧栏 TabNav 标签列表 */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .tab-nav-item,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .tab-nav-settings-btn {
+  border-radius: 4px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .tab-nav-item.active,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .tab-nav-settings-btn.active {
+  background: var(--ins-accent-dim) !important;
+  border-color: var(--ins-accent-line) !important;
+  color: var(--ins-accent-text) !important;
+  box-shadow: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .tab-nav-item.active .tab-nav-name,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .tab-nav-item.active .tree-name {
+  color: var(--ins-accent-text) !important;
+}
+
+/* 快捷运行栏：34px、--ins-panel 底、mono 芯片 */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .workspace-run-bar {
+  min-height: var(--ins-runbar-h);
+  height: var(--ins-runbar-h);
+  background: var(--ins-panel) !important;
+  border-bottom: 1px solid var(--ins-line) !important;
+  border-radius: 0;
+  padding: 0 10px;
+  margin: 0;
+  gap: 8px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .wrb-breadcrumb {
+  font-size: 11.5px;
+  font-family: "JetBrains Mono", "Cascadia Code", "PingFang SC", Consolas, sans-serif;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .wrb-run-capsule {
+  background: var(--ins-inset);
+  border: 1px solid var(--ins-line);
+  border-radius: 4px;
+  overflow: hidden;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .wrb-select-btn {
+  border-radius: 0 !important;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  background: transparent !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .wrb-play-btn {
+  border-radius: 0 !important;
+  background: var(--ins-green) !important;
+  color: #052418 !important;
+}
+:is([data-skin="instrument-light"]) .wrb-play-btn {
+  color: #FFFFFF !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .workspace-run-bar .wrb-icon-btn {
+  border-radius: 4px !important;
+  border-color: var(--ins-line);
+  background: var(--ins-panel-2);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .workspace-run-bar .wrb-icon-btn.active {
+  background: var(--ins-accent-dim) !important;
+  border-color: var(--ins-accent-line);
+  color: var(--ins-accent-text);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .wrb-dropdown {
+  background: var(--ins-elev) !important;
+  border: 1px solid var(--ins-line-strong);
+  border-radius: 6px;
+  box-shadow: var(--ins-shadow-pop);
+  backdrop-filter: none;
+}
+
+/* 终端测量暗屏：恒深实色底 */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-instance,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-xterm,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-xterm .xterm-viewport {
+  background-color: #0A1017 !important;
+  backdrop-filter: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-content.split-grid {
+  gap: 1px !important;
+  padding: 0 !important;
+  background: var(--ins-line-strong) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-content.split-grid .split-cell,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .terminal-content.split-grid .terminal-tab-content {
+  border-radius: 0;
+  border: none;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .split-blank {
+  background: var(--ins-inset) !important;
+  border: 1px dashed var(--ins-line-strong) !important;
+  border-radius: 4px;
+  color: var(--ins-muted);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .pane-header {
+  background: #0E1620;
+  border-bottom: 1px solid rgba(148, 178, 210, .12);
+  color: #9CB0C8;
+  border-radius: 0;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+}
+
+/* ---------- 4. 右检查器与右侧历史面板 ---------- */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .claude-hist {
+  background: var(--ins-panel) !important;
+  border: none !important;
+  border-left: 1px solid var(--ins-line) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  width: var(--ins-insp-w);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .session-history-tabs {
+  border-radius: 0;
+  background: var(--ins-chrome);
+  border-bottom: 1px solid var(--ins-line);
+  padding: 4px;
+  gap: 2px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .claude-hist-item {
+  border-radius: 4px;
+  border: 1px solid transparent;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .claude-hist-item:hover {
+  background: var(--ins-panel-2);
+}
+
+/* 新增的上下文检查器组件 */
+.context-inspector {
+  width: var(--ins-insp-w, 268px);
+  flex: 0 0 auto;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--ins-panel, #141C26);
+  border-left: 1px solid var(--ins-line, rgba(148, 178, 210, .12));
+  color: var(--ins-text, #DCE6F2);
+  overflow: hidden;
+}
+.context-inspector-head {
+  height: 34px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px 0 12px;
+  background: var(--ins-chrome);
+  border-bottom: 1px solid var(--ins-line);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: .3px;
+}
+.context-inspector-close {
+  border: none;
+  background: transparent;
+  color: var(--ins-muted);
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.context-inspector-close:hover {
+  background: var(--ins-hover);
+  color: var(--ins-text);
+}
+.context-inspector-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-bottom: 1px solid var(--ins-line);
+  background: var(--ins-panel);
+  flex-shrink: 0;
+}
+.context-inspector-tab {
+  position: relative;
+  height: 30px;
+  border: none;
+  background: transparent;
+  color: var(--ins-text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.context-inspector-tab:hover {
+  color: var(--ins-text);
+  background: var(--ins-panel-2);
+}
+.context-inspector-tab.active {
+  color: var(--ins-accent-text);
+  font-weight: 600;
+  background: var(--ins-panel-2);
+}
+.context-inspector-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: -1px;
+  height: 2px;
+  background: var(--ins-accent);
+}
+.context-inspector-tab-badge {
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--ins-accent-dim);
+  color: var(--ins-accent-text);
+}
+.context-inspector-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+}
+.ci-section {
+  margin-bottom: 12px;
+}
+.ci-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .5px;
+  color: var(--ins-muted);
+  margin-bottom: 6px;
+}
+.ci-card {
+  background: var(--ins-panel-2);
+  border: 1px solid var(--ins-line);
+  border-radius: 5px;
+  padding: 8px 9px;
+  margin-bottom: 6px;
+}
+.ci-mono {
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+.ci-file-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 2px;
+  font-size: 11.5px;
+  border-bottom: 1px solid var(--ins-line-faint);
+}
+.ci-file-row:last-child {
+  border-bottom: none;
+}
+.ci-file-badge {
+  flex-shrink: 0;
+  width: 16px;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-weight: 700;
+  font-size: 10.5px;
+  text-align: center;
+}
+.ci-file-badge.m { color: var(--ins-amber); }
+.ci-file-badge.a, .ci-file-badge.added { color: var(--ins-green); }
+.ci-file-badge.d, .ci-file-badge.deleted { color: var(--ins-red); }
+.ci-file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  color: var(--ins-text);
+}
+.ci-stat-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.ci-stat-box {
+  background: var(--ins-inset);
+  border: 1px solid var(--ins-line);
+  border-radius: 4px;
+  padding: 7px 8px;
+}
+.ci-stat-val {
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ins-text);
+}
+.ci-stat-key {
+  font-size: 10.5px;
+  color: var(--ins-muted);
+  margin-top: 2px;
+}
+.ci-meter {
+  height: 5px;
+  background: var(--ins-inset);
+  border: 1px solid var(--ins-line);
+  border-radius: 3px;
+  overflow: hidden;
+  margin-top: 6px;
+}
+.ci-meter-fill {
+  height: 100%;
+  background: var(--ins-accent);
+}
+.ci-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  padding: 4px 0;
+  gap: 6px;
+}
+.ci-muted { color: var(--ins-muted); font-size: 11px; }
+.ci-btn-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ci-btn {
+  flex: 1;
+  height: 26px;
+  border-radius: 4px;
+  border: 1px solid var(--ins-line-strong);
+  background: var(--ins-panel-2);
+  color: var(--ins-text);
+  font-size: 11px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.ci-btn:hover { background: var(--ins-hover); }
+.ci-btn.primary {
+  background: var(--ins-accent-solid);
+  border-color: transparent;
+  color: var(--ins-accent-ink);
+  font-weight: 600;
+}
+.ci-hist-row {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 6px 7px;
+  margin-bottom: 2px;
+  cursor: pointer;
+  color: var(--ins-text);
+}
+.ci-hist-row:hover { background: var(--ins-panel-2); }
+.ci-hist-row.active { background: var(--ins-accent-dim); border-color: var(--ins-accent-line); }
+.ci-hist-title {
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ci-hist-meta {
+  font-size: 10px;
+  color: var(--ins-muted);
+  margin-top: 3px;
+  display: flex;
+  justify-content: space-between;
+}
+.ci-empty {
+  padding: 18px 10px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--ins-muted);
+  border: 1px dashed var(--ins-line);
+  border-radius: 5px;
+}
+.context-inspector-reopen {
+  position: absolute;
+  right: 8px;
+  top: 42px;
+  z-index: 25;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--ins-line-strong);
+  background: var(--ins-panel);
+  color: var(--ins-text-2);
+  font-size: 11px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-shadow: var(--ins-shadow-pop);
+}
+.context-inspector-reopen:hover { color: var(--ins-accent-text); }
+
+/* ---------- 5. 底部状态栏：26px 通栏仪器标尺 ---------- */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .app-statusbar {
+  height: 26px;
+  min-height: 26px;
+  background: var(--ins-chrome) !important;
+  border-top: 1px solid var(--ins-line) !important;
+  border-radius: 0;
+  padding: 0 8px;
+  gap: 4px;
+  overflow: visible;
+  z-index: 40;
+  font-size: 11px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .app-statusbar-item,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .app-statusbar .git-nav-bar,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .app-statusbar .statusbar-git-entry,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .app-statusbar .scheduled-tasks-status-entry > button {
+  background: transparent !important;
+  border: 1px solid transparent;
+  border-radius: 3px !important;
+  height: 20px;
+  padding: 0 7px;
+  margin-right: 2px;
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--ins-text-2) !important;
+  backdrop-filter: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .app-statusbar-item:hover,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .app-statusbar-item.active {
+  background: var(--ins-panel-2) !important;
+  border-color: var(--ins-line);
+  color: var(--ins-text) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .app-statusbar-divider {
+  height: 12px;
+  background: var(--ins-line-strong);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .statusbar-popover,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .git-popover,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .git-popover-floating,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .resource-trend-tooltip {
+  background: var(--ins-elev) !important;
+  border: 1px solid var(--ins-line-strong) !important;
+  border-radius: 6px;
+  box-shadow: var(--ins-shadow-pop);
+  backdrop-filter: none !important;
+}
+
+/* ---------- 6. AI 对话组件族 ---------- */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-chat-page,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-chat-header,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-chat-messages {
+  background-color: var(--ins-bg);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-chat-header {
+  border-bottom: 1px solid var(--ins-line) !important;
+  background: var(--ins-panel) !important;
+  padding: 8px 14px;
+  backdrop-filter: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-btn {
+  border-radius: 4px !important;
+  background: var(--ins-panel-2);
+  border: 1px solid var(--ins-line-strong);
+  color: var(--ins-text);
+  font-weight: 500;
+  box-shadow: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-btn:hover:not(:disabled) {
+  background: var(--ins-hover);
+  border-color: var(--ins-accent-line);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-btn.primary {
+  background: var(--ins-accent-solid) !important;
+  border-color: var(--ins-accent-solid) !important;
+  color: var(--ins-accent-ink) !important;
+  font-weight: 600;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-btn.primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-btn.active-plan {
+  background: var(--ins-accent-dim) !important;
+  color: var(--ins-accent-text) !important;
+  border-color: var(--ins-accent-line) !important;
+}
+
+/* 用户气泡：左侧 2px 强调竖条 + panel-2 底 */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-chat-page.native .agent-chat-messages.align-right .agent-bubble.user,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-bubble.user {
+  background: var(--ins-panel-2) !important;
+  border: 1px solid var(--ins-line-strong) !important;
+  border-left: 2px solid var(--ins-accent) !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+  padding: 9px 13px !important;
+  color: var(--ins-text) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-chat-page.native .agent-bubble.assistant,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-bubble.assistant {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-bubble.assistant code,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-chat-markdown code {
+  border-radius: 3px;
+  background: var(--ins-accent-dim);
+  color: var(--ins-accent-text);
+  border: 1px solid var(--ins-accent-line);
+  font-size: .92em;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-bubble.assistant pre,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-code-block {
+  background: var(--ins-inset) !important;
+  border: 1px solid var(--ins-line) !important;
+  border-radius: 5px !important;
+  box-shadow: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-file-link {
+  color: var(--ins-accent-text);
+}
+
+/* 工具账本 / 思考折叠 / Todo / 变更卡：精确根类名 5-6px 细边卡片 */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-tcard,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-thinking-panel,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-tool-body-wrap,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-todo-card,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-session-changed-card,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-todo-bar {
+  border-radius: 5px !important;
+  background: var(--ins-panel) !important;
+  border: 1px solid var(--ins-line-strong) !important;
+  box-shadow: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-tcard-head,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-todo-head,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-session-changed-head {
+  border-radius: 5px;
+  background: var(--ins-panel-2);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-todo-ring {
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  border-radius: 4px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-diff-add {
+  color: var(--ins-green) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-diff-del {
+  color: var(--ins-red) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .line-add,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .diff-add {
+  background: var(--ins-green-dim) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .line-del,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .diff-del {
+  background: var(--ins-red-dim) !important;
+}
+
+/* 审批卡：琥珀左 3px 导轨 + 内凹命令块 */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-chat-page .agent-approval-card {
+  border-radius: 6px !important;
+  background: var(--ins-panel) !important;
+  border: 1px solid var(--ins-amber-line) !important;
+  border-left: 3px solid var(--ins-amber) !important;
+  box-shadow: none !important;
+  padding: 12px 14px;
+  gap: 9px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-approval-title {
+  color: var(--ins-amber-text) !important;
+  font-weight: 700;
+  font-size: 12.5px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-approval-hint {
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--ins-muted);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-approval-path {
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  color: var(--ins-accent-text);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-chat-page .agent-approval-command {
+  border-radius: 4px !important;
+  background: var(--ins-inset) !important;
+  border: 1px solid var(--ins-line) !important;
+  color: var(--ins-text) !important;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  padding: 8px 10px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-approval-option {
+  border-radius: 4px !important;
+  border-color: var(--ins-line-strong) !important;
+  background: var(--ins-panel-2) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-approval-option.selected {
+  border-color: var(--ins-accent-line) !important;
+  background: var(--ins-accent-dim) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-approval-keycap {
+  border-radius: 3px;
+  background: rgba(0, 0, 0, .16);
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 10px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-approval-keycap,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-approval-feedback-input {
+  background: var(--ins-inset);
+  color: var(--ins-text);
+  border-color: var(--ins-line-strong);
+  border-radius: 4px;
+}
+
+/* 输入控制台：8px 圆角 + 直角发送键 */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-composer-dock,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-composer-shell {
+  background: transparent !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-composer-card {
+  background: var(--ins-panel-2) !important;
+  border: 1px solid var(--ins-line-strong) !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-composer-card:focus-within {
+  border-color: var(--ins-accent) !important;
+  box-shadow: 0 0 0 2px var(--ins-accent-dim) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-composer-card textarea,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-composer-input {
+  background: transparent !important;
+  color: var(--ins-text) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-composer-icon-btn,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-model-btn,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-permission-btn {
+  border-radius: 4px !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-composer-send-btn {
+  border-radius: 5px !important;
+  background: var(--ins-accent-solid) !important;
+  color: var(--ins-accent-ink) !important;
+  box-shadow: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-palette-item {
+  border-radius: 4px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-width-popover,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-popover,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .context-menu {
+  background: var(--ins-elev) !important;
+  border: 1px solid var(--ins-line-strong) !important;
+  border-radius: 6px !important;
+  box-shadow: var(--ins-shadow-pop) !important;
+  backdrop-filter: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .context-menu-item {
+  border-radius: 4px;
+}
+
+/* ---------- 7. 设置中心、Dialog 与通用按钮 ---------- */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .settings-dialog,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .tb-dialog-surface,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .settings-panel-card,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .settings-card-group,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .st-card,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .st-kpi-card,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .layout-scheme-card {
+  background: var(--ins-panel) !important;
+  border: 1px solid var(--ins-line-strong) !important;
+  border-radius: 6px !important;
+  box-shadow: var(--shadow-card) !important;
+  backdrop-filter: none !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .settings-dialog,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .tb-dialog-surface {
+  background: var(--ins-bg) !important;
+  border-radius: 8px !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .settings-page,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .settings-body {
+  background: var(--ins-bg) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .settings-nav {
+  background: var(--ins-chrome) !important;
+  border-right: 1px solid var(--ins-line) !important;
+  border-radius: 8px 0 0 8px !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .settings-nav-item {
+  border-radius: 4px !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .settings-nav-item.active {
+  background: var(--ins-accent-dim) !important;
+  color: var(--ins-accent-text) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .settings-nav-search-input {
+  background: var(--ins-inset) !important;
+  border: 1px solid var(--ins-line-strong) !important;
+  border-radius: 4px !important;
+  color: var(--ins-text) !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .card-group-header {
+  background: var(--ins-panel-2);
+  border-bottom: 1px solid var(--ins-line);
+  border-radius: 6px 6px 0 0;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) input[type="text"],
+:is([data-skin="instrument"], [data-skin="instrument-light"]) input[type="number"],
+:is([data-skin="instrument"], [data-skin="instrument-light"]) select {
+  border-radius: 4px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .btn-primary {
+  background: var(--ins-accent-solid) !important;
+  border-color: transparent !important;
+  color: var(--ins-accent-ink) !important;
+  border-radius: 4px !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .btn-secondary {
+  background: var(--ins-panel-2) !important;
+  border: 1px solid var(--ins-line-strong) !important;
+  color: var(--ins-text) !important;
+  border-radius: 4px !important;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) button,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) input,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) select,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) textarea {
+  outline-color: var(--ins-accent);
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) :focus-visible {
+  outline: 2px solid var(--ins-accent);
+  outline-offset: 1px;
+}
+
+/* Git 变更页 */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .git-nav-bar,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .git-changes-diff,
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .git-history-diff {
+  background: var(--ins-bg);
+  border-color: var(--ins-line);
+  border-radius: 0;
+}
+
+/* ---------- 8. 精密仪器外观设置卡（设置页任意皮肤下可见，故不加皮肤前缀） ---------- */
+.instrument-accent-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.instrument-accent-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  text-align: left;
+  padding: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.instrument-accent-card:hover {
+  border-color: var(--accent);
+}
+.instrument-accent-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-secondary));
+}
+.instrument-accent-swatch {
+  width: 100%;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid rgba(0, 0, 0, .12);
+}
+.instrument-accent-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+}
+.instrument-accent-desc {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  line-height: 1.4;
+}
+.instrument-enable-btn {
+  min-height: 28px !important;
+  font-size: 12px !important;
+  padding: 0 12px !important;
+}
+@media (max-width: 900px) {
+  .instrument-accent-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* 紧凑密度补充细节 */
+:is([data-skin="instrument"], [data-skin="instrument-light"])[data-instrument-density="compact"] .uwn-session-row {
+  min-height: 26px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"])[data-instrument-density="compact"] .uwn-controls {
+  padding: 6px 8px;
+}
+
+/* 页头上下文徽标与标题防挤压 */
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-chat-page.native .agent-chat-markdown :not(pre) > code {
+  background: var(--ins-accent-dim);
+  color: var(--ins-accent-text);
+  border: 1px solid var(--ins-accent-line);
+  border-radius: 3px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-chat-header {
+  flex-wrap: nowrap;
+  overflow: hidden;
+  gap: 8px;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-chat-heading {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-chat-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-quota-badge {
+  border-radius: 4px;
+  border: 1px solid var(--ins-accent-line);
+  background: var(--ins-accent-dim);
+  color: var(--ins-accent-text);
+  height: 22px;
+  padding: 0 7px;
+  font-size: 10.5px;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .agent-header-actions {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+/* DESIGN.md 3.2：960–1180px 紧凑桌面骨架 */
+@media (min-width: 1024px) and (max-width: 1180px) {
+  :is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-sidebar {
+    width: 232px !important;
+  }
+  :is([data-skin="instrument"], [data-skin="instrument-light"]) .context-inspector {
+    width: 236px;
+  }
+}

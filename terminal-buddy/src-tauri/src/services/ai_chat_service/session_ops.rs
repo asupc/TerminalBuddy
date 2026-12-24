@@ -1129,7 +1129,7 @@ fn accept_input(data: &mut AiSession, request_id: &str, text: &str, images: &[Ai
     data.messages.push(AiMessage { id: request_id.to_string(), role: "user".into(), text: text.into(),
         created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None,
         images: images.to_vec(), todo: false, system_notice: None });
-    if new_turn { data.todos.clear(); data.agents.clear(); }
+    if new_turn { reset_todos_for_new_turn(&mut data.todos); data.agents.clear(); }
     if data.title == "新对话" { data.title = input_title(text, images); }
     // 等待确认时保留 approval 状态，让决策卡片继续显示；其余情况视为执行中。
     if data.approvals.is_empty() { data.status = "running".into(); }

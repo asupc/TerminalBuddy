@@ -575,3 +575,178 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Aurora 浮岛皮肤缩略预览（在任意当前皮肤下预览 Aurora 本身质感） */
+.theme-skin-option-aurora .theme-skin-preview {
+  background:
+    radial-gradient(circle at 18% 20%, rgba(56, 189, 248, 0.45), transparent 60%),
+    radial-gradient(circle at 85% 75%, rgba(167, 139, 250, 0.42), transparent 60%),
+    #0a1020;
+}
+
+.theme-skin-option-aurora .theme-skin-preview-bar,
+.theme-skin-option-aurora .theme-skin-preview-sidebar {
+  background: rgb(23 32 56 / var(--theme-app-opacity, 0.64));
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.theme-skin-option-aurora .theme-skin-preview-bar {
+  margin: 2px 2px 0;
+  border-radius: 4px;
+}
+
+.theme-skin-option-aurora .theme-skin-preview-sidebar {
+  margin: 2px 0 2px 2px;
+  border-radius: 5px;
+}
+
+.theme-skin-option-aurora .theme-skin-preview-content {
+  background:
+    linear-gradient(to bottom, rgba(251, 191, 36, 0.35) 0 10%, transparent 10% 18%, rgba(56, 189, 248, 0.22) 18% 40%, transparent 40%),
+    rgb(23 32 56 / var(--theme-app-opacity, 0.64));
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  margin: 2px;
+}
+
+.theme-skin-option-aurora-light .theme-skin-preview {
+  background:
+    radial-gradient(circle at 20% 25%, rgba(56, 189, 248, 0.45), transparent 60%),
+    radial-gradient(circle at 85% 80%, rgba(167, 139, 250, 0.38), transparent 60%),
+    #eaf0fb;
+}
+
+.theme-skin-option-aurora-light .theme-skin-preview-bar,
+.theme-skin-option-aurora-light .theme-skin-preview-sidebar {
+  background: rgb(255 255 255 / var(--theme-app-opacity, 0.78));
+  border: 1px solid rgba(255, 255, 255, 0.95);
+}
+
+.theme-skin-option-aurora-light .theme-skin-preview-bar {
+  margin: 2px 2px 0;
+  border-radius: 4px;
+}
+
+.theme-skin-option-aurora-light .theme-skin-preview-sidebar {
+  margin: 2px 0 2px 2px;
+  border-radius: 5px;
+}
+
+.theme-skin-option-aurora-light .theme-skin-preview-content {
+  background:
+    linear-gradient(to bottom, rgba(251, 191, 36, 0.4) 0 10%, transparent 10% 18%, rgba(14, 165, 233, 0.18) 18% 40%, transparent 40%),
+    rgb(255 255 255 / var(--theme-app-opacity, 0.78));
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  border-radius: 6px;
+  margin: 2px;
+}
+
+/* 精密仪器皮肤缩略预览 */
+.theme-skin-option-instrument .theme-skin-preview {
+  background: #10161f;
+  border-radius: 3px;
+}
+
+.theme-skin-option-instrument .theme-skin-preview-bar {
+  background: #0c1219;
+  border-bottom: 1px solid rgba(148, 178, 210, 0.18);
+  border-radius: 0;
+}
+
+.theme-skin-option-instrument .theme-skin-preview-sidebar {
+  background: #141c26;
+  border-right: 1px solid rgba(148, 178, 210, 0.14);
+  border-radius: 0;
+}
+
+.theme-skin-option-instrument .theme-skin-preview-content {
+  background:
+    linear-gradient(to bottom, rgba(255, 178, 36, 0.28) 0 18%, transparent 18%),
+    linear-gradient(135deg, rgba(86, 205, 228, 0.14), transparent 60%),
+    #141c26;
+  border: 1px solid rgba(148, 178, 210, 0.12);
+  border-radius: 3px;
+  margin: 2px;
+}
+
+.theme-skin-option-instrument-light .theme-skin-preview {
+  background: #f1f4f8;
+  border-radius: 3px;
+}
+
+.theme-skin-option-instrument-light .theme-skin-preview-bar {
+  background: #e7ecf3;
+  border-bottom: 1px solid rgba(22, 42, 70, 0.14);
+  border-radius: 0;
+}
+
+.theme-skin-option-instrument-light .theme-skin-preview-sidebar {
+  background: #ffffff;
+  border-right: 1px solid rgba(22, 42, 70, 0.1);
+  border-radius: 0;
+}
+
+.theme-skin-option-instrument-light .theme-skin-preview-content {
+  background:
+    linear-gradient(to bottom, rgba(14, 116, 144, 0.12) 0 22%, transparent 22%),
+    linear-gradient(135deg, rgba(14, 116, 144, 0.08), transparent 60%),
+    #ffffff;
+  border: 1px solid rgba(22, 42, 70, 0.12);
+  border-radius: 3px;
+  margin: 2px;
+}
+
+/* 并行指挥舱皮肤缩略预览 */
+.theme-skin-option-command-deck .theme-skin-preview {
+  background: #10141b;
+  border-radius: 5px;
+}
+
+.theme-skin-option-command-deck .theme-skin-preview-bar {
+  background: #171d27;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 0;
+}
+
+.theme-skin-option-command-deck .theme-skin-preview-sidebar {
+  background: #171d27;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+}
+
+.theme-skin-option-command-deck .theme-skin-preview-content {
+  background:
+    linear-gradient(to bottom, rgba(251, 191, 36, 0.32) 0 26%, transparent 26%),
+    linear-gradient(135deg, rgba(167, 157, 255, 0.22), rgba(56, 189, 248, 0.12)),
+    #171d27;
+  border: 1px solid rgba(167, 157, 255, 0.3);
+  border-radius: 5px;
+  margin: 3px;
+}
+
+.theme-skin-option-command-deck-light .theme-skin-preview {
+  background: #f2f4fa;
+  border-radius: 5px;
+}
+
+.theme-skin-option-command-deck-light .theme-skin-preview-bar {
+  background: #ffffff;
+  border-bottom: 1px solid rgba(28, 36, 68, 0.09);
+  border-radius: 0;
+}
+
+.theme-skin-option-command-deck-light .theme-skin-preview-sidebar {
+  background: #ffffff;
+  border-right: 1px solid rgba(28, 36, 68, 0.08);
+  border-radius: 4px;
+}
+
+.theme-skin-option-command-deck-light .theme-skin-preview-content {
+  background:
+    linear-gradient(to bottom, rgba(180, 83, 9, 0.14) 0 26%, transparent 26%),
+    linear-gradient(135deg, rgba(109, 40, 217, 0.14), rgba(37, 99, 235, 0.08)),
+    #ffffff;
+  border: 1px solid rgba(109, 40, 217, 0.26);
+  border-radius: 5px;
+  margin: 3px;
+}

@@ -245,6 +245,104 @@ const LIGHT_COLORS: TerminalColors = {
   brightWhite: '#8C959F',
 };
 
+// 极光浮岛（深空）：深海军蓝底 + 柔和冰蓝字，青色/蓝紫强调贴合玻璃氛围
+const AURORA_DARK_COLORS: TerminalColors = {
+  background: '#131C30',
+  foreground: '#DCE6F8',
+  cursor: '#56C8F5',
+  cursorAccent: '#0A1020',
+  selectionBackground: '#2A4470',
+  black: '#1C2740',
+  red: '#FB7185',
+  green: '#34D399',
+  yellow: '#FBBF24',
+  blue: '#60A5FA',
+  magenta: '#C084FC',
+  cyan: '#38BDF8',
+  white: '#DCE6F8',
+  brightBlack: '#64748B',
+  brightRed: '#FDA4AF',
+  brightGreen: '#6EE7B7',
+  brightYellow: '#FDE68A',
+  brightBlue: '#93C5FD',
+  brightMagenta: '#D8B4FE',
+  brightCyan: '#7DD3FC',
+  brightWhite: '#FFFFFF',
+};
+
+// 精密仪器：测量暗屏（instrument 与 instrument-light 均使用恒深 CRT 屏，保证真实 ANSI 对比度）
+const INSTRUMENT_DARK_COLORS: TerminalColors = {
+  background: '#0A1017',
+  foreground: '#C9D6E8',
+  cursor: '#56CDE4',
+  cursorAccent: '#062129',
+  selectionBackground: 'rgba(76, 201, 224, 0.26)',
+  black: '#101A26',
+  red: '#FF6B6B',
+  green: '#3DDC97',
+  yellow: '#FFB224',
+  blue: '#60A5FA',
+  magenta: '#B8A4FF',
+  cyan: '#56CDE4',
+  white: '#C9D6E8',
+  brightBlack: '#7E91A8',
+  brightRed: '#FF9494',
+  brightGreen: '#6EEAB4',
+  brightYellow: '#FFCB66',
+  brightBlue: '#93C5FD',
+  brightMagenta: '#D0C4FF',
+  brightCyan: '#8BE3F3',
+  brightWhite: '#F0F6FC',
+};
+
+// 并行指挥舱（夜幕）：深紫黑内嵌底 + 品牌紫光标
+const COMMAND_DECK_DARK_COLORS: TerminalColors = {
+  background: '#0D1118',
+  foreground: '#E9EEF7',
+  cursor: '#A79DFF',
+  cursorAccent: '#10141B',
+  selectionBackground: '#2B3352',
+  black: '#171D27',
+  red: '#FB7185',
+  green: '#3EE6A8',
+  yellow: '#FBBF24',
+  blue: '#60A5FA',
+  magenta: '#C084FC',
+  cyan: '#38BDF8',
+  white: '#E9EEF7',
+  brightBlack: '#8593A8',
+  brightRed: '#FDA4AF',
+  brightGreen: '#6EE7B7',
+  brightYellow: '#FDE68A',
+  brightBlue: '#93C5FD',
+  brightMagenta: '#D8B4FE',
+  brightCyan: '#7DD3FC',
+  brightWhite: '#FFFFFF',
+};
+
+// 并行指挥舱（日光）：高对比浅色底配品牌紫光标
+const COMMAND_DECK_LIGHT_COLORS: TerminalColors = {
+  ...LIGHT_COLORS,
+  background: '#FFFFFF',
+  cursor: '#6D28D9',
+  blue: '#1D4ED8',
+  cyan: '#0369A1',
+  brightBlue: '#2563EB',
+  brightCyan: '#0E7490',
+  selectionBackground: '#DDD6FE',
+};
+
+// 极光浮岛（晨雾）：复用 GitHub Light 高对比配色，开启 ANSI 最低对比度修正避免亮字发虚
+const AURORA_LIGHT_COLORS: TerminalColors = {
+  ...LIGHT_COLORS,
+  cursor: '#0369A1',
+  blue: '#0369A1',
+  cyan: '#0E7490',
+  brightBlue: '#0284C7',
+  brightCyan: '#0E7490',
+  selectionBackground: '#C4E0F8',
+};
+
 const CARTOON_COLORS: TerminalColors = {
   background: 'rgba(255, 253, 248, 0)',
   foreground: '#71475C',
@@ -351,6 +449,8 @@ const DECORATIVE_THEME_BACKGROUND_RGB: Record<DecorativeThemeSkin, readonly [num
   starry: [28, 31, 91],
   cyber: [6, 8, 24],
   sakura: [255, 253, 248],
+  aurora: [23, 32, 56],
+  'aurora-light': [255, 255, 255],
 };
 
 const appOpacityThemeCache = new WeakMap<TerminalColors, Map<string, TerminalColors>>();
@@ -405,6 +505,11 @@ export const resolveTerminalColors = (
     else if (appTheme === 'starry') colors = STARRY_COLORS;
     else if (appTheme === 'cyber') colors = CYBER_COLORS;
     else if (appTheme === 'sakura') colors = SAKURA_COLORS;
+    else if (appTheme === 'aurora') colors = AURORA_DARK_COLORS;
+    else if (appTheme === 'aurora-light') colors = AURORA_LIGHT_COLORS;
+    else if (appTheme === 'instrument' || appTheme === 'instrument-light') colors = INSTRUMENT_DARK_COLORS;
+    else if (appTheme === 'command-deck') colors = COMMAND_DECK_DARK_COLORS;
+    else if (appTheme === 'command-deck-light') colors = COMMAND_DECK_LIGHT_COLORS;
     else colors = appTheme === 'light' ? LIGHT_COLORS : DARK_COLORS;
   } else {
     const key = themeId || '__default__';
@@ -418,5 +523,8 @@ export const resolveTerminalColors = (
       presetCache.set(key, colors);
     }
   }
+  // 极光浮岛与精密仪器的终端画布使用实色底（不随浮岛透明度变透明）：保证 minimumContrastRatio
+  // 以真实终端底色为基准计算，且文字不直接叠在毛玻璃模糊层上。
+  if (appTheme === 'aurora' || appTheme === 'aurora-light' || appTheme === 'instrument' || appTheme === 'instrument-light') return colors;
   return isDecorativeThemeSkin(appTheme) ? withAppOpacity(colors, appTheme, appOpacity) : colors;
 };

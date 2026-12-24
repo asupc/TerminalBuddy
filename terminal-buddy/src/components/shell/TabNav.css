@@ -509,6 +509,15 @@
   background: var(--list-hover-bg);
 }
 
+/* 会话标签纵向留白：相邻行之间 3px，分组标题前多留一些距离 */
+.tab-nav-content .tree-item + .tree-item {
+  margin-top: 3px;
+}
+
+.tab-nav-content .tree-item.tree-group-item {
+  margin-top: 10px;
+}
+
 .tree-group-icon {
   display: inline-flex;
   align-items: center;

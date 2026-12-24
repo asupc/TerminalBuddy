@@ -116,14 +116,12 @@ impl ClaudeOutputState {
             }
             "TaskUpdate" => {
                 let task_id = text_field(input, "taskId").or_else(|| input["taskId"].as_i64().map(|id| id.to_string()));
-                let status = normalize_todo_status(input["status"].as_str());
+                let raw_status = input["status"].as_str();
                 let subject = text_field(input, "subject");
                 let active_form = text_field(input, "activeForm");
                 if let Some(task_id) = task_id {
                     update(cell, |data| {
-                        if let Some(index) = task_position(&data.todos, &task_id) {
-                            apply_todo_patch(&mut data.todos[index], status, subject, active_form);
-                        }
+                        apply_task_update(&mut data.todos, &task_id, raw_status, subject, active_form);
                     });
                 }
             }
@@ -139,11 +137,7 @@ impl ClaudeOutputState {
                 .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
                 .filter(|id| !id.is_empty()).map(str::to_string);
             update(cell, |data| {
-                let position = task_id.as_deref().and_then(|id| task_position(&data.todos, id))
-                    .unwrap_or(data.todos.len());
-                let todo = AiTodo { content, status: "pending".into(), active_form };
-                if position < data.todos.len() { data.todos.insert(position, todo); }
-                else { data.todos.push(todo); }
+                upsert_task_todo(&mut data.todos, task_id, content, active_form);
             });
             return;
         }
@@ -153,11 +147,14 @@ impl ClaudeOutputState {
                 let mut merged: Vec<AiTodo> = list.into_iter().map(|(id, status, content)| {
                     let active_form = task_position(&data.todos, &id)
                         .and_then(|index| data.todos.get(index)).and_then(|todo| todo.active_form.clone());
-                    AiTodo { content, status, active_form }
+                    AiTodo { id: Some(id), content, status, active_form }
                 }).collect();
                 // 结果里没有的条目（并发创建尚未返回）保留在末尾，避免短暂丢行。
                 for todo in &data.todos {
-                    if !merged.iter().any(|item| item.content == todo.content) { merged.push(todo.clone()); }
+                    let exists = todo.id.as_deref()
+                        .map(|id| merged.iter().any(|item| item.id.as_deref() == Some(id)))
+                        .unwrap_or_else(|| merged.iter().any(|item| item.content == todo.content));
+                    if !exists { merged.push(todo.clone()); }
                 }
                 data.todos = merged;
             });

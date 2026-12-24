@@ -185,11 +185,11 @@ export const SettingsPage: FC<SettingsPageProps> = ({ onClose }) => {
   };
 
   const updateSetting = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
-    setSettings(previous => {
-      const next = { ...previous, [key]: value };
-      saveAppSettings(next);
-      return next;
-    });
+    // 副作用移出 setState updater：updater 可能被 React 延迟到渲染阶段才执行，
+    // 导致调用方紧接着派发事件时读到的仍是旧的缓存设置。以最新缓存合并，避免覆盖弹窗期间的外部改动。
+    const next = { ...getAppSettings(), [key]: value };
+    setSettings(next);
+    saveAppSettings(next);
   };
 
   const filteredGroups = useMemo(() => {

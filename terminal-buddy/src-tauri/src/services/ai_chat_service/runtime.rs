@@ -57,8 +57,9 @@ fn begin_pending_turn(data: &mut AiSession) -> Option<PendingInput> {
         images: next.images.clone(), todo: false, system_notice: None });
     if data.title == "新对话" { data.title = input_title(&next.text, &next.images); }
     usage::begin_turn(data);
-    // 新一轮任务开始：上一轮的任务清单、子代理与思考快照不再对应当前上下文，清空以免残留误导。
-    data.todos.clear(); data.agents.clear();
+    // 新一轮任务开始：子代理与思考快照不再对应当前上下文，清空以免残留误导；
+    // 任务清单仅在上一轮已全部完成时清空，未完成时保留以支持续跑 TaskUpdate。
+    reset_todos_for_new_turn(&mut data.todos); data.agents.clear();
     data.thinking = None;
     data.queue_paused = false; data.status = "running".into(); data.error = None; data.approvals.clear(); data.result_revision = 0; touch(data);
     Some(next)
@@ -259,6 +260,7 @@ fn parse_todos(value: &Value) -> Vec<AiTodo> {
         let content = item["content"].as_str()?.trim();
         if content.is_empty() { return None; }
         Some(AiTodo {
+            id: None,
             content: content.to_string(),
             status: normalize_todo_status(item["status"].as_str()).unwrap_or_else(|| "pending".into()),
             active_form: item["activeForm"].as_str().map(str::trim)
@@ -281,12 +283,72 @@ enum PendingTaskCall {
     Create { content: String, active_form: Option<String> },
 }
 
-/// 任务编号在清单里的位置：CLI 的编号从 1 开始递增，清单里的第 N 条即编号 N。
-/// 编号越界（清单尚未同步）时返回 None，由调用方决定追加到末尾。
+/// 新回合开始时整理任务清单：上一轮全部完成时清空，
+/// 仍有未完成条目（例如中断后发「继续」）则保留，避免后续 `TaskUpdate` 落空。
+fn reset_todos_for_new_turn(todos: &mut Vec<AiTodo>) {
+    if todos.iter().all(|todo| todo.status == "completed") {
+        todos.clear();
+    }
+}
+
+/// 归一化任务编号：`"#15"` / `" 15 "` → `Some("15")`。
+fn normalize_task_id(task_id: &str) -> Option<String> {
+    let trimmed = task_id.trim().trim_start_matches('#').trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// 任务编号在清单里的位置：优先按 `AiTodo::id` 精确匹配（跨回合编号自增时不会越界或错位）；
+/// 仅在旧快照完全未记录 `id` 时，回落到 1-based 下标兼容历史数据。
 fn task_position(todos: &[AiTodo], task_id: &str) -> Option<usize> {
-    let number: usize = task_id.trim_start_matches('#').parse().ok()?;
-    let index = number.checked_sub(1)?;
-    (index < todos.len()).then_some(index)
+    let normalized = normalize_task_id(task_id)?;
+    if let Some(index) = todos.iter().position(|todo| todo.id.as_deref() == Some(normalized.as_str())) {
+        return Some(index);
+    }
+    if todos.iter().all(|todo| todo.id.is_none()) {
+        let number: usize = normalized.parse().ok()?;
+        let index = number.checked_sub(1)?;
+        return (index < todos.len()).then_some(index);
+    }
+    None
+}
+
+/// 写入或更新 `TaskCreate` 产生的任务条目：记录真实编号，并发乱序返回时按数字编号归位。
+fn upsert_task_todo(todos: &mut Vec<AiTodo>, task_id: Option<String>, content: String, active_form: Option<String>) {
+    let normalized_id = task_id.as_deref().and_then(normalize_task_id);
+    let todo = AiTodo { id: normalized_id.clone(), content, status: "pending".into(), active_form };
+    if let Some(id) = normalized_id.as_deref() {
+        if let Some(index) = task_position(todos, id) {
+            todos[index] = todo;
+            return;
+        }
+        let insert_at = id.parse::<usize>().ok().and_then(|num| {
+            todos.iter().position(|existing| {
+                existing.id.as_deref().and_then(|eid| eid.parse::<usize>().ok()).is_some_and(|eid| eid > num)
+            })
+        });
+        match insert_at {
+            Some(pos) => todos.insert(pos, todo),
+            None => todos.push(todo),
+        }
+    } else {
+        todos.push(todo);
+    }
+}
+
+/// `TaskUpdate` 的增量更新：支持按真实编号改字段，以及 `status == "deleted"` 删除条目。
+fn apply_task_update(
+    todos: &mut Vec<AiTodo>,
+    task_id: &str,
+    raw_status: Option<&str>,
+    subject: Option<String>,
+    active_form: Option<String>,
+) {
+    let Some(index) = task_position(todos, task_id) else { return; };
+    if raw_status.map(str::trim) == Some("deleted") {
+        todos.remove(index);
+        return;
+    }
+    apply_todo_patch(&mut todos[index], normalize_todo_status(raw_status), subject, active_form);
 }
 
 /// `TaskUpdate` 的增量补丁：只改请求里出现的字段。
@@ -358,6 +420,12 @@ fn todos_from_task_calls(messages: &[AiMessage]) -> Vec<AiTodo> {
     // 无法与结果行按 tool_use_id 配对，因此用 FIFO 顺序消耗（CLI 总是先发调用再发结果）。
     let mut pending: std::collections::VecDeque<(String, Option<String>)> = std::collections::VecDeque::new();
     for message in messages {
+        // 新一轮用户消息到达且上一轮已全部完成时清空清单，与实时状态机保持一致。
+        if message.role == "user" && message.skill_name.is_none() {
+            reset_todos_for_new_turn(&mut todos);
+            pending.clear();
+            continue;
+        }
         // 任务工具的结果行本身不带 `todo` 标记（它与调用是两条独立的历史条目），
         // 因此这里既要收带标记的调用，也要收可能是结果的普通工具消息。
         let maybe_result = message.role == "tool";
@@ -365,16 +433,19 @@ fn todos_from_task_calls(messages: &[AiMessage]) -> Vec<AiTodo> {
         // 结果行（`Task #1 created successfully: …` / `#1 [completed] …`）没有工具名，单独认。
         if !message.text.starts_with("TaskCreate\n") && !message.text.starts_with("TaskUpdate\n")
             && !message.text.starts_with("TaskList\n") && !message.text.starts_with("TodoWrite\n") {
-            // TaskList 的结果是多行 `#N [status] 标题`：整表校准。
+            // TaskList 的结果是多行 `#N [status] 标题`：整表校准并保留真实编号与已知 activeForm。
             if let Some(rows) = parse_task_list(&message.text) {
-                todos = rows.into_iter().map(|(_, status, content)| AiTodo { content, status, active_form: None }).collect();
+                todos = rows.into_iter().map(|(id, status, content)| {
+                    let active_form = task_position(&todos, &id)
+                        .and_then(|index| todos.get(index))
+                        .and_then(|todo| todo.active_form.clone());
+                    AiTodo { id: Some(id), content, status, active_form }
+                }).collect();
                 continue;
             }
             if let Some((task_id, content)) = created_task(&message.text) {
                 let active_form = pending.pop_front().and_then(|(_, active_form)| active_form);
-                let position = task_position(&todos, &task_id).unwrap_or(todos.len());
-                let todo = AiTodo { content, status: "pending".into(), active_form };
-                if position < todos.len() { todos.insert(position, todo); } else { todos.push(todo); }
+                upsert_task_todo(&mut todos, Some(task_id), content, active_form);
             }
             continue;
         }
@@ -382,6 +453,12 @@ fn todos_from_task_calls(messages: &[AiMessage]) -> Vec<AiTodo> {
         let (name, json) = message.text.split_once('\n').unwrap_or((&message.text, ""));
         let Ok(input) = serde_json::from_str::<Value>(json.trim()) else { continue };
         match name.trim() {
+            "TodoWrite" => {
+                if let Some(items) = input.get("todos") {
+                    todos = parse_todos(items);
+                    pending.clear();
+                }
+            }
             "TaskCreate" => {
                 let content = text_field(&input, "subject").or_else(|| text_field(&input, "content"))
                     .unwrap_or_else(|| "新任务".into());
@@ -389,17 +466,20 @@ fn todos_from_task_calls(messages: &[AiMessage]) -> Vec<AiTodo> {
             }
             "TaskUpdate" => {
                 let Some(task_id) = text_field(&input, "taskId").or_else(|| input["taskId"].as_i64().map(|id| id.to_string())) else { continue };
-                if let Some(index) = task_position(&todos, &task_id) {
-                    apply_todo_patch(&mut todos[index], normalize_todo_status(input["status"].as_str()),
-                        text_field(&input, "subject"), text_field(&input, "activeForm"));
-                }
+                apply_task_update(
+                    &mut todos,
+                    &task_id,
+                    input["status"].as_str(),
+                    text_field(&input, "subject"),
+                    text_field(&input, "activeForm"),
+                );
             }
             _ => {}
         }
     }
     // 没有编号结果的创建调用（结果被截断时）：按出现顺序补在末尾，保持可见。
     for (content, active_form) in pending {
-        todos.push(AiTodo { content, status: "pending".into(), active_form });
+        todos.push(AiTodo { id: None, content, status: "pending".into(), active_form });
     }
     todos
 }

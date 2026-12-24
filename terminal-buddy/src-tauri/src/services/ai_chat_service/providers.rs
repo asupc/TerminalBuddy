@@ -401,7 +401,7 @@ fn apply_codex_event(cell: &Cell, turn: &str, state: &mut CodexOutputState, valu
                         .to_string();
                     let status = normalize_todo_status(item["status"].as_str())
                         .unwrap_or_else(|| "pending".into());
-                    Some(AiTodo { content, status, active_form: None })
+                    Some(AiTodo { id: None, content, status, active_form: None })
                 }).collect();
                 update(cell, |data| data.todos = todos);
             }

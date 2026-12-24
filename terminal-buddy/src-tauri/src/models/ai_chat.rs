@@ -79,10 +79,13 @@ pub struct AiThinking {
     pub total_chars: u64,
 }
 
-/// 会话当前任务清单：`TodoWrite` 全量快照的直接投影。
+/// 会话当前任务清单：`TodoWrite` 全量快照或 `TaskCreate`/`TaskUpdate` 增量投影。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiTodo {
+    /// 任务真实编号（如 Claude CLI `TaskCreate`/`TaskList` 返回的 `"15"`）；无独立编号时为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// 命令式文案，如「修复登录跳转」。
     pub content: String,
     /// pending | in_progress | completed

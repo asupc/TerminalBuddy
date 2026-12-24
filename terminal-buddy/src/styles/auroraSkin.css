@@ -1,0 +1,1136 @@
+/* ==========================================================================
+   Aurora Islands · 极光浮岛皮肤（aurora = 深空暗夜，aurora-light = 晨雾浅色）
+   仅作用于 [data-skin="aurora"] / [data-skin="aurora-light"]，不污染其他 6 款皮肤。
+
+   材质架构（性能与定位安全）：
+   - 浮岛元素本身不加 backdrop-filter / transform / filter，仅保留 position: relative；
+     模糊与半透明底色画在 ::before 伪元素层（z-index:-1），既模糊底层极光画布，又
+     不会成为后代 position: fixed 右键菜单/弹层的包含块，避免菜单被 overflow:hidden 裁剪。
+   - 内层卡片只用半透明叠色（--aur-card-bg），不叠加二次模糊，同屏 blur 层数量 ≤ 5。
+   - 下拉/右键菜单使用不透明的 --bg-elevated，保证复杂背景上的可读性。
+   ========================================================================== */
+
+/* ---------- 1. 极光环境色氛围与按钮专用高对比渐变（4 组） ---------- */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) {
+  --aur-grad-btn: linear-gradient(135deg, #0369A1 0%, #4338CA 55%, #6D28D9 100%);
+  --aur-accent-2: #A78BFA;
+}
+
+:is([data-skin="aurora"])[data-aurora-hue="aurora"],
+:is([data-skin="aurora-light"])[data-aurora-hue="aurora"] {
+  --aur-orb-1: rgba(56, 189, 248, .30);
+  --aur-orb-2: rgba(139, 92, 246, .28);
+  --aur-orb-3: rgba(236, 72, 153, .16);
+  --aur-orb-4: rgba(20, 184, 166, .20);
+  --aur-accent-2: #A78BFA;
+  --aur-grad-btn: linear-gradient(135deg, #0369A1 0%, #4338CA 55%, #6D28D9 100%);
+  --aur-active-grad: linear-gradient(90deg, rgba(56, 189, 248, .20), rgba(167, 139, 250, .16));
+  --aur-active-border: rgba(99, 179, 237, .32);
+}
+:is([data-skin="aurora"])[data-aurora-hue="sunset"],
+:is([data-skin="aurora-light"])[data-aurora-hue="sunset"] {
+  --aur-orb-1: rgba(251, 146, 60, .28);
+  --aur-orb-2: rgba(244, 63, 94, .24);
+  --aur-orb-3: rgba(168, 85, 247, .20);
+  --aur-orb-4: rgba(236, 72, 153, .18);
+  --aur-accent-2: #F472B6;
+  --aur-grad-btn: linear-gradient(135deg, #C2410C 0%, #E11D48 55%, #9333EA 100%);
+  --aur-active-grad: linear-gradient(90deg, rgba(251, 146, 60, .20), rgba(244, 63, 94, .14));
+  --aur-active-border: rgba(251, 146, 60, .34);
+}
+:is([data-skin="aurora"])[data-aurora-hue="emerald"],
+:is([data-skin="aurora-light"])[data-aurora-hue="emerald"] {
+  --aur-orb-1: rgba(16, 185, 129, .28);
+  --aur-orb-2: rgba(45, 212, 191, .24);
+  --aur-orb-3: rgba(132, 204, 22, .14);
+  --aur-orb-4: rgba(56, 189, 248, .18);
+  --aur-accent-2: #2DD4BF;
+  --aur-grad-btn: linear-gradient(135deg, #047857 0%, #0F766E 55%, #0369A1 100%);
+  --aur-active-grad: linear-gradient(90deg, rgba(52, 211, 153, .20), rgba(56, 189, 248, .14));
+  --aur-active-border: rgba(52, 211, 153, .34);
+}
+:is([data-skin="aurora"])[data-aurora-hue="glacier"],
+:is([data-skin="aurora-light"])[data-aurora-hue="glacier"] {
+  --aur-orb-1: rgba(59, 130, 246, .28);
+  --aur-orb-2: rgba(56, 189, 248, .26);
+  --aur-orb-3: rgba(103, 232, 249, .16);
+  --aur-orb-4: rgba(99, 102, 241, .18);
+  --aur-accent-2: #38BDF8;
+  --aur-grad-btn: linear-gradient(135deg, #1D4ED8 0%, #0369A1 55%, #0E7490 100%);
+  --aur-active-grad: linear-gradient(90deg, rgba(96, 165, 250, .22), rgba(56, 189, 248, .14));
+  --aur-active-border: rgba(96, 165, 250, .34);
+}
+
+/* ---------- 2. 深空暗夜（aurora）令牌 ---------- */
+[data-skin="aurora"] {
+  color-scheme: dark;
+  --aur-surface-rgb: 23 32 56;
+  --aur-surface-solid: #171F38;
+  --aur-elevated-solid: #1D2946;
+  --aur-island-alpha: max(0.56, var(--skin-app-opacity, 0.64));
+  --aur-dock-alpha: max(0.82, var(--aur-island-alpha));
+  --aur-glass-blur: 26px;
+
+  --aur-card-bg: rgba(255, 255, 255, 0.055);
+  --aur-card-hover: rgba(255, 255, 255, 0.095);
+  --aur-card-active: rgba(255, 255, 255, 0.13);
+  --aur-inset-bg: rgba(7, 11, 24, 0.52);
+  --aur-inset-solid: #0B1122;
+  --aur-stroke-1: rgba(255, 255, 255, 0.12);
+  --aur-stroke-2: rgba(255, 255, 255, 0.075);
+  --aur-stroke-strong: rgba(255, 255, 255, 0.22);
+  --aur-shadow-isle: 0 20px 48px rgba(2, 6, 20, .42), 0 2px 8px rgba(2, 6, 20, .20);
+  --aur-shadow-float: 0 24px 64px rgba(2, 6, 20, .56);
+  --aur-inner-hi: inset 0 1px 0 rgba(255, 255, 255, .09);
+  --aur-diff-add-bg: rgba(52, 211, 153, .11);
+  --aur-diff-add-fg: #6EE7B7;
+  --aur-diff-del-bg: rgba(251, 113, 133, .10);
+  --aur-diff-del-fg: #FDA4AF;
+  --aur-amber-text: #FCD34D;
+
+  /* 与 carttonAnime1.css 共用画布入口：--skin-canvas */
+  --skin-canvas:
+    radial-gradient(55vw 55vw at 8% -12%, var(--aur-orb-1), transparent 70%),
+    radial-gradient(50vw 50vw at 94% -6%, var(--aur-orb-2), transparent 70%),
+    radial-gradient(46vw 46vw at 52% 108%, var(--aur-orb-3), transparent 70%),
+    radial-gradient(36vw 36vw at 88% 92%, var(--aur-orb-4), transparent 70%),
+    #0A1020;
+
+  --bg-primary: rgb(var(--aur-surface-rgb) / var(--aur-island-alpha));
+  --bg-secondary: rgb(var(--aur-surface-rgb) / var(--aur-island-alpha));
+  --bg-tertiary: rgba(255, 255, 255, 0.08);
+  --bg-elevated: var(--aur-elevated-solid);
+  --bg-overlay: rgba(4, 8, 20, 0.5);
+  --text-primary: #EEF3FF;
+  --text-secondary: #B3C0DE;
+  --text-tertiary: #94A3C4;
+  --accent: #56C8F5;
+  --accent-hover: #78D7FA;
+  --accent-contrast: #061829;
+  --border: var(--aur-stroke-2);
+  --border-subtle: var(--aur-stroke-2);
+  --accent-color: var(--accent);
+  --border-color: var(--border);
+  --danger: #FB7185;
+  --success: #34D399;
+  --warning: #FCD34D;
+  --list-hover-bg: rgba(255, 255, 255, 0.07);
+  --surface-card: var(--aur-card-bg);
+  --surface-card-header: rgba(255, 255, 255, 0.04);
+  --surface-control: rgba(255, 255, 255, 0.08);
+  --surface-input: rgba(7, 11, 24, 0.4);
+  --scrollbar-bg: transparent;
+  --scrollbar-thumb: rgba(180, 200, 240, .22);
+  --scrollbar-thumb-hover: rgba(180, 200, 240, .38);
+  --shadow-card: none;
+  --shadow-menu: 0 18px 44px rgba(2, 6, 20, .48);
+  --shadow-dialog: 0 28px 80px rgba(2, 6, 20, .58);
+  --radius-xs: 7px;
+  --radius-sm: 10px;
+  --radius-md: 13px;
+  --radius-lg: 18px;
+}
+
+/* ---------- 3. 晨雾浅色（aurora-light）令牌 ---------- */
+[data-skin="aurora-light"] {
+  color-scheme: light;
+  --aur-surface-rgb: 255 255 255;
+  --aur-surface-solid: #FFFFFF;
+  --aur-elevated-solid: #FFFFFF;
+  --aur-island-alpha: max(0.68, var(--skin-app-opacity, 0.78));
+  --aur-dock-alpha: max(0.88, var(--aur-island-alpha));
+  --aur-glass-blur: 24px;
+
+  --aur-card-bg: rgba(235, 241, 252, 0.76);
+  --aur-card-hover: rgba(224, 234, 252, 0.95);
+  --aur-card-active: rgba(211, 225, 250, 0.95);
+  --aur-inset-bg: rgba(246, 248, 254, 0.94);
+  --aur-inset-solid: #F2F5FC;
+  --aur-stroke-1: rgba(255, 255, 255, 0.96);
+  --aur-stroke-2: rgba(110, 130, 180, 0.14);
+  --aur-stroke-strong: rgba(110, 130, 180, 0.28);
+  --aur-shadow-isle: 0 20px 46px rgba(76, 100, 168, .14), 0 2px 6px rgba(76, 100, 168, .06);
+  --aur-shadow-float: 0 28px 72px rgba(60, 80, 150, .22);
+  --aur-inner-hi: inset 0 1px 0 rgba(255, 255, 255, .92);
+  --aur-diff-add-bg: rgba(16, 185, 129, .11);
+  --aur-diff-add-fg: #047857;
+  --aur-diff-del-bg: rgba(225, 29, 72, .08);
+  --aur-diff-del-fg: #BE123C;
+  --aur-amber-text: #B45309;
+
+  --skin-canvas:
+    radial-gradient(55vw 55vw at 8% -12%, var(--aur-orb-1), transparent 70%),
+    radial-gradient(50vw 50vw at 94% -6%, var(--aur-orb-2), transparent 70%),
+    radial-gradient(46vw 46vw at 52% 108%, var(--aur-orb-3), transparent 70%),
+    radial-gradient(36vw 36vw at 88% 92%, var(--aur-orb-4), transparent 70%),
+    #EDF2FB;
+
+  --bg-primary: rgb(var(--aur-surface-rgb) / var(--aur-island-alpha));
+  --bg-secondary: rgb(var(--aur-surface-rgb) / var(--aur-island-alpha));
+  --bg-tertiary: rgba(235, 241, 252, 0.9);
+  --bg-elevated: #FFFFFF;
+  --bg-overlay: rgba(35, 50, 90, 0.28);
+  --text-primary: #131D36;
+  --text-secondary: #3D4B69;
+  --text-tertiary: #5D6C8B;
+  --accent: #0369A1;
+  --accent-hover: #075985;
+  --accent-contrast: #FFFFFF;
+  --border: rgba(110, 130, 180, 0.2);
+  --border-subtle: var(--aur-stroke-2);
+  --accent-color: var(--accent);
+  --border-color: var(--border);
+  --danger: #E11D48;
+  --success: #059669;
+  --warning: #B45309;
+  --list-hover-bg: rgba(226, 234, 250, 0.86);
+  --surface-card: var(--aur-card-bg);
+  --surface-card-header: rgba(232, 239, 251, 0.85);
+  --surface-control: rgba(234, 240, 251, 0.9);
+  --surface-input: rgba(255, 255, 255, 0.95);
+  --scrollbar-bg: transparent;
+  --scrollbar-thumb: rgba(110, 130, 180, .26);
+  --scrollbar-thumb-hover: rgba(110, 130, 180, .42);
+  --shadow-card: none;
+  --shadow-menu: 0 20px 52px rgba(60, 80, 150, .2);
+  --shadow-dialog: 0 30px 80px rgba(60, 80, 150, .24);
+  --radius-xs: 7px;
+  --radius-sm: 10px;
+  --radius-md: 13px;
+  --radius-lg: 18px;
+}
+
+/* 浅色模式下 4 组强调色文字级对比度微调（白字主按钮始终走 --aur-grad-btn） */
+[data-skin="aurora-light"][data-aurora-hue="sunset"] { --accent: #C2410C; --accent-hover: #9A3412; }
+[data-skin="aurora-light"][data-aurora-hue="emerald"] { --accent: #047857; --accent-hover: #065F46; }
+[data-skin="aurora-light"][data-aurora-hue="glacier"] { --accent: #1D4ED8; --accent-hover: #1E40AF; }
+
+/* 岛模糊半径：低负载纯色模式或系统减少透明效果时关闭 */
+:is([data-skin="aurora"], [data-skin="aurora-light"])[data-aurora-perf="low"] {
+  --aur-island-alpha: 0.96;
+  --aur-dock-alpha: 0.98;
+  --aur-glass-blur: 0px;
+  --aur-card-bg: rgba(127, 145, 190, 0.08);
+}
+
+/* ---------- 4. 伪元素玻璃工具规则 ---------- */
+/* 所有群岛外壳共用的伪元素背板：blur + tint 画在 z-index:-1，不影响内部 fixed 定位后代 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-sidebar,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-panel,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .config-nav,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .file-nav,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .tab-nav,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .claude-hist,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .activity-bar {
+  position: relative;
+  background: transparent !important;
+  border: 1px solid var(--aur-stroke-1);
+  box-shadow: var(--aur-shadow-isle), var(--aur-inner-hi);
+  overflow: hidden;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar::before,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-sidebar::before,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-panel::before,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .config-nav::before,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .file-nav::before,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .tab-nav::before,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .claude-hist::before,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .activity-bar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgb(var(--aur-surface-rgb) / var(--aur-island-alpha));
+  -webkit-backdrop-filter: blur(var(--aur-glass-blur)) saturate(155%);
+  backdrop-filter: blur(var(--aur-glass-blur)) saturate(155%);
+  z-index: -1;
+  pointer-events: none;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"])[data-aurora-perf="low"] .titlebar::before,
+:is([data-skin="aurora"], [data-skin="aurora-light"])[data-aurora-perf="low"] .uwn-sidebar::before,
+:is([data-skin="aurora"], [data-skin="aurora-light"])[data-aurora-perf="low"] .terminal-panel::before,
+:is([data-skin="aurora"], [data-skin="aurora-light"])[data-aurora-perf="low"] .claude-hist::before {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* 不支持 backdrop-filter 时自动提高背板不透明度兜底 */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) {
+    --aur-island-alpha: 0.96;
+    --aur-dock-alpha: 0.98;
+  }
+}
+
+/* 隐藏装饰皮肤的动漫人物覆盖层 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .cartoon-anime1-overlay {
+  display: none !important;
+}
+
+/* ---------- 5. 外层群岛骨架 ---------- */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-container {
+  padding: 10px 12px 8px;
+  row-gap: 10px;
+  background: var(--skin-canvas);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .main-content {
+  gap: 12px;
+  padding: 0;
+  background: transparent;
+  align-items: stretch;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar {
+  height: 44px;
+  min-height: 44px;
+  border-radius: 18px;
+  border-bottom: 1px solid var(--aur-stroke-1);
+  flex-shrink: 0;
+  /* 皮肤选择等弹层渲染在 titlebar 内部（未 Portal）：覆盖公共群岛的 overflow:hidden，
+     并抬高 titlebar 层级，避免弹层被顶栏裁切或被下方 .terminal-panel 等浮岛遮挡。 */
+  overflow: visible;
+  z-index: 50;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-sidebar,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .config-nav,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .file-nav,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .tab-nav,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .claude-hist {
+  border-radius: 20px;
+  border-right: 1px solid var(--aur-stroke-1);
+  align-self: stretch;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .claude-hist.dock-right {
+  border-right: 1px solid var(--aur-stroke-1);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .activity-bar {
+  width: 48px;
+  border-radius: 18px;
+  border-right: 1px solid var(--aur-stroke-1);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .activity-bar-button {
+  border-radius: 12px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .activity-bar-button.active {
+  background: var(--aur-active-grad);
+  color: var(--accent);
+}
+/* 岛间拖拽把手落在 12px 间隙内，不额外撑开距离 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .main-content .resize-handle,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .main-content > .tab-resize-handle {
+  width: 4px;
+  margin: 0 -8px;
+  z-index: 30;
+  position: relative;
+  background: transparent;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .tab-resize-handle {
+  margin-left: -2px;
+  margin-right: -2px;
+}
+/* .nav-panel-slot 保持默认 display:contents，各面板显隐仍由原组件 props 与样式控制 */
+
+/* ---------- 6. 顶栏内部按钮与控件 ---------- */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar-logo {
+  border-radius: 8px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar-title {
+  font-weight: 700;
+  letter-spacing: -0.2px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar-nav-btn,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar-btn {
+  border-radius: 999px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar-nav-btn.active,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar-btn.active {
+  background: var(--aur-active-grad);
+  color: var(--accent);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar-window-controls {
+  gap: 2px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar-window-btn {
+  border-radius: 999px;
+  width: 30px;
+  height: 30px;
+}
+
+/* 皮肤弹窗：使用不透明背板（挂在 titlebar 内未 Portal，避免弹窗内文字透背景） */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .theme-skin-popover {
+  background: var(--bg-elevated);
+  border-color: var(--aur-stroke-strong);
+  border-radius: 18px;
+  box-shadow: var(--aur-shadow-float);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .theme-skin-option {
+  border-radius: 12px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .theme-skin-option.selected {
+  background: var(--aur-active-grad);
+}
+
+/* ---------- 7. 左工作区浮岛（统一树 + 经典导航） ---------- */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-header-title {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-icon-btn {
+  border-radius: 999px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-controls {
+  border-bottom: none;
+  padding: 2px 12px 10px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-search-wrap,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .tab-nav-search,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .config-nav-search,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .file-nav-search {
+  border-radius: 11px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-search-input {
+  border-radius: 11px;
+  background: var(--aur-card-bg);
+  border: 1px solid var(--aur-stroke-2);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-search-input:focus {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-filter-pills {
+  gap: 6px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-pill {
+  border-radius: 999px;
+  background: var(--aur-card-bg);
+  border: 1px solid transparent;
+  font-weight: 600;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-pill.active {
+  background: var(--aur-card-active);
+  border-color: var(--aur-stroke-strong);
+  color: var(--text-primary);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-tree {
+  padding: 2px 8px 10px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-project-block {
+  margin-bottom: 6px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-project-row {
+  border-radius: 10px;
+  font-weight: 600;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-project-row.selected {
+  background: var(--aur-active-grad);
+  box-shadow: none;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-session-row {
+  border-radius: 13px;
+  height: auto;
+  min-height: 34px;
+  padding: 6px 9px;
+  margin-bottom: 2px;
+  border: 1px solid transparent;
+  font-weight: 500;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-session-row:hover {
+  background: var(--aur-card-bg);
+  color: var(--text-primary);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-session-row.active {
+  background: var(--aur-active-grad);
+  border-color: var(--aur-active-border);
+  color: var(--text-primary);
+  box-shadow: none;
+  font-weight: 600;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-session-row.active .uwn-session-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+/* 统一树内的状态灯：运行/待审批加柔光呼吸 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-status-dot {
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 14%, transparent);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-type-badge {
+  border-radius: 7px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-cmd-list .uwn-cmd-item,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-cmd-row {
+  border-radius: 9px;
+}
+
+/* 经典模式 ConfigNav / FileNav / TabNav 内树项圆角与选中胶囊 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .tree-item {
+  border-radius: 10px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .tree-item.selected {
+  background: var(--aur-active-grad);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+
+/* 浅色极光：会话标签选中态胶囊。沿用随氛围色切换的 --aur-active-grad / --accent，
+   避免深色块或自定义实色底上深字低对比的问题，并统一 SessionTreeItem（.tree-name / 摘要行）配色。 */
+:is([data-skin="aurora-light"]) .tab-nav-item.active,
+:is([data-skin="aurora-light"]) .tab-nav-settings-btn.active {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 17%, #ffffff), color-mix(in srgb, var(--accent) 9%, #ffffff));
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--accent);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 12%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+:is([data-skin="aurora-light"]) .tab-nav-item.active:hover,
+:is([data-skin="aurora-light"]) .tab-nav-settings-btn.active:hover {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 22%, #ffffff), color-mix(in srgb, var(--accent) 12%, #ffffff));
+  color: var(--accent-hover, var(--accent));
+}
+:is([data-skin="aurora-light"]) .tab-nav-item.active::before,
+:is([data-skin="aurora-light"]) .tab-nav-settings-btn.active::before {
+  left: 4px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--aur-grad-btn);
+}
+:is([data-skin="aurora-light"]) .tab-nav-item.active .tab-nav-name,
+:is([data-skin="aurora-light"]) .tab-nav-item.active .tab-nav-task-summary,
+:is([data-skin="aurora-light"]) .tab-nav-item.active .tree-name,
+:is([data-skin="aurora-light"]) .tab-nav-settings-btn.active .tab-nav-name {
+  /* .tree-name 上可能带会话 tabColor 的行内色值，选中胶囊底色较浅时需统一拉回高对比强调色 */
+  color: var(--accent) !important;
+  font-weight: 600;
+}
+:is([data-skin="aurora-light"]) .tab-nav-item.active .tab-nav-uptime {
+  color: color-mix(in srgb, var(--accent) 78%, #475569);
+}
+:is([data-skin="aurora-light"]) .tab-nav-item.active:hover .tree-item-close {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .panel-titlebar {
+  background: transparent !important;
+  border-bottom: none;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .config-nav > div,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .file-nav > div {
+  border-bottom-color: var(--aur-stroke-2);
+}
+
+/* ---------- 8. 中央主工作岛与标签 ---------- */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-panel {
+  border-radius: 22px;
+  border: 1px solid var(--aur-stroke-1);
+  background: transparent;
+}
+/* 内容区容器透出主岛毛玻璃，内层卡片自带底色 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-panel .terminal-content,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-panel .terminal-tab-content,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-panel .agent-chat-tab-content,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-panel .agent-chat-page,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-panel .git-history-tab-content {
+  background: transparent;
+}
+/* xterm 容器保留自己的实色终端底，不模糊 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-instance,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-xterm {
+  backdrop-filter: none !important;
+}
+
+/* 终端标签轨道（仅 classic 非 enableTabNav 分支会出现 TerminalTabBar）：
+   滚动容器不加 backdrop-filter，避免 fixed 菜单错位 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-tab-bar {
+  background: var(--aur-card-bg) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid var(--aur-stroke-2);
+  border-radius: 999px;
+  margin: 8px 12px 6px;
+  padding: 3px;
+  gap: 3px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-tab {
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-weight: 500;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-tab:hover {
+  background: var(--aur-card-bg);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-tab.active {
+  background: var(--aur-card-active);
+  border-color: var(--aur-stroke-strong);
+  color: var(--text-primary);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .12), var(--aur-inner-hi);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-tab-close {
+  border-radius: 50%;
+}
+
+/* 快捷运行栏（unified topBar） */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .workspace-run-bar {
+  background: transparent;
+  border-bottom: 1px solid var(--aur-stroke-2);
+  border-radius: 0;
+  padding: 8px 14px;
+  margin: 0;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .workspace-run-bar select,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .workspace-run-bar button {
+  border-radius: 999px;
+}
+
+/* 终端分屏：12px 岛式间隙 + 圆角窗格 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-content.split-grid {
+  gap: 12px !important;
+  padding: 8px 12px 12px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-content.split-grid .split-cell,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-content.split-grid .terminal-tab-content {
+  border-radius: 14px;
+  border: 1px solid var(--aur-stroke-2);
+  overflow: hidden;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .split-blank {
+  background: var(--aur-card-bg) !important;
+  border: 1.5px dashed var(--aur-stroke-strong) !important;
+  border-radius: 14px;
+  color: var(--text-secondary);
+}
+
+/* ---------- 9. 底部悬浮状态胶囊群（无通栏实色条） ---------- */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar {
+  height: 32px;
+  background: transparent !important;
+  border-top: none;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  align-items: center;
+  gap: 6px;
+  overflow: visible;
+  z-index: 40;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar-divider {
+  display: none !important;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar-item,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar .git-nav-bar,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar .statusbar-git-entry,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar .scheduled-tasks-status-entry > button {
+  background: rgb(var(--aur-surface-rgb) / 0.58);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--aur-stroke-1);
+  border-radius: 999px;
+  height: 28px;
+  padding: 0 11px;
+  margin-right: 4px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar-item.active,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar-item:hover {
+  background: rgb(var(--aur-surface-rgb) / 0.85);
+  color: var(--text-primary);
+  border-color: var(--aur-stroke-strong);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar-right {
+  gap: 0;
+  align-items: center;
+}
+/* 待审批/告警胶囊保持醒目琥珀（StatusBarAgentActivity 内的告警类） */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar [class*="attention"],
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar [class*="warn"] {
+  border-color: color-mix(in srgb, var(--warning) 38%, transparent);
+}
+
+/* ---------- 10. AI 对话：页头、气泡、工具与卡片 ---------- */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-chat-header {
+  background: transparent;
+  border-bottom: 1px solid var(--aur-stroke-2);
+  padding: 10px 16px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-btn,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-btn.small {
+  border-radius: 999px;
+  font-weight: 600;
+  border-color: var(--aur-stroke-1);
+  background: var(--aur-card-bg);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-btn:hover:not(:disabled) {
+  background: var(--aur-card-hover);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-btn.primary,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-btn.active-plan {
+  background: var(--aur-grad-btn);
+  border-color: transparent;
+  color: #FFFFFF;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-btn.active-plan {
+  background: color-mix(in srgb, var(--aur-accent-2) 22%, transparent);
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--aur-accent-2) 38%, transparent);
+}
+
+/* 用户气泡：渐变薄底圆角气泡；AI 回复不套重框，直接在玻璃背板上排版 */
+/* 覆盖 AgentChat-orca.css 的高优先级 align-left / align-right 规则 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-chat-page.native .agent-chat-messages.align-right .agent-bubble.user,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-bubble.user {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 22%, transparent), color-mix(in srgb, var(--aur-accent-2) 26%, transparent));
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  border-radius: 20px 20px 6px 20px;
+  padding: 11px 16px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--text-primary);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-chat-page.native .agent-chat-messages.align-right .agent-bubble.user {
+  max-width: min(78%, 760px);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-chat-page.native .agent-chat-messages.align-left .agent-bubble.user {
+  border-radius: 18px;
+  border-left: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-bubble.assistant,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-chat-page.native .agent-bubble.assistant {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 2px 0;
+  font-size: 13.5px;
+  line-height: 1.75;
+  max-width: 100%;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-bubble.assistant code,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-chat-markdown code {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-bubble.assistant pre {
+  background: var(--aur-inset-bg);
+  border: 1px solid var(--aur-stroke-1);
+  border-radius: 14px;
+  padding: 12px 14px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-file-link {
+  color: var(--accent);
+}
+
+/* 工具卡与思考折叠：柔和内卡 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-tcard,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-thinking-panel,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-tool-body-wrap {
+  border-radius: 14px;
+  background: var(--aur-card-bg);
+  border-color: var(--aur-stroke-2);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-tcard-head {
+  font-weight: 600;
+}
+
+/* 审批卡：琥珀柔光大卡（最高视觉权重） */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-approval-card {
+  border-radius: 20px;
+  padding: 15px 17px;
+  border: 1px solid color-mix(in srgb, #F59E0B 40%, transparent);
+  background: linear-gradient(145deg, rgba(245, 158, 11, 0.13), rgba(245, 158, 11, 0.035));
+  box-shadow: 0 12px 32px rgba(245, 158, 11, 0.08);
+  gap: 10px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-approval-title {
+  color: var(--aur-amber-text);
+  font-size: 13px;
+  font-weight: 700;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-approval-command {
+  border-radius: 12px;
+  background: var(--aur-inset-bg);
+  border: 1px solid var(--aur-stroke-1);
+  padding: 10px 12px;
+  font-size: 12px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-approval-option {
+  border-radius: 12px;
+  border-color: var(--aur-stroke-1);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-approval-option.selected {
+  border-color: var(--accent);
+  background: var(--aur-active-grad);
+}
+
+/* Todo 与变更文件卡（只作用于卡片容器本身，不污染内部行/文字/图标） */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-todo-card {
+  border-radius: 16px;
+  background: var(--aur-card-bg);
+  border: 1px solid var(--aur-stroke-2);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-todo-bar {
+  border-radius: 99px;
+  height: 4px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-todo-bar > span {
+  background: linear-gradient(90deg, var(--accent), var(--aur-accent-2));
+  border-radius: 99px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-session-changed-card,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-changed-files-card,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-diff-card,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-turn-diff,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-code-block {
+  border-radius: 16px;
+  background: var(--aur-card-bg);
+  border-color: var(--aur-stroke-2);
+  overflow: hidden;
+}
+
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-code-block {
+  background: var(--aur-inset-bg);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-docked-approvals {
+  margin-bottom: 10px;
+}
+
+/* 对话顶栏、滚动区与输入坞 footer 透出主岛玻璃，让输入卡真正悬浮 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-chat-page.native .agent-chat-header,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-chat-page.native .agent-chat-body,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-chat-page.native .agent-chat-messages,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-chat-page.native .agent-chat-composer,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-composer-dock {
+  background: transparent !important;
+  border-top-color: transparent;
+  border-bottom-color: transparent;
+}
+
+/* ---------- 11. 悬浮输入坞 ---------- */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-composer-card {
+  border-radius: 24px;
+  background: rgb(var(--aur-surface-rgb) / var(--aur-dock-alpha));
+  border: 1px solid var(--aur-stroke-strong);
+  box-shadow: var(--aur-shadow-float);
+  backdrop-filter: none !important;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  box-shadow: var(--aur-shadow-float), 0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-composer-card.is-drag-over {
+  border-style: dashed;
+  border-color: var(--accent);
+  background: var(--aur-active-grad);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-composer-toolbar .agent-btn,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-mode-pill,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-context-pill {
+  border-radius: 999px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-composer-send-btn {
+  border-radius: 999px;
+  background: var(--aur-grad-btn) !important;
+  color: #FFFFFF !important;
+  border: none !important;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-composer-send-btn span {
+  color: #FFFFFF !important;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-file-chip {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+}
+
+/* ---------- 12. Git Diff 颜色令牌 ---------- */
+/* Git 提交/变更 Diff 使用仓库统一的深色 Monaco（vs-dark 全局固定），作为「深色代码岛」嵌入浮岛 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .git-history-diff,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .git-changes-diff {
+  border-radius: 14px;
+  border: 1px solid var(--aur-stroke-2);
+  overflow: hidden;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .git-history-diff-editor {
+  margin: 0 6px 6px;
+  border-radius: 12px;
+  overflow: hidden;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) [class*="diff-line-add"],
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .diff-add,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .line-add {
+  background: var(--aur-diff-add-bg);
+  color: var(--aur-diff-add-fg);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) [class*="diff-line-del"],
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .diff-del,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .line-del {
+  background: var(--aur-diff-del-bg);
+  color: var(--aur-diff-del-fg);
+}
+
+/* ---------- 13. 全局浮层：右键菜单、下拉、命令面板、Toast、模态对话框 ---------- */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .context-menu,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-popover,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-mention-menu,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-width-popover {
+  background: var(--bg-elevated);
+  border: 1px solid var(--aur-stroke-strong);
+  border-radius: 14px;
+  box-shadow: var(--aur-shadow-menu);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .context-menu-item {
+  border-radius: 8px;
+  margin: 1px 4px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .context-menu-item:hover {
+  background: var(--aur-active-grad);
+}
+
+/* 这些浮层在自身样式里使用半透明的 --bg-primary / --bg-secondary，且 portal 到 body 悬浮，
+   必须强制改为不透明 --bg-elevated，防止下方终端/对话文字透出重叠。 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .git-popover,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .git-history-context-menu,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .new-terminal-project-menu,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-slash-menu,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .resource-trend-tooltip {
+  background: var(--bg-elevated) !important;
+  border-color: var(--aur-stroke-strong);
+  border-radius: 14px;
+  box-shadow: var(--aur-shadow-menu);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .git-popover.git-popover-floating {
+  width: 256px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .git-hub-tile span {
+  white-space: nowrap;
+}
+
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-palette {
+  background: rgb(var(--aur-surface-rgb) / 0.96);
+  border-radius: 20px;
+  border-color: var(--aur-stroke-strong);
+  box-shadow: var(--aur-shadow-dialog);
+  backdrop-filter: none;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-palette-item.active,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-palette-item:hover {
+  background: var(--aur-active-grad);
+}
+
+/* Dialog 统一 Portal 到 body，外层表面可安全使用伪元素玻璃 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .tb-dialog-surface {
+  background: transparent !important;
+  border: 1px solid var(--aur-stroke-1);
+  border-radius: 24px;
+  box-shadow: var(--aur-shadow-dialog);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .tb-dialog-surface::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgb(var(--aur-surface-rgb) / max(0.84, var(--aur-island-alpha)));
+  -webkit-backdrop-filter: blur(28px) saturate(150%);
+  backdrop-filter: blur(28px) saturate(150%);
+  z-index: -1;
+  pointer-events: none;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"])[data-aurora-perf="low"] .tb-dialog-surface::before {
+  background: var(--aur-surface-solid);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .tb-dialog-header {
+  background: transparent;
+  border-bottom-color: var(--aur-stroke-2);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .tb-dialog-close {
+  border-radius: 50%;
+}
+/* 设置中心「岛中岛」：内层导航与表单卡只叠半透明色，不叠加模糊 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .settings-dialog .settings-nav {
+  background: var(--aur-card-bg);
+  border-right: none;
+  border-radius: 16px;
+  margin: 10px 0 10px 10px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .settings-dialog .settings-body {
+  background: transparent;
+  padding: 10px 12px 10px 10px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .settings-dialog .settings-card-group,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .settings-dialog .settings-panel-card {
+  background: var(--aur-card-bg);
+  border: 1px solid var(--aur-stroke-2);
+  border-radius: 16px;
+  box-shadow: none;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .settings-dialog .card-group-header {
+  background: rgba(127, 145, 190, 0.05);
+  border-bottom-color: var(--aur-stroke-2);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .settings-nav-item {
+  border-radius: 10px;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .settings-nav-item.active {
+  background: var(--aur-active-grad);
+  border-color: var(--aur-active-border);
+  color: var(--text-primary);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .layout-scheme-card {
+  border-radius: 14px;
+  background: var(--aur-card-bg);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .layout-scheme-card.active {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--aur-active-grad);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .btn-primary {
+  background: var(--aur-grad-btn);
+  border-color: transparent;
+  color: #FFFFFF;
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .btn-secondary {
+  border-radius: 999px;
+  background: var(--aur-card-bg);
+  border-color: var(--aur-stroke-1);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) input[type="text"],
+:is([data-skin="aurora"], [data-skin="aurora-light"]) input[type="password"],
+:is([data-skin="aurora"], [data-skin="aurora-light"]) input[type="number"],
+:is([data-skin="aurora"], [data-skin="aurora-light"]) select,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) textarea {
+  border-radius: 10px;
+}
+
+/* 定时任务与用量中心卡片内层化 */
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .st-kpi-card,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) [class*="st-kpi"],
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .st-card,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) [class*="uc-card"] {
+  border-radius: 16px;
+}
+
+/* ---------- 14. 窄屏响应式（平板/手机浏览器完整网页构建） ---------- */
+@media (max-width: 1180px) {
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .app-container {
+    padding: 8px 8px 6px;
+    row-gap: 8px;
+  }
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .main-content {
+    gap: 8px;
+  }
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar [class*="optional"] {
+    display: none !important;
+  }
+}
+@media (max-width: 760px) {
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .app-container {
+    padding: 6px 6px 4px;
+    row-gap: 6px;
+  }
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar {
+    height: 42px;
+    min-height: 42px;
+    border-radius: 15px;
+  }
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .terminal-panel,
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-sidebar,
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .claude-hist {
+    border-radius: 16px;
+  }
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-composer-card {
+    border-radius: 20px;
+  }
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-bubble.user {
+    border-radius: 18px 18px 6px 18px;
+    max-width: 90%;
+  }
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar-item {
+    padding: 0 8px;
+    height: 26px;
+  }
+  /* 窄屏（含手机浏览器）：侧栏打开时作为悬浮玻璃抽屉覆盖在终端上，不把终端挤成窄条；
+     顶栏「隐藏/显示工作区」按钮照常卸载/挂载 .uwn-sidebar。 */
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .main-content {
+    position: relative;
+  }
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .nav-panel-slot:has(> .uwn-sidebar) {
+    display: contents;
+  }
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-sidebar {
+    position: absolute;
+    left: 2px;
+    top: 0;
+    bottom: 0;
+    z-index: 80;
+    width: min(300px, calc(100vw - 44px)) !important;
+    max-height: none;
+    box-shadow: var(--aur-shadow-float);
+  }
+}
+
+/* 减少动态效果与低负载纯色下关闭一切发光呼吸与背景运动 */
+@media (prefers-reduced-motion: reduce) {
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-status-dot,
+  :is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar-dot {
+    animation: none !important;
+  }
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"])[data-aurora-perf="low"] .uwn-status-dot {
+  animation: none !important;
+}
+
+/* ---------- 15. 外观设置中 Aurora 专属色卡（全皮肤通用样式） ---------- */
+.aurora-hue-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+.aurora-hue-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 13px;
+  border: 1.5px solid var(--border);
+  background: var(--surface-card);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+.aurora-hue-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.aurora-hue-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.aurora-hue-swatch {
+  display: block;
+  height: 32px;
+  border-radius: 9px;
+}
+.aurora-hue-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.aurora-hue-meta svg {
+  color: var(--accent);
+}
+.aurora-hue-desc {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  line-height: 1.4;
+}
+@media (max-width: 720px) {
+  .aurora-hue-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
