@@ -61,10 +61,27 @@ static DESKTOP_OPEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 fn desktop_open_set() -> &'static Mutex<HashSet<String>> {
     DESKTOP_OPEN.get_or_init(|| Mutex::new(HashSet::new()))
 }
+/// 桌面端打开集合变化事件：网页与桌面远程工作区据此增量补开桌面已打开的原生会话标签。
+pub const DESKTOP_OPEN_SESSIONS_CHANGED_EVENT: &str = "desktop-open-sessions-changed";
+
+/// 返回集合是否发生变化；拆出纯内存替换便于单测且不触发全局 APP 广播。
+fn replace_desktop_open(ids: Vec<String>) -> bool {
+    let next: HashSet<String> = ids.into_iter().filter(|id| !id.trim().is_empty()).collect();
+    if let Ok(mut open) = desktop_open_set().lock() {
+        if *open == next { return false; }
+        *open = next;
+        return true;
+    }
+    false
+}
+
 /// 整体替换桌面端打开集合：打开/关闭标签、启动恢复标签页都会触发一次上报。
 pub fn set_desktop_open(ids: Vec<String>) {
-    let ids = ids.into_iter().filter(|id| !id.trim().is_empty()).collect();
-    if let Ok(mut open) = desktop_open_set().lock() { *open = ids; }
+    if !replace_desktop_open(ids) { return; }
+    // AppHandle::emit 同时写入 Tauri 窗口与 Web EventBus（/ws/events），远端无需轮询。
+    if let Some(app) = APP.get() {
+        let _ = app.emit(DESKTOP_OPEN_SESSIONS_CHANGED_EVENT, json!({ "type": "desktop-open-changed" }));
+    }
 }
 fn is_desktop_open(id: &str) -> bool {
     desktop_open_set().lock().map(|open| open.contains(id)).unwrap_or(false)

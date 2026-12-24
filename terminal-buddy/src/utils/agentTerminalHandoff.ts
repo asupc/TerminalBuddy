@@ -8,7 +8,7 @@ import { useAppStore, type NativeAgentTab } from '../stores/appStore';
 import { resumeClaudeSession } from '../components/claude-history/resumeClaudeSession';
 import { resumeCodexSession } from '../components/claude-history/resumeCodexSession';
 import { resumeAntigravitySession } from '../components/claude-history/resumeAntigravitySession';
-import { launchTerminalFromAgentTab } from './agentTabTerminalLaunch';
+import { launchTerminalFromAgentTab, terminalModelRef } from './agentTabTerminalLaunch';
 
 /**
  * 原生会话 → 原始 CLI 终端：
@@ -39,13 +39,13 @@ export async function handoffNativeSessionToTerminal(
     return;
   }
 
-  const vendorRef = session?.providerId && !session.providerId.startsWith('default:') && session.model
-    ? {
-        providerId: session.providerId,
-        modelId: session.model,
-        reasoningEffort: session.reasoningEffort ?? undefined,
-      }
-    : undefined;
+  // session.providerId 是目录 ID（`llm:` / `codex:` / `claude:` / `antigravity:` / `default:`），
+  // 终端引用标记只接受剥掉前缀后的供应商主键（`default:`、旧 `claude:` 等不可展开时退回基础命令）。
+  const provider = session?.provider === 'claude' || session?.provider === 'codex' || session?.provider === 'antigravity'
+    ? session.provider
+    : tab.provider;
+  const ref = session ? terminalModelRef(session) : null;
+  const vendorRef = ref && provider !== 'antigravity' ? ref : undefined;
 
   const target = {
     sessionId: threadId,
@@ -53,15 +53,16 @@ export async function handoffNativeSessionToTerminal(
     projectDir: workDir,
   };
 
-  if (tab.provider === 'claude') {
+  if (provider === 'claude') {
     await resumeClaudeSession(target, vendorRef, { forceNew: true });
-  } else if (tab.provider === 'codex') {
+  } else if (provider === 'codex') {
     await resumeCodexSession(target, vendorRef);
   } else {
-    const accountId = session?.providerId && !session.providerId.startsWith('default:')
-      ? session.providerId
-      : undefined;
-    await resumeAntigravitySession(target, accountId !== undefined ? { accountId } : undefined);
+    const rawProviderId = session?.providerId ?? '';
+    const accountId = rawProviderId.startsWith('antigravity:')
+      ? rawProviderId.slice('antigravity:'.length)
+      : null;
+    await resumeAntigravitySession(target, { accountId });
   }
   showToast('已在 CLI 终端中接管当前会话', 'success');
 }

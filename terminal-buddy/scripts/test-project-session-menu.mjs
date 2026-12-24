@@ -107,6 +107,7 @@ const { TabContextMenu } = load('src/components/shell/TabContextMenu.tsx', {
   '../../utils/claudeLaunch': claudeLaunch,
   '../../utils/taskLaunchInfo': { getTaskLaunchInfo: () => undefined },
   '../../utils/agentCommands': agentCommands,
+  '../../utils/agentTerminalHandoff': { handoffTerminalToNativeSession: async () => {} },
   '../shared/ClaudeModelMenuSection': { ClaudeModelMenuSection: () => null },
   '../claude-history/resumeClaudeSession': { resumeClaudeSession: async () => {} },
   '../../services/tauri': tauri,
@@ -290,6 +291,7 @@ const { AgentTabContextMenu } = load('src/components/shell/AgentTabContextMenu.t
   '../../utils/agentTabTerminalLaunch': {
     describeAgentLaunchConfig: () => ({ hint: '', exact: true }), launchTerminalFromAgentTab() {},
   },
+  '../../utils/agentTerminalHandoff': { handoffNativeSessionToTerminal: async () => {} },
   '../agent-chat/ChatExport': { exportChatAsMarkdown: async () => {}, exportChatAsHtml: async () => {} },
   './AgentTabContextMenu.css': {},
 });

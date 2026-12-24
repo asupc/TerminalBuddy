@@ -306,6 +306,8 @@ export interface AiSessionCreatedFrame {
 export const AI_SESSION_UPDATE_EVENT = 'ai-session-update';
 /** 新建或从历史恢复了一个原生会话（可能来自手机 App / 其他客户端）。 */
 export const AI_SESSION_CREATED_EVENT = 'ai-session-created';
+/** 桌面端当前打开的原生会话集合发生变化（服务端只在集合真变化时广播，不含会话详情）。 */
+export const DESKTOP_OPEN_SESSIONS_EVENT = 'desktop-open-sessions-changed';
 /** 会话被删除（可能来自其他客户端），payload 为会话 ID。 */
 export const AI_SESSION_REMOVED_EVENT = 'ai-session-removed';
 

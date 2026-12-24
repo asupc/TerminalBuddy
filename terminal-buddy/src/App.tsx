@@ -2,6 +2,7 @@ import { useTerminalTaskSummaries } from './hooks/useTerminalTaskSummaries';
 import { useAgentTabStatusSync } from './hooks/useAgentTabStatusSync';
 import { useAgentSessionCreatedSync } from './hooks/useAgentSessionCreatedSync';
 import { useDesktopOpenSessionSync } from './hooks/useDesktopOpenSessionSync';
+import { useDesktopOpenTabsSync } from './hooks/useDesktopOpenTabsSync';
 import { lazy, memo, Suspense, useEffect, useState, useCallback, useRef } from 'react';
 import { getCurrentWindow } from './services/remoteWorkspace/window';
 import { listen } from './services/remoteWorkspace/events';
@@ -32,6 +33,7 @@ import { notifyTerminalPanelResize, TERMINAL_RESIZE_EVENT, type TerminalResizeDe
 import { initializeClaudeNotificationActions } from './services/claudeNotification';
 import { initAppHotkeys, registerHotkeyAction } from './services/hotkeys';
 import { restoreTabs, launchTerminalSession, reconcileBackendSessions, markStartupRestoreComplete, scheduleBrowserResync, restoreAgentChatTabs } from './services/sessionRestore';
+import { startDesktopOpenTabsSync } from './services/desktopOpenTabsSync';
 import { useExitConfirm } from './hooks/useExitConfirm';
 import { clientTerminalOwner, isBrowserClient, isWebBackend } from './services/platform';
 
@@ -46,6 +48,7 @@ const AppBackgroundSync = memo(() => {
   useAgentTabStatusSync();
   useAgentSessionCreatedSync();
   useDesktopOpenSessionSync();
+  useDesktopOpenTabsSync();
   return null;
 });
 
@@ -378,6 +381,9 @@ function App() {
       // 恢复完成后补一次账：启动期间（WebView 就绪前）建立的会话没有 terminal-created
       // 事件可收，默认终端 handoff 冷启动就属于这一类。
       await reconcileBackendSessions();
+      // 远端（网页 / 桌面远程工作区）本地页签恢复完成后，再补齐桌面端当前已打开的原生会话标签；
+      // 放到恢复之后是为了不干扰 restoreNativeAgentTabs 对 web_saved_tabs 的恢复。
+      if (isWebBackend()) await startDesktopOpenTabsSync();
     })().finally(() => {
       // 启动流程结束（成功或失败）后才允许 web-resync 走重启恢复，避免与初始恢复并发。
       markStartupRestoreComplete();

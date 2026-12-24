@@ -13,7 +13,7 @@ import { useAppStore, type NativeAgentTab } from '../stores/appStore';
  * 因此只有这两种来源能原样复用；`claude:` 是 Docker 网页端旧供应商链路
  * （SQLite + 改写 settings.json）的 ID，终端没有对应展开实现，只能退回基础命令。
  */
-function terminalRef(session: AiSession): CodexModelRef | null {
+export function terminalModelRef(session: AiSession): CodexModelRef | null {
   const providerId = session.providerId ?? '';
   const sep = providerId.indexOf(':');
   if (sep <= 0) return null;
@@ -34,7 +34,7 @@ function terminalRef(session: AiSession): CodexModelRef | null {
  */
 export function describeAgentLaunchConfig(session: AiSession | null): { exact: boolean; hint: string } {
   if (!session) return { exact: false, hint: '会话已不可读取，将按 Agent 基础命令启动' };
-  if (terminalRef(session)) return { exact: true, hint: '沿用该会话的供应商与模型启动（不续接原会话）' };
+  if (terminalModelRef(session)) return { exact: true, hint: '沿用该会话的供应商与模型启动（不续接原会话）' };
   return { exact: false, hint: '该供应商仅支持原生会话，终端将按 Agent 基础命令启动' };
 }
 
@@ -60,7 +60,7 @@ export async function launchTerminalFromAgentTab(tab: NativeAgentTab): Promise<v
   const projectPath = session?.projectPath ?? tab.projectPath;
   const provider = session?.provider ?? tab.provider;
   const project = projectPath ? projectForDirectory(store.projects, projectPath) : undefined;
-  const ref = session ? terminalRef(session) : null;
+  const ref = session ? terminalModelRef(session) : null;
   const command = ref
     ? provider === 'codex'
       ? buildCodexRefCommand(ref.providerId, ref.modelId, currentCodexCommand(), ref.reasoningEffort)

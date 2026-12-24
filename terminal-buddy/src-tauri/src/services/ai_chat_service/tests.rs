@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn desktop_open_set_only_reports_real_set_changes() {
+    replace_desktop_open(Vec::new());
+    assert!(replace_desktop_open(vec!["a".into(), "b".into(), "a".into(), " ".into()]));
+    assert!(is_desktop_open("a") && is_desktop_open("b"));
+    // 顺序与重复项变化不算变化，避免桌面重复上报造成事件风暴。
+    assert!(!replace_desktop_open(vec!["b".into(), "a".into()]));
+    assert!(replace_desktop_open(vec!["b".into(), "c".into()]));
+    assert!(!is_desktop_open("a") && is_desktop_open("c"));
+    assert!(replace_desktop_open(Vec::new()));
+    assert!(!is_desktop_open("b") && !is_desktop_open("c"));
+}
+
+#[test]
 fn imported_history_keeps_message_ids_text_tools_and_timestamps() {
     let history = serde_json::from_value(json!({
         "total": 4, "title": "Codex 历史", "projectDir": "/project", "model": null,
