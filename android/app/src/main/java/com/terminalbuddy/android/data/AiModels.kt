@@ -31,6 +31,7 @@ data class AiTodo(
     val content: String,
     val status: String = "pending",
     val activeForm: String? = null,
+    val id: String? = null,
 )
 
 /** 子代理（Subagent）运行状态快照。 */
