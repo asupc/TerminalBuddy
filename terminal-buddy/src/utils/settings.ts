@@ -58,6 +58,15 @@ export type MarkdownDefaultViewMode = 'source' | 'split' | 'preview';
 export type AgentMessageAlignment = 'right' | 'left';
 /** 原生会话内容宽度百分比：50%–100% 任意整数（默认 80%，100% 时左右两边对齐）。 */
 export type AgentChatWidth = number;
+/** 原生新会话默认执行权限：null 沿用 Agent 管理全局设置。 */
+export type AgentDefaultPermissionMode = 'default' | 'acceptEdits' | 'bypassPermissions' | null;
+
+export const normalizeAgentDefaultPermissionMode = (value: unknown): AgentDefaultPermissionMode => (
+  value === 'default' || value === 'acceptEdits' || value === 'bypassPermissions' ? value : null
+);
+
+export const getDefaultAgentPermissionMode = (): AgentDefaultPermissionMode =>
+  normalizeAgentDefaultPermissionMode(getAppSettings().defaultAgentPermissionMode);
 
 export const AGENT_CHAT_WIDTH_MIN = 50;
 export const AGENT_CHAT_WIDTH_MAX = 100;
@@ -138,6 +147,8 @@ export interface AppSettings {
   webApiShareSessions: boolean;
   /** 新会话形态：true = 原生会话，false = 终端接力（默认）。只影响之后新建的会话。 */
   nativeChatSessions: boolean;
+  /** 原生新会话默认执行权限：null 沿用 Agent 管理中的全局默认设置。 */
+  defaultAgentPermissionMode: AgentDefaultPermissionMode;
   /** 用户消息快捷定位：在原生会话与 TUI 终端右侧显示用户消息导轨（默认开启）。 */
   messageQuickJump: boolean;
   /** 打开项目对应的 Agent 会话时，在右侧常驻显示该 Agent 的会话历史。 */
@@ -208,6 +219,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   breathingLightCustomColor: '#FFC107',
   webApiShareSessions: false,
   nativeChatSessions: false,
+  defaultAgentPermissionMode: null,
   messageQuickJump: true,
   agentRightHistoryPinned: false,
   agentMessageAlignment: 'right',
@@ -361,6 +373,7 @@ export const initAppSettings = async (): Promise<void> => {
         && parsed.agentComposerHeight >= 32
         ? Math.round(parsed.agentComposerHeight)
         : null;
+      parsed.defaultAgentPermissionMode = normalizeAgentDefaultPermissionMode(parsed.defaultAgentPermissionMode);
       _cachedSettings = parsed as AppSettings;
       applyAppOpacity(getAppSettings());
       window.dispatchEvent(new CustomEvent('app-settings-changed'));

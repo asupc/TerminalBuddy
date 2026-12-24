@@ -28,6 +28,7 @@ export function contextSummary(context: AiContextUsage | null | undefined): stri
   const percent = contextPercent(context);
   if (percent != null) return `上下文 ${percent}%（${compact(context!.usedTokens)} / ${compact(context!.windowTokens)}）`;
   if (context?.usedTokens) return `上下文 ${compact(context.usedTokens)}`;
+  if (context?.windowTokens) return `上下文容量 ${compact(context.windowTokens)}`;
   return '上下文 —';
 }
 

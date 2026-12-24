@@ -175,7 +175,7 @@ pub async fn ai_session_resume_history(agent: String, session_id: String, provid
             provider: "claude".into(), provider_id, project_path: String::new(), model,
             reasoning_effort,
             resume_session_id: Some(session_id),
-            plan_mode: false, use_worktree: false, worktree_branch: None,
+            plan_mode: false, use_worktree: false, worktree_branch: None, permission_mode: None,
         }),
         "codex" => {
             let history = codex_history_service::get_replay(&session_id, 0, usize::MAX)?;
@@ -187,7 +187,7 @@ pub async fn ai_session_resume_history(agent: String, session_id: String, provid
             provider: "antigravity".into(), provider_id, project_path: String::new(), model,
             reasoning_effort,
             resume_session_id: Some(session_id),
-            plan_mode: false, use_worktree: false, worktree_branch: None,
+            plan_mode: false, use_worktree: false, worktree_branch: None, permission_mode: None,
         }),
         _ => Err("未知 Agent，请选择 Claude、Codex 或 Antigravity".into()),
     }).await

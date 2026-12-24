@@ -1510,6 +1510,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           { value: 'high', name: '高' },
           { value: 'xhigh', name: '极高' },
           { value: 'max', name: '最高' },
+          { value: 'ultra', name: '终极' },
         ],
       }];
     }
@@ -1524,6 +1525,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           { value: 'low', name: '低' },
           { value: 'medium', name: '中' },
           { value: 'high', name: '高' },
+          { value: 'xhigh', name: '极高' },
           { value: 'max', name: '最高' },
         ],
       }];

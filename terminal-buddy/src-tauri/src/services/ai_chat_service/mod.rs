@@ -795,11 +795,14 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
         return resume_from_history(owner, input, &resume_id);
     }
     let selection = super::ai_catalog_service::session_selection(&input)?;
+    let permission_mode = normalize_permission_mode(input.permission_mode.as_deref())?;
     let id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().timestamp_millis();
     let initial_model = input.model.filter(|m| !m.trim().is_empty());
     let initial_provider_id = selection.as_ref().map(|(id, _)| id.as_str());
-    let mut initial_config_options = match input.provider.as_str() { "antigravity" => cached_acp_config_options(initial_provider_id), "codex" => vec![codex_reasoning_config_option(input.reasoning_effort.as_deref())], "claude" => vec![claude_reasoning_config_option(input.reasoning_effort.as_deref())], _ => Vec::new() };
+    let default_effort = super::ai_catalog_service::configured_default_effort(
+        &input.provider, initial_provider_id, initial_model.as_deref());
+    let mut initial_config_options = match input.provider.as_str() { "antigravity" => cached_acp_config_options(initial_provider_id), "codex" => vec![codex_reasoning_config_option(input.reasoning_effort.as_deref(), default_effort.as_deref())], "claude" => vec![claude_reasoning_config_option(input.reasoning_effort.as_deref(), default_effort.as_deref())], _ => Vec::new() };
     if let Some(ref m) = initial_model {
         if let Some(opt) = initial_config_options.iter_mut().find(|o| o.category.as_deref() == Some("model") || o.id == "model") {
             opt.current_value = m.clone();
@@ -819,13 +822,14 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
         usage: Some(usage::initial()), usage_checkpoint: None,
         created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), pending_inputs: Vec::new(), queue_paused: false,
         slash_catalog, todos: Vec::new(), agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: initial_config_options,
-        plan_mode: input.plan_mode, permission_mode: None, pending_handoff_context: None, forked_from: None, worktree: worktree_info, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
+        plan_mode: input.plan_mode, permission_mode, pending_handoff_context: None, forked_from: None, worktree: worktree_info, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
     Ok(data)
 }
-fn claude_reasoning_config_option(current: Option<&str>) -> AiConfigOption {
+fn claude_reasoning_config_option(current: Option<&str>, provider_default: Option<&str>) -> AiConfigOption {
     let current_value = current
         .map(str::trim)
         .filter(|v| !v.is_empty())
+        .or_else(|| provider_default.map(str::trim).filter(|v| !v.is_empty()))
         .unwrap_or("default")
         .to_string();
     AiConfigOption {
@@ -834,19 +838,21 @@ fn claude_reasoning_config_option(current: Option<&str>) -> AiConfigOption {
         category: Some("thought_level".into()),
         current_value,
         options: vec![
-            AiConfigOptionChoice { value: "default".into(), name: "默认".into(), description: Some("跟随默认配置".into()) },
+            AiConfigOptionChoice { value: "default".into(), name: "默认".into(), description: Some("跟随供应商默认配置".into()) },
             AiConfigOptionChoice { value: "low".into(), name: "低".into(), description: Some("low".into()) },
             AiConfigOptionChoice { value: "medium".into(), name: "中".into(), description: Some("medium".into()) },
             AiConfigOptionChoice { value: "high".into(), name: "高".into(), description: Some("high".into()) },
+            AiConfigOptionChoice { value: "xhigh".into(), name: "极高".into(), description: Some("xhigh".into()) },
             AiConfigOptionChoice { value: "max".into(), name: "最高".into(), description: Some("max".into()) },
         ],
     }
 }
 
-fn codex_reasoning_config_option(current: Option<&str>) -> AiConfigOption {
+fn codex_reasoning_config_option(current: Option<&str>, provider_default: Option<&str>) -> AiConfigOption {
     let current_value = current
         .map(str::trim)
         .filter(|v| !v.is_empty())
+        .or_else(|| provider_default.map(str::trim).filter(|v| !v.is_empty()))
         .unwrap_or("default")
         .to_string();
     AiConfigOption {
@@ -863,7 +869,18 @@ fn codex_reasoning_config_option(current: Option<&str>) -> AiConfigOption {
             AiConfigOptionChoice { value: "high".into(), name: "高".into(), description: Some("high".into()) },
             AiConfigOptionChoice { value: "xhigh".into(), name: "极高".into(), description: Some("xhigh".into()) },
             AiConfigOptionChoice { value: "max".into(), name: "最高".into(), description: Some("max".into()) },
+            AiConfigOptionChoice { value: "ultra".into(), name: "终极".into(), description: Some("ultra".into()) },
         ],
+    }
+}
+
+/// 切换模型/引擎后，旧的显式配置容量不再适用，清掉以便按新模型重新播种。
+fn clear_configured_window(data: &mut AiSession) {
+    if let Some(context) = data.usage.as_mut().map(|usage| &mut usage.context) {
+        if context.window_source.as_deref() == Some("configuration") {
+            context.window_tokens = None;
+            context.window_source = None;
+        }
     }
 }
 

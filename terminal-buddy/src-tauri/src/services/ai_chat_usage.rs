@@ -417,6 +417,7 @@ mod tests {
             compactions: 0, desktop_open: false,
             config_options: Vec::new(),
             plan_mode: false, forked_from: None, worktree: None,
+            permission_mode: None, pending_handoff_context: None,
             fork_from_thread_id: None, turn_checkpoints: std::collections::HashMap::new(),
         }
     }

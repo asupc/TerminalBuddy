@@ -166,8 +166,15 @@ function PermissionModeDropdown({
 }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
+  const [defaultPerm, setDefaultPerm] = useState<PermissionModeValue>(() => getAppSettings().defaultAgentPermissionMode ?? null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const sync = () => setDefaultPerm(getAppSettings().defaultAgentPermissionMode ?? null);
+    window.addEventListener('app-settings-changed', sync);
+    return () => window.removeEventListener('app-settings-changed', sync);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -240,11 +247,32 @@ function PermissionModeDropdown({
                   if (!active) onChange(opt.value);
                 }}
               >
-                <span className="agent-perm-opt-title">{opt.label}</span>
+                <span className="agent-perm-opt-head">
+                  <span className="agent-perm-opt-title">{opt.label}</span>
+                  {opt.value === defaultPerm && <span className="agent-perm-default-tag">新会话默认</span>}
+                </span>
                 <span className="agent-perm-opt-desc">{opt.desc}</span>
               </button>
             );
           })}
+          <div className="agent-perm-default-footer" onMouseDown={e => e.stopPropagation()}>
+            <span className="agent-perm-default-label">新会话默认权限</span>
+            <select
+              className="agent-perm-default-select"
+              aria-label="新会话默认权限"
+              value={defaultPerm ?? ''}
+              onChange={e => {
+                const next = (e.target.value || null) as PermissionModeValue;
+                setDefaultPerm(next);
+                saveAppSettings({ ...getAppSettings(), defaultAgentPermissionMode: next });
+              }}
+            >
+              <option value="">默认权限（全局）</option>
+              <option value="default">每次询问</option>
+              <option value="acceptEdits">自动编辑</option>
+              <option value="bypassPermissions">完全放行</option>
+            </select>
+          </div>
         </div>,
         document.body,
       )}
@@ -478,7 +506,9 @@ export function ChatComposer({
     ? `${percent}%`
     : contextUsage?.usedTokens
       ? compact(contextUsage.usedTokens)
-      : null;
+      : contextUsage?.windowTokens
+        ? compact(contextUsage.windowTokens)
+        : null;
   const nonModelConfigs = (configOptions ?? []).filter(opt => opt.category !== 'model' && opt.id !== 'model');
   const modelDisabled = !sessionReady;
   const deferNextMessage = busy || pending.length > 0;

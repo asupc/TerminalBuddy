@@ -237,6 +237,8 @@ export interface CreateAiSession {
   projectPath: string;
   model?: string | null;
   reasoningEffort?: string;
+  /** 新会话初始执行权限；null/省略表示沿用全局默认。 */
+  permissionMode?: 'default' | 'acceptEdits' | 'bypassPermissions' | null;
   /** 从 CLI 历史会话恢复：绑定历史线程并预填最近消息。 */
   resumeSessionId?: string | null;
   planMode?: boolean;

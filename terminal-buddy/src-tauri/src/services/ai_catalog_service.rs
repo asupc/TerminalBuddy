@@ -154,7 +154,7 @@ pub fn session_selection(input: &CreateAiSession) -> Result<Option<(String, Stri
                 return Err(format!("不支持的 Codex 思考等级：{effort}"));
             }
         } else if input.provider == "claude" {
-            if !matches!(effort, "low" | "medium" | "high" | "max") {
+            if !matches!(effort, "low" | "medium" | "high" | "xhigh" | "max") {
                 return Err(format!("不支持的 Claude 思考等级：{effort}"));
             }
         } else {
@@ -215,6 +215,7 @@ pub fn prepare(agent: &str, provider_id: Option<&str>, model: Option<&str>, effo
         ("claude", "claude") => claude_provider_service::native_session_settings(id, model.unwrap_or_default())?,
         _ => return Err("供应商与当前 AI 类型不匹配，请重新选择".into()),
     };
+    apply_effort_override(&mut settings, model, effort);
     // 所选 HTTP 供应商覆盖其他配置来源中的认证方式及云平台开关。
     if let Some(env) = settings.get_mut("env").and_then(Value::as_object_mut) {
         let auth = if env.get("ANTHROPIC_AUTH_TOKEN").and_then(Value::as_str).is_some_and(|key| !key.is_empty()) {
@@ -237,6 +238,26 @@ pub fn prepare(agent: &str, provider_id: Option<&str>, model: Option<&str>, effo
         args.extend(["--effort".into(), e.to_string()]);
     }
     Ok(NativeLaunch { args, env: Vec::new(), context_window, settings: Some(path) })
+}
+
+/// 将显式会话思考等级写进临时 settings，避免供应商的 `CLAUDE_CODE_EFFORT_LEVEL`
+/// 或 `modelSettings` 与 `--effort` 同时存在时覆盖会话内切换的档位。
+pub(crate) fn apply_effort_override(settings: &mut Value, model: Option<&str>, effort: Option<&str>) {
+    let Some(level) = effort.map(str::trim).filter(|e| !e.is_empty()) else { return; };
+    if let Some(env) = settings.get_mut("env").and_then(Value::as_object_mut) {
+        env.insert("CLAUDE_CODE_EFFORT_LEVEL".into(), json!(level));
+    }
+    if let Some(root) = settings.as_object_mut() {
+        if level == "max" {
+            root.remove("effortLevel");
+            root.remove("modelSettings");
+        } else {
+            root.insert("effortLevel".into(), json!(level));
+            if let Some(model_id) = model.map(str::trim).filter(|m| !m.is_empty()) {
+                root.insert("modelSettings".into(), json!({ model_id: { "effortLevel": level } }));
+            }
+        }
+    }
 }
 
 /// 打开 Claude CLI 的任务工具（`TodoWrite` / `TaskCreate` / `TaskUpdate` / `TaskList`）。
@@ -279,6 +300,27 @@ pub(crate) fn configured_context_window(agent: &str, provider_id: Option<&str>, 
     prepare(agent, provider_id, model, None)
         .ok()
         .and_then(|launch| launch.context_window)
+}
+
+/// 供应商为该模型配置的默认思考等级，用于会话尚未显式覆盖时在界面上展示实际生效档位。
+pub(crate) fn configured_default_effort(agent: &str, provider_id: Option<&str>, model: Option<&str>) -> Option<String> {
+    let raw_id = provider_id?.split_once(':')?;
+    let model_id = model.unwrap_or("");
+    match (raw_id.0, agent) {
+        ("llm", "claude") => {
+            let targets = llm_provider_service::list_launch_targets().ok()?;
+            let target = targets.into_iter().find(|item| item.provider_id == raw_id.1)?;
+            target.models.into_iter().find(|item| item.id == model_id)
+                .map(|item| item.effort).filter(|effort| !effort.trim().is_empty())
+        }
+        ("codex", "codex") => {
+            let state = codex_provider_service::get_provider_state().ok()?;
+            let provider = state.providers.into_iter().find(|item| item.id == raw_id.1)?;
+            provider.model_reasoning_efforts.get(model_id).cloned()
+                .filter(|effort| !effort.trim().is_empty())
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

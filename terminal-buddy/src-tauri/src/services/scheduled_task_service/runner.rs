@@ -248,6 +248,7 @@ async fn run_agent_native(app: AppHandle, task: &ScheduledTask, run: &ScheduledR
         plan_mode: false,
         use_worktree: false,
         worktree_branch: None,
+        permission_mode: None,
     };
     let session = match blocking(move || ai_chat_service::create(&create_owner, create_input)).await {
         Ok(session) => session,

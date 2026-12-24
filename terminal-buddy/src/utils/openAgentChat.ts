@@ -1,6 +1,6 @@
 import { aiSessionCreate, type AiSession } from '../services/tauri';
 import { nativeAgentTabKey, useAppStore } from '../stores/appStore';
-import { getAppSettings } from './settings';
+import { getAppSettings, getDefaultAgentPermissionMode } from './settings';
 import { openProjectAgentTerminal, openProjectAntigravityTerminal } from './openTerminalInDir';
 import { agentChatTabKey, sessionTabKey } from './tabActivation';
 import type { Project } from '../types';
@@ -77,6 +77,7 @@ export async function openNewAgentSession(
     providerId: catalogProviderId(provider, providerId),
     model: modelId || null,
     reasoningEffort,
+    permissionMode: getDefaultAgentPermissionMode(),
     projectPath: project.path,
     planMode: options?.planMode,
     useWorktree: options?.useWorktree,

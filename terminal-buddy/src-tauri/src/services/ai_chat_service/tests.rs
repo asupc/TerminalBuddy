@@ -817,7 +817,7 @@ fn switch_model_updates_config_and_writes_divider() {
         let data = create("switch-owner", CreateAiSession {
             provider: "claude".into(), provider_id: Some(provider_id.clone()), project_path: "/tmp".into(),
             model: Some("m1".into()), reasoning_effort: None, resume_session_id: None,
-            plan_mode: false, use_worktree: false, worktree_branch: None,
+            plan_mode: false, use_worktree: false, worktree_branch: None, permission_mode: None,
         }).unwrap();
 
         let switched = switch_model(&data.id, "switch-owner", &provider_id, "m2").unwrap();
@@ -860,6 +860,69 @@ fn switch_model_updates_config_and_writes_divider() {
     verify();
     crate::services::PathService::set_test_data_dir(None);
     let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn new_session_follows_provider_effort_and_context_and_initial_permission() {
+    use crate::models::llm_provider::{LlmModelConfig, LlmProviderInput};
+    let directory = std::env::temp_dir().join(format!("ai-default-follow-test-{}", Uuid::new_v4()));
+    fs::create_dir_all(&directory).unwrap();
+    crate::services::PathService::set_test_data_dir(Some(directory.clone()));
+    let run = || {
+        let saved = crate::services::llm_provider_service::save_provider(LlmProviderInput {
+            id: String::new(), name: "默认跟随".into(), base_url: "https://a.example/v1".into(),
+            auth_type: "ANTHROPIC_AUTH_TOKEN".into(), api_key: Some("secret".into()), is_default: true,
+            default_effort_level: "high".into(), default_model: String::new(), models_url: String::new(),
+            enabled_models: vec![
+                LlmModelConfig { id: "m1".into(), enabled: true, context_window: 640_000, effort_level: "xhigh".into(), max_output_tokens: 0 },
+                LlmModelConfig { id: "m2".into(), enabled: true, context_window: 0, effort_level: String::new(), max_output_tokens: 0 },
+            ],
+            sort_index: 0,
+        }).unwrap();
+        let provider_id = format!("llm:{}", saved.id);
+        let data = create("follow-owner", CreateAiSession {
+            provider: "claude".into(), provider_id: Some(provider_id.clone()), project_path: "/tmp".into(),
+            model: Some("m1".into()), reasoning_effort: None, resume_session_id: None,
+            plan_mode: false, use_worktree: false, worktree_branch: None, permission_mode: Some("acceptEdits".into()),
+        }).unwrap();
+        assert_eq!(data.permission_mode.as_deref(), Some("acceptEdits"));
+        assert_eq!(data.reasoning_effort, None);
+        let opt = data.config_options.iter().find(|o| o.id == "reasoning_effort").unwrap();
+        assert_eq!(opt.current_value, "xhigh");
+        assert_eq!(opt.options.iter().find(|c| c.value == "xhigh").map(|c| c.name.as_str()), Some("极高"));
+        assert_eq!(data.usage.as_ref().unwrap().context.window_tokens, Some(640_000));
+
+        // 显式选择「默认」回到供应商档位，切换模型后跟随新模型默认档位并丢弃旧模型窗口。
+        let explicit = set_config_option(&data.id, "follow-owner", "reasoning_effort", "low").unwrap();
+        assert_eq!(explicit.reasoning_effort.as_deref(), Some("low"));
+        let reset = set_config_option(&data.id, "follow-owner", "reasoning_effort", "default").unwrap();
+        assert_eq!(reset.reasoning_effort, None);
+        assert_eq!(reset.config_options[0].current_value, "xhigh");
+        let switched = switch_model(&data.id, "follow-owner", &provider_id, "m2").unwrap();
+        assert_eq!(switched.config_options[0].current_value, "high");
+        assert_ne!(switched.usage.as_ref().unwrap().context.window_tokens, Some(640_000));
+        delete(&data.id, "follow-owner").unwrap();
+    };
+    run();
+    crate::services::PathService::set_test_data_dir(None);
+    let _ = fs::remove_dir_all(&directory);
+
+    assert_eq!(normalize_permission_mode(Some("bypassPermissions")).unwrap().as_deref(), Some("bypassPermissions"));
+    assert_eq!(normalize_permission_mode(Some("auto")).unwrap(), None);
+    assert!(normalize_permission_mode(Some("invalid")).is_err());
+
+    let mut settings = json!({
+        "env": { "CLAUDE_CODE_EFFORT_LEVEL": "high" },
+        "effortLevel": "high",
+        "modelSettings": { "m1": { "effortLevel": "high" } },
+    });
+    super::super::ai_catalog_service::apply_effort_override(&mut settings, Some("m1"), Some("low"));
+    assert_eq!(settings.pointer("/env/CLAUDE_CODE_EFFORT_LEVEL").and_then(Value::as_str), Some("low"));
+    assert_eq!(settings.get("effortLevel").and_then(Value::as_str), Some("low"));
+    assert_eq!(settings.pointer("/modelSettings/m1/effortLevel").and_then(Value::as_str), Some("low"));
+    super::super::ai_catalog_service::apply_effort_override(&mut settings, Some("m1"), Some("max"));
+    assert_eq!(settings.pointer("/env/CLAUDE_CODE_EFFORT_LEVEL").and_then(Value::as_str), Some("max"));
+    assert!(settings.get("effortLevel").is_none() && settings.get("modelSettings").is_none());
 }
 
 

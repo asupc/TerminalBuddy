@@ -461,6 +461,53 @@
   font-size: 12px;
   font-weight: 500;
 }
+.agent-perm-opt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+.agent-perm-default-tag {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--accent, #3b82f6);
+  background: color-mix(in srgb, var(--accent, #3b82f6) 14%, transparent);
+  border-radius: 4px;
+  padding: 1px 5px;
+  line-height: 1.4;
+}
+.agent-perm-default-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 8px 10px 2px;
+  border-top: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
+}
+.agent-perm-default-label {
+  font-size: 11px;
+  color: var(--text-secondary, #94a3b8);
+  white-space: nowrap;
+}
+.agent-perm-default-select {
+  font-size: 11px;
+  color: var(--text-primary, inherit);
+  background: var(--bg-secondary, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.14));
+  border-radius: 5px;
+  padding: 3px 6px;
+  outline: none;
+  cursor: pointer;
+}
+.agent-perm-default-select:focus {
+  border-color: var(--accent, #3b82f6);
+}
+.agent-perm-default-select option {
+  background: var(--bg-primary, #1e293b);
+  color: var(--text-primary, #0f172a);
+}
 .agent-perm-opt-desc {
   font-size: 11px;
   color: var(--text-secondary, #94a3b8);

@@ -26,26 +26,35 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
     static RESUME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = RESUME_LOCK.lock().map_err(|_| "历史会话恢复锁不可用")?;
     let provider = input.provider.as_str();
+    let initial_permission = normalize_permission_mode(input.permission_mode.as_deref())?;
     // 第一页只取元数据：标题、项目目录与消息总数均来自历史索引。
     let first = replay_page(provider, resume_id, 0, 1)?;
     if first.project_dir.trim().is_empty() { return Err("历史会话缺少项目目录，无法恢复".into()); }
     let selection = super::ai_catalog_service::session_selection(&input)?;
     let provider_id = selection.as_ref().map(|(id, _)| id.clone());
     let model = input.model.filter(|model| !model.trim().is_empty());
+    let input_effort = input.reasoning_effort.clone();
     // 复用同一历史线程，并纠正之前恢复时被快速开始覆盖的模型配置。
     if let Some(existing) = find_by_thread(owner, provider, resume_id) {
         let cell = load(&existing.id, owner)?;
         let control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
         let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-        if data.provider_id != provider_id || data.model != model || data.reasoning_effort != input.reasoning_effort {
+        if data.provider_id != provider_id || data.model != model || data.reasoning_effort != input_effort {
             if control.is_some() || matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping") {
                 return Err("该历史会话仍在执行，模型配置不一致，请先停止会话后重试".into());
             }
             let before = data.clone();
-            data.provider_id = provider_id;
-            data.provider_name = selection.map(|(_, name)| name);
-            data.model = model;
-            data.reasoning_effort = input.reasoning_effort;
+            data.provider_id = provider_id.clone();
+            data.provider_name = selection.clone().map(|(_, name)| name);
+            data.model = model.clone();
+            data.reasoning_effort = input_effort.clone();
+            let default_effort = super::ai_catalog_service::configured_default_effort(
+                provider, data.provider_id.as_deref(), data.model.as_deref());
+            data.config_options = match provider {
+                "codex" => vec![codex_reasoning_config_option(input_effort.as_deref(), default_effort.as_deref())],
+                "claude" => vec![claude_reasoning_config_option(input_effort.as_deref(), default_effort.as_deref())],
+                _ => data.config_options.clone(),
+            };
             if let Some(usage) = data.usage.as_mut() { usage.context = AiContextUsage::default(); }
             seed_context_window(&mut data);
             touch(&mut data);
@@ -87,14 +96,16 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         initial_usage.session_total.tokens.output_tokens = Some(first.output_tokens.max(0) as u64);
     }
     let effective_model = model.or_else(|| first.model.clone().filter(|m| !m.trim().is_empty()));
+    let default_effort = super::ai_catalog_service::configured_default_effort(
+        provider, provider_id.as_deref(), effective_model.as_deref());
     let resume_config_options = match provider {
         "antigravity" => {
             let mut opts = cached_acp_config_options(provider_id.as_deref());
             align_model_config_options(&mut opts, effective_model.as_deref());
             opts
         }
-        "codex" => vec![codex_reasoning_config_option(input.reasoning_effort.as_deref())],
-        "claude" => vec![claude_reasoning_config_option(input.reasoning_effort.as_deref())],
+        "codex" => vec![codex_reasoning_config_option(input_effort.as_deref(), default_effort.as_deref())],
+        "claude" => vec![claude_reasoning_config_option(input_effort.as_deref(), default_effort.as_deref())],
         _ => Vec::new(),
     };
     let mut data = AiSession { id: id.clone(), title, provider: provider.to_string(),
@@ -105,7 +116,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
         owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), pending_inputs: Vec::new(),
         slash_catalog: initial_project_slash_catalog(&PathService::normalize_child_process_path_str(&first.project_dir), provider), todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: resume_config_options, queue_paused: false,
-        plan_mode: input.plan_mode, permission_mode: None, pending_handoff_context: None, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
+        plan_mode: input.plan_mode, permission_mode: initial_permission, pending_handoff_context: None, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
     seed_context_window(&mut data);
     let cell = Cell::new(data.clone(), path);
     persist(&cell)?;
@@ -232,7 +243,7 @@ pub fn resume_codex_history(owner: &str, session_id: &str, project_path: String,
     let _guard = RESUME_LOCK.lock().map_err(|_| "历史会话恢复锁不可用")?;
     let mut data = new_session(owner, CreateAiSession { provider: "codex".into(), provider_id: input.provider_id,
         project_path, model: input.model, reasoning_effort: input.reasoning_effort, resume_session_id: None,
-        plan_mode: false, use_worktree: false, worktree_branch: None })?;
+        plan_mode: false, use_worktree: false, worktree_branch: None, permission_mode: None })?;
     // 网络重试或重复点击复用同账号、同线程和同启动配置的会话，不产生重复副本；
     // 先按列表元数据剪枝，避免把无关冷会话全部加载进 REGISTRY。
     for item in list(owner)? {
@@ -512,11 +523,16 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
     data.provider_id = Some(to_provider);
     data.provider_name = Some(to_name);
     data.model = model_opt;
+    let default_effort = super::ai_catalog_service::configured_default_effort(
+        &data.provider, data.provider_id.as_deref(), data.model.as_deref());
     if data.provider == "codex" {
         // 切换 Codex 供应商或模型后清空会话级推理档位覆盖，回落到新模型自身配置。
         data.reasoning_effort = None;
-        data.config_options = vec![codex_reasoning_config_option(None)];
+        data.config_options = vec![codex_reasoning_config_option(None, default_effort.as_deref())];
+    } else if data.provider == "claude" {
+        data.config_options = vec![claude_reasoning_config_option(data.reasoning_effort.as_deref(), default_effort.as_deref())];
     }
+    clear_configured_window(&mut data);
     seed_context_window(&mut data);
     touch(&mut data);
     if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
@@ -552,7 +568,7 @@ pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) ->
             let valid = if data.provider == "codex" {
                 super::codex_catalog::CODEX_CATALOG_REASONING_LEVELS.iter().any(|(level, _)| *level == normalized.as_str())
             } else {
-                matches!(normalized.as_str(), "low" | "medium" | "high" | "max")
+                matches!(normalized.as_str(), "low" | "medium" | "high" | "xhigh" | "max")
             };
             if !valid {
                 return Err("所选思考等级无效".into());
@@ -562,12 +578,14 @@ pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) ->
         if data.reasoning_effort == next_effort && !data.config_options.is_empty() {
             return Ok(data.clone());
         }
+        let default_effort = super::ai_catalog_service::configured_default_effort(
+            &data.provider, data.provider_id.as_deref(), data.model.as_deref());
         let before = data.clone();
         data.reasoning_effort = next_effort.clone();
         data.config_options = if data.provider == "codex" {
-            vec![codex_reasoning_config_option(next_effort.as_deref())]
+            vec![codex_reasoning_config_option(next_effort.as_deref(), default_effort.as_deref())]
         } else {
-            vec![claude_reasoning_config_option(next_effort.as_deref())]
+            vec![claude_reasoning_config_option(next_effort.as_deref(), default_effort.as_deref())]
         };
         touch(&mut data);
         if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
@@ -1502,16 +1520,21 @@ pub fn fork(id: &str, owner: &str, up_to_message_id: &str) -> Result<AiSession> 
     save_new_session(forked)
 }
 
+/// 归一化会话执行权限：None / auto / 空串表示沿用全局默认。
+pub fn normalize_permission_mode(mode: Option<&str>) -> Result<Option<String>> {
+    match mode.map(str::trim).filter(|v| !v.is_empty()) {
+        None | Some("auto") => Ok(None),
+        Some("default") => Ok(Some("default".to_string())),
+        Some("acceptEdits") => Ok(Some("acceptEdits".to_string())),
+        Some("bypassPermissions") => Ok(Some("bypassPermissions".to_string())),
+        Some(other) => Err(format!("不支持的权限模式：{other}")),
+    }
+}
+
 /// 设置会话级执行权限模式（与 Plan 交互模式解耦）：None 表示沿用全局默认；
 /// 可选值：`default`（每次询问）、`acceptEdits`（自动编辑）、`bypassPermissions`（完全放行）。
 pub fn set_permission_mode(id: &str, owner: &str, mode: Option<String>) -> Result<AiSession> {
-    let normalized = match mode.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-        None | Some("auto") => None,
-        Some("default") => Some("default".to_string()),
-        Some("acceptEdits") => Some("acceptEdits".to_string()),
-        Some("bypassPermissions") => Some("bypassPermissions".to_string()),
-        Some(other) => return Err(format!("不支持的权限模式：{other}")),
-    };
+    let normalized = normalize_permission_mode(mode.as_deref())?;
     let cell = load(id, owner)?;
     let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
     let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
@@ -1683,9 +1706,11 @@ pub fn handoff_provider(
     data.provider_name = Some(to_name);
     data.model = model_opt.clone();
     data.reasoning_effort = None;
+    let default_effort = super::ai_catalog_service::configured_default_effort(
+        &target, Some(to_provider.as_str()), model_opt.as_deref());
     let mut agy_bg_refresh: Option<(String, Option<String>)> = None;
     if target == "codex" {
-        data.config_options = vec![codex_reasoning_config_option(None)];
+        data.config_options = vec![codex_reasoning_config_option(None, default_effort.as_deref())];
     } else if target == "antigravity" {
         let (mut cached, needs_refresh) = cached_acp_config_options_with_status(Some(&to_provider));
         align_model_config_options(&mut cached, model_opt.as_deref());
@@ -1694,8 +1719,9 @@ pub fn handoff_provider(
             agy_bg_refresh = Some((data.project_path.clone(), Some(to_provider)));
         }
     } else {
-        data.config_options.clear();
+        data.config_options = vec![claude_reasoning_config_option(None, default_effort.as_deref())];
     }
+    clear_configured_window(&mut data);
     seed_context_window(&mut data);
     touch(&mut data);
     if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }

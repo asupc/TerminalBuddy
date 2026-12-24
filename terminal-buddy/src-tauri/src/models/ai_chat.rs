@@ -430,6 +430,9 @@ pub struct CreateAiSession {
     /// 自定义 Worktree 分支名（省略时自动生成 `tb/<short-id>`）。
     #[serde(default)]
     pub worktree_branch: Option<String>,
+    /// 新会话初始执行权限（default / acceptEdits / bypassPermissions），省略沿用全局默认。
+    #[serde(default)]
+    pub permission_mode: Option<String>,
 }
 
 #[derive(Deserialize)]

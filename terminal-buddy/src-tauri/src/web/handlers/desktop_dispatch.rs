@@ -220,7 +220,7 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
                         provider: "claude".into(), provider_id, project_path, model,
                         reasoning_effort,
                         resume_session_id: Some(session_id),
-                        plan_mode: false, use_worktree: false, worktree_branch: None,
+                        plan_mode: false, use_worktree: false, worktree_branch: None, permission_mode: None,
                     }).map_err(ApiError::BadRequest)
                 }
                 "codex" => {
