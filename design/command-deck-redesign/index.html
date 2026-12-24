@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>方案 E · 并行指挥舱 — TerminalBuddy 完整 UI 设计</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="tokens.css" />
+<link rel="stylesheet" href="deck.css" />
+</head>
+<body data-theme="dark" data-density="standard" data-size="desk">
+
+<!-- 设计评审导览条（非产品 UI，?tour=0 或快捷键 H 隐藏） -->
+<div class="review-bar" id="reviewBar">
+  <div class="rv-l">
+    <span class="rv-tag">方案 E · 并行指挥舱</span>
+    <div class="rv-seg" id="rvPages">
+      <button class="active" data-rv="deck">并行指挥舱</button>
+      <button data-rv="focus">专注单会话</button>
+      <button data-rv="diff">Git Diff</button>
+      <button data-rv="tasks">定时任务</button>
+      <button data-rv="settings">设置中心</button>
+      <button data-rv="usage">用量中心</button>
+    </div>
+    <button class="rv-btn" id="rvOverlays">浮层标本演示</button>
+  </div>
+  <div class="rv-r">
+    <div class="rv-seg" id="rvTheme">
+      <button class="active" data-theme-btn="dark">夜幕指挥舱</button>
+      <button data-theme-btn="light">日光作战室</button>
+    </div>
+    <div class="rv-seg" id="rvSize">
+      <button class="active" data-size="desk">桌面</button>
+      <button data-size="compact">紧凑 1080</button>
+      <button data-size="phone">手机 390</button>
+    </div>
+    <a class="rv-btn" href="DESIGN.md" target="_blank" rel="noopener" style="text-decoration:none">设计规范 ↗</a>
+    <button class="rv-btn" id="btnReset">重置状态</button>
+    <button class="rv-btn" id="btnHideTour" title="快捷键 H">全屏 H</button>
+  </div>
+</div>
+
+<div class="stage-host" id="stageHost">
+  <div id="deviceWrap">
+    <div class="app" id="appShell" data-mtab="deck">
+      <!-- 顶栏 -->
+      <header class="tb">
+        <div class="tb-l">
+          <div class="brand"><span class="b-logo">❯</span>TerminalBuddy</div>
+          <div class="mode-switch" role="tablist" aria-label="工作模式">
+            <button class="mode-btn active" id="mDeckBtn" role="tab" aria-selected="true"><span data-ic="grid" data-sz="14"></span>并行指挥舱</button>
+            <button class="mode-btn" id="mFocusBtn" role="tab" aria-selected="false"><span data-ic="layout" data-sz="14"></span>专注单会话</button>
+          </div>
+        </div>
+        <div class="tb-r">
+          <button class="search-pill" id="cmdBtn"><span data-ic="search" data-sz="13"></span><span>全局搜索会话 / 命令…</span><kbd>Ctrl K</kbd></button>
+          <span class="stat-pill" id="topStat"><i class="dot mint"></i><span id="topRunTxt">5 运行中</span><span style="color:var(--muted)">·</span><i class="dot amber"></i><span id="topAttTxt">4 待审批</span></span>
+          <button class="btn primary" id="btnLaunchAgent"><span data-ic="plus" data-sz="14"></span>启动 Agent</button>
+          <button class="ico-btn" id="btnUsageIco" title="用量与资源负载"><span data-ic="cpu" data-sz="16"></span></button>
+          <button class="ico-btn" id="btnSettingsIco" title="设置"><span data-ic="settings" data-sz="16"></span></button>
+          <div class="wins"><button title="最小化">—</button><button title="最大化">□</button><button class="cl" id="btnCloseWin" title="关闭">✕</button></div>
+        </div>
+      </header>
+
+      <div class="work">
+        <!-- 70px 项目徽章轨 -->
+        <aside class="rail" id="projRail" aria-label="项目轨"></aside>
+
+        <!-- 主内容区 -->
+        <div class="main-host" id="mainHost">
+          <!-- 手机横向项目条（仅手机显示） -->
+          <div class="m-proj-strip" id="mProjStrip"></div>
+
+          <!-- 1. 并行指挥舱（Bento） -->
+          <section class="stage-view active" id="view-deck">
+            <div class="bento-wrap">
+              <div class="deck-bar">
+                <div class="deck-title"><h1 id="deckProjName">terminal-buddy</h1><span id="deckProjPath">D:\terminal-buddy · 5 个活跃会话</span></div>
+                <div class="deck-actions">
+                  <span class="stat-pill hide-mid" title="当前并发模型负载">模型负载：均衡</span>
+                  <div class="layout-seg" id="layoutSeg" title="看板布局预设">
+                    <button class="active" data-layout="bento">标准 Bento</button>
+                    <button data-layout="inbox">审批优先</button>
+                    <button data-layout="wall">监控墙</button>
+                  </div>
+                  <button class="btn sm" id="btnDemoReset" title="恢复全部待审批项用于演示">↺ 重置审批</button>
+                </div>
+              </div>
+
+              <!-- Bento 网格（标准 / 审批优先） -->
+              <div class="bento layout-bento" id="bentoGrid">
+                <!-- 主会话卡 -->
+                <article class="card c-main">
+                  <div class="c-hd">
+                    <span class="c-ic" style="background:var(--purple-dim);color:var(--purple)"><span data-ic="sparkles" data-sz="16"></span></span>
+                    <div style="min-width:0"><div class="c-title" id="mainCardTitle">修复 PTY 断线重连</div><div class="c-sub" id="mainCardSub">Claude Code · Sonnet 4.6</div></div>
+                    <span class="c-tag run" style="margin-left:4px"><i class="dot mint"></i><span id="mainCardTag">运行中</span></span>
+                    <div class="right">
+                      <button class="btn sm" id="btnDeckNextSess" title="切换主卡显示的会话">切换会话</button>
+                      <button class="btn sm" id="btnFocusMain" title="放大为专注单会话"><span data-ic="maximize" data-sz="12"></span>专注</button>
+                    </div>
+                  </div>
+                  <div class="m-stream" id="deckStream"></div>
+                  <div class="m-comp">
+                    <div class="m-comp-box">
+                      <input id="deckInput" placeholder="给当前 Agent 补充指令，Enter 发送…" aria-label="主会话快速输入" />
+                      <button class="comp-send" id="deckSend" title="发送"><span data-ic="arrow-up" data-sz="15"></span></button>
+                    </div>
+                    <div class="m-comp-foot"><span id="deckCompMeta">权限：自动编辑 · 上下文 38%</span><span>@ 引用文件 · / 命令</span></div>
+                  </div>
+                </article>
+
+                <!-- 审批收件箱 -->
+                <article class="card c-inbox">
+                  <div class="c-hd">
+                    <span class="c-ic" style="background:var(--amber-dim);color:var(--amber)"><span data-ic="bell" data-sz="15"></span></span>
+                    <div style="min-width:0"><div class="c-title">审批收件箱</div><div class="c-sub" id="inboxSub">跨项目汇总所有 Agent 的人工确认</div></div>
+                    <span class="c-tag amb" id="inboxTag">4 待处理</span>
+                    <div class="right">
+                      <div class="layout-seg" id="inboxScopeSeg" title="收件箱范围">
+                        <button class="active" data-scope="all">全部项目</button>
+                        <button data-scope="proj">本项目</button>
+                      </div>
+                      <button class="btn sm solid-mint" id="approveSafeBtn" title="仅批量放行标记为常规的项，生产/推送等高危项需单独确认">放行常规项</button>
+                    </div>
+                  </div>
+                  <div class="inbox-list" id="inboxList"></div>
+                </article>
+
+                <!-- 终端实况 -->
+                <article class="card c-term">
+                  <div class="c-hd" style="min-height:46px;padding:9px 12px">
+                    <span class="c-ic" style="background:var(--mint-dim);color:var(--mint);width:26px;height:26px"><span data-ic="terminal" data-sz="14"></span></span>
+                    <div style="min-width:0"><div class="c-title" style="font-size:12.5px">PowerShell 7 · 构建</div></div>
+                    <div class="right"><span class="c-tag run">✓ 8.42s</span><button class="ico-btn" style="width:25px;height:25px" id="btnExpandTerm" title="放大终端到专注视图"><span data-ic="maximize" data-sz="13"></span></button></div>
+                  </div>
+                  <div class="mini-term" id="miniTerm"></div>
+                  <div class="mini-foot">
+                    <span>pnpm build · 成功退出</span>
+                    <svg class="spark" viewBox="0 0 88 22"><polyline points="0,18 10,16 20,17 30,12 40,14 50,5 60,8 70,3 80,6 88,4" fill="none" stroke="#3EE6A8" stroke-width="1.6"/></svg>
+                  </div>
+                </article>
+
+                <!-- Git 与自动化 -->
+                <article class="card c-git">
+                  <div class="c-hd" style="min-height:46px;padding:9px 12px">
+                    <span class="c-ic" style="background:var(--mint-dim);color:var(--mint);width:26px;height:26px"><span data-ic="git-branch" data-sz="14"></span></span>
+                    <div class="c-title" style="font-size:12.5px">变更与自动化</div>
+                    <div class="right"><button class="btn sm" id="openDiffBtn" style="height:25px;font-size:11px">Diff</button></div>
+                  </div>
+                  <div class="git-stats">
+                    <span class="g-big" id="gitBigCnt">5</span><span class="g-sub">个文件变更</span>
+                    <span style="margin-left:auto;font:700 11.5px var(--font-mono);color:var(--mint)" id="gitAddSum">+128</span>
+                    <span style="font:700 11.5px var(--font-mono);color:var(--coral)" id="gitDelSum">−34</span>
+                  </div>
+                  <div class="stacked-bar" id="gitStackBar"><i style="flex:79"></i><i style="flex:21"></i></div>
+                  <div class="g-files" id="gitMiniFiles"></div>
+                  <button class="task-strip" id="taskStripBtn"><span data-ic="clock" data-sz="13"></span><span>每日构建巡检</span><span class="tm">明早 09:00</span></button>
+                </article>
+              </div>
+
+              <!-- 监控墙网格（layout=wall） -->
+              <div class="wall-wrap hidden" id="wallWrap">
+                <div class="wall-3top" id="wallTopRow"></div>
+                <div class="wall-2bottom">
+                  <article class="card" style="min-height:0">
+                    <div class="c-hd" style="min-height:44px;padding:8px 12px"><span class="c-title">实时审批流（全部项目）</span><span class="c-tag amb" id="wallAttTag" style="margin-left:auto">4</span></div>
+                    <div class="inbox-list" id="wallInboxList" style="grid-template-columns:repeat(auto-fill,minmax(200px,1fr))"></div>
+                  </article>
+                  <article class="card" style="min-height:0" id="wallGitCard"></article>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 2. 专注单会话 -->
+          <section class="stage-view" id="view-focus">
+            <div class="focus-wrap">
+              <aside class="card f-tree">
+                <div class="f-tree-hd"><span>会话列表</span><button class="ico-btn" style="width:24px;height:24px" id="fNewSessBtn" title="新建 AI 会话"><span data-ic="plus" data-sz="14"></span></button></div>
+                <div class="f-tree-list" id="fTreeList"></div>
+                <div style="padding:9px 12px;border-top:1px solid var(--line)"><button class="btn sm" id="backDeckBtn2" style="width:100%">← 返回并行指挥舱</button></div>
+              </aside>
+
+              <section class="card f-chat">
+                <div class="c-hd">
+                  <button class="btn sm" id="backDeckBtn">← 指挥舱</button>
+                  <select class="m-sess-select" id="mSessSelect" aria-label="选择会话"></select>
+                  <div style="min-width:0"><div class="c-title" id="fChatTitle">修复 PTY 断线重连</div></div>
+                  <span class="c-tag pur hide-phone" id="fModelTag">Claude Sonnet 4.6</span>
+                  <div class="right">
+                    <div class="f-subseg" id="fSubSeg">
+                      <button class="active" data-fsub="chat">对话</button>
+                      <button data-fsub="term">终端</button>
+                      <button data-fsub="diff">Diff</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="view-sub active" id="fv-chat">
+                  <div class="f-stream" id="fStream"><div class="f-inner" id="fInner"></div></div>
+                  <div class="m-comp">
+                    <div class="f-comp-ext">
+                      <button class="comp-pill" id="fPlanBtn">Plan</button>
+                      <button class="comp-pill hide-phone" id="fPermBtn">权限：自动编辑</button>
+                      <button class="comp-pill hide-phone" id="fModelBtn">模型：Claude Sonnet 4.6</button>
+                    </div>
+                    <div class="m-comp-box">
+                      <input id="fInput" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）" aria-label="专注会话输入框" />
+                      <button class="comp-send" id="fSend" title="发送"><span data-ic="arrow-up" data-sz="15"></span></button>
+                    </div>
+                    <div class="m-comp-foot"><span id="fCompMeta">上下文 38% · 流式回复可插话</span><span>@ 文件 · / 命令</span></div>
+                  </div>
+                </div>
+
+                <div class="view-sub" id="fv-term">
+                  <div class="big-term" id="fTermBox">
+                    <div id="fTermLines"></div>
+                    <div style="margin-top:6px;color:var(--mint)"><span style="color:var(--sky)">PS D:\terminal-buddy&gt;</span> <input id="fTermInput" placeholder="输入命令回车（help / git status / ls / clear）" autocomplete="off" /></div>
+                  </div>
+                </div>
+
+                <div class="view-sub" id="fv-diff">
+                  <div class="f-diff-wrap">
+                    <div class="f-diff-bar" id="fDiffBar"></div>
+                    <div class="diff-big" id="fDiffBox"></div>
+                  </div>
+                </div>
+              </section>
+
+              <aside class="f-side">
+                <article class="card ap-card-list">
+                  <div class="c-hd" style="min-height:46px;padding:10px 13px"><span class="c-title">待办审批</span><span class="c-tag amb" id="fInboxTag" style="margin-left:auto">4</span></div>
+                  <div class="inbox-list" id="fInboxList"></div>
+                </article>
+                <article class="card ctx-card">
+                  <div class="c-hd" style="min-height:40px;padding:8px 13px"><span class="c-title" style="font-size:12px">会话上下文</span></div>
+                  <div id="fCtxBody"></div>
+                </article>
+              </aside>
+            </div>
+          </section>
+
+          <!-- 3. Git Diff 页 -->
+          <section class="stage-view" id="view-diff">
+            <div class="sub-page">
+              <div class="sp-head">
+                <div><div class="sp-title"><span data-ic="git-branch" data-sz="20"></span>Git 变更与 Diff</div><div class="sp-sub">查看并行会话产生的全部未提交改动，支持按文件暂存与提交</div></div>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <button class="btn sm" id="btnPageDiffMode">并排对比</button>
+                  <button class="btn sm primary" id="btnPageCommit">提交已暂存</button>
+                </div>
+              </div>
+              <div class="diff-page">
+                <article class="card">
+                  <div class="c-hd" style="min-height:44px;padding:9px 13px"><span class="c-title">变更文件</span><span class="c-tag pur" id="diffPageStaged" style="margin-left:auto">2 已暂存</span></div>
+                  <div class="df-list" id="diffPageFiles"></div>
+                </article>
+                <article class="card" style="background:var(--inset)">
+                  <div class="c-hd" style="min-height:44px;padding:9px 13px"><span class="c-title mono" id="diffPagePath" style="font-family:var(--font-mono);font-size:12px">src/services/sessionRestore.ts</span><span style="margin-left:10px" class="mono" id="diffPageAdd"></span><span class="mono" id="diffPageDel"></span></div>
+                  <div class="diff-big" id="diffPageBody" style="border-radius:0"></div>
+                </article>
+              </div>
+            </div>
+          </section>
+
+          <!-- 4. 定时任务页 -->
+          <section class="stage-view" id="view-tasks">
+            <div class="sub-page" style="flex:1">
+              <div class="sp-head">
+                <div><div class="sp-title"><span data-ic="clock" data-sz="20"></span>定时任务与自动化</div><div class="sp-sub">按计划启动终端环境，或将巡检任务派发给 Claude / Codex Agent</div></div>
+                <button class="btn primary" id="btnNewTask"><span data-ic="plus" data-sz="14"></span>新建自动化任务</button>
+              </div>
+              <div class="sp-scroll">
+                <div class="kpi-grid" id="taskKpis"></div>
+                <div class="toolbar-row" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+                  <div class="seg-pill" id="taskFilterSeg">
+                    <button class="active" data-tf="all">全部</button><button data-tf="run">运行中</button><button data-tf="error">异常</button><button data-tf="paused">已暂停</button>
+                  </div>
+                </div>
+                <article class="card"><div class="c-hd" style="min-height:44px"><span class="c-title">任务列表</span></div><div id="taskList"></div></article>
+              </div>
+            </div>
+          </section>
+
+          <!-- 5. 设置中心 -->
+          <section class="stage-view" id="view-settings">
+            <div class="sub-page">
+              <div class="sp-head">
+                <div><div class="sp-title"><span data-ic="settings" data-sz="20"></span>设置中心</div><div class="sp-sub">外观主题、看板密度、审批安全策略与模型配额</div></div>
+                <button class="btn sm" id="btnBackFromSet">← 返回指挥舱</button>
+              </div>
+              <div class="set-layout">
+                <article class="card set-nav" id="setNav"></article>
+                <div class="set-content" id="setContent"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 6. 用量中心 -->
+          <section class="stage-view" id="view-usage">
+            <div class="sub-page">
+              <div class="sp-head">
+                <div><div class="sp-title"><span data-ic="cpu" data-sz="20"></span>舰队用量与资源负载</div><div class="sp-sub">从「并行 Agent 会话」维度拆解 Token 成本、模型配额与本机资源</div></div>
+                <div style="display:flex;gap:8px"><button class="btn sm" id="btnCurToggle">USD $</button><button class="btn sm" id="btnUsageBack">← 返回指挥舱</button></div>
+              </div>
+              <div class="sp-scroll">
+                <div class="kpi-grid" id="usageKpis"></div>
+                <div class="usage-grid">
+                  <article class="card">
+                    <div class="c-hd" style="min-height:44px"><span class="c-title">7 日 Token 消耗趋势</span><span class="c-tag pur" style="margin-left:auto">按消耗来源</span></div>
+                    <div style="padding:4px 14px 10px"><div class="bar-chart" id="usageBars"></div><div class="legend-row" id="usageLegend"></div></div>
+                  </article>
+                  <article class="card">
+                    <div class="c-hd" style="min-height:44px"><span class="c-title">模型配额与限流</span></div>
+                    <div id="quotaList"></div>
+                  </article>
+                </div>
+                <article class="card">
+                  <div class="c-hd" style="min-height:44px"><span class="c-title">并行 Agent 会话成本排行（近 7 天）</span><span class="c-tag run" style="margin-left:auto">单会话明细</span></div>
+                  <div id="agentRankList"></div>
+                </article>
+              </div>
+            </div>
+          </section>
+
+          <!-- 手机专用审批 Tab 页（仅 body.phone-mode 下激活） -->
+          <section class="m-approvals-page" id="mApprovalsPage">
+            <div style="padding:12px 12px 4px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <div><div style="font-size:16px;font-weight:800">审批收件箱</div><div style="font-size:11.5px;color:var(--muted)">高危项需逐条确认，常规项可批量放行</div></div>
+              <button class="btn sm solid-mint" id="mApproveSafeBtn">放行常规</button>
+            </div>
+            <div class="inbox-list" id="mInboxList"></div>
+          </section>
+        </div>
+      </div>
+
+      <!-- 手机底部四 Tab（仅手机模式显示） -->
+      <nav class="m-tabbar" aria-label="手机底部导航">
+        <button class="m-tab active" data-mtab="deck"><span data-ic="grid" data-sz="19"></span><span>指挥舱</span></button>
+        <button class="m-tab" data-mtab="approvals"><span data-ic="bell" data-sz="19"></span><span>审批</span><span class="m-badge" id="mAttBadge">4</span></button>
+        <button class="m-tab" data-mtab="session"><span data-ic="sparkles" data-sz="19"></span><span>会话</span></button>
+        <button class="m-tab" data-mtab="settings"><span data-ic="settings" data-sz="19"></span><span>设置</span></button>
+      </nav>
+
+      <footer class="statusbar">
+        <div class="sb-g">
+          <span>本机 · Windows 11</span>
+          <span>CPU 14% <span class="bar-mini"><i style="width:14%"></i></span></span>
+          <span>内存 486 MB / 32 GB</span>
+          <span>活跃 PTY：<b class="mono" style="color:var(--text-2)">5</b></span>
+        </div>
+        <div class="sb-g">
+          <button id="sbApprovalBtn" style="color:var(--amber)"><i class="dot amber"></i><span id="sbAttTxt">4 待审批</span></button>
+          <span style="color:var(--mint)"><i class="dot mint"></i>Web 服务 :9600</span>
+          <span>本月配额剩余 68%</span>
+          <span class="mono" id="clockTxt">14:32</span>
+        </div>
+      </footer>
+    </div>
+  </div>
+</div>
+
+<!-- 全局浮层挂载点 -->
+<div id="overlayRoot">
+  <div class="ctx-menu" id="ctxMenu" role="menu"></div>
+  <div class="mask" id="modalMask">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-hd"><span id="modalTitle">标题</span><button class="ico-btn" id="modalClose" aria-label="关闭弹窗"><span data-ic="x" data-sz="15"></span></button></div>
+      <div class="modal-bd" id="modalBody"></div>
+      <div class="modal-ft" id="modalFoot"></div>
+    </div>
+  </div>
+  <div class="palette-mask" id="paletteMask">
+    <div class="palette" role="dialog" aria-modal="true" aria-label="全局搜索与命令面板">
+      <div class="palette-in"><span data-ic="search" data-sz="17"></span><input id="paletteInput" placeholder="搜索会话、项目、或输入命令…" autocomplete="off" /><kbd>Esc</kbd></div>
+      <div class="palette-list" id="paletteList"></div>
+      <div class="palette-ft"><span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开 / 执行</span><span><kbd>Esc</kbd> 关闭</span></div>
+    </div>
+  </div>
+</div>
+<div class="toast-root" id="toastRoot"></div>
+
+<script src="icons.js"></script>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

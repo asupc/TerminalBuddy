@@ -1,0 +1,132 @@
+/* 方案 E · 并行指挥舱（Parallel Command Deck）设计令牌
+   默认：夜幕指挥舱（dark）；data-theme="light"：日光作战室 */
+:root {
+  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+
+  --fs-10: 10px;
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-14: 14px;
+  --fs-16: 16px;
+  --fs-20: 20px;
+  --fs-28: 28px;
+
+  /* 卡片圆角：指挥舱为大圆角卡片体系（与 A 的小圆角仪器形成鲜明差异） */
+  --r-sm: 8px;
+  --r-md: 10px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --r-pill: 99px;
+
+  --tb-h: 56px;
+  --sb-h: 28px;
+  --rail-w: 70px;
+
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --ease: cubic-bezier(.2, .7, .3, 1);
+
+  --z-rail: 10;
+  --z-popover: 200;
+  --z-context: 240;
+  --z-modal: 300;
+  --z-palette: 320;
+  --z-toast: 400;
+}
+
+/* ── 夜幕指挥舱（默认暗色） ── */
+[data-theme="dark"] {
+  --bg: #10141B;
+  --card: #171D27;
+  --card-2: #1D2532;
+  --inset: #0D1118;
+  --elev: #232C3C;
+  --line: rgba(255, 255, 255, .075);
+  --line-2: rgba(255, 255, 255, .14);
+
+  --text: #E9EEF7;
+  --text-2: #A3B0C4;
+  --muted: #8593A8;
+
+  --purple: #A79DFF;
+  --purple-solid: #6A5AE0;
+  --purple-ink: #FFFFFF;
+  --purple-dim: rgba(139, 124, 255, .16);
+  --purple-line: rgba(139, 124, 255, .38);
+  --purple-grad: linear-gradient(135deg, #8B7CFF, #38BDF8);
+
+  --sky: #38BDF8;
+  --mint: #3EE6A8;
+  --mint-solid: #34D399;
+  --mint-ink: #05271B;
+  --mint-dim: rgba(62, 230, 168, .13);
+  --mint-line: rgba(62, 230, 168, .32);
+
+  --amber: #FBBF24;
+  --amber-ink: #231500;
+  --amber-dim: rgba(251, 191, 36, .12);
+  --amber-line: rgba(251, 191, 36, .34);
+
+  --coral: #FB7185;
+  --coral-ink: #FFFFFF;
+  --coral-dim: rgba(251, 113, 133, .1);
+  --coral-line: rgba(251, 113, 133, .32);
+
+  --shadow-card: 0 6px 20px rgba(0, 0, 0, .18);
+  --shadow-pop: 0 14px 36px rgba(0, 0, 0, .5);
+  --scrim: rgba(6, 9, 16, .66);
+  --code-inline-bg: rgba(139, 124, 255, .15);
+}
+
+/* ── 日光作战室（浅色） ── */
+[data-theme="light"] {
+  --bg: #F2F4FA;
+  --card: #FFFFFF;
+  --card-2: #F5F7FC;
+  --inset: #EEF1F8;
+  --elev: #E7ECF7;
+  --line: rgba(28, 36, 68, .09);
+  --line-2: rgba(28, 36, 68, .16);
+
+  --text: #161D31;
+  --text-2: #3C4A63;
+  --muted: #5B6880;
+
+  --purple: #6D28D9;
+  --purple-solid: #6D28D9;
+  --purple-ink: #FFFFFF;
+  --purple-dim: rgba(109, 40, 217, .09);
+  --purple-line: rgba(109, 40, 217, .32);
+  --purple-grad: linear-gradient(135deg, #6D28D9, #2563EB);
+
+  --sky: #0369A1;
+  --mint: #047857;
+  --mint-solid: #047857;
+  --mint-ink: #FFFFFF;
+  --mint-dim: rgba(4, 120, 87, .09);
+  --mint-line: rgba(4, 120, 87, .28);
+
+  --amber: #B45309;
+  --amber-ink: #FFFFFF;
+  --amber-dim: rgba(180, 83, 9, .08);
+  --amber-line: rgba(180, 83, 9, .3);
+
+  --coral: #BE123C;
+  --coral-ink: #FFFFFF;
+  --coral-dim: rgba(190, 18, 60, .07);
+  --coral-line: rgba(190, 18, 60, .28);
+
+  --shadow-card: 0 2px 8px rgba(24, 36, 80, .05);
+  --shadow-pop: 0 14px 36px rgba(24, 36, 80, .16);
+  --scrim: rgba(22, 28, 52, .32);
+  --code-inline-bg: rgba(109, 40, 217, .09);
+}
+
+/* 紧凑卡片密度（设置中可切换） */
+body[data-density="compact"] {
+  --tb-h: 50px;
+}
+body[data-density="compact"] .c-hd { padding: 9px 12px; }
+body[data-density="compact"] .bento, body[data-density="compact"] .focus-grid { gap: 9px; }

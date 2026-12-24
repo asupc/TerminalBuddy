@@ -126,7 +126,7 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.8px;line-height:1.2}
 <script>
 const styles = [
   {
-    code: 'A', file: 'style-a-instrument.html', name: '精密仪器', en: 'Instrument Deck',
+    code: 'A', file: 'style-a-instrument.html', detail: '../precision-redesign/index.html', name: '精密仪器', en: 'Instrument Deck',
     tagline: '深色冷钢 · 高密度专业开发者工作台',
     swatches: ['#10161F', '#1D2938', '#4CC9E0', '#FFB224', '#DCE6F2'],
     badgeBg: 'rgba(76,201,224,.15)', badgeColor: '#4CC9E0',
@@ -162,7 +162,7 @@ const styles = [
     tags: ['浅色', '几何原色', '高辨识度', '强反馈'],
   },
   {
-    code: 'D', file: 'style-d-aurora.html', name: '极光浮岛', en: 'Aurora Islands',
+    code: 'D', file: 'style-d-aurora.html', detail: '../aurora-redesign/index.html', name: '极光浮岛', en: 'Aurora Islands',
     tagline: '环境极光光晕 · 毛玻璃悬浮群岛 · 沉浸式对话',
     swatches: ['#0B1020', '#38BDF8', '#A78BFA', '#F472B6', '#EDF2FF'],
     badgeBg: 'rgba(167,139,250,.2)', badgeColor: '#C4B5FD',
@@ -174,7 +174,7 @@ const styles = [
     tags: ['毛玻璃', '深浅双模式', '氛围感', '呼吸感'],
   },
   {
-    code: 'E', file: 'style-e-bento.html', name: '并行指挥舱', en: 'Bento Command Deck',
+    code: 'E', file: 'style-e-bento.html', detail: '../command-deck-redesign/index.html', name: '并行指挥舱', en: 'Bento Command Deck',
     tagline: '结构创新：一屏监控多个并行 AI Agent',
     swatches: ['#10141B', '#171D27', '#8B7CFF', '#3EE6A8', '#FBBF24'],
     badgeBg: 'rgba(139,124,255,.2)', badgeColor: '#BDB3FF',
@@ -212,6 +212,7 @@ grid.innerHTML = styles.map(s => `
       <div class="card-actions">
         <div class="ca-l">
           <button class="btn primary" data-open="${s.code}">全屏预览方案 ${s.code} →</button>
+          ${s.detail ? `<a class="link-btn" href="${s.detail}" target="_blank" rel="noopener" style="font-weight:700">详细设计原型 →</a>` : ''}
           <button class="link-btn" data-compare="${s.code}">与其他方案对比</button>
         </div>
         <a class="link-btn" href="${s.file}" target="_blank" rel="noopener">新标签打开 ↗</a>

@@ -1,0 +1,242 @@
+/* 方案 A · 精密仪器（Precision Instrument）设计令牌
+   默认主题：仪器暗室（dark）；data-theme="light"：白昼实验台
+   data-accent：cyan（冰青，默认）/ cobalt（钴蓝）/ phosphor（磷光绿）/ amber（琥珀校准）
+   data-density：standard（默认）/ compact（紧凑读数密度） */
+:root {
+  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+
+  /* 字号刻度（工程仪器偏高密度，正文 13px，元数据 11–12px） */
+  --fs-10: 10px;
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-14: 14px;
+  --fs-16: 16px;
+  --fs-20: 20px;
+  --fs-24: 24px;
+
+  /* 圆角刻度：精密仪器不追求圆润，4–8px 直角微倒角 */
+  --r-xs: 3px;
+  --r-sm: 4px;
+  --r-md: 5px;
+  --r-lg: 6px;
+  --r-xl: 8px;
+  --r-pill: 99px;
+
+  /* 间距基准（4px 网格） */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* 结构尺寸 */
+  --tb-h: 36px;
+  --sb-h: 26px;
+  --tabs-h: 36px;
+  --runbar-h: 34px;
+  --act-w: 46px;
+  --nav-w: 264px;
+  --insp-w: 268px;
+  --row-py: 6px;
+
+  /* 阴影：哑光实面 + 短距离硬阴影，不用大面积柔光 */
+  --shadow-pop: 0 10px 28px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(0, 0, 0, 0.2);
+  --shadow-dialog: 0 24px 64px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(0, 0, 0, 0.3);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.22);
+
+  /* 终端/示波测量屏：双主题均保留深色屏，模拟仪器 CRT/液晶暗屏 */
+  --term-bg: #0A1017;
+  --term-head: #0E1620;
+  --term-text: #C9D6E8;
+  --term-strong: #F0F6FC;
+  --term-dim: #7E91A8;
+  --term-accent: #56CDE4;
+  --term-green: #3DDC97;
+  --term-amber: #FFB224;
+  --term-red: #FF6B6B;
+
+  /* 动效 */
+  --dur-fast: 120ms;
+  --dur-base: 160ms;
+  --ease: cubic-bezier(.2, .7, .3, 1);
+
+  /* z-index 梯度 */
+  --z-chrome: 10;
+  --z-drawer: 60;
+  --z-popover: 200;
+  --z-context: 240;
+  --z-modal: 300;
+  --z-palette: 320;
+  --z-toast: 400;
+}
+
+/* ── 仪器暗室（默认暗色） ── */
+body, [data-theme="dark"] {
+  --bg: #10161F;
+  --chrome: #0C1219;
+  --panel: #141C26;
+  --panel-2: #18222E;
+  --elev: #1D2938;
+  --hover: #213044;
+  --inset: #0B1118;
+  --line: rgba(148, 178, 210, .12);
+  --line-strong: rgba(148, 178, 210, .22);
+  --line-faint: rgba(148, 178, 210, .065);
+
+  --text: #DCE6F2;
+  --text-2: #9CB0C8;
+  --muted: #7D8FA8;
+
+  --accent: #56CDE4;
+  --accent-solid: #4CC9E0;
+  --accent-ink: #062129;
+  --accent-dim: rgba(76, 201, 224, .12);
+  --accent-line: rgba(76, 201, 224, .34);
+  --on-accent-text: #8BE3F3;
+
+  --green: #3DDC97;
+  --green-ink: #052418;
+  --green-dim: rgba(61, 220, 151, .12);
+  --green-line: rgba(61, 220, 151, .3);
+
+  --amber: #FFB224;
+  --amber-ink: #231500;
+  --amber-dim: rgba(255, 178, 36, .1);
+  --amber-line: rgba(255, 178, 36, .34);
+  --amber-soft: #FFD066;
+
+  --red: #FF6B6B;
+  --red-ink: #2A0606;
+  --red-dim: rgba(255, 107, 107, .1);
+  --red-line: rgba(255, 107, 107, .32);
+
+  --purple: #B8A4FF;
+  --purple-dim: rgba(167, 139, 250, .13);
+
+  --scrim: rgba(4, 8, 14, .62);
+  --code-bg: rgba(76, 201, 224, .09);
+  --term-selection: rgba(76, 201, 224, .26);
+  --seg-active-shadow: 0 1px 2px rgba(0, 0, 0, .35), inset 0 0 0 1px rgba(148, 178, 210, .1);
+}
+
+/* ── 白昼实验台（浅色） ── */
+[data-theme="light"] {
+  --bg: #F1F4F8;
+  --chrome: #E7ECF3;
+  --panel: #FFFFFF;
+  --panel-2: #F7F9FC;
+  --elev: #EBF1F8;
+  --hover: #E5ECF5;
+  --inset: #F1F5FA;
+  --line: rgba(22, 42, 70, .11);
+  --line-strong: rgba(22, 42, 70, .2);
+  --line-faint: rgba(22, 42, 70, .06);
+
+  --text: #162334;
+  --text-2: #3B4E66;
+  --muted: #5B6E86;
+
+  --accent: #0E7490;
+  --accent-solid: #0E7490;
+  --accent-ink: #FFFFFF;
+  --accent-dim: rgba(14, 116, 144, .09);
+  --accent-line: rgba(14, 116, 144, .3);
+  --on-accent-text: #0B5C73;
+
+  --green: #15803D;
+  --green-ink: #FFFFFF;
+  --green-dim: rgba(21, 128, 61, .09);
+  --green-line: rgba(21, 128, 61, .28);
+
+  --amber: #B45309;
+  --amber-ink: #FFFFFF;
+  --amber-dim: rgba(180, 83, 9, .08);
+  --amber-line: rgba(180, 83, 9, .3);
+  --amber-soft: #92400E;
+
+  --red: #DC2626;
+  --red-ink: #FFFFFF;
+  --red-dim: rgba(220, 38, 38, .07);
+  --red-line: rgba(220, 38, 38, .28);
+
+  --purple: #6D28D9;
+  --purple-dim: rgba(109, 40, 217, .09);
+
+  --scrim: rgba(15, 26, 42, .34);
+  --code-bg: rgba(14, 116, 144, .08);
+  --term-selection: rgba(76, 201, 224, .26);
+  --seg-active-shadow: 0 1px 2px rgba(20, 40, 70, .1), 0 0 0 1px rgba(22, 42, 70, .06);
+  --shadow-pop: 0 10px 28px rgba(20, 40, 70, .16), 0 0 0 1px rgba(22, 42, 70, .06);
+  --shadow-dialog: 0 24px 64px rgba(20, 40, 70, .24), 0 0 0 1px rgba(22, 42, 70, .08);
+  --shadow-card: 0 1px 2px rgba(20, 40, 70, .05);
+}
+
+/* ── 强调色校准预设（覆盖 --accent 族；状态色保持不变，避免与语义混淆） ── */
+[data-accent="cobalt"] {
+  --accent: #60A5FA;
+  --accent-solid: #2563EB;
+  --accent-ink: #FFFFFF;
+  --accent-dim: rgba(96, 165, 250, .13);
+  --accent-line: rgba(96, 165, 250, .36);
+  --on-accent-text: #93C5FD;
+  --code-bg: rgba(96, 165, 250, .1);
+}
+[data-accent="cobalt"][data-theme="light"] {
+  --accent: #1D4ED8;
+  --accent-solid: #1D4ED8;
+  --accent-ink: #FFFFFF;
+  --accent-dim: rgba(29, 78, 216, .08);
+  --accent-line: rgba(29, 78, 216, .3);
+  --on-accent-text: #1E40AF;
+  --code-bg: rgba(29, 78, 216, .08);
+}
+
+[data-accent="phosphor"] {
+  --accent: #4ADE80;
+  --accent-solid: #22C55E;
+  --accent-ink: #052E16;
+  --accent-dim: rgba(74, 222, 128, .12);
+  --accent-line: rgba(74, 222, 128, .34);
+  --on-accent-text: #86EFAC;
+  --code-bg: rgba(74, 222, 128, .09);
+}
+[data-accent="phosphor"][data-theme="light"] {
+  --accent: #15803D;
+  --accent-solid: #15803D;
+  --accent-ink: #FFFFFF;
+  --accent-dim: rgba(21, 128, 61, .09);
+  --accent-line: rgba(21, 128, 61, .3);
+  --on-accent-text: #166534;
+  --code-bg: rgba(21, 128, 61, .08);
+}
+
+[data-accent="amber"] {
+  --accent: #FBBF24;
+  --accent-solid: #F59E0B;
+  --accent-ink: #1F1300;
+  --accent-dim: rgba(251, 191, 36, .12);
+  --accent-line: rgba(251, 191, 36, .36);
+  --on-accent-text: #FCD34D;
+  --code-bg: rgba(251, 191, 36, .1);
+}
+[data-accent="amber"][data-theme="light"] {
+  --accent: #B45309;
+  --accent-solid: #B45309;
+  --accent-ink: #FFFFFF;
+  --accent-dim: rgba(180, 83, 9, .09);
+  --accent-line: rgba(180, 83, 9, .3);
+  --on-accent-text: #92400E;
+  --code-bg: rgba(180, 83, 9, .08);
+}
+
+[data-density="compact"] {
+  --nav-w: 244px;
+  --insp-w: 248px;
+  --row-py: 4px;
+  --tabs-h: 33px;
+  --runbar-h: 30px;
+}

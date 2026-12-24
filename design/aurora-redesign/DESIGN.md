@@ -461,3 +461,25 @@ Aurora 皮肤启用时不强制改写用户的 `workspaceLayoutMode`：
 - Git Diff：文件切换、暂存勾选、AI 生成提交说明、提交/推送 Toast、AI 审查意见展开。
 - 设置中心：搜索过滤设置项、深空/晨雾切换、4 组极光色实时切换、不透明度与模糊滑块实时生效、低负载纯色开关、快捷键录制、模型供应商测试连接、对话宽度调整。
 - 全局：`Ctrl+K` 命令面板（键盘 ↑↓ 与 Enter 执行真实命令）、右键会话/标签弹出玻璃菜单、点击右上角关闭窗口弹出现有「确认退出」确认框（不会真关闭浏览器标签）、Toast 栈与「浮层组件演示」。
+
+---
+
+## 10. 真实代码落地记录（分支 `feat/aurora-skin`）
+
+原型之后，极光浮岛已作为皮肤接入 `terminal-buddy/src/` 真实 React 应用。本节记录实际落点与有意的实现差异，供后续维护核对。
+
+### 接入文件与根节点属性契约
+| 文件 | 落地内容 |
+| --- | --- |
+| `src/utils/settings.ts` | `ThemeSkin` / `DecorativeThemeSkin` 新增 `'aurora'`（深空，`data-theme="dark"`）与 `'aurora-light'`（晨雾，`data-theme="light"`）；`AppSettings` 新增 `auroraHue`（`'aurora' \| 'sunset' \| 'emerald' \| 'glacier'`）与 `auroraLowPerf`（boolean），默认 `appOpacityBySkin` 分别为 64 / 78；`applyAuroraSkinAttributes()` 在 `<html>` 写入 `data-aurora-hue`，低负载时写 `data-aurora-perf="low"`（否则移除）。 |
+| `src/styles/auroraSkin.css` | 全部皮肤规则以 `:is([data-skin="aurora"], [data-skin="aurora-light"])` / 单皮肤属性选择器限定，不污染原 6 款皮肤；在 `main.tsx` 中于 `cartoonAnime1.css` 之后导入。 |
+| `src/components/shell/TitleBar.tsx` / `.css` | 皮肤弹窗 8 项（深空极光与晨雾极光排在深色、浅色之后），自带各皮肤不透明度滑块与专属缩略图预览，键盘上下按 2 列步进。 |
+| `src/components/settings/AppearanceSettings.tsx` | 新增「极光浮岛外观」卡片：4 组色卡（`auroraHue`）、未启用时的一键启用按钮、低负载纯色开关（`auroraLowPerf`）。持久化统一走 `saveAppSettings` → `writeClientData('settings', ...)`，未新增 `localStorage` 键。 |
+| `src/utils/terminalTheme.ts` | 新增 `AURORA_DARK_COLORS`（`#131C30` 底）与 `AURORA_LIGHT_COLORS`（继承 GitHub Light 高对比表并 `lightOptimized: true`），并在 `DECORATIVE_THEME_BACKGROUND_RGB` 注册对应背景色。 |
+
+### 与原型有意的实现差异及原因
+1. **玻璃模糊放在浮岛 `::before` 伪元素上**：`TerminalTabBar`、`HistoryPanel` 等右键菜单未用 `createPortal`（内联 `position: fixed`）。若直接在容器上加 `backdrop-filter`，会成为这些菜单的定位包含块并被 `overflow: hidden` 裁剪。因此外岛容器本身 `background: transparent !important` 且无 `backdrop-filter`，毛玻璃底色与 `blur(26px) saturate(1.55)` 放在 `::before`（`z-index: -1`）；`data-aurora-perf="low"` 与 `@supports not (backdrop-filter)` 兜底时伪元素直接切换为不透明的 `--aur-surface-solid`。
+2. **终端画布使用不透明实色底，不随浮岛透明度变透明**：装饰皮肤的 `withAppOpacity` 会把终端背景包成 `rgba(...)`，进而让 xterm 画布透明、按「黑底」计算 `minimumContrastRatio`，导致浅黄/浅蓝 truecolor 在白底发虚。Aurora 在 `resolveTerminalColors()` 中跳过后景透明度包装，始终返回实色 hex（深空 `#131C30`、晨雾 `#FFFFFF`），终端文字对比度在会话中途切换皮肤时也能实时正确重算。
+3. **窄屏/手机浏览器采用悬浮抽屉侧栏，而非改造真实底部四 Tab DOM**：原型里的手机四 Tab 坞是交互演示导航；真实应用已有成熟的顶栏「隐藏/显示工作区」开关与页面路由。为避免侵入真实路由和组件状态，在 `≤760px` 下将 `.uwn-sidebar` 改为 `position: absolute` 的 300px 悬浮玻璃抽屉（盖在全宽 `.terminal-panel` 上而非把终端挤压成窄条），配合原有开关按钮收起/展开。`≤1180px` 同步收紧群岛间距与底栏次要胶囊。
+4. **内嵌 Git Diff 的 Monaco 保留 `vs-dark`**：仓库 `GitHistoryDiffPreview` / `GitChangesPage` / `TextEditor` 的 Monaco 主题均为全局硬编码 `theme="vs-dark"`（内置 `light` 皮肤亦然）。Aurora 不强行覆盖 Monaco 内部语法色，而是在晨雾/深空中将其外框（`.git-history-diff` / `.git-history-diff-editor`）做成带圆角与间距的「深色代码岛」嵌入玻璃卡中。
+5. **浮层统一不透明 `--bg-elevated`**：除 `.context-menu` 外，额外覆盖自身使用 `--bg-primary` / `--bg-secondary` 的 `.git-popover`、`.git-history-context-menu`、`.new-terminal-project-menu`、`.agent-slash-menu`、`.resource-trend-tooltip`，防止 portal 到 `body` 后透出底层终端/对话文字；Aurora 下 Git 状态栏浮层宽度设为 256px 避免「变更与提交」按钮折行。
