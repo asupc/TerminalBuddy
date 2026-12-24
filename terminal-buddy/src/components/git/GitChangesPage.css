@@ -499,3 +499,125 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+.git-review-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
+  background: var(--bg-secondary, rgba(255, 255, 255, 0.03));
+  flex-shrink: 0;
+}
+.git-review-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.git-review-count {
+  font-size: 12px;
+  color: var(--text-secondary, #94a3b8);
+}
+.git-review-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.14));
+  background: var(--bg-primary, rgba(255, 255, 255, 0.05));
+  color: var(--text-primary, inherit);
+  font-size: 12px;
+  cursor: pointer;
+}
+.git-review-btn:hover:not(:disabled) {
+  border-color: var(--accent, #3b82f6);
+}
+.git-review-btn.active {
+  border-color: var(--accent, #3b82f6);
+  background: color-mix(in srgb, var(--accent, #3b82f6) 16%, transparent);
+}
+.git-review-btn.primary {
+  background: var(--accent, #3b82f6);
+  border-color: var(--accent, #3b82f6);
+  color: #fff;
+}
+.git-review-btn.ghost {
+  padding: 3px 6px;
+  border-color: transparent;
+  background: transparent;
+}
+.git-review-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.git-review-composer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.git-review-loc {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--accent, #60a5fa);
+  white-space: nowrap;
+}
+.git-review-input {
+  flex: 1;
+  min-width: 160px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.16));
+  background: var(--bg-primary, rgba(0, 0, 0, 0.2));
+  color: var(--text-primary, inherit);
+  font-size: 12px;
+}
+.git-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 112px;
+  overflow-y: auto;
+}
+.git-review-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 12px;
+}
+.git-review-item-loc {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--accent, #60a5fa);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.git-review-item-loc:hover {
+  text-decoration: underline;
+}
+.git-review-item-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary, inherit);
+}
+.git-review-item-del {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary, #94a3b8);
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+}
+.git-review-item-del:hover {
+  color: #ef4444;
+}

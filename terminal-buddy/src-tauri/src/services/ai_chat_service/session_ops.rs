@@ -105,7 +105,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
         owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), pending_inputs: Vec::new(),
         slash_catalog: initial_project_slash_catalog(&PathService::normalize_child_process_path_str(&first.project_dir), provider), todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: resume_config_options, queue_paused: false,
-        plan_mode: input.plan_mode, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
+        plan_mode: input.plan_mode, permission_mode: None, pending_handoff_context: None, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
     seed_context_window(&mut data);
     let cell = Cell::new(data.clone(), path);
     persist(&cell)?;
@@ -1488,6 +1488,8 @@ pub fn fork(id: &str, owner: &str, up_to_message_id: &str) -> Result<AiSession> 
         desktop_open: false,
         config_options: parent.config_options.clone(),
         plan_mode: parent.plan_mode,
+        permission_mode: parent.permission_mode.clone(),
+        pending_handoff_context: None,
         forked_from: Some(AiForkOrigin {
             session_id: parent.id.clone(),
             session_title: Some(parent.title.clone()),
@@ -1498,4 +1500,211 @@ pub fn fork(id: &str, owner: &str, up_to_message_id: &str) -> Result<AiSession> 
         turn_checkpoints: HashMap::new(),
     };
     save_new_session(forked)
+}
+
+/// 设置会话级执行权限模式（与 Plan 交互模式解耦）：None 表示沿用全局默认；
+/// 可选值：`default`（每次询问）、`acceptEdits`（自动编辑）、`bypassPermissions`（完全放行）。
+pub fn set_permission_mode(id: &str, owner: &str, mode: Option<String>) -> Result<AiSession> {
+    let normalized = match mode.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        None | Some("auto") => None,
+        Some("default") => Some("default".to_string()),
+        Some("acceptEdits") => Some("acceptEdits".to_string()),
+        Some("bypassPermissions") => Some("bypassPermissions".to_string()),
+        Some(other) => return Err(format!("不支持的权限模式：{other}")),
+    };
+    let cell = load(id, owner)?;
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if data.permission_mode == normalized {
+        return Ok(data.clone());
+    }
+    let before = data.clone();
+    data.permission_mode = normalized.clone();
+    if matches!(data.status.as_str(), "idle" | "forceStopped") {
+        cell.retire_after_turn.store(false, Ordering::Release);
+        if let Some(worker) = control.take() {
+            let _ = worker.tx.send(Control::Retire);
+        }
+    } else {
+        cell.retire_after_turn.store(true, Ordering::Release);
+    }
+    let label = match normalized.as_deref() {
+        None => "沿用全局默认权限",
+        Some("default") => "每次询问确认",
+        Some("acceptEdits") => "自动允许编辑文件",
+        Some("bypassPermissions") => "完全放行（跳过确认）",
+        Some(other) => other,
+    };
+    data.messages.push(AiMessage {
+        id: format!("sys-perm-{}", Uuid::new_v4()),
+        role: "system".into(),
+        text: format!("执行权限已切换为：{label}"),
+        created_at: chrono::Utc::now().timestamp_millis(),
+        skill_name: None, subagent: None, subagent_key: None, model_switch: None,
+        images: Vec::new(), todo: false,
+        system_notice: Some(AiSystemNotice {
+            kind: "permissionMode".into(),
+            title: format!("执行权限：{label}"),
+            detail: None,
+            decision: None,
+        }),
+    });
+    touch(&mut data);
+    if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    let snapshot = data.clone();
+    drop(data);
+    drop(control);
+    emit_update(&cell);
+    Ok(snapshot)
+}
+
+fn agent_display_name(agent: &str) -> &'static str {
+    match agent {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        _ => "AI Agent",
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max_chars).collect();
+    format!("{cut}…(已截断)")
+}
+
+/// 打包当前会话上下文供跨引擎交接使用：保留原始需求与最近若干轮对话摘要。
+fn build_handoff_context(data: &AiSession, target_agent: &str) -> Option<String> {
+    let dialogue: Vec<&AiMessage> = data.messages.iter()
+        .filter(|m| matches!(m.role.as_str(), "user" | "assistant") && m.subagent.is_none() && !m.text.trim().is_empty())
+        .collect();
+    if dialogue.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "[跨引擎会话交接上下文] 本会话此前由 {} 进行，现已交接给 {} 继续处理。请基于以下历史上下文直接衔接用户的下一条指令，无需重复自我介绍。",
+        agent_display_name(&data.provider),
+        agent_display_name(target_agent),
+    ));
+    if let Some(first_user) = dialogue.iter().find(|m| m.role == "user") {
+        lines.push(format!("### 原始需求
+{}", truncate_chars(first_user.text.trim(), 1000)));
+    }
+    let recent_start = dialogue.len().saturating_sub(8);
+    lines.push("### 最近对话记录".into());
+    let mut total_chars = 0usize;
+    const MAX_TOTAL_CHARS: usize = 6500;
+    for msg in &dialogue[recent_start..] {
+        let role = if msg.role == "user" { "用户" } else { "助手" };
+        let snippet = truncate_chars(msg.text.trim(), 1200);
+        if total_chars + snippet.len() > MAX_TOTAL_CHARS {
+            break;
+        }
+        total_chars += snippet.len();
+        lines.push(format!("- **{role}**：{snippet}"));
+    }
+    Some(lines.join("\n\n"))
+}
+
+/// 会话中途跨引擎交接（Mid-thread Handoff）：支持 Claude / Codex / Antigravity 之间无损切换。
+/// 若目标引擎与当前一致，直接复用 `switch_model`。
+pub fn handoff_provider(
+    id: &str,
+    owner: &str,
+    target_agent: &str,
+    provider_id: &str,
+    model: &str,
+) -> Result<AiSession> {
+    let target = target_agent.trim().to_ascii_lowercase();
+    if !matches!(target.as_str(), "claude" | "codex" | "antigravity") {
+        return Err(format!("不支持的目标引擎：{target_agent}"));
+    }
+    {
+        let cell = load(id, owner)?;
+        let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if data.provider == target {
+            drop(data);
+            return switch_model(id, owner, provider_id, model);
+        }
+    }
+    let cell = load(id, owner)?;
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if !matches!(data.status.as_str(), "idle" | "forceStopped" | "interrupted" | "error") {
+        return Err("请等待当前回合结束或停止任务后再进行跨引擎交接".into());
+    }
+    let normalized_model = model.trim().to_string();
+    let model_opt = if normalized_model.is_empty() { None } else { Some(normalized_model.clone()) };
+    let effective_provider_id = if provider_id.trim().is_empty() {
+        if target == "antigravity" { "default:antigravity" } else { "" }
+    } else {
+        provider_id.trim()
+    };
+    let selection = super::ai_catalog_service::selection(&target, Some(effective_provider_id), Some(&normalized_model))?;
+    let (to_provider, to_name) = selection.ok_or("所选目标引擎供应商无效，请刷新后重试")?;
+    let before = data.clone();
+
+    cell.retire_after_turn.store(false, Ordering::Release);
+    if let Some(worker) = control.take() {
+        let _ = worker.tx.send(Control::Retire);
+    }
+    let handoff_ctx = build_handoff_context(&data, &target);
+    data.thread_id = None;
+    data.fork_from_thread_id = None;
+    data.pending_handoff_context = handoff_ctx;
+
+    let from_label = format!(
+        "{}{}",
+        agent_display_name(&before.provider),
+        before.provider_name.as_deref().map(|n| format!(" · {n}")).unwrap_or_default()
+    );
+    let to_label = format!("{} · {}", agent_display_name(&target), to_name);
+    data.messages.push(AiMessage {
+        id: format!("sys-handoff-{}", Uuid::new_v4()),
+        role: "system".into(),
+        text: format!("跨引擎交接：{from_label} → {to_label}"),
+        created_at: chrono::Utc::now().timestamp_millis(),
+        skill_name: None, subagent: None, subagent_key: None,
+        model_switch: Some(ModelSwitch {
+            from_provider: Some(from_label),
+            from_model: before.model.clone(),
+            to_provider: Some(to_label),
+            to_model: model_opt.clone(),
+        }),
+        images: Vec::new(), todo: false,
+        system_notice: None,
+    });
+
+    data.provider = target.clone();
+    data.provider_id = Some(to_provider.clone());
+    data.provider_name = Some(to_name);
+    data.model = model_opt.clone();
+    data.reasoning_effort = None;
+    let mut agy_bg_refresh: Option<(String, Option<String>)> = None;
+    if target == "codex" {
+        data.config_options = vec![codex_reasoning_config_option(None)];
+    } else if target == "antigravity" {
+        let (mut cached, needs_refresh) = cached_acp_config_options_with_status(Some(&to_provider));
+        align_model_config_options(&mut cached, model_opt.as_deref());
+        data.config_options = cached;
+        if needs_refresh {
+            agy_bg_refresh = Some((data.project_path.clone(), Some(to_provider)));
+        }
+    } else {
+        data.config_options.clear();
+    }
+    seed_context_window(&mut data);
+    touch(&mut data);
+    if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    let snapshot = data.clone();
+    drop(data);
+    drop(control);
+    emit_update(&cell);
+    if let Some((project_path, prov_id)) = agy_bg_refresh {
+        spawn_acp_config_background_refresh(Some(Arc::clone(&cell)), project_path, prov_id);
+    }
+    Ok(snapshot)
 }

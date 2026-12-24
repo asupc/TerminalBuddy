@@ -85,6 +85,23 @@ pub async fn ai_session_set_plan_mode(id: String, enabled: bool) -> Result<AiSes
     claude_task(move || service::set_plan_mode(&id, &desktop_owner(), enabled)).await
 }
 
+/// 设置会话级执行权限模式（default / acceptEdits / bypassPermissions / None）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_session_set_permission_mode(id: String, mode: Option<String>) -> Result<AiSession, String> {
+    claude_task(move || service::set_permission_mode(&id, &desktop_owner(), mode)).await
+}
+
+/// 会话中途跨引擎交接（Claude / Codex / Antigravity）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_session_handoff(
+    id: String,
+    target_agent: String,
+    provider_id: String,
+    model: String,
+) -> Result<AiSession, String> {
+    claude_task(move || service::handoff_provider(&id, &desktop_owner(), &target_agent, &provider_id, &model)).await
+}
+
 /// 执行会话级快捷指令（compact / clear）。
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ai_session_command(id: String, command: String) -> Result<AiSession, String> {

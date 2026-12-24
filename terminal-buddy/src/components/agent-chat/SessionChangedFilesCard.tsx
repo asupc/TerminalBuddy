@@ -1,7 +1,15 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, ChevronRight, Eye, FileCode2 } from 'lucide-react';
-import { openInExplorer, openPath, type GitChangedFile } from '../../services/tauri';
+import { ChevronDown, ChevronRight, Eye, FileCode2, GitCommitHorizontal, Upload } from 'lucide-react';
+import {
+  getGitRepositoryStatus,
+  gitCommitPaths,
+  gitPushWithOptions,
+  openInExplorer,
+  openPath,
+  type GitChangedFile,
+} from '../../services/tauri';
+import { loadGitRepositoryStatus } from '../../services/gitStatusCache';
 import { isPreviewableFilePath } from '../../services/preview';
 import { supportsSystemExplorerOpen } from '../../services/platform';
 import { isBinaryFile } from '../../utils/fileExtensions';
@@ -10,9 +18,12 @@ import { useAppStore } from '../../stores/appStore';
 
 interface SessionChangedFilesCardProps {
   repoRoot: string;
+  branch?: string;
+  sessionTitle?: string;
   files: GitChangedFile[];
   onOpenGitDiff: (filePath: string) => void;
   onPreviewFile?: (filePath: string) => void;
+  onGitMutated?: () => void;
 }
 
 interface FileContextMenuState {
@@ -55,11 +66,17 @@ async function copyTextWithToast(text: string, label: string): Promise<void> {
  */
 export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
   repoRoot,
+  branch,
+  sessionTitle,
   files,
   onOpenGitDiff,
   onPreviewFile,
+  onGitMutated,
 }: SessionChangedFilesCardProps) {
   const [expanded, setExpanded] = useState(true);
+  const [commitOpen, setCommitOpen] = useState(false);
+  const [commitMsg, setCommitMsg] = useState('');
+  const [gitBusy, setGitBusy] = useState<'commit' | 'commit-push' | 'push' | null>(null);
   const [ctxMenu, setCtxMenu] = useState<FileContextMenuState | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -120,23 +137,161 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
     });
   };
 
+  const suggestCommitMessage = () => {
+    const cleanTitle = (sessionTitle ?? '').trim().replace(/\s+/g, ' ');
+    if (cleanTitle && cleanTitle.length <= 60 && !['新会话', 'Claude Code', 'Codex', 'Antigravity'].includes(cleanTitle)) {
+      return `feat: ${cleanTitle}`;
+    }
+    const names = visibleFiles.slice(0, 2).map(f => splitFileDisplay(repoRoot, f.path).name);
+    const suffix = visibleFiles.length > 2 ? ` 等 ${visibleFiles.length} 个文件` : '';
+    return `chore: update ${names.join(', ')}${suffix}`;
+  };
+
+  const runPush = async () => {
+    const status = await getGitRepositoryStatus(repoRoot);
+    const localBranch = status?.branch || branch || '';
+    if (!localBranch || localBranch === 'HEAD') {
+      throw new Error('当前处于游离 HEAD，无法自动推送');
+    }
+    const upstream = status?.upstream ?? '';
+    const slash = upstream.indexOf('/');
+    const remote = slash > 0 ? upstream.slice(0, slash) : 'origin';
+    const remoteBranch = slash > 0 ? upstream.slice(slash + 1) : localBranch;
+    await gitPushWithOptions({
+      path: repoRoot,
+      remote,
+      localBranch,
+      remoteBranch,
+      setUpstream: !upstream,
+      followTags: false,
+      forceWithLease: false,
+    });
+  };
+
+  const handleQuickCommit = async (andPush: boolean) => {
+    const msg = commitMsg.trim();
+    if (!msg) {
+      useAppStore.getState().showToast('请输入提交信息', 'info');
+      return;
+    }
+    setGitBusy(andPush ? 'commit-push' : 'commit');
+    try {
+      const paths = visibleFiles.map(f => f.path);
+      await gitCommitPaths(repoRoot, msg, paths);
+      if (andPush) {
+        await runPush();
+        useAppStore.getState().showToast('已提交并推送到远端', 'success');
+      } else {
+        useAppStore.getState().showToast(`已提交 ${paths.length} 个文件`, 'success');
+      }
+      setCommitMsg('');
+      setCommitOpen(false);
+      void loadGitRepositoryStatus(repoRoot, { force: true }).catch(() => {});
+      onGitMutated?.();
+    } catch (err) {
+      useAppStore.getState().showToast(`${andPush ? '提交或推送' : '提交'}失败：${String(err)}`, 'error');
+    } finally {
+      setGitBusy(null);
+    }
+  };
+
+  const handleQuickPush = async () => {
+    setGitBusy('push');
+    try {
+      await runPush();
+      useAppStore.getState().showToast('已推送到远端', 'success');
+      void loadGitRepositoryStatus(repoRoot, { force: true }).catch(() => {});
+      onGitMutated?.();
+    } catch (err) {
+      useAppStore.getState().showToast(`推送失败：${String(err)}`, 'error');
+    } finally {
+      setGitBusy(null);
+    }
+  };
+
   return (
     <div className={`agent-session-changed-card${expanded ? ' open' : ''}`} aria-label="本轮已更改的文件">
-      <button
-        type="button"
-        className="agent-session-changed-head"
-        aria-expanded={expanded}
-        onClick={() => setExpanded(v => !v)}
-      >
-        <span className="agent-session-changed-title">{visibleFiles.length} 个已更改的文件</span>
-        <span className="agent-diff-stats">
-          {totalAdded > 0 && <span className="agent-diff-add">+{totalAdded}</span>}
-          {totalRemoved > 0 && <span className="agent-diff-del">-{totalRemoved}</span>}
-        </span>
-        <span className="agent-session-changed-toggle" aria-hidden="true">
-          {expanded ? <ChevronDown /> : <ChevronRight />}
-        </span>
-      </button>
+      <div className="agent-session-changed-head-row">
+        <button
+          type="button"
+          className="agent-session-changed-head"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(v => !v)}
+        >
+          <span className="agent-session-changed-title">{visibleFiles.length} 个已更改的文件</span>
+          <span className="agent-diff-stats">
+            {totalAdded > 0 && <span className="agent-diff-add">+{totalAdded}</span>}
+            {totalRemoved > 0 && <span className="agent-diff-del">-{totalRemoved}</span>}
+          </span>
+          <span className="agent-session-changed-toggle" aria-hidden="true">
+            {expanded ? <ChevronDown /> : <ChevronRight />}
+          </span>
+        </button>
+        <div className="agent-session-changed-git-actions">
+          <button
+            type="button"
+            className={`agent-session-git-btn${commitOpen ? ' active' : ''}`}
+            disabled={gitBusy !== null}
+            title="一键提交本轮更改的文件"
+            onClick={() => {
+              setCommitOpen(prev => {
+                const next = !prev;
+                if (next && !commitMsg.trim()) setCommitMsg(suggestCommitMessage());
+                return next;
+              });
+            }}
+          >
+            <GitCommitHorizontal size={13} aria-hidden="true" />
+            <span>Commit</span>
+          </button>
+          <button
+            type="button"
+            className="agent-session-git-btn"
+            disabled={gitBusy !== null}
+            title="推送当前分支到远端"
+            onClick={() => { void handleQuickPush(); }}
+          >
+            <Upload size={13} aria-hidden="true" />
+            <span>{gitBusy === 'push' ? '推送中…' : 'Push'}</span>
+          </button>
+        </div>
+      </div>
+      {commitOpen && (
+        <div className="agent-session-commit-bar">
+          <input
+            type="text"
+            className="agent-session-commit-input"
+            value={commitMsg}
+            disabled={gitBusy !== null}
+            placeholder="输入提交信息（Enter 提交）"
+            onChange={e => setCommitMsg(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void handleQuickCommit(false);
+              } else if (e.key === 'Escape') {
+                setCommitOpen(false);
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="agent-btn small primary"
+            disabled={gitBusy !== null || !commitMsg.trim()}
+            onClick={() => { void handleQuickCommit(false); }}
+          >
+            {gitBusy === 'commit' ? '提交中…' : '提交'}
+          </button>
+          <button
+            type="button"
+            className="agent-btn small"
+            disabled={gitBusy !== null || !commitMsg.trim()}
+            onClick={() => { void handleQuickCommit(true); }}
+          >
+            {gitBusy === 'commit-push' ? '处理中…' : '提交并推送'}
+          </button>
+        </div>
+      )}
       {expanded && (
         <div className="agent-session-changed-list">
           {visibleFiles.map(file => {

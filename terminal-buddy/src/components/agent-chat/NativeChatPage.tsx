@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { AlignLeft, AlignRight, Bell, BellOff, Bot, Command, Compass, Download, Eraser, GitBranch, Minimize2, MoveHorizontal, Globe } from 'lucide-react';
+import { AlignLeft, AlignRight, Bell, BellOff, Bot, Command, Compass, TerminalSquare, Download, Eraser, GitBranch, Minimize2, MoveHorizontal, Globe } from 'lucide-react';
 import { convertFileSrc } from '../../services/remoteWorkspace/core';
 import { AgentIcon } from './AgentIcon';
 import { ChatNodeRail, type ChatNode } from './ChatNodeRail';
@@ -19,6 +19,8 @@ import {
   aiSessionSetConfigOption,
   aiSessionProbeConfigOptions,
   aiSessionWarmup,
+  aiSessionHandoff,
+  aiSessionSetPermissionMode,
   aiSessionSetPlanMode,
   aiSessionCommand,
   aiSessionRewind,
@@ -40,6 +42,8 @@ import {
   type SlashCatalog,
 } from '../../services/tauri';
 import { useAppStore, type AgentDraftImage, type NativeAgentTab } from '../../stores/appStore';
+import { useDiffReviewStore } from '../../stores/diffReviewStore';
+import { handoffNativeSessionToTerminal } from '../../utils/agentTerminalHandoff';
 import { AgentMessageList, type AgentMessageListHandle, type ChatBlock } from './AgentMessageList';
 import { AgentDrawer } from './AgentDrawer';
 import { ArtifactPreviewPanel } from '../preview/ArtifactPreviewPanel';
@@ -1566,6 +1570,208 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     setMuted(toggleSessionMute(tab.sessionId));
   }, [tab.sessionId]);
 
+  const pageRootRef = useRef<HTMLDivElement>(null);
+  const [internalDragOver, setInternalDragOver] = useState(false);
+  const [nativeDragOver, setNativeDragOver] = useState(false);
+  const activeAgentTabKey = useAppStore(state => state.activeAgentTabKey);
+  const isActiveNativeTabRef = useRef(false);
+  isActiveNativeTabRef.current = activeAgentTabKey === tab.key;
+
+  // 接收来自 Git Diff 视图的行内批注反馈，自动填入输入框并聚焦。
+  const pendingDiffFeedback = useDiffReviewStore(state => state.pendingFeedback);
+  const consumeDiffFeedback = useDiffReviewStore(state => state.consumeFeedback);
+  useEffect(() => {
+    if (!pendingDiffFeedback) return;
+    const norm = (v: string) => v.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const matchesTarget = pendingDiffFeedback.targetSessionId
+      ? pendingDiffFeedback.targetSessionId === tab.sessionId
+      : (() => {
+          const cur = norm(session?.worktree?.path || tab.projectPath);
+          const repo = norm(pendingDiffFeedback.repoRoot);
+          return cur === repo || cur.startsWith(`${repo}/`) || repo.startsWith(`${cur}/`);
+        })();
+    if (!matchesTarget) return;
+    consumeDiffFeedback(pendingDiffFeedback.seq);
+    const nextText = draft.trim()
+      ? `${draft.trimEnd()}\n\n${pendingDiffFeedback.prompt}`
+      : pendingDiffFeedback.prompt;
+    setDraft(nextText);
+    window.requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+  }, [pendingDiffFeedback, consumeDiffFeedback, tab.sessionId, tab.projectPath, session?.worktree?.path, draft, setDraft]);
+
+  // 接收文件树内部拖拽（dragPaths）与系统资源管理器/桌面原生拖放（onDragDropEvent）。
+  const addDroppedPaths = useCallback(async (paths: string[]) => {
+    if (!paths || paths.length === 0) return;
+    const baseDir = (session?.worktree?.path || tab.projectPath || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    const baseLower = baseDir.toLowerCase();
+    const imageExts = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif']);
+    const mimeByExt: Record<string, string> = {
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      gif: 'image/gif',
+      webp: 'image/webp',
+      bmp: 'image/bmp',
+      avif: 'image/avif',
+    };
+    const nextFiles: DraftFileAttachment[] = [];
+    const nextImages: AgentDraftImage[] = [];
+    for (const raw of paths) {
+      const normalized = raw.trim().replace(/\\/g, '/');
+      if (!normalized) continue;
+      const baseName = normalized.slice(normalized.lastIndexOf('/') + 1) || normalized;
+      const dot = baseName.lastIndexOf('.');
+      const ext = dot > 0 ? baseName.slice(dot + 1).toLowerCase() : '';
+      if (imageExts.has(ext)) {
+        try {
+          const b64 = await readFileBase64(raw);
+          const mediaType = mimeByExt[ext] || 'image/png';
+          const dataUrl = `data:${mediaType};base64,${b64}`;
+          nextImages.push({
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            name: baseName,
+            mediaType,
+            data: b64,
+            dataUrl,
+          });
+          continue;
+        } catch {
+          // 图片读取失败时退回按路径引用。
+        }
+      }
+      let displayPath = normalized;
+      if (baseDir && normalized.toLowerCase().startsWith(`${baseLower}/`)) {
+        displayPath = normalized.slice(baseDir.length + 1);
+      }
+      nextFiles.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        name: baseName,
+        path: displayPath,
+      });
+    }
+    if (nextImages.length > 0) {
+      const existingImages = useAppStore.getState().agentDraftImages[tab.key] ?? [];
+      setDraftImages([...existingImages, ...nextImages]);
+    }
+    if (nextFiles.length > 0) {
+      setAttachedFiles(prev => {
+        const existing = new Set(prev.map(item => item.path));
+        const deduped = nextFiles.filter(item => !existing.has(item.path));
+        return deduped.length > 0 ? [...prev, ...deduped] : prev;
+      });
+    }
+    inputRef.current?.focus();
+  }, [session?.worktree?.path, setDraftImages, tab.key, tab.projectPath]);
+
+  const addDroppedPathsRef = useRef(addDroppedPaths);
+  addDroppedPathsRef.current = addDroppedPaths;
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    void import('../../services/remoteWorkspace/nativeWebview')
+      .then(({ getCurrentWebview }) => getCurrentWebview().onDragDropEvent((event) => {
+        if (cancelled) return;
+        if (event.payload.type === 'enter' || event.payload.type === 'over') {
+          if (isActiveNativeTabRef.current) setNativeDragOver(true);
+        } else if (event.payload.type === 'drop') {
+          setNativeDragOver(false);
+          if (!isActiveNativeTabRef.current) return;
+          const dropped = event.payload.paths;
+          if (dropped && dropped.length > 0) {
+            void addDroppedPathsRef.current(dropped);
+          }
+        } else {
+          setNativeDragOver(false);
+        }
+      }))
+      .then(fn => {
+        if (cancelled) { fn(); return; }
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = pageRootRef.current;
+    if (!el) return;
+    const handleMouseMove = (event: MouseEvent) => {
+      const paths = useAppStore.getState().dragPaths;
+      if (!paths || !isActiveNativeTabRef.current) {
+        setInternalDragOver(false);
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const inside = event.clientX >= rect.left && event.clientX <= rect.right
+        && event.clientY >= rect.top && event.clientY <= rect.bottom;
+      setInternalDragOver(inside);
+    };
+    const handleMouseUp = (event: MouseEvent) => {
+      const paths = useAppStore.getState().dragPaths;
+      if (!paths || !isActiveNativeTabRef.current) return;
+      const rect = el.getBoundingClientRect();
+      const inside = event.clientX >= rect.left && event.clientX <= rect.right
+        && event.clientY >= rect.top && event.clientY <= rect.bottom;
+      setInternalDragOver(false);
+      if (!inside) return;
+      useAppStore.getState().setDragPaths(null);
+      void addDroppedPathsRef.current(paths);
+    };
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, []);
+
+  const changePermissionMode = useCallback(async (mode: 'default' | 'acceptEdits' | 'bypassPermissions' | null) => {
+    if (!session) return;
+    setError(null);
+    try {
+      const updated = await aiSessionSetPermissionMode(tab.sessionId, mode);
+      setSession(previous => adoptSessionSnapshot(previous, stripAnswered(updated)));
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }, [session, stripAnswered, tab.sessionId]);
+
+  const handoffProvider = useCallback(async (
+    targetAgent: 'claude' | 'codex' | 'antigravity',
+    providerId: string,
+    model: string,
+  ) => {
+    if (!session) return;
+    setError(null);
+    try {
+      const updated = await aiSessionHandoff(tab.sessionId, targetAgent, providerId, model);
+      setSession(previous => adoptSessionSnapshot(previous, stripAnswered(updated)));
+      useAppStore.getState().updateAgentTab(tab.key, {
+        provider: updated.provider,
+        model: updated.model ?? undefined,
+      });
+      useAppStore.getState().showToast(`已跨引擎交接至 ${updated.provider.toUpperCase()}`, 'success');
+    } catch (reason) {
+      setError(String(reason));
+      useAppStore.getState().showToast(`跨引擎交接失败：${String(reason)}`, 'error');
+    }
+  }, [session, stripAnswered, tab.key, tab.sessionId]);
+
+  const handleHandoffToTerminal = useCallback(async () => {
+    try {
+      await handoffNativeSessionToTerminal(tab, session);
+    } catch (reason) {
+      setError(String(reason));
+      useAppStore.getState().showToast(`切换至终端失败：${String(reason)}`, 'error');
+    }
+  }, [session, tab]);
+
   const togglePlanMode = useCallback(async () => {
     if (!session) return;
     try {
@@ -1905,6 +2111,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
 
   return (
     <div
+      ref={pageRootRef}
       className="agent-chat-page native"
       data-content-width={chatWidth}
       data-has-rail={messageQuickJump && outlineNodes.length > 0 ? 'true' : 'false'}
@@ -2014,6 +2221,15 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           </button>
         </div>
         <div className="agent-header-actions" role="toolbar" aria-label="会话快捷操作">
+          <button
+            type="button"
+            className="agent-btn small"
+            disabled={!session}
+            title="在原始 CLI 终端中继续此会话（--resume 无损接管）"
+            onClick={() => { void handleHandoffToTerminal(); }}
+          >
+            <TerminalSquare aria-hidden="true" />转终端
+          </button>
           <button
             type="button"
             className={`agent-btn small${session?.planMode ? ' active-plan' : ''}`}
@@ -2139,6 +2355,12 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         onProbeModels={tab.provider === 'antigravity' ? (force?: boolean) => { void probeConfigOptions(Boolean(force)); } : undefined}
         onSetConfigOption={(configId, value) => { void setConfigOption(configId, value); }}
         onSwitchModel={(providerId, model) => { void switchModel(providerId, model); }}
+        onHandoffProvider={(targetAgent, providerId, model) => { void handoffProvider(targetAgent, providerId, model); }}
+        planMode={Boolean(session?.planMode)}
+        onTogglePlanMode={() => { void togglePlanMode(); }}
+        permissionMode={session?.permissionMode ?? null}
+        onChangePermissionMode={(mode) => { void changePermissionMode(mode); }}
+        dragOver={internalDragOver || nativeDragOver}
         todos={session?.todos ?? EMPTY_TODOS}
         pending={pending}
         queuePaused={Boolean(session?.queuePaused)}

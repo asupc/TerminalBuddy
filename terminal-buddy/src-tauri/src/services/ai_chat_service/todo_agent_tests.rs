@@ -548,6 +548,8 @@ fn persisted_ai_session_round_trip_preserves_disk_fields_and_drops_ephemeral() {
         config_options: Vec::new(),
         queue_paused: false,
         plan_mode: false,
+        permission_mode: None,
+        pending_handoff_context: None,
         forked_from: None,
         worktree: None,
         fork_from_thread_id: None,

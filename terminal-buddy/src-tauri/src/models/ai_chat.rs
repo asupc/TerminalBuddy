@@ -271,7 +271,7 @@ pub struct AiSession {
     // 不向客户端暴露内部线程、账户归属和请求去重信息。
     #[serde(default, skip_serializing)]
     pub owner: String,
-    #[serde(default, skip_serializing)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
     #[serde(default, skip_serializing)]
     pub request_ids: Vec<String>,
@@ -306,6 +306,12 @@ pub struct AiSession {
     /// Plan 只读规划模式开关（Claude `--permission-mode plan` / ACP mode 热切）。
     #[serde(default, skip_serializing_if = "is_false")]
     pub plan_mode: bool,
+    /// 会话级执行权限覆盖（`default` / `acceptEdits` / `bypassPermissions`；None 表示沿用全局默认）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// 跨引擎交接（Mid-thread Handoff）待注入给新引擎的上下文摘要，首轮发送后自动消费清空。
+    #[serde(default, skip_serializing)]
+    pub pending_handoff_context: Option<String>,
     /// 从其它会话某轮分叉而来时的来源元信息。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<AiForkOrigin>,
@@ -391,6 +397,8 @@ impl AiSession {
             desktop_open: self.desktop_open,
             config_options: self.config_options.clone(),
             plan_mode: self.plan_mode,
+            permission_mode: self.permission_mode.clone(),
+            pending_handoff_context: None,
             forked_from: self.forked_from.clone(),
             worktree: self.worktree.clone(),
             fork_from_thread_id: None,

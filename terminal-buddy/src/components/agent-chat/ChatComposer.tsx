@@ -1,9 +1,12 @@
-import { useEffect, type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowDown,
   AtSign,
+  ChevronDown,
   CircleStop,
+  Compass,
   CornerDownLeft,
   FileText,
   Layers,
@@ -12,6 +15,10 @@ import {
   Play,
   Reply,
   Send,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -50,6 +57,12 @@ interface ChatComposerProps {
   onProbeModels?: (force?: boolean) => void;
   onSetConfigOption?: (configId: string, value: string) => void;
   onSwitchModel: (providerId: string, model: string) => void;
+  onHandoffProvider?: (targetAgent: 'claude' | 'codex' | 'antigravity', providerId: string, model: string) => void;
+  planMode?: boolean;
+  onTogglePlanMode?: () => void;
+  permissionMode?: 'default' | 'acceptEdits' | 'bypassPermissions' | null;
+  onChangePermissionMode?: (mode: 'default' | 'acceptEdits' | 'bypassPermissions' | null) => void;
+  dragOver?: boolean;
   todos: NonNullable<import('../../services/tauri').AiSession['todos']>;
   pending: PendingInput[];
   queuePaused: boolean;
@@ -126,6 +139,115 @@ function ContextRing({ percent }: { percent: number | null }) {
   );
 }
 
+
+type PermissionModeValue = 'default' | 'acceptEdits' | 'bypassPermissions' | null;
+
+const PERMISSION_OPTIONS: { value: PermissionModeValue; label: string; desc: string }[] = [
+  { value: null, label: '默认权限', desc: '沿用 Agent 管理中的全局默认设置' },
+  { value: 'default', label: '每次询问', desc: '写文件与执行命令前均需人工确认' },
+  { value: 'acceptEdits', label: '自动编辑', desc: '自动允许编辑文件，高危命令仍需确认' },
+  { value: 'bypassPermissions', label: '完全放行', desc: '跳过所有工具审批确认，全自动执行' },
+];
+
+function PermissionModeDropdown({
+  value,
+  disabled,
+  planMode,
+  onChange,
+}: {
+  value: PermissionModeValue;
+  disabled: boolean;
+  planMode: boolean;
+  onChange: (mode: PermissionModeValue) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const close = () => setOpen(false);
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('resize', close);
+    };
+  }, [open]);
+
+  const current = PERMISSION_OPTIONS.find(opt => opt.value === value) ?? PERMISSION_OPTIONS[0];
+  const Icon = value === 'bypassPermissions'
+    ? ShieldAlert
+    : value === 'acceptEdits'
+      ? ShieldCheck
+      : Shield;
+
+  const toggleMenu = () => {
+    if (open) { setOpen(false); return; }
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (rect) {
+      const left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - 248));
+      setPos({ left, bottom: Math.max(8, window.innerHeight - rect.top + 6) });
+    }
+    setOpen(true);
+  };
+
+  return (
+    <div className="agent-perm-switcher">
+      <button
+        type="button"
+        ref={triggerRef}
+        className={`agent-perm-trigger${value ? ` mode-${value}` : ''}`}
+        disabled={disabled}
+        title={planMode ? `当前处于 Plan 只读模式；退出 Plan 后将按「${current.label}」执行` : `执行权限：${current.label}（${current.desc}）`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={toggleMenu}
+      >
+        <Icon size={13} aria-hidden="true" />
+        <span>{current.label}</span>
+        <ChevronDown size={12} aria-hidden="true" />
+      </button>
+      {open && pos && createPortal(
+        <div
+          ref={menuRef}
+          className="agent-model-menu agent-perm-menu"
+          role="listbox"
+          style={{ left: pos.left, bottom: pos.bottom, width: 240 }}
+        >
+          <div className="agent-model-group-title">执行权限（与 Plan 模式独立）</div>
+          {PERMISSION_OPTIONS.map(opt => {
+            const active = opt.value === value;
+            return (
+              <button
+                key={opt.value ?? 'auto'}
+                type="button"
+                role="option"
+                aria-selected={active}
+                className={`agent-model-option agent-perm-option${active ? ' active' : ''}`}
+                onClick={() => {
+                  setOpen(false);
+                  if (!active) onChange(opt.value);
+                }}
+              >
+                <span className="agent-perm-opt-title">{opt.label}</span>
+                <span className="agent-perm-opt-desc">{opt.desc}</span>
+              </button>
+            );
+          })}
+        </div>,
+        document.body,
+      )}
+    </div>
+  );
+}
+
 /**
  * Orca 风格 Floating Card Composer：
  * - 居中阅读宽度与消息流保持同一轴线；
@@ -145,6 +267,12 @@ export function ChatComposer({
   onProbeModels,
   onSetConfigOption,
   onSwitchModel,
+  onHandoffProvider,
+  planMode = false,
+  onTogglePlanMode,
+  permissionMode = null,
+  onChangePermissionMode,
+  dragOver = false,
   todos,
   pending,
   queuePaused,
@@ -279,7 +407,13 @@ export function ChatComposer({
           )}
         </div>
 
-        <div className="agent-composer-card">
+        <div className={`agent-composer-card${dragOver ? ' is-drag-over' : ''}`}>
+          {dragOver && (
+            <div className="agent-composer-drop-hint" aria-live="polite">
+              <Upload size={15} aria-hidden="true" />
+              <span>松开鼠标以添加文件引用或图片附件</span>
+            </div>
+          )}
           {slashItems.length > 0 && (
             <SlashCompletions items={slashItems} activeIndex={slashIndex} onPick={onPickSlash} />
           )}
@@ -443,8 +577,29 @@ export function ChatComposer({
                 running={deferNextMessage}
                 disabledReason="会话尚未就绪"
                 onPick={onSwitchModel}
+                onHandoff={onHandoffProvider}
                 placement="up"
               />
+              {onTogglePlanMode && (
+                <button
+                  type="button"
+                  className={`agent-mode-pill${planMode ? ' active-plan' : ''}`}
+                  disabled={!sessionReady}
+                  title={planMode ? '交互模式：Plan 只读规划（点击切回普通执行模式）' : '交互模式：普通执行（点击切换为 Plan 只读规划模式）'}
+                  onClick={onTogglePlanMode}
+                >
+                  <Compass size={13} aria-hidden="true" />
+                  <span>{planMode ? 'Plan' : '普通'}</span>
+                </button>
+              )}
+              {onChangePermissionMode && provider !== 'antigravity' && (
+                <PermissionModeDropdown
+                  value={permissionMode}
+                  disabled={!sessionReady}
+                  planMode={planMode}
+                  onChange={onChangePermissionMode}
+                />
+              )}
               {nonModelConfigs.length > 0 && (
                 <span className="agent-acp-configs">
                   {nonModelConfigs.map(opt => (

@@ -439,6 +439,10 @@ struct PersistedAiSession<'a> {
     #[serde(skip_serializing_if = "is_false_ref")]
     plan_mode: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    permission_mode: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_handoff_context: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     forked_from: &'a Option<AiForkOrigin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     worktree: &'a Option<AiWorktreeInfo>,
@@ -479,6 +483,8 @@ impl<'a> From<&'a AiSession> for PersistedAiSession<'a> {
             compactions: data.compactions,
             config_options: &data.config_options,
             plan_mode: data.plan_mode,
+            permission_mode: &data.permission_mode,
+            pending_handoff_context: &data.pending_handoff_context,
             forked_from: &data.forked_from,
             worktree: &data.worktree,
             fork_from_thread_id: &data.fork_from_thread_id,
@@ -813,7 +819,7 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
         usage: Some(usage::initial()), usage_checkpoint: None,
         created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), pending_inputs: Vec::new(), queue_paused: false,
         slash_catalog, todos: Vec::new(), agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: initial_config_options,
-        plan_mode: input.plan_mode, forked_from: None, worktree: worktree_info, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
+        plan_mode: input.plan_mode, permission_mode: None, pending_handoff_context: None, forked_from: None, worktree: worktree_info, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
     Ok(data)
 }
 fn claude_reasoning_config_option(current: Option<&str>) -> AiConfigOption {

@@ -84,6 +84,8 @@ fn run_acp_streams_updates_permissions_and_config_options() {
         config_options: Vec::new(),
         queue_paused: false,
         plan_mode: false,
+        permission_mode: None,
+        pending_handoff_context: None,
         forked_from: None,
         worktree: None,
         fork_from_thread_id: None,

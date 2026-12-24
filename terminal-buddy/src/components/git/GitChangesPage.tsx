@@ -10,9 +10,13 @@ import {
   FolderOpen,
   List,
   ListTree,
+  MessageSquarePlus,
   RefreshCw,
   RotateCcw,
   Rows2,
+  Send,
+  Trash2,
+  X,
 } from 'lucide-react';
 import {
   gitCommitPathsWithOptions,
@@ -33,6 +37,11 @@ import { getMonacoLanguage } from '../../utils/fileExtensions';
 import { useResizablePanel } from '../../hooks/useResizablePanel';
 import { showConfirm } from '../../services/dialog';
 import { useAppStore } from '../../stores/appStore';
+import {
+  formatDiffReviewPrompt,
+  getCommentsForRepo,
+  useDiffReviewStore,
+} from '../../stores/diffReviewStore';
 import './GitChangesPage.css';
 
 const LIST_WIDTH_KEY = 'gitChanges.listWidth';
@@ -40,9 +49,7 @@ const RECENT_COMMIT_MESSAGES_KEY = 'tb_git_recent_commit_msgs_v1';
 const DEFAULT_LIST_WIDTH = 420;
 const COMMIT_PREFIXES = ['feat: ', 'fix: ', 'ui: ', 'refactor: '] as const;
 
-const handleDiffMount: DiffOnMount = (diffEditor) => {
-  attachSafeDiffModelDisposal(diffEditor);
-};
+
 
 /** 文件导航宽度按浏览器本地偏好保存；非法值回落到默认宽度。 */
 function readListWidth(): number {
@@ -178,6 +185,93 @@ export const GitChangesPage: FC<GitChangesPageProps> = ({ repoRoot, branch, init
   const [treeMode, setTreeMode] = useState(true);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const commentsByRepo = useDiffReviewStore((st) => st.commentsByRepo);
+  const addReviewComment = useDiffReviewStore((st) => st.addComment);
+  const removeReviewComment = useDiffReviewStore((st) => st.removeComment);
+  const clearReviewComments = useDiffReviewStore((st) => st.clearComments);
+  const dispatchFeedbackToAgent = useDiffReviewStore((st) => st.dispatchFeedbackToAgent);
+  const reviewComments = useMemo(
+    () => getCommentsForRepo(commentsByRepo, repoRoot),
+    [commentsByRepo, repoRoot],
+  );
+  const diffEditorRef = useRef<MonacoEditor.IStandaloneDiffEditor | null>(null);
+  const [cursorSelection, setCursorSelection] = useState<{ startLine: number; endLine: number; snippet: string }>({
+    startLine: 1,
+    endLine: 1,
+    snippet: '',
+  });
+  const [commentComposerOpen, setCommentComposerOpen] = useState(false);
+  const [commentDraft, setCommentDraft] = useState('');
+  const selectedPathRef = useRef<string | null>(null);
+  selectedPathRef.current = selectedPath;
+
+  const handleDiffMount: DiffOnMount = useCallback((diffEditor) => {
+    attachSafeDiffModelDisposal(diffEditor);
+    diffEditorRef.current = diffEditor;
+    const modified = diffEditor.getModifiedEditor();
+    const syncSelection = () => {
+      const sel = modified.getSelection();
+      const model = modified.getModel();
+      if (!sel || !model) return;
+      const startLine = Math.max(1, sel.startLineNumber);
+      const endLine = Math.max(startLine, sel.endLineNumber);
+      const maxLine = Math.min(endLine, startLine + 5, model.getLineCount());
+      const lines: string[] = [];
+      for (let ln = startLine; ln <= maxLine; ln += 1) {
+        lines.push(model.getLineContent(ln));
+      }
+      setCursorSelection({ startLine, endLine, snippet: lines.join('\n') });
+    };
+    syncSelection();
+    modified.onDidChangeCursorSelection(syncSelection);
+    modified.addAction({
+      id: 'tb.addDiffReviewComment',
+      label: '添加行内批注给 Agent 修复',
+      contextMenuGroupId: 'navigation',
+      contextMenuOrder: 1.5,
+      run: () => {
+        syncSelection();
+        setCommentComposerOpen(true);
+      },
+    });
+  }, []);
+
+  const handleAddReviewComment = useCallback(() => {
+    const text = commentDraft.trim();
+    const filePath = selectedPathRef.current;
+    if (!text || !filePath) return;
+    addReviewComment(repoRoot, {
+      filePath,
+      startLine: cursorSelection.startLine,
+      endLine: cursorSelection.endLine,
+      codeSnippet: cursorSelection.snippet,
+      comment: text,
+    });
+    setCommentDraft('');
+    setCommentComposerOpen(false);
+    showToast(`已添加批注：${filePath}:${cursorSelection.startLine}`, 'success');
+  }, [addReviewComment, commentDraft, cursorSelection, repoRoot, showToast]);
+
+  const handleSendReviewToAgent = useCallback(() => {
+    if (reviewComments.length === 0) return;
+    const prompt = formatDiffReviewPrompt(reviewComments);
+    const store = useAppStore.getState();
+    const normRoot = repoRoot.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const nativeTabs = store.agentTabs.filter((t) => t.shape === 'native');
+    const matchedTab = nativeTabs.find((t) => {
+      const p = t.projectPath.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      return p === normRoot || p.startsWith(`${normRoot}/`) || normRoot.startsWith(`${p}/`);
+    }) ?? nativeTabs[0];
+    if (!matchedTab) {
+      void navigator.clipboard?.writeText(prompt).catch(() => {});
+      showToast('当前未打开原生会话，已将批注内容复制到剪贴板', 'info');
+      return;
+    }
+    dispatchFeedbackToAgent(repoRoot, prompt, matchedTab.sessionId);
+    clearReviewComments(repoRoot);
+    store.setActiveAgentTab(matchedTab.key);
+    showToast(`已将 ${reviewComments.length} 条 Diff 批注发送到原生会话`, 'success');
+  }, [clearReviewComments, dispatchFeedbackToAgent, repoRoot, reviewComments, showToast]);
   const [sideBySide, setSideBySide] = useState(true);
   const [diff, setDiff] = useState<GitWorktreeFileDiff | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
@@ -735,6 +829,118 @@ export const GitChangesPage: FC<GitChangesPageProps> = ({ repoRoot, branch, init
         />
 
         <div className="git-changes-diff">
+          {((selectedPath && !diffLoading && !diffError && diff && !diff.binary) || reviewComments.length > 0) && (
+            <div className="git-review-panel">
+              <div className="git-review-bar">
+                {selectedPath && diff && !diff.binary && (
+                  <button
+                    type="button"
+                    className={`git-review-btn${commentComposerOpen ? ' active' : ''}`}
+                    title="对当前选中代码行添加评审意见，稍后一键发回 Agent 修复"
+                    onClick={() => setCommentComposerOpen((v) => !v)}
+                  >
+                    <MessageSquarePlus size={13} aria-hidden="true" />
+                    <span>
+                      批注 L{cursorSelection.startLine}
+                      {cursorSelection.endLine > cursorSelection.startLine ? `-${cursorSelection.endLine}` : ''}
+                    </span>
+                  </button>
+                )}
+                {reviewComments.length > 0 && (
+                  <>
+                    <span className="git-review-count">已暂存 {reviewComments.length} 条批注</span>
+                    <button
+                      type="button"
+                      className="git-review-btn primary"
+                      title="汇总全部行内批注并一键发送到当前项目的原生会话让 Agent 修复"
+                      onClick={handleSendReviewToAgent}
+                    >
+                      <Send size={13} aria-hidden="true" />
+                      <span>发送到 Agent 修复 ({reviewComments.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="git-review-btn ghost"
+                      title="清空所有暂存批注"
+                      onClick={() => clearReviewComments(repoRoot)}
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                    </button>
+                  </>
+                )}
+              </div>
+              {commentComposerOpen && selectedPath && (
+                <div className="git-review-composer">
+                  <span className="git-review-loc">
+                    {selectedPath}:L{cursorSelection.startLine}
+                    {cursorSelection.endLine > cursorSelection.startLine ? `-${cursorSelection.endLine}` : ''}
+                  </span>
+                  <input
+                    type="text"
+                    className="git-review-input"
+                    autoFocus
+                    value={commentDraft}
+                    placeholder="输入评审意见或修改要求（Enter 添加，Esc 取消）…"
+                    onChange={(e) => setCommentDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        handleAddReviewComment();
+                      } else if (e.key === 'Escape') {
+                        setCommentComposerOpen(false);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="git-review-btn primary"
+                    disabled={!commentDraft.trim()}
+                    onClick={handleAddReviewComment}
+                  >
+                    添加
+                  </button>
+                  <button
+                    type="button"
+                    className="git-review-btn ghost"
+                    onClick={() => setCommentComposerOpen(false)}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+              {reviewComments.length > 0 && (
+                <div className="git-review-list">
+                  {reviewComments.map((item) => (
+                    <div key={item.id} className="git-review-item">
+                      <button
+                        type="button"
+                        className="git-review-item-loc"
+                        title="点击跳转到该文件与行号"
+                        onClick={() => {
+                          setSelectedPath(item.filePath);
+                          window.setTimeout(() => {
+                            diffEditorRef.current?.getModifiedEditor()?.revealLineInCenter(item.startLine);
+                          }, 80);
+                        }}
+                      >
+                        {item.filePath}:{item.startLine}
+                        {item.endLine > item.startLine ? `-${item.endLine}` : ''}
+                      </button>
+                      <span className="git-review-item-text">{item.comment}</span>
+                      <button
+                        type="button"
+                        className="git-review-item-del"
+                        title="删除此批注"
+                        onClick={() => removeReviewComment(repoRoot, item.id)}
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {!selectedPath && <div className="git-changes-empty">选择左侧文件查看变更</div>}
           {selectedPath && diffLoading && <div className="git-changes-empty">加载中...</div>}
           {selectedPath && !diffLoading && diffError && (

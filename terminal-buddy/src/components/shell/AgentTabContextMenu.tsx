@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { aiSessionDelete, aiSessionGet, type AiSession } from '../../services/tauri';
 import { useAppStore, type NativeAgentTab } from '../../stores/appStore';
 import { describeAgentLaunchConfig, launchTerminalFromAgentTab } from '../../utils/agentTabTerminalLaunch';
+import { handoffNativeSessionToTerminal } from '../../utils/agentTerminalHandoff';
 import { downloadSessionMarkdown } from '../agent-chat/ChatExport';
 import './AgentTabContextMenu.css';
 
@@ -78,6 +79,14 @@ export const AgentTabContextMenu: FC<AgentTabContextMenuProps> = ({ x, y, tab, o
         <div className="agent-tab-menu-head" title={`${providerLabel} · ${tab.projectPath}`}>{configLabel}</div>
         <div className="context-menu-item" onClick={() => { setActiveAgentTab(tab.key); onClose(); }}>
           打开会话
+        </div>
+        <div className="context-menu-item" title="使用底层 CLI 会话 ID 在终端中无损接管继续对话" onClick={() => {
+          onClose();
+          void handoffNativeSessionToTerminal(tab, session).catch(err => {
+            showToast(`切换至 CLI 终端失败：${String(err)}`, 'error');
+          });
+        }}>
+          在 CLI 终端中继续此会话
         </div>
         <div className="context-menu-item" title={launchHint.hint} onClick={() => {
           onClose();

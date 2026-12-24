@@ -19,6 +19,9 @@ import type { ExtraParamMode, Profile, TerminalSession } from '../../types';
 import { supportsSystemExplorerOpen } from '../../services/platform';
 import { ClaudeModelMenuSection } from '../shared/ClaudeModelMenuSection';
 import { resumeClaudeSession } from '../claude-history/resumeClaudeSession';
+import { resumedCodexSessionId } from '../../utils/codexLaunch';
+import { resumedAntigravitySessionId } from '../../utils/antigravityLaunch';
+import { handoffTerminalToNativeSession } from '../../utils/agentTerminalHandoff';
 
 interface TabContextMenuProps {
   x: number;
@@ -214,11 +217,56 @@ export const TabContextMenu: FC<TabContextMenuProps> = ({
     }
   };
 
+  const detectedAgentProvider: 'claude' | 'codex' | 'antigravity' | null = isClaudeSession
+    ? 'claude'
+    : (agentBinding?.provider === 'codex' || taskSummary?.provider === 'codex' || taskProvider === 'codex' || terminalActivity?.runtimeKind === 'codex')
+      ? 'codex'
+      : (agentBinding?.provider === 'antigravity' || taskSummary?.provider === 'antigravity' || taskProvider === 'antigravity' || terminalActivity?.runtimeKind === 'antigravity')
+        ? 'antigravity'
+        : null;
+
+  const openInNativeChat = async () => {
+    if (!session || !detectedAgentProvider) return;
+    const state = useAppStore.getState();
+    let cliId = (detectedAgentProvider === 'claude' ? state.claudeSessionIds[sessionId] : undefined)
+      || (state.agentSessionBindings[sessionId]?.provider === detectedAgentProvider
+        ? state.agentSessionBindings[sessionId].sessionId
+        : undefined)
+      || (taskSummary?.provider === detectedAgentProvider ? taskSummary.sessionId : undefined)
+      || (detectedAgentProvider === 'codex' ? resumedCodexSessionId(session.extraParams) ?? undefined : undefined)
+      || (detectedAgentProvider === 'antigravity' ? resumedAntigravitySessionId(session.extraParams) ?? undefined : undefined);
+
+    if (!cliId && !session.starting) {
+      try {
+        const fetched = await getAgentSessionsForTerminals([sessionId]);
+        if (fetched[sessionId]?.provider === detectedAgentProvider && fetched[sessionId]?.sessionId) {
+          cliId = fetched[sessionId].sessionId;
+        }
+      } catch {
+        // 忽略探测异常
+      }
+    }
+    try {
+      await handoffTerminalToNativeSession(detectedAgentProvider, cliId ?? '', session.profileName);
+    } catch (error) {
+      useAppStore.getState().showToast(`转入原生会话失败：${String(error)}`, 'error');
+    }
+  };
+
   return (
     <div ref={menuRef} className="context-menu" style={{ left: pos.x, top: pos.y }}>
       <div className="context-menu-item" onClick={() => { onRename(session); onClose(); }}>
         重命名
       </div>
+      {detectedAgentProvider && (
+        <div
+          className="context-menu-item"
+          title="将当前终端中的 AI 会话无损切换到原生聊天界面继续"
+          onClick={() => { onClose(); void openInNativeChat(); }}
+        >
+          在原生会话中接管
+        </div>
+      )}
       {session && session.sessionType !== 'editor' && (profile || isProjectSession) && (
         <div className="context-menu-item" onClick={() => {
           if (profile) {

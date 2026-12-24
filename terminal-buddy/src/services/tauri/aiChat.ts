@@ -194,8 +194,12 @@ export interface AiSession {
   configOptions?: AiConfigOption[];
   /** 上一轮异常结束且仍有排队消息时暂停自动续发。 */
   queuePaused?: boolean;
+  /** 底层 CLI 线程 ID（Claude / Codex / Antigravity `--resume` 使用）。 */
+  threadId?: string | null;
   /** Plan 只读规划模式开关。 */
   planMode?: boolean;
+  /** 会话级执行权限模式（default / acceptEdits / bypassPermissions / null=沿用全局）。 */
+  permissionMode?: 'default' | 'acceptEdits' | 'bypassPermissions' | null;
   /** 分叉自其他会话时的来源信息。 */
   forkedFrom?: AiForkOrigin | null;
   /** 单会话独立 Git Worktree 信息。 */
@@ -325,6 +329,16 @@ export const aiSessionWarmup = (id: string) =>
   invoke<void>('ai_session_warmup', { id });
 export const aiSessionSetPlanMode = (id: string, enabled: boolean) =>
   invoke<AiSession>('ai_session_set_plan_mode', { id, enabled });
+export const aiSessionSetPermissionMode = (
+  id: string,
+  mode: 'default' | 'acceptEdits' | 'bypassPermissions' | null,
+) => invoke<AiSession>('ai_session_set_permission_mode', { id, mode });
+export const aiSessionHandoff = (
+  id: string,
+  targetAgent: 'claude' | 'codex' | 'antigravity',
+  providerId: string,
+  model: string,
+) => invoke<AiSession>('ai_session_handoff', { id, targetAgent, providerId, model });
 export const aiSessionCommand = (id: string, command: 'compact' | 'clear') =>
   invoke<AiSession>('ai_session_command', { id, command });
 export const aiSessionRewind = (id: string, messageId: string, revertFiles = false) =>

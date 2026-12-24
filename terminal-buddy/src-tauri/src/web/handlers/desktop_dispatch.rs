@@ -82,6 +82,18 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
             let (owner, id, enabled) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<bool>(&args, "enabled")?);
             run(move || crate::services::ai_chat_service::set_plan_mode(&id, &owner, enabled)).await
         }
+        "ai_session_set_permission_mode" => {
+            let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
+            let mode = args.get("mode").and_then(Value::as_str).map(str::to_string);
+            run(move || crate::services::ai_chat_service::set_permission_mode(&id, &owner, mode)).await
+        }
+        "ai_session_handoff" => {
+            let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
+            let target_agent = argument::<String>(&args, "targetAgent")?;
+            let provider_id = argument::<String>(&args, "providerId")?;
+            let model = argument::<String>(&args, "model")?;
+            run(move || crate::services::ai_chat_service::handoff_provider(&id, &owner, &target_agent, &provider_id, &model)).await
+        }
         "ai_session_command" => {
             let (owner, id, command) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<String>(&args, "command")?);
             run_api(move || {

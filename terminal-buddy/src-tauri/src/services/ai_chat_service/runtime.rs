@@ -707,6 +707,22 @@ fn take_pending_for_claude(cell: &Cell, stdin: &mut impl Write) -> Result<Option
 }
 fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver<Control>, worker_id: u64, signal: &WorkerSignal) -> Result<WorkerExit> {
     signal.check()?;
+    let effective_prompt: Option<PendingInput> = prompt.map(|p| {
+        let handoff = cell.data.lock().ok().and_then(|mut data| {
+            let ctx = data.pending_handoff_context.take()?;
+            let _ = persist_data(cell, &data);
+            Some(ctx)
+        });
+        match handoff {
+            Some(ctx) => PendingInput {
+                text: format!("{ctx}\n\n---\n\n{}", p.text),
+                request_id: p.request_id.clone(),
+                images: p.images.clone(),
+            },
+            None => p.clone(),
+        }
+    });
+    let prompt = effective_prompt.as_ref();
     let session = cell.data.lock().map_err(|_| "AI 会话状态不可用")?.clone();
     let mut launch = super::ai_catalog_service::prepare(
         &session.provider, session.provider_id.as_deref(), session.model.as_deref(), session.reasoning_effort.as_deref(),
@@ -729,16 +745,26 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
     command.current_dir(PathService::normalize_child_process_path_str(&session.project_path));
     if let Some(hooks) = &hooks { hooks.configure(&mut command); }
     if session.provider == "claude" {
-        command.args(&permissions.claude_args);
-        // 基础命令已要求跳过全部权限确认时，不允许模型自行进入计划模式：
-        // 计划模式会在 bypassPermissions 之上重新为 WebFetch / Bash 等工具发起
-        // 授权请求，而原生会话（手机 / 网页聊天）没有终端提示，表现就是聊天区
-        // 反复弹出「需要授权：WebFetch」。重复的 --disallowedTools 会累加，不影响
-        // 用户在基础命令里配置的其他禁用工具。
         if session.plan_mode {
+            command.args(&permissions.claude_args);
             command.args(["--permission-mode", "plan"]);
-        } else if permissions.claude_bypasses_permissions() {
-            command.args(["--disallowedTools", "EnterPlanMode"]);
+        } else if let Some(perm_mode) = session.permission_mode.as_deref() {
+            match perm_mode {
+                "bypassPermissions" => {
+                    command.args(["--permission-mode", "bypassPermissions", "--disallowedTools", "EnterPlanMode"]);
+                }
+                "acceptEdits" => {
+                    command.args(["--permission-mode", "acceptEdits"]);
+                }
+                _ => {
+                    command.args(["--permission-mode", "default"]);
+                }
+            }
+        } else {
+            command.args(&permissions.claude_args);
+            if permissions.claude_bypasses_permissions() {
+                command.args(["--disallowedTools", "EnterPlanMode"]);
+            }
         }
         command.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--permission-prompt-tool", "stdio",
@@ -754,8 +780,19 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
     } else if session.provider == "antigravity" {
         command.arg("acp").args(&launch.args);
     } else {
+        if session.plan_mode {
+            command.args(["-a", "on-request", "-s", "read-only"]);
+        } else if let Some(perm_mode) = session.permission_mode.as_deref() {
+            match perm_mode {
+                "bypassPermissions" => { command.args(["-a", "never", "-s", "danger-full-access"]); }
+                "acceptEdits" => { command.args(["-a", "on-failure", "-s", "workspace-write"]); }
+                _ => { command.args(["-a", "on-request", "-s", "workspace-write"]); }
+            }
+        } else {
+            command.args(&permissions.codex_args);
+        }
         // 新旧对话均优先使用普通模式的标准提问工具；动态工具仅作补充。
-        command.args(&permissions.codex_args).args(["-c", "features.default_mode_request_user_input=true"]).arg("app-server");
+        command.args(["-c", "features.default_mode_request_user_input=true"]).arg("app-server");
     }
     signal.check()?;
     let process = Arc::new(Mutex::new(Process::spawn(&mut command, &session.provider)?));

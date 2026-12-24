@@ -1,15 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, RefreshCw } from 'lucide-react';
+import { ArrowRightLeft, ChevronDown, RefreshCw } from 'lucide-react';
 import { aiCatalog, type AiCatalog, type AiConfigOption } from '../../services/tauri';
+
+type AgentKind = 'claude' | 'codex' | 'antigravity';
+
+const AGENT_TABS: { id: AgentKind; label: string }[] = [
+  { id: 'claude', label: 'Claude' },
+  { id: 'codex', label: 'Codex' },
+  { id: 'antigravity', label: 'Antigravity' },
+];
 
 interface ModelSwitcherProps {
   /** 当前会话的供应商与模型（用于高亮与显示名称）。 */
   providerId?: string | null;
   providerName?: string | null;
   model?: string | null;
-  /** 只列出该 Agent 的供应商；支持 Claude / Codex / Antigravity。 */
-  agent: 'claude' | 'codex' | 'antigravity';
+  /** 当前会话引擎；支持 Claude / Codex / Antigravity。 */
+  agent: AgentKind;
   /** 运行中或有排队消息时禁用（Antigravity 同账号热切换模型不受此限制）。 */
   disabled: boolean;
   running?: boolean;
@@ -21,17 +29,18 @@ interface ModelSwitcherProps {
   onProbe?: (force?: boolean) => void;
   onPickConfigOption?: (configId: string, value: string) => void;
   onPick: (providerId: string, model: string) => void;
+  /** 会话中途跨引擎交接回调（Claude ↔ Codex ↔ Antigravity）。 */
+  onHandoff?: (targetAgent: AgentKind, providerId: string, model: string) => void;
   /** 下拉菜单首选弹出方向：置于底部 Composer 时使用 'up' 向上展开。 */
   placement?: 'down' | 'up';
 }
 
-const MENU_WIDTH = 300;
+const MENU_WIDTH = 316;
 
 /**
- * 原生会话头部的供应商 / 模型下拉。
- * - Claude / Codex：数据源为服务端 `ai_catalog`（不含密钥），空闲时切换供应商与模型。
- * - Antigravity：优先展示 ACP 动态模型选项（支持运行中热切换），下方同时提供 Google 账号切换
- *   及按需探测可用模型能力（借鉴 Orca ACP 模型切换体验）。
+ * 原生会话的供应商 / 模型 / 跨引擎交接下拉：
+ * - 同引擎内支持切换供应商与模型（Antigravity 支持 ACP 热切换）；
+ * - 提供 Claude / Codex / Antigravity 顶部分段标签，支持会话中途一键跨引擎无损交接上下文。
  */
 export function ModelSwitcher({
   providerId,
@@ -46,14 +55,20 @@ export function ModelSwitcher({
   onProbe,
   onPickConfigOption,
   onPick,
+  onHandoff,
   placement = 'down',
 }: ModelSwitcherProps) {
   const [open, setOpen] = useState(false);
+  const [viewingAgent, setViewingAgent] = useState<AgentKind>(agent);
   const [menuPos, setMenuPos] = useState<{ left: number; top?: number; bottom?: number } | null>(null);
   const [catalog, setCatalog] = useState<AiCatalog | null>(null);
   const [error, setError] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setViewingAgent(agent);
+  }, [agent]);
 
   useEffect(() => {
     if (!open || catalog) return;
@@ -70,6 +85,7 @@ export function ModelSwitcher({
   );
 
   const openMenu = () => {
+    setViewingAgent(agent);
     const rect = triggerRef.current?.getBoundingClientRect();
     if (rect) {
       const left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - MENU_WIDTH - 8));
@@ -108,12 +124,14 @@ export function ModelSwitcher({
     };
   }, [open]);
 
+  const isCrossEngine = viewingAgent !== agent;
+
   const providers = useMemo(() => {
-    const matched = (catalog?.providers ?? []).filter(item => item.agent === agent);
-    if (agent === 'antigravity') return matched;
-    const custom = matched.filter(item => item.id !== `default:${agent}`);
+    const matched = (catalog?.providers ?? []).filter(item => item.agent === viewingAgent);
+    if (viewingAgent === 'antigravity') return matched;
+    const custom = matched.filter(item => item.id !== `default:${viewingAgent}`);
     return custom.length > 0 ? custom : matched;
-  }, [catalog, agent]);
+  }, [catalog, viewingAgent]);
 
   const activeAgyModelName = useMemo(() => {
     if (agent !== 'antigravity') return null;
@@ -132,6 +150,15 @@ export function ModelSwitcher({
 
   const triggerDisabled = disabled;
 
+  const selectProviderModel = (targetProviderId: string, targetModel: string) => {
+    setOpen(false);
+    if (isCrossEngine) {
+      onHandoff?.(viewingAgent, targetProviderId, targetModel);
+      return;
+    }
+    onPick(targetProviderId, targetModel);
+  };
+
   return (
     <div className="agent-model-switcher">
       <button
@@ -139,7 +166,7 @@ export function ModelSwitcher({
         ref={triggerRef}
         className="agent-model-trigger"
         disabled={triggerDisabled}
-        title={triggerDisabled ? disabledReason : (running ? '当前运行中，切换模型将在下一次发送消息时生效' : (agent === 'antigravity' ? '切换 Antigravity 模型或账号' : '切换供应商与模型'))}
+        title={triggerDisabled ? disabledReason : (running ? '当前运行中，切换模型将在下一次发送消息时生效' : '切换供应商、模型或跨引擎交接')}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => (open ? setOpen(false) : openMenu())}
@@ -158,12 +185,41 @@ export function ModelSwitcher({
             width: MENU_WIDTH,
           }}
         >
-          {running && (
+          {onHandoff && (
+            <div className="agent-handoff-tabs" role="tablist" aria-label="切换或交接引擎">
+              {AGENT_TABS.map(tab => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={viewingAgent === tab.id}
+                  className={`agent-handoff-tab${viewingAgent === tab.id ? ' active' : ''}${tab.id === agent ? ' current' : ''}`}
+                  onClick={() => setViewingAgent(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {isCrossEngine && (
+            <div className="agent-handoff-banner">
+              <ArrowRightLeft size={13} aria-hidden="true" />
+              <span>
+                {running
+                  ? '请等待当前回合结束后再跨引擎交接'
+                  : `跨引擎交接至 ${AGENT_TABS.find(t => t.id === viewingAgent)?.label}：自动打包历史上下文无缝续接`}
+              </span>
+            </div>
+          )}
+
+          {!isCrossEngine && running && (
             <div className="agent-model-group-title" style={{ color: 'var(--accent)', fontWeight: 500 }}>
               运行中修改将在下一次发送消息时生效
             </div>
           )}
-          {agent === 'antigravity' && (
+
+          {!isCrossEngine && agent === 'antigravity' && (
             <div className="agent-model-group">
               <div className="agent-model-group-title agent-model-group-row">
                 <span>模型（ACP 热切换）</span>
@@ -212,26 +268,29 @@ export function ModelSwitcher({
 
           {error && <div className="agent-model-empty">{error}</div>}
           {!error && !catalog && <div className="agent-model-empty">正在读取供应商…</div>}
-          {catalog && providers.length === 0 && <div className="agent-model-empty">暂无可用供应商，请先在服务端配置。</div>}
+          {catalog && providers.length === 0 && (
+            <div className="agent-model-empty">暂无可用供应商，请先在服务端配置。</div>
+          )}
 
-          {agent === 'antigravity' ? (
+          {viewingAgent === 'antigravity' ? (
             providers.length > 0 && (
               <div className="agent-model-group">
-                <div className="agent-model-group-title">Google 账号{disabled ? '（空闲时可切换）' : ''}</div>
+                <div className="agent-model-group-title">
+                  {isCrossEngine ? '选择目标 Google 账号交接' : `Google 账号${disabled ? '（空闲时可切换）' : ''}`}
+                </div>
                 {providers.map(provider => {
                   const currentProvider = providerId || 'default:antigravity';
-                  const active = provider.id === currentProvider;
+                  const active = !isCrossEngine && provider.id === currentProvider;
                   return (
                     <button
                       key={provider.id}
                       type="button"
                       role="option"
                       aria-selected={active}
-                      disabled={disabled && !active}
+                      disabled={(isCrossEngine && running) || (disabled && !active)}
                       className={`agent-model-option${active ? ' active' : ''}`}
                       onClick={() => {
-                        setOpen(false);
-                        if (!active) onPick(provider.id, '');
+                        if (!active) selectProviderModel(provider.id, '');
                       }}
                     >
                       <span>{provider.name}{provider.isDefault ? '（默认）' : ''}</span>
@@ -245,20 +304,20 @@ export function ModelSwitcher({
               <div key={provider.id} className="agent-model-group">
                 <div className="agent-model-group-title">{provider.name}{provider.isDefault ? '（默认）' : ''}</div>
                 {provider.models.map(item => {
-                  const active = provider.id === providerId && (item.id || '') === (model || '');
+                  const active = !isCrossEngine && provider.id === providerId && (item.id || '') === (model || '');
                   return (
                     <button
                       key={`${provider.id}:${item.id || 'default'}`}
                       type="button"
                       role="option"
                       aria-selected={active}
+                      disabled={isCrossEngine && running}
                       className={`agent-model-option${active ? ' active' : ''}`}
                       onClick={() => {
-                        setOpen(false);
-                        if (!active) onPick(provider.id, item.id);
+                        if (!active) selectProviderModel(provider.id, item.id);
                       }}
                     >
-                      <span className="mono">{item.label || item.id || '服务端默认模型'}</span>
+                      <span className="mono">{item.label || item.id || '默认模型'}</span>
                       {item.effort && <span className="agent-model-effort">{item.effort}</span>}
                     </button>
                   );
