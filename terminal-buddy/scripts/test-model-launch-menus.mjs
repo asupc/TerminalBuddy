@@ -257,6 +257,7 @@ assert.deepEqual(
 const agyProject = { name: 'Agy项目', path: '/test/agy', enabledAgents: { claude: false, codex: false, antigravity: true } };
 const agyEnabled = desktopWithProject(agyProject)();
 assert.equal(agyEnabled.agyItems.length, 1);
+assert.equal(agyEnabled.agyItems[0].props.mode, 'flat', '项目右键 Antigravity 账号默认一级平铺展开');
 agyEnabled.agyItems[0].props.onPickAccount(null);
 await tick();
 assert.deepEqual(agyEnabled.antigravityLaunches, [{ project: agyProject, providerId: 'default:antigravity' }]);

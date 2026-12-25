@@ -21,7 +21,7 @@ interface ProjectLaunchMenuItemsProps {
 
 /**
  * 项目右键菜单的「启动」区：在终端中打开、Claude/Codex 默认供应商模型一级平铺（一键直达），
- * 非默认供应商收进「其他供应商 ›」，Antigravity 账号收进子菜单。
+ * 非默认供应商收进「其他供应商 ›」，Antigravity 账号也默认一级平铺展开。
  * 「项目与命令」面板的项目右键和其他启动入口共用，保证两处的启动行为与菜单内容始终同步。
  */
 export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ project, onLaunched, onAgentLaunch }) => {
@@ -76,7 +76,7 @@ export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ projec
         ))}
       {showAntigravity && (
         <AntigravityAccountMenuSection
-          mode="submenu"
+          mode="flat"
           title="Antigravity 账号"
           onPickAccount={(accountId) => {
             const providerId = accountId ? `antigravity:${accountId}` : 'default:antigravity';

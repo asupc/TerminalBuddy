@@ -1,11 +1,17 @@
-import { FC, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FC, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, FileDiff, GitBranch, History, PanelRightClose, RefreshCw } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { effectiveProfilePath } from '../../utils/projectPath';
 import { getGitRepositoryStatus, gitGetChangedFiles, type GitChangedFile, type GitRepositoryStatus } from '../../services/tauri/git';
-import { aiSessionList, AI_SESSION_UPDATE_EVENT, type AiSession } from '../../services/tauri/aiChat';
+import { aiSessionGet, aiSessionList, AI_SESSION_UPDATE_EVENT, type AiSession, type AiSessionUpdateFrame } from '../../services/tauri/aiChat';
 import { listenTauri } from '../../services/tauri/events';
-import { getAppSettings } from '../../utils/settings';
+import { adoptAiSessionSnapshot, countAiToolCalls, mergeAiSessionUpdate } from '../../utils/aiSessionMerge';
+import {
+  CONTEXT_INSPECTOR_WIDTH_MAX,
+  CONTEXT_INSPECTOR_WIDTH_MIN,
+  getAppSettings,
+  saveAppSettings,
+} from '../../utils/settings';
 import './ContextInspectorPanel.css';
 
 const HistoryPanel = lazy(() =>
@@ -130,14 +136,22 @@ export const ContextInspectorPanel: FC<{ open: boolean; onClose: () => void }> =
     void loadGit(projectPath);
   }, [open, projectPath, loadGit]);
 
-  // 只有遥测 Tab 可见时才拉取并轮询 AI 会话读数，避免隐藏时产生后台 IPC 开销。
+  const [detailSession, setDetailSession] = useState<AiSession | null>(null);
+  const activeNativeSessionId = activeSpecialTab === 'agent-chat' && activeAgentTab?.shape === 'native'
+    ? activeAgentTab.sessionId
+    : null;
+
+  // 只有遥测 Tab 可见时才拉取 AI 会话列表并定时刷新，避免隐藏时产生后台 IPC 开销。
+  // 实时变化走增量帧本地合并，不再每次 token 推送都重新拉一遍全部会话列表。
   useEffect(() => {
     if (!open || tab !== 'telemetry') return;
     void loadAiSessions();
     let disposed = false;
     let unlisten: (() => void) | null = null;
-    void listenTauri<unknown>(AI_SESSION_UPDATE_EVENT, () => {
-      void loadAiSessions();
+    void listenTauri<AiSessionUpdateFrame>(AI_SESSION_UPDATE_EVENT, frame => {
+      if (!frame?.session?.id) return;
+      setAiSessions(prev => prev.map(item => item.id === frame.session.id ? { ...item, ...frame.session } : item));
+      setDetailSession(prev => prev && prev.id === frame.session.id ? mergeAiSessionUpdate(prev, frame) : prev);
     }).then(fn => {
       if (disposed) fn();
       else unlisten = fn;
@@ -153,10 +167,56 @@ export const ContextInspectorPanel: FC<{ open: boolean; onClose: () => void }> =
     };
   }, [open, tab, loadAiSessions, loadGit]);
 
-  const activeAiSession = useMemo(() => {
-    if (activeSpecialTab !== 'agent-chat' || !activeAgentTab || activeAgentTab.shape !== 'native') return null;
-    return aiSessions.find(s => s.id === activeAgentTab.sessionId) ?? null;
-  }, [activeSpecialTab, activeAgentTab, aiSessions]);
+  // ai_session_list / 实时帧的 session 字段都是 metadata（messages 为空数组），
+  // 消息与工具计数必须另拉 ai_session_get 全量快照，再叠加增量帧维护。
+  useEffect(() => {
+    if (!open || tab !== 'telemetry' || !activeNativeSessionId) {
+      setDetailSession(null);
+      return;
+    }
+    let cancelled = false;
+    let prevStatus: string | null = null;
+    setDetailSession(prev => (prev?.id === activeNativeSessionId ? prev : null));
+    void aiSessionGet(activeNativeSessionId).then(snap => {
+      if (!cancelled) setDetailSession(prev => adoptAiSessionSnapshot(prev, snap));
+    }).catch(() => {});
+    let unlisten: (() => void) | null = null;
+    void listenTauri<AiSessionUpdateFrame>(AI_SESSION_UPDATE_EVENT, frame => {
+      if (cancelled || !frame?.session || frame.session.id !== activeNativeSessionId) return;
+      setDetailSession(prev => {
+        if (!prev || prev.id !== activeNativeSessionId) return prev;
+        const merged = mergeAiSessionUpdate(prev, frame);
+        prevStatus = merged.status;
+        return merged;
+      });
+    }).then(fn => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    }).catch(() => {});
+    // 回合结束（idle）时补一次全量快照，兜底对齐增量合并。
+    const idleSync = window.setInterval(() => {
+      if (cancelled || prevStatus !== 'idle') return;
+      prevStatus = null;
+      void aiSessionGet(activeNativeSessionId).then(snap => {
+        if (!cancelled) setDetailSession(prev => adoptAiSessionSnapshot(prev, snap));
+      }).catch(() => {});
+    }, 2000);
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+      window.clearInterval(idleSync);
+    };
+  }, [open, tab, activeNativeSessionId]);
+
+  const activeAiMeta = useMemo(() => {
+    if (!activeNativeSessionId) return null;
+    return aiSessions.find(s => s.id === activeNativeSessionId) ?? detailSession ?? null;
+  }, [activeNativeSessionId, aiSessions, detailSession]);
+
+  // 优先用带正文的完整快照；未就绪时退回列表元数据（消息计数暂为 0，快照到达后即刷新）。
+  const activeAiSession = detailSession && detailSession.id === activeNativeSessionId
+    ? detailSession
+    : activeAiMeta;
 
   const activeTermSession = useMemo(() => {
     if (activeSpecialTab !== null || !activeSessionId) return null;
@@ -169,10 +229,7 @@ export const ContextInspectorPanel: FC<{ open: boolean; onClose: () => void }> =
     const used = ctx?.usedTokens ?? null;
     const win = ctx?.windowTokens ?? null;
     const pct = used !== null && win ? Math.min(100, Math.round((used / win) * 100)) : null;
-    const toolCount = (activeAiSession.messages || []).filter(m => {
-      const role = (m as { role?: string }).role;
-      return role === 'tool' || role === 'tool_use' || role === 'tool_result';
-    }).length;
+    const toolCount = countAiToolCalls(activeAiSession.messages || []);
     const todoDone = (activeAiSession.todos || []).filter(t => t.status === 'completed').length;
     return { ctx, used, win, pct, toolCount, todoDone, todoTotal: activeAiSession.todos?.length ?? 0 };
   }, [activeAiSession]);
@@ -189,8 +246,131 @@ export const ContextInspectorPanel: FC<{ open: boolean; onClose: () => void }> =
     });
   };
 
+  const [width, setWidth] = useState<number | null>(() => getAppSettings().contextInspectorWidth);
+  const [resizing, setResizing] = useState(false);
+  const asideRef = useRef<HTMLElement>(null);
+  const resizeActiveRef = useRef(false);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    const syncWidth = () => {
+      if (!resizeActiveRef.current) setWidth(getAppSettings().contextInspectorWidth);
+    };
+    window.addEventListener('app-settings-changed', syncWidth);
+    return () => {
+      window.removeEventListener('app-settings-changed', syncWidth);
+      resizeCleanupRef.current?.();
+    };
+  }, []);
+
+  const persistWidth = useCallback((next: number | null) => {
+    saveAppSettings({ ...getAppSettings(), contextInspectorWidth: next });
+  }, []);
+
+  const maxDragWidth = useCallback(() => Math.min(
+    CONTEXT_INSPECTOR_WIDTH_MAX,
+    Math.max(CONTEXT_INSPECTOR_WIDTH_MIN, Math.round(window.innerWidth * 0.6)),
+  ), []);
+
+  const resetWidth = useCallback(() => {
+    setWidth(null);
+    persistWidth(null);
+  }, [persistWidth]);
+
+  const startResize = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const aside = asideRef.current;
+    if (!aside) return;
+    resizeCleanupRef.current?.();
+
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startWidth = aside.getBoundingClientRect().width;
+    const minWidth = CONTEXT_INSPECTOR_WIDTH_MIN;
+    const maxWidth = maxDragWidth();
+    let latestWidth = Math.round(startWidth);
+    let frame: number | null = null;
+    resizeActiveRef.current = true;
+    setResizing(true);
+
+    // 用最近一次指针位置计算，rAF 合并高频 move 事件
+    let lastClientX = startX;
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      lastClientX = moveEvent.clientX;
+      if (frame === null) {
+        frame = requestAnimationFrame(() => {
+          frame = null;
+          const raw = startWidth - (lastClientX - startX);
+          latestWidth = Math.round(Math.min(maxWidth, Math.max(minWidth, raw)));
+          setWidth(latestWidth);
+        });
+      }
+    };
+
+    const cleanup = () => {
+      if (frame !== null) {
+        cancelAnimationFrame(frame);
+        frame = null;
+        latestWidth = Math.round(Math.min(maxWidth, Math.max(minWidth, startWidth - (lastClientX - startX))));
+        setWidth(latestWidth);
+      }
+      document.removeEventListener('pointermove', handlePointerMove);
+      document.removeEventListener('pointerup', handlePointerEnd);
+      document.removeEventListener('pointercancel', handlePointerEnd);
+      window.removeEventListener('blur', cleanup);
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousUserSelect;
+      resizeActiveRef.current = false;
+      resizeCleanupRef.current = null;
+      setResizing(false);
+      persistWidth(latestWidth);
+    };
+
+    const handlePointerEnd = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId === pointerId) cleanup();
+    };
+
+    const previousCursor = document.body.style.cursor;
+    const previousUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    document.addEventListener('pointermove', handlePointerMove, { passive: true });
+    document.addEventListener('pointerup', handlePointerEnd);
+    document.addEventListener('pointercancel', handlePointerEnd);
+    window.addEventListener('blur', cleanup);
+    resizeCleanupRef.current = cleanup;
+  }, [maxDragWidth, persistWidth]);
+
+  const handleResizeKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const current = width ?? asideRef.current?.getBoundingClientRect().width ?? 280;
+    const next = Math.min(maxDragWidth(), Math.max(CONTEXT_INSPECTOR_WIDTH_MIN, Math.round(current + (event.key === 'ArrowLeft' ? 16 : -16))));
+    setWidth(next);
+    persistWidth(next);
+  }, [width, maxDragWidth, persistWidth]);
+
   return (
-    <aside className="context-inspector" aria-label="上下文检查器" style={open ? undefined : { display: 'none' }}>
+    <aside
+      ref={asideRef}
+      className={`context-inspector${resizing ? ' resizing' : ''}`}
+      aria-label="上下文检查器"
+      style={{ ...(width !== null ? { width } : {}), ...(open ? {} : { display: 'none' }) }}
+    >
+      <div
+        className="context-inspector-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整检查器宽度"
+        title="拖动调整宽度，双击恢复默认"
+        tabIndex={0}
+        onPointerDown={startResize}
+        onDoubleClick={resetWidth}
+        onKeyDown={handleResizeKeyDown}
+      />
       <div className="context-inspector-head">
         <span>上下文检查器</span>
         <button type="button" className="context-inspector-close" title="收起检查器" aria-label="收起上下文检查器" onClick={onClose}>

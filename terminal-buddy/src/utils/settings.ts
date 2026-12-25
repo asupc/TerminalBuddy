@@ -131,6 +131,14 @@ export const clampNativeChatFontSize = (value: unknown): number => {
   return Math.min(NATIVE_CHAT_FONT_SIZE_MAX, Math.max(NATIVE_CHAT_FONT_SIZE_MIN, Math.round(value)));
 };
 
+export const CONTEXT_INSPECTOR_WIDTH_MIN = 220;
+export const CONTEXT_INSPECTOR_WIDTH_MAX = 720;
+/** 右侧上下文检查器自定义宽度（px）；null 表示跟随皮肤默认宽度。 */
+export const clampContextInspectorWidth = (value: unknown): number | null => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Math.min(CONTEXT_INSPECTOR_WIDTH_MAX, Math.max(CONTEXT_INSPECTOR_WIDTH_MIN, Math.round(value)));
+};
+
 export const clampAgentChatWidth = (value: unknown): AgentChatWidth => {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 80;
   return Math.min(AGENT_CHAT_WIDTH_MAX, Math.max(AGENT_CHAT_WIDTH_MIN, Math.round(value)));
@@ -211,6 +219,8 @@ export interface AppSettings {
   messageQuickJump: boolean;
   /** 右侧常驻上下文检查器（历史 / 变更 / 遥测）展开状态，全皮肤通用。 */
   agentRightHistoryPinned: boolean;
+  /** 上下文检查器自定义宽度（px，220–720）；null 表示跟随皮肤默认宽度。 */
+  contextInspectorWidth: number | null;
   /** 原生会话用户消息对齐方式：right = 右对齐卡片（默认），left = 左对齐文档风。 */
   agentMessageAlignment: AgentMessageAlignment;
   /** 原生会话内容宽度百分比档位：50 / 80（默认）/ 100（两边对齐）。 */
@@ -300,6 +310,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultAgentPermissionMode: null,
   messageQuickJump: true,
   agentRightHistoryPinned: false,
+  contextInspectorWidth: null,
   agentMessageAlignment: 'right',
   agentChatWidth: 80,
   nativeChatFontSize: NATIVE_CHAT_FONT_SIZE_DEFAULT,
@@ -475,6 +486,7 @@ export const initAppSettings = async (): Promise<void> => {
         ? clampAgentChatWidth(parsed.agentChatWidth)
         : DEFAULT_SETTINGS.agentChatWidth;
       parsed.nativeChatFontSize = clampNativeChatFontSize(parsed.nativeChatFontSize);
+      parsed.contextInspectorWidth = clampContextInspectorWidth(parsed.contextInspectorWidth);
       parsed.agentComposerWidth = typeof parsed.agentComposerWidth === 'number'
         && Number.isFinite(parsed.agentComposerWidth)
         && parsed.agentComposerWidth >= 200
@@ -509,6 +521,7 @@ export const saveAppSettings = (settings: AppSettings) => {
   const normalizedSettings: AppSettings = {
     ...settings,
     nativeChatFontSize: clampNativeChatFontSize(settings.nativeChatFontSize),
+    contextInspectorWidth: clampContextInspectorWidth(settings.contextInspectorWidth),
     appOpacityBySkin: getAppOpacities(settings),
     titlebarButtons: getTitlebarButtons(settings),
   };

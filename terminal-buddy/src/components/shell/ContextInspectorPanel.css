@@ -26,6 +26,7 @@
   width: var(--ci-w);
   flex: 0 0 auto;
   align-self: stretch;
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -33,6 +34,25 @@
   border-left: 1px solid var(--ci-line);
   color: var(--ci-text);
   overflow: hidden;
+}
+/* 左侧边缘拖拽手柄： aside overflow:hidden 会裁掉负偏移，故贴左缘内侧放置 */
+.context-inspector-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 5px;
+  z-index: 6;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+  background: transparent;
+  transition: background-color .12s ease;
+}
+.context-inspector-resizer:hover,
+.context-inspector-resizer:focus-visible,
+.context-inspector.resizing .context-inspector-resizer {
+  background: color-mix(in srgb, var(--ci-accent) 65%, transparent);
 }
 .context-inspector-head {
   height: 34px;

@@ -4,13 +4,14 @@ import { useAppStore } from '../../stores/appStore';
 import { AgentIcon } from '../agent-chat/AgentIcon';
 import {
   AppContextMenuItem,
+  AppContextMenuLabel,
   AppContextMenuSeparator,
 } from './context-menu';
 
 interface AntigravityAccountMenuSectionProps {
   /** 分组/子菜单标题：启动场景默认「Antigravity 账号」，历史恢复可传「指定账号恢复」。 */
   title?: string;
-  /** flat 平铺（少用）或 submenu 收进一个子菜单项（默认）。 */
+  /** flat 在一级菜单平铺展开（项目启动场景）或 submenu 收进一个子菜单项（默认）。 */
   mode?: 'submenu' | 'flat';
   /** 选择某个账号启动：`null` 表示系统当前默认登录态，否则为已录入账号 ID。 */
   onPickAccount: (accountId: string | null) => void;
@@ -23,7 +24,7 @@ interface AntigravityAccountMenuSectionProps {
 }
 
 /**
- * Antigravity 账号菜单区：统一收进子菜单（账号数通常不多但全部平铺会拉长一级菜单），
+ * Antigravity 账号菜单区：默认收进子菜单；flat 模式带分组标题在一级菜单平铺全部账号，
  * 底部常驻「管理/配置 Antigravity 账号…」入口。账号标签使用统一 badge 样式，不再出现裸文本。
  */
 export const AntigravityAccountMenuSection: FC<AntigravityAccountMenuSectionProps> = ({
@@ -70,7 +71,14 @@ export const AntigravityAccountMenuSection: FC<AntigravityAccountMenuSectionProp
     </>
   );
 
-  if (mode === 'flat') return accountRows;
+  if (mode === 'flat') {
+    return (
+      <>
+        <AppContextMenuLabel>{title}</AppContextMenuLabel>
+        {accountRows}
+      </>
+    );
+  }
 
   return (
     <AppContextMenuItem

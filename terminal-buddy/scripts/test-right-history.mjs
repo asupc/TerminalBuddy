@@ -122,4 +122,48 @@ assert.ok(appSource.includes('<ContextInspectorHost />'), 'App 应挂载全皮�
 assert.ok(!appSource.includes('InstrumentInspectorHost'), 'App 不应再使用旧 InstrumentInspectorHost');
 assert.ok(!appSource.includes('dockSide="right"'), 'App 不应再单独挂载右侧 HistoryPanel（已并入检查器历史 Tab）');
 
+// 4. 检查器宽度可调并持久化（settings clientData）
+let storedSettings = null;
+const fakeStyle = { setProperty() {}, removeProperty() {} };
+const fakeRoot = { style: fakeStyle, setAttribute() {}, getAttribute() { return null; }, removeAttribute() {} };
+const prevWindow = globalThis.window;
+const prevDocument = globalThis.document;
+globalThis.document = { documentElement: fakeRoot };
+globalThis.window = {
+  addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; },
+  matchMedia: () => ({ matches: false }),
+};
+try {
+  const settingsMod = load('src/utils/settings.ts', {
+    '../services/tauri': {
+      readClientData: async key => (key === 'settings' ? storedSettings : null),
+      writeClientData: async (key, content) => { if (key === 'settings') storedSettings = content; },
+    },
+  });
+  assert.equal(settingsMod.getAppSettings().contextInspectorWidth, null, '默认宽度为 null（跟随皮肤）');
+  assert.equal(settingsMod.clampContextInspectorWidth(100), 220, '窄于下限应收敛到 220');
+  assert.equal(settingsMod.clampContextInspectorWidth(9999), 720, '宽于上限应收敛到 720');
+  assert.equal(settingsMod.clampContextInspectorWidth('abc'), null, '非数字回退 null');
+
+  settingsMod.saveAppSettings({ ...settingsMod.getAppSettings(), contextInspectorWidth: 360 });
+  await settingsMod.flushPendingAppSettings();
+  assert.ok(storedSettings && JSON.parse(storedSettings).contextInspectorWidth === 360, '宽度应写入 settings clientData');
+
+  storedSettings = JSON.stringify({ contextInspectorWidth: 500 });
+  await settingsMod.initAppSettings();
+  assert.equal(settingsMod.getAppSettings().contextInspectorWidth, 500, '重新初始化后应恢复持久化宽度');
+
+  storedSettings = JSON.stringify({ contextInspectorWidth: 'bad' });
+  await settingsMod.initAppSettings();
+  assert.equal(settingsMod.getAppSettings().contextInspectorWidth, null, '非法持久化值应回退 null');
+} finally {
+  if (prevWindow === undefined) delete globalThis.window; else globalThis.window = prevWindow;
+  if (prevDocument === undefined) delete globalThis.document; else globalThis.document = prevDocument;
+}
+
+assert.ok(inspectorSource.includes('context-inspector-resizer') && inspectorSource.includes('persistWidth'),
+  '检查器应渲染拖拽手柄并持久化宽度');
+assert.ok(inspectorCss.includes('.context-inspector-resizer'), '缺少检查器拖拽手柄样式');
+
+
 console.log('test-right-history: ok');
