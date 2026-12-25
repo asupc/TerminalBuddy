@@ -887,11 +887,14 @@ pub fn shutdown_all() {
     for cell in cells {
         if let Ok(control) = cell.control.lock() {
             if let Some(worker) = control.as_ref() {
+                // 空闲与运行中的会话都同步 stop（立即对进程树发终止信号），不能只往
+                // mpsc 塞 Retire 等 worker 轮询：worker 还没 Drop Process，app.exit(0)
+                // 就会把整个进程结束，留下孤儿 CLI。
+                worker.signal.stop();
                 let idle = cell.data.lock().map(|data| data.status == "idle").unwrap_or(false);
                 if idle {
                     let _ = worker.tx.send(Control::Retire);
                 } else {
-                    worker.signal.stop();
                     let _ = worker.tx.send(Control::Stop);
                 }
             }

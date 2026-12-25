@@ -828,6 +828,9 @@ pub struct HandoffPty {
     server: Option<OwnedHandle>,
     client: Option<OwnedHandle>,
     client_pid: u32,
+    /// 客户端外壳所属进程树的 Job Object（KILL_ON_JOB_CLOSE）：
+    /// 关会话 / 退出 / TB 被强杀时连同 claude 等后代一起回收。
+    tree: crate::services::process_tree::ProcessTree,
 }
 
 impl HandoffPty {
@@ -839,6 +842,9 @@ impl HandoffPty {
         client: OwnedHandle,
         client_pid: u32,
     ) -> Self {
+        let tree = crate::services::process_tree::ProcessTree::attach_raw_handle(
+            client.as_raw_handle(),
+        );
         Self {
             writer: Some(std::sync::Arc::new(std::sync::Mutex::new(Some(
                 Box::new(writer),
@@ -848,6 +854,7 @@ impl HandoffPty {
             server: Some(server),
             client: Some(client),
             client_pid,
+            tree,
         }
     }
 
@@ -917,6 +924,7 @@ impl HandoffPty {
     pub fn close(&mut self) -> Option<u32> {
         self.drop_writer();
         self.signal = None;
+        self.tree.terminate_job();
         let exit_code = self.client.take().map(|client| {
             let raw = client.as_raw_handle() as RawHandle;
             unsafe {
@@ -942,6 +950,7 @@ impl HandoffPty {
     pub fn kill_without_wait(&mut self) {
         self.drop_writer();
         self.signal = None;
+        self.tree.terminate_job();
         if let Some(client) = self.client.take() {
             unsafe {
                 let _ = TerminateProcess(client.as_raw_handle() as RawHandle, 1);

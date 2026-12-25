@@ -689,28 +689,22 @@ impl Process {
         if self.2 { return; }
         self.2 = true;
         if let (Some(child), Some(tree)) = (self.0.as_mut(), self.1.as_mut()) {
-            #[cfg(unix)]
-            { let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
             tree.terminate(child);
         }
     }
 }
 impl Drop for Process {
     fn drop(&mut self) {
-        // 强制结束不能卡在旧 CLI 的退出等待上：把整棵进程树的回收交给独立线程，
-        // run_turn 立即返回，后续消息可以并行启动新的续接回合。
-        // 子进程句柄无法从 Drop 中直接 move，因此由 Option 槽位先原子摘出。
-        let (Some(child), Some(tree)) = (self.0.take(), self.1.take()) else { return; };
-        let terminated = self.2;
+        // 终止信号（Job 终止 / SIGKILL）同步在当前线程发出，回收线程只负责 wait
+        // 清理僵尸：这样即使紧接着 app.exit(0)，进程树也已经收到终止，不会残留。
+        self.terminate();
+        let (Some(mut child), Some(tree)) = (self.0.take(), self.1.take()) else { return; };
         RUNNING.fetch_add(1, Ordering::Relaxed);
         if thread::Builder::new().name("ai-process-reap".into()).spawn(move || {
             let _task = RunningTask;
-            let mut process = Process(Some(child), Some(tree), terminated);
-            process.terminate();
-            if let Some(child) = process.0.as_mut() { let _ = child.wait(); }
-            // 已回收的句柄在当前线程释放，避免再次触发回收线程。
-            process.0.take();
-            process.1.take();
+            let _ = child.wait();
+            // tree 在此线程 Drop：关闭 job 句柄，KILL_ON_JOB_CLOSE 兜底回收任何漏网后代。
+            drop(tree);
         }).is_err() {
             RUNNING.fetch_sub(1, Ordering::Relaxed);
         }

@@ -119,9 +119,9 @@ impl WorkerSignal {
     fn terminate_process(&self) {
         let process = self.process.lock().ok().and_then(|current| current.as_ref().and_then(Weak::upgrade));
         if let Some(process) = process {
-            let _ = thread::Builder::new().name("ai-process-stop".into()).spawn(move || {
-                if let Ok(mut process) = process.lock() { process.terminate(); };
-            });
+            // terminate 已是纯非阻塞信号/内核调用（TerminateJobObject / SIGKILL），
+            // 直接在当前线程同步发出，确保随后的 app.exit / 进程退出不会先杀掉回收线程。
+            if let Ok(mut process) = process.lock() { process.terminate(); }
         }
     }
     fn check(&self) -> Result<()> {

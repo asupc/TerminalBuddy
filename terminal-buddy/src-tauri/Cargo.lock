@@ -4842,6 +4842,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonwebtoken",
+ "libc",
  "png",
  "portable-pty",
  "rand",

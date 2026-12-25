@@ -367,6 +367,10 @@ enum TerminalBackend {
         child: Box<dyn Child + Send + Sync>,
         master: Box<dyn MasterPty + Send>,
         writer: Arc<SharedPtyWriter>,
+        /// 外壳所属进程树的 Job Object（仅 Windows 持有句柄；Unix 侧在关闭时按
+        /// PTY 前台进程组 + 会话成员清理）。保证关 tab、退出 TB、甚至 TB 被强杀
+        /// 时终端里的 claude/node 等后代一起回收，而不是只杀外壳 `cmd.exe`/`bash`。
+        tree: crate::services::process_tree::ProcessTree,
     },
     #[cfg(feature = "desktop")]
     VsCode(VsCodeTerminalProcess),
@@ -453,18 +457,31 @@ impl TerminalBackend {
     /// 关闭后端并返回观测到的退出码：进程已退出时直接取自然退出码
     /// （供日志定性：0x40010004=系统终止，0x1=taskkill，0x0=正常退出），
     /// 仍在运行才发 kill，此时返回的是被终止的退出码。
+    /// 无论外壳是否已退出，都会先清理终端进程树/会话里的残留后代。
     fn close(&mut self) -> Option<u32> {
         match self {
-            Self::Default { child, writer, .. } => {
+            Self::Default { child, master, writer, tree } => {
+                #[cfg(not(unix))]
+                let _ = master;
                 // try_lock：写者可能正阻塞在 write_all 持有 writer 锁，
                 // 此时不能等锁——直接 kill child，管道断裂后写者自行解除阻塞。
                 if let Ok(mut guard) = writer.try_lock() {
                     *guard = None;
                 }
-                if let Ok(Some(status)) = child.try_wait() {
-                    return Some(status.exit_code());
+                let exited = matches!(child.try_wait(), Ok(Some(_)));
+                if !tree.terminate_job() {
+                    #[cfg(unix)]
+                    crate::services::process_tree::kill_unix_terminal_tree(
+                        child.process_id(),
+                        master.as_raw_fd(),
+                    );
+                    if !exited {
+                        child.kill().ok();
+                    }
                 }
-                child.kill().ok();
+                if exited {
+                    return child.try_wait().ok().flatten().map(|s| s.exit_code());
+                }
                 child.wait().ok().map(|status| status.exit_code())
             }
             #[cfg(feature = "desktop")]
@@ -477,11 +494,20 @@ impl TerminalBackend {
     /// 只发终止信号、不 wait。供应用退出等不能被阻塞的路径使用。
     fn kill_without_wait(&mut self) {
         match self {
-            Self::Default { child, writer, .. } => {
+            Self::Default { child, master, writer, tree } => {
+                #[cfg(not(unix))]
+                let _ = master;
                 if let Ok(mut guard) = writer.try_lock() {
                     *guard = None;
                 }
-                child.kill().ok();
+                if !tree.terminate_job() {
+                    #[cfg(unix)]
+                    crate::services::process_tree::kill_unix_terminal_tree(
+                        child.process_id(),
+                        master.as_raw_fd(),
+                    );
+                    child.kill().ok();
+                }
             }
             #[cfg(feature = "desktop")]
             Self::VsCode(process) => {
@@ -627,6 +653,13 @@ fn spawn_terminal_backend(
         .slave
         .spawn_command(command)
         .map_err(|error| format!("spawn_command FAILED: {}", error))?;
+    #[cfg(windows)]
+    let tree = child
+        .as_raw_handle()
+        .map(crate::services::process_tree::ProcessTree::attach_raw_handle)
+        .unwrap_or_default();
+    #[cfg(not(windows))]
+    let tree = crate::services::process_tree::ProcessTree::default();
     let writer = pty_pair
         .master
         .take_writer()
@@ -641,6 +674,7 @@ fn spawn_terminal_backend(
             child,
             master: pty_pair.master,
             writer: Arc::new(Mutex::new(Some(writer))),
+            tree,
         },
         reader,
         TerminalOutputBufferMode::Default,
