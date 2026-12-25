@@ -536,9 +536,9 @@ grid-template-columns: 46px 264px minmax(0, 1fr) 268px;
 | 皮肤入口与缩略图 | `src/components/shell/TitleBar.tsx` / `.css`：新增「精密仪器 · 暗室」「精密仪器 · 白昼」两项与文件夹标签预览样式（弹窗沿用既有 `max-height` 滚动）。 |
 | 外观校准卡 | `src/components/settings/AppearanceSettings.tsx`：新增「精密仪器（Instrument）校准」组（4 组强调色、紧凑密度开关、检查器开关、立即启用按钮）。 |
 | 全套样式 | `src/styles/instrumentSkin.css`（`main.tsx` 在 `auroraSkin.css` 后导入）：全部规则限定 `:is([data-skin="instrument"], [data-skin="instrument-light"])` 或 `.instrument-accent-*` 前缀；零 `backdrop-filter`；36px 顶栏、34px 运行栏、26px 状态栏、264/244px 左导航、琥珀左 3px 审批导轨、精确卡片类名覆盖；含 960–1180px 响应式收窄。 |
-| 右侧上下文检查器 | `src/components/shell/ContextInspectorPanel.tsx`（导出 `ContextInspectorPanel` 与自治宿主 `InstrumentInspectorHost`），在 `App.tsx` `.main-content` 内挂载：三个 Tab「变更（真实 `getGitRepositoryStatus`/`gitGetChangedFiles`，点击文件直达变更页 Diff）/ 历史（真实 `aiSessionList`，点击 `openAgentTab` 打开或聚焦）/ 遥测（上下文 Token 占用进度条、状态、审批数、任务进度与全局概览）」。 |
+| 右侧上下文检查器 | `src/components/shell/ContextInspectorPanel.tsx`（导出 `ContextInspectorPanel` 与自治宿主 `ContextInspectorHost`），在 `App.tsx` `.main-content` 内挂载为全皮肤通用基础面板：「变更（`getGitRepositoryStatus`/`gitGetChangedFiles`，点击直达变更页 Diff）/ 历史（通过 `embedded` 模式内嵌完整的 `HistoryPanel`，多 Agent 聚合、检索、归档、恢复能力不缩水）/ 遥测（上下文 Token 占用、状态、审批数、任务进度与全局概览）」三个 Tab 合并在一个面板里。 |
 
 **与原型的有意差异**：
-1. 挂载在现有 `unified` / `classic` 骨架上而非新增 `workspaceLayoutMode = 'instrument'`；unified 默认布局无横向多标签轨道，因此文件夹页签作用于 classic 的 `.terminal-tab-bar`。
-2. 检查器作为 `.main-content` 内的右侧 flex 列挂载，不替换也不禁用现有 `HistoryPanel`；视口 `<1024px` 自动隐藏并显示悬浮「检查器」重开按钮，收起状态同样走 `instrumentInspector` 设置持久化。
+1. 检查器不再限定 instrument 皮肤，而是所有皮肤共享的基础右侧检查器（基础样式在 `ContextInspectorPanel.css` 走全局主题令牌，instrument / aurora 皮肤仅做令牌与圆角覆盖）；原独立右侧 `HistoryPanel` 已并入其「历史」Tab，不再并排出现两块历史面板。
+2. 展开状态统一持久化为 `agentRightHistoryPinned`（旧 `instrumentInspector` 字段仅保留兼容），由标题栏 / 运行栏右侧按钮、行为设置常驻开关或快捷键 `Ctrl+Shift+H`（默认）控制；首次展开后才挂载，收起后保留组件与 Tab 状态但暂停 Git/遥测读取。
 3. 强调色实心态按钮对比色复用项目 `--accent-contrast`（对应原型 `--accent-ink`）。

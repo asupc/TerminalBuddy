@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>右键菜单全量盘点与统一优化 · 现状 vs 优化后对比</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">⌘</div>
+        <div>
+          <h1>右键菜单全量盘点与统一优化</h1>
+          <p class="subtitle">现状源码逐项还原 vs 优化后方案 · 覆盖 17 组场景 / 30+ 右键触发点（仅静态对比，未改动业务代码）</p>
+        </div>
+      </div>
+      <div class="topbar-controls">
+        <label class="switch-label" title="在优化后菜单项旁显示「改名 / 收纳 / 修复」等彩色小标签">
+          <input type="checkbox" id="toggleTags" checked /> 显示优化标注
+        </label>
+        <label class="switch-label" title="关闭后可只看现有菜单项的重排与改名，隐藏所有标为「建议新增」的功能补齐项">
+          <input type="checkbox" id="toggleNewItems" checked /> 含建议新增项
+        </label>
+        <button class="btn" id="btnLayout" type="button">切换为上下对比</button>
+        <button class="btn" id="btnTheme" type="button">切换浅色主题</button>
+      </div>
+    </div>
+    <nav class="filter-bar" id="moduleFilters"></nav>
+  </header>
+
+  <main class="page">
+    <section class="stats-grid" id="statsGrid"></section>
+
+    <section class="section-block">
+      <div class="section-head">
+        <h2>一、全局共性问题诊断（跨页面根因）</h2>
+        <p>这些问题不是单个菜单写得不好看，而是缺少统一菜单组件与菜单构建器导致的系统性分裂。</p>
+      </div>
+      <div class="issues-grid" id="issuesGrid"></div>
+    </section>
+
+    <section class="section-block">
+      <div class="section-head">
+        <h2>二、命名规范统一词表</h2>
+        <p>以下为「优化后」卡片遵循的统一用词。注意「资源管理器 = 操作系统 Explorer」「文件管理器 = 本应用内置 FileManagerDialog」，两者不再混称。</p>
+      </div>
+      <div class="table-card">
+        <table class="vocab-table">
+          <thead>
+            <tr>
+              <th style="width:16%">操作语义</th>
+              <th style="width:34%">现状混乱文案（源码实样）</th>
+              <th style="width:20%">统一后标准文案</th>
+              <th style="width:30%">规则说明</th>
+            </tr>
+          </thead>
+          <tbody id="vocabBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="section-block">
+      <div class="section-head">
+        <h2>三、统一视觉与结构基准（优化后解剖图）</h2>
+        <p>合并目前并存的 5 套菜单 DOM/CSS（A 系 .context-menu、B 系 .claude-hist-context、C 系 .git-history-context-menu、终端画布 .terminal-context-menu、编辑器 .editor-ctx-menu）。</p>
+      </div>
+      <div class="anatomy-wrap">
+        <div class="anatomy-menu-host" id="anatomyMenu"></div>
+        <ul class="anatomy-notes">
+          <li><b>容器</b>：统一 Portal 到 body、默认 <code>min-width: 224px</code>、实测尺寸后 <code>fitContextMenuToViewport</code> 视口修正（消灭右下溢出与 0 高度框），圆角/背景全部走主题变量并兼容极光/仪器皮肤。</li>
+          <li><b>菜单项三段槽位</b>：左侧固定 <code>16px</code> 图标槽（Lucide <code>14px</code>、stroke 1.7，勾选态放 Check，子菜单不再用裸文本 <code>▶</code>）＋ 中间 13px 主文案 ＋ 右侧 hint 槽（快捷键 / 命令名 / <code>›</code>）。</li>
+          <li><b>分组骨架（自上而下）</b>：① 可选弱色上下文头 → ② 主操作（打开 / 恢复 / 启动）→ ③ 打开方式与跳转 → ④ 状态与视图（置顶 / 收藏 / 勾选）→ ⑤ 复制 / 导出 / 管理（重命名 / 编辑 / 刷新）→ ⑥ 关闭组（普通色）→ ⑦ 销毁性危险项（红字独立沉底）。</li>
+          <li><b>收纳阈值</b>：<span style="color:var(--accent);font-weight:600">项目导航右键 Agent 启动：默认供应商模型保留一级平铺（一键快速启动）</span>；仅非默认供应商（其他供应商 ›）、账号列表、配置树、Git 批量操作、≥2 个复制目标收进二级子菜单。「切换模型恢复 / 指定模型恢复」等非新建启动场景则整块模型列表收为 1 个子菜单行。子菜单最多 2 层，杜绝 4 级嵌套。</li>
+          <li><b>颜色语义</b>：<span class="text-danger">红色 danger 只给真正销毁或不可逆修改数据的操作</span>（删除文件/记录/配置、Reset、Revert 还原工作区）。「关闭标签」「从列表移除根目录」改为普通色；危险 hover 统一淡红底。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section-block" id="menusSection">
+      <div class="section-head">
+        <h2>四、逐场景「现状 vs 优化后」对比</h2>
+        <p>左侧严格按源码渲染顺序、文案与分隔线位置还原（模型区自动计算渲染高度）；右侧为优化后交互原型，鼠标悬停带子项的菜单可展开子菜单预览。每张卡片可切换触发对象变体。</p>
+      </div>
+      <div id="menuCards"></div>
+      <div id="emptyState" class="empty-state" hidden>当前筛选条件下没有匹配的菜单场景。</div>
+    </section>
+  </main>
+
+  <script src="data-core.js"></script>
+  <script src="data-scenes-1.js"></script>
+  <script src="data-scenes-2.js"></script>
+  <script src="data-scenes-3.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
