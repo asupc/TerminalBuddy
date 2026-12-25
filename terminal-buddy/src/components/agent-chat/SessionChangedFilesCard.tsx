@@ -1,6 +1,5 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { ChevronDown, ChevronRight, Eye, FileCode2, GitCommitHorizontal, Upload } from 'lucide-react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, Copy, Eye, ExternalLink, FileCode2, FolderOpen, GitCommitHorizontal, GitCompare, Upload } from 'lucide-react';
 import {
   getGitRepositoryStatus,
   gitCommitPaths,
@@ -14,7 +13,7 @@ import { loadGitRepositoryStatus, subscribeGitRepositoryStatus } from '../../ser
 import { isPreviewableFilePath } from '../../services/preview';
 import { supportsSystemExplorerOpen } from '../../services/platform';
 import { isBinaryFile } from '../../utils/fileExtensions';
-import { fitContextMenuToViewport } from '../../utils/contextMenu';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import { useAppStore } from '../../stores/appStore';
 
 interface SessionChangedFilesCardProps {
@@ -98,7 +97,6 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
   const refreshRunningRef = useRef(false);
   const refreshQueuedRef = useRef(false);
   const [ctxMenu, setCtxMenu] = useState<FileContextMenuState | null>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
 
   const visibleFiles = useMemo(
     () => files.filter(file => {
@@ -153,36 +151,6 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
       window.removeEventListener('focus', onFocus);
     };
   }, [refreshLiveGitState]);
-
-  useEffect(() => {
-    if (!ctxMenu) return;
-    const close = () => setCtxMenu(null);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
-    document.addEventListener('click', close);
-    document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('wheel', close, { passive: true });
-    return () => {
-      document.removeEventListener('click', close);
-      document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('wheel', close);
-    };
-  }, [ctxMenu]);
-
-  const adjustMenuPosition = useCallback(() => {
-    const menu = menuRef.current;
-    if (!menu || !ctxMenu) return;
-    const { width, height } = menu.getBoundingClientRect();
-    const next = fitContextMenuToViewport(ctxMenu.x, ctxMenu.y, width, height);
-    if (next.x !== ctxMenu.x || next.y !== ctxMenu.y) {
-      setCtxMenu(prev => (prev ? { ...prev, ...next } : prev));
-    }
-  }, [ctxMenu]);
-
-  useLayoutEffect(() => {
-    if (ctxMenu) adjustMenuPosition();
-  }, [ctxMenu, adjustMenuPosition]);
 
   const uncommittedCount = liveDirtyPaths
     ? visibleFiles.reduce((sum, file) => sum + (liveDirtyPaths.has(normalizeChangedKey(file.path)) ? 1 : 0), 0)
@@ -475,95 +443,40 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
         </div>
       )}
 
-      {ctxMenu && createPortal(
-        <div
-          ref={menuRef}
-          className="context-menu"
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          onClick={event => event.stopPropagation()}
-        >
+      {ctxMenu && (
+        <AppContextMenu x={ctxMenu.x} y={ctxMenu.y} onClose={() => setCtxMenu(null)} minWidth={208} ariaLabel="已更改文件菜单">
           {!ctxMenu.isBinary && (
-            <div
-              className="context-menu-item"
-              onClick={() => {
-                const rel = ctxMenu.relPath;
-                setCtxMenu(null);
-                onOpenGitDiff(rel);
-              }}
-            >
+            <AppContextMenuItem icon={<GitCompare size={14} strokeWidth={1.6} />} onClick={() => onOpenGitDiff(ctxMenu.relPath)}>
               查看 Git 变更对比
-            </div>
+            </AppContextMenuItem>
           )}
           {ctxMenu.canPreview && (
-            <div
-              className="context-menu-item"
-              onClick={() => {
-                const full = ctxMenu.fullPath;
-                setCtxMenu(null);
-                onPreviewFile?.(full);
-              }}
-            >
+            <AppContextMenuItem icon={<Eye size={14} strokeWidth={1.6} />} onClick={() => onPreviewFile?.(ctxMenu.fullPath)}>
               内置预览
-            </div>
+            </AppContextMenuItem>
           )}
-          <div
-            className="context-menu-item"
-            onClick={() => {
-              const full = ctxMenu.fullPath;
-              setCtxMenu(null);
-              openWithSystemDefault(full);
-            }}
-          >
-            使用系统默认方式打开
-          </div>
-          <div className="context-menu-separator" />
-          <div
-            className="context-menu-item"
-            onClick={() => {
-              const name = ctxMenu.name;
-              setCtxMenu(null);
-              void copyTextWithToast(name, '文件名');
-            }}
-          >
-            复制文件名
-          </div>
-          <div
-            className="context-menu-item"
-            onClick={() => {
-              const full = ctxMenu.fullPath;
-              setCtxMenu(null);
-              void copyTextWithToast(full, '文件路径');
-            }}
-          >
-            复制文件路径
-          </div>
-          <div
-            className="context-menu-item"
-            onClick={() => {
-              const rel = ctxMenu.relPath;
-              setCtxMenu(null);
-              void copyTextWithToast(rel, '相对路径');
-            }}
-          >
-            复制相对路径
-          </div>
+          <AppContextMenuItem icon={<ExternalLink size={14} strokeWidth={1.6} />} onClick={() => openWithSystemDefault(ctxMenu.fullPath)}>
+            系统默认程序打开
+          </AppContextMenuItem>
+          <AppContextMenuSeparator />
           {supportsSystemExplorerOpen() && (
-            <>
-              <div className="context-menu-separator" />
-              <div
-                className="context-menu-item"
-                onClick={() => {
-                  const full = ctxMenu.fullPath;
-                  setCtxMenu(null);
-                  revealInExplorer(full);
-                }}
-              >
-                在资源管理器中打开
-              </div>
-            </>
+            <AppContextMenuItem icon={<FolderOpen size={14} strokeWidth={1.6} />} onClick={() => revealInExplorer(ctxMenu.fullPath)}>
+              在资源管理器中显示
+            </AppContextMenuItem>
           )}
-        </div>,
-        document.body,
+          <AppContextMenuItem
+            icon={<Copy size={14} strokeWidth={1.6} />}
+            submenu={(
+              <>
+                <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => void copyTextWithToast(ctxMenu.relPath, '相对路径')}>相对路径</AppContextMenuItem>
+                <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => void copyTextWithToast(ctxMenu.fullPath, '文件路径')}>完整路径</AppContextMenuItem>
+                <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => void copyTextWithToast(ctxMenu.name, '文件名')}>文件名</AppContextMenuItem>
+              </>
+            )}
+          >
+            复制
+          </AppContextMenuItem>
+        </AppContextMenu>
       )}
     </div>
   );

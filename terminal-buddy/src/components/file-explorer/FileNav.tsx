@@ -1,12 +1,13 @@
-import { FC, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
-import { ArrowDown, ArrowUp, Folder, FolderPlus, ListChevronsDownUp, Plus, RefreshCw } from 'lucide-react';
+import { FC, useState, useEffect, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
+import { ArrowDown, ArrowUp, Copy, Download, Eye, ExternalLink, FileCode, Folder, FolderOpen, FolderPlus, GitBranch, ListChevronsDownUp, Pencil, Plus, RefreshCw, Terminal, Trash2, X } from 'lucide-react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { listDirectory, openPath, openInExplorer, deletePath, renamePath, saveConfigNavWidth, saveFileNavWidth, getBackendAppSettings } from '../../services/tauri';
 import { useAppStore } from '../../stores/appStore';
 import { useActiveTabProjectDirectory } from '../../hooks/useActiveTabProjectDirectory';
+import { useHiddenProjectNames } from '../../hooks/useHiddenProjectNames';
+import { isGroupHidden } from '../../utils/projectVisibility';
 import { effectiveProfilePath } from '../../utils/projectPath';
 import { openTerminalInDir } from '../../utils/openTerminalInDir';
-import { fitContextMenuToViewport } from '../../utils/contextMenu';
 import { notifyTerminalPanelResize } from '../../utils/terminalResizeEvent';
 import { showAlert } from '../../services/dialog';
 import { canDownloadToBrowser, downloadToBrowser } from '../../services/fileDownload';
@@ -17,6 +18,8 @@ import { getCachedGitRepositoryStatus, loadGitRepositoryStatus, subscribeGitRepo
 import { ConfirmDialog, Dialog } from '../shared/Dialog';
 import { ArtifactPreviewPanel } from '../preview/ArtifactPreviewPanel';
 import { isPreviewableFilePath, type PreviewTarget } from '../../services/preview';
+import { isBinaryFile } from '../../utils/fileExtensions';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import './FileNav.css';
 
 /** 去重键：只有大小写不敏感的服务端才折叠大小写（Linux 上 a/A 是不同目录）。 */
@@ -45,6 +48,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
   const fileSortBy = useAppStore(s => s.fileSortBy);
   const fileSortDir = useAppStore(s => s.fileSortDir);
   const setFileSort = useAppStore(s => s.setFileSort);
+  const openEditorSession = useAppStore(s => s.openEditorSession);
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const activeSpecialTab = useAppStore(s => s.activeSpecialTab);
   const claudeReplayTab = useAppStore(s => s.claudeReplayTab);
@@ -56,6 +60,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
   });
   const profiles = useAppStore(s => s.profiles);
   const projects = useAppStore(s => s.projects);
+  const hiddenProjects = useHiddenProjectNames();
   const fileTreeVisible = useAppStore(s => s.fileTreeVisible);
   const fileRoots = useAppStore(s => s.fileRoots);
   const addFileRoot = useAppStore(s => s.addFileRoot);
@@ -82,25 +87,29 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef<number | null>(null);
-  const ctxMenuRef = useRef<HTMLDivElement>(null);
   const customPathInputRef = useRef<HTMLInputElement>(null);
 
   const configuredDirectories = useMemo(() => {
     const uniquePaths = new Map<string, string>();
     for (const project of projects) {
+      if (isGroupHidden(hiddenProjects, project.name)) continue;
       const path = normalizeConfiguredPath(project.path);
       if (path) uniquePaths.set(rootKey(path), path);
     }
     for (const profile of profiles) {
+      if (isGroupHidden(hiddenProjects, profile.group)) continue;
       const path = normalizeConfiguredPath(effectiveProfilePath(profile, projects));
       if (path && !uniquePaths.has(rootKey(path))) uniquePaths.set(rootKey(path), path);
     }
     return [...uniquePaths.values()];
-  }, [profiles, projects]);
+  }, [profiles, projects, hiddenProjects]);
 
   const rootDirectories = useMemo(() => {
     const seen = new Set<string>();
-    return [...fileRoots, ...projects.map(project => project.path), ...(tabProjectDirectory ? [tabProjectDirectory] : [])]
+    const visibleProjectPaths = projects
+      .filter(project => !isGroupHidden(hiddenProjects, project.name))
+      .map(project => project.path);
+    return [...fileRoots, ...visibleProjectPaths, ...(tabProjectDirectory ? [tabProjectDirectory] : [])]
       .map(normalizeConfiguredPath)
       .filter(path => {
         const key = rootKey(path);
@@ -108,7 +117,7 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
         seen.add(key);
         return true;
       });
-  }, [fileRoots, projects, tabProjectDirectory]);
+  }, [fileRoots, projects, tabProjectDirectory, hiddenProjects]);
   const activeProjectRoot = useMemo(() => tabProjectDirectory && rootDirectories.find(
     path => rootKey(normalizeConfiguredPath(path)) === rootKey(normalizeConfiguredPath(tabProjectDirectory)),
   ), [tabProjectDirectory, rootDirectories]);
@@ -511,10 +520,9 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
       ? '当前仓库正在执行 Git 操作，请等待完成'
       : needsRemote && !contextGitStatus?.hasRemote ? '当前仓库未配置远端' : undefined;
     return (
-      <button type="button" className={`context-menu-item file-git-menu-item${disabled ? ' disabled' : ''}`}
-        disabled={disabled} aria-disabled={disabled} title={title} onClick={() => runGitContextAction(action)}>
+      <AppContextMenuItem disabled={disabled} title={title} onClick={() => runGitContextAction(action)}>
         {label}
-      </button>
+      </AppContextMenuItem>
     );
   };
 
@@ -532,42 +540,6 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
     }
     setRenamingPath(null);
   }, []);
-
-  // Close context menu on outside click, keydown, or scroll
-  useEffect(() => {
-    if (!ctxMenu) return;
-    const close = () => setCtxMenu(null);
-    document.addEventListener('click', close);
-    document.addEventListener('keydown', close);
-    document.addEventListener('wheel', close);
-    return () => {
-      document.removeEventListener('click', close);
-      document.removeEventListener('keydown', close);
-      document.removeEventListener('wheel', close);
-    };
-  }, [ctxMenu]);
-
-  // 菜单定位：贴近边缘时翻转到内侧，避免靠底被遮挡
-  const adjustCtxMenuPosition = useCallback(() => {
-    const menu = ctxMenuRef.current;
-    if (!menu || !ctxMenu) return;
-    const { width: menuWidth, height: menuHeight } = menu.getBoundingClientRect();
-    const next = fitContextMenuToViewport(ctxMenu.x, ctxMenu.y, menuWidth, menuHeight);
-    if (next.x !== ctxMenu.x || next.y !== ctxMenu.y) {
-      setCtxMenu(prev => (prev ? { ...prev, ...next } : prev));
-    }
-  }, [ctxMenu]);
-
-  useLayoutEffect(() => {
-    if (!ctxMenu) return;
-    adjustCtxMenuPosition();
-  }, [ctxMenu, contextGitStatus, adjustCtxMenuPosition]);
-
-  useEffect(() => {
-    if (!ctxMenu) return;
-    window.addEventListener('resize', adjustCtxMenuPosition);
-    return () => window.removeEventListener('resize', adjustCtxMenuPosition);
-  }, [ctxMenu, adjustCtxMenuPosition]);
 
   return (
     <>
@@ -760,99 +732,115 @@ export const FileNav: FC<FileNavProps> = ({ isSidebarMode, isActive }) => {
         onMouseDown={handleMouseDown}
       />
 
-      {ctxMenu && (
-        <div
-          ref={ctxMenuRef}
-          className="context-menu"
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {(ctxMenu.dir || (ctxMenu.path && ctxMenu.isDir)) && (
-            <div className="context-menu-item" onClick={async () => {
-              const dir = ctxMenu.dir || ctxMenu.path!;
-              setCtxMenu(null);
-              try { await openTerminalInDir(dir); } catch (err) { console.error(err); }
-            }}>
-              命令行
-            </div>
-          )}
-          <div className="context-menu-item" onClick={() => { setCtxMenu(null); handleManualRefresh(gitContextTarget || gitTargetDirectory); }}>
-            刷新
-          </div>
-          {contextGitStatus && (
-            <>
-              <div className="context-menu-separator" />
-              {renderGitContextItem('refresh', '刷新 Git 状态')}
-              {renderGitContextItem('branches', '切换分支…')}
-              {renderGitContextItem('commit', '提交变更…')}
-              {renderGitContextItem('pull', '拉取最新代码', true)}
-              {renderGitContextItem('push', '推送…', true)}
-              {renderGitContextItem('history', 'Git 历史记录')}
-              {contextOperation && renderGitContextItem('operation', '查看 Git 操作进度…')}
-            </>
-          )}
-          {!ctxMenu.path && ctxMenu.dir && (
-            <>
-              <div className="context-menu-separator" />
-              {supportsSystemExplorerOpen() && (
-                <div className="context-menu-item" onClick={() => handleShowCurrentDirInExplorer(ctxMenu.dir)}>
-                  在文件资源管理器中显示
-                </div>
-              )}
-              {canDownloadToBrowser() && (
-                <div className="context-menu-item" onClick={() => startBrowserDownload(ctxMenu.dir!)}>
-                  下载文件夹（ZIP）
-                </div>
-              )}
-              {ctxMenu.root && (
-                <>
-                  <div className="context-menu-separator" />
-                  <div className="context-menu-item danger" onClick={() => handleRemoveRoot(ctxMenu.dir!)}>
-                    从文件列表中删除
-                  </div>
-                </>
-              )}
-            </>
-          )}
-          {ctxMenu.path && (
-            <>
-              <div className="context-menu-separator" />
-              {canDownloadToBrowser() && (
-                <div className="context-menu-item" onClick={() => startBrowserDownload(ctxMenu.path!)}>
-                  {ctxMenu.isDir ? '下载文件夹（ZIP）' : '下载'}
-                </div>
-              )}
-              {supportsSystemExplorerOpen() && (
-                <div className="context-menu-item" onClick={handleShowInExplorer}>
-                  在文件资源管理器中显示
-                </div>
-              )}
-              {!ctxMenu.isDir && ctxMenu.path && isPreviewableFilePath(ctxMenu.path) && (
-                <div
-                  className="context-menu-item"
-                  onClick={() => {
-                    if (ctxMenu.path) setPreviewTarget({ kind: 'file', path: ctxMenu.path });
-                    setCtxMenu(null);
-                  }}
+      {ctxMenu && (() => {
+        const dirTarget = ctxMenu.dir || (ctxMenu.path && ctxMenu.isDir ? ctxMenu.path : undefined);
+        const downloadTarget = ctxMenu.path || ctxMenu.dir || '';
+        const isDirTarget = ctxMenu.path ? Boolean(ctxMenu.isDir) : true;
+        return (
+          <AppContextMenu x={ctxMenu.x} y={ctxMenu.y} onClose={() => setCtxMenu(null)} ariaLabel="文件菜单">
+            {dirTarget && (
+              <AppContextMenuItem icon={<Terminal size={14} strokeWidth={1.6} />} onClick={async () => {
+                try { await openTerminalInDir(dirTarget); } catch (err) { console.error(err); }
+              }}>
+                在终端中打开
+              </AppContextMenuItem>
+            )}
+            {ctxMenu.path && !ctxMenu.isDir && isPreviewableFilePath(ctxMenu.path) && (
+              <AppContextMenuItem
+                icon={<Eye size={14} strokeWidth={1.6} />}
+                onClick={() => {
+                  if (ctxMenu.path) setPreviewTarget({ kind: 'file', path: ctxMenu.path });
+                }}
+              >
+                内置预览
+              </AppContextMenuItem>
+            )}
+            {ctxMenu.path && !ctxMenu.isDir && !isBinaryFile(ctxMenu.path) && (
+              <AppContextMenuItem icon={<FileCode size={14} strokeWidth={1.6} />} onClick={() => {
+                if (ctxMenu.path) openEditorSession(ctxMenu.path);
+              }}>
+                内置编辑器打开
+              </AppContextMenuItem>
+            )}
+            {ctxMenu.path && !ctxMenu.isDir && supportsSystemExplorerOpen() && (
+              <AppContextMenuItem icon={<ExternalLink size={14} strokeWidth={1.6} />} onClick={() => { void handleOpenInSystem(); }}>
+                系统默认程序打开
+              </AppContextMenuItem>
+            )}
+            {contextGitStatus && (
+              <>
+                <AppContextMenuSeparator />
+                <AppContextMenuItem
+                  icon={<GitBranch size={14} strokeWidth={1.6} />}
+                  submenu={(
+                    <>
+                      {renderGitContextItem('refresh', '刷新 Git 状态')}
+                      {renderGitContextItem('branches', '切换分支…')}
+                      {renderGitContextItem('commit', '提交变更…')}
+                      {renderGitContextItem('pull', '拉取最新代码', true)}
+                      {renderGitContextItem('push', '推送…', true)}
+                      {renderGitContextItem('history', 'Git 历史记录')}
+                      {contextOperation && renderGitContextItem('operation', '查看 Git 操作进度…')}
+                    </>
+                  )}
                 >
-                  内置预览
-                </div>
-              )}
-              {!ctxMenu.isDir && supportsSystemExplorerOpen() && (
-                <div className="context-menu-item" onClick={handleOpenInSystem}>
-                  在系统中打开
-                </div>
-              )}
-              <div className="context-menu-item" onClick={handleRenameItem}>
+                  Git 操作
+                </AppContextMenuItem>
+              </>
+            )}
+            <AppContextMenuSeparator />
+            {supportsSystemExplorerOpen() && (ctxMenu.path || ctxMenu.dir) && (
+              <AppContextMenuItem icon={<FolderOpen size={14} strokeWidth={1.6} />} onClick={() => {
+                if (ctxMenu.path) void handleShowInExplorer();
+                else void handleShowCurrentDirInExplorer(ctxMenu.dir);
+              }}>
+                在资源管理器中显示
+              </AppContextMenuItem>
+            )}
+            {(ctxMenu.path || ctxMenu.dir) && (
+              <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => {
+                const target = ctxMenu.path || ctxMenu.dir || '';
+                if (target) navigator.clipboard.writeText(target).catch(() => {});
+              }}>
+                {ctxMenu.path ? '复制路径' : '复制当前路径'}
+              </AppContextMenuItem>
+            )}
+            {canDownloadToBrowser() && downloadTarget && (
+              <AppContextMenuItem
+                icon={<Download size={14} strokeWidth={1.6} />}
+                hint={isDirTarget ? 'ZIP' : undefined}
+                onClick={() => startBrowserDownload(downloadTarget)}
+              >
+                {isDirTarget ? '下载文件夹' : '下载'}
+              </AppContextMenuItem>
+            )}
+            <AppContextMenuSeparator />
+            <AppContextMenuItem icon={<RefreshCw size={14} strokeWidth={1.6} />} onClick={() => {
+              handleManualRefresh(gitContextTarget || gitTargetDirectory);
+            }}>
+              刷新
+            </AppContextMenuItem>
+            {ctxMenu.path && (
+              <AppContextMenuItem icon={<Pencil size={14} strokeWidth={1.6} />} onClick={handleRenameItem}>
                 重命名
-              </div>
-              <div className="context-menu-item danger" onClick={handleDeleteItem}>
-                删除
-              </div>
-            </>
-          )}
-        </div>
-      )}
+              </AppContextMenuItem>
+            )}
+            {ctxMenu.root && ctxMenu.dir && (
+              <AppContextMenuItem icon={<X size={14} strokeWidth={1.6} />} title="仅从侧栏文件列表移除，不删除磁盘文件" onClick={() => handleRemoveRoot(ctxMenu.dir!)}>
+                从列表中移除根目录
+              </AppContextMenuItem>
+            )}
+            {ctxMenu.path && (
+              <>
+                <AppContextMenuSeparator />
+                <AppContextMenuItem icon={<Trash2 size={14} strokeWidth={1.6} />} danger onClick={handleDeleteItem}>
+                  删除…
+                </AppContextMenuItem>
+              </>
+            )}
+          </AppContextMenu>
+        );
+      })()}
 
       {confirmDelete && (
         <ConfirmDialog

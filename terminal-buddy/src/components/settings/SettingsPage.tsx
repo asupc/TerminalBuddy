@@ -119,7 +119,7 @@ const SECTION_GROUPS: ReadonlyArray<SettingsGroup> = [
     id: 'terminal',
     label: '终端与连接',
     sections: [
-      { id: 'profiles', label: '项目与连接', icon: Plug, description: '按项目与分组集中管理本地终端、命令脚本及远程桌面连接', keywords: ['profile', 'powershell', 'cmd', 'bash', 'mstsc', 'rdp', '项目与命令', '连接'] },
+      { id: 'profiles', label: '项目与连接', icon: Plug, description: '按项目与分组集中管理本地终端、命令脚本及远程桌面连接，支持隐藏或显示项目', keywords: ['profile', 'powershell', 'cmd', 'bash', 'mstsc', 'rdp', '项目与命令', '连接', '隐藏项目', '显示项目', '隐藏', '显示', 'hidden'] },
       // Docker 网页版专属：非 Docker 环境在 visibleGroups 中过滤掉
       { id: 'web-auth', label: '网页认证', icon: ShieldCheck, description: 'Docker 网页登录管理员密码与主页标题', keywords: ['web', 'docker', 'password', 'title', 'login', 'auth', '认证', '标题'] },
     ],

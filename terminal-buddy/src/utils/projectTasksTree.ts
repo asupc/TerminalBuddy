@@ -45,6 +45,8 @@ export interface BuildProjectTasksTreeInput {
   gitHistoryTab: GitHistoryTab | null;
   taskSummaries: Record<string, TerminalTaskSummary>;
   searchQuery?: string;
+  /** 设置中隐藏的项目 / 分组名称；隐藏分组下的配置与非置顶会话不在树中出现。 */
+  hiddenGroups?: ReadonlySet<string>;
 }
 
 /** 推导会话叶子所属的项目或显式分组，文件编辑器按文件位置归类。 */
@@ -113,10 +115,12 @@ export function buildProjectTasksTree({
   gitHistoryTab,
   taskSummaries,
   searchQuery = '',
+  hiddenGroups,
 }: BuildProjectTasksTreeInput): ProjectTasksTreeModel {
   const query = searchQuery.trim().toLowerCase();
+  const isHiddenGroup = (name?: string | null): boolean => Boolean(hiddenGroups?.has(name || '默认'));
 
-  const allPinnedProfiles = profiles.filter(p => p.pinned);
+  const allPinnedProfiles = profiles.filter(p => p.pinned && !isHiddenGroup(p.group));
   const nativeTabs = agentTabs.filter((tab): tab is NativeAgentTab => tab.shape === 'native');
   const pinnedSessions: SessionLeaf[] = [
     ...sessions.filter(session => session.pinned).map(session => ({ kind: 'terminal' as const, session })),
@@ -135,8 +139,9 @@ export function buildProjectTasksTree({
   const sessionsByGroup = new Map<string, SessionLeaf[]>();
   const groupOrder: string[] = [];
 
-  const ensureGroup = (rawName: string): string => {
+  const ensureGroup = (rawName: string): string | null => {
     const name = rawName || '默认';
+    if (hiddenGroups?.has(name)) return null;
     if (!profilesByGroup.has(name)) {
       profilesByGroup.set(name, []);
       sessionsByGroup.set(name, []);
@@ -150,11 +155,11 @@ export function buildProjectTasksTree({
   }
   for (const profile of profiles) {
     const groupName = ensureGroup(profile.group || '默认');
-    profilesByGroup.get(groupName)!.push(profile);
+    if (groupName) profilesByGroup.get(groupName)!.push(profile);
   }
   for (const leaf of allLeaves) {
     const groupName = ensureGroup(resolveSessionLeafGroup(leaf, projects, profiles, tabGroups, sessions));
-    sessionsByGroup.get(groupName)!.push(leaf);
+    if (groupName) sessionsByGroup.get(groupName)!.push(leaf);
   }
 
   const pinnedProfiles = query

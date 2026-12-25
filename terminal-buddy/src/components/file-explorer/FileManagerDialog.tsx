@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,10 +16,13 @@ import {
   ChevronRight,
   ClipboardCopy,
   Code2,
+  Copy,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
   File,
+  FileCode,
   FileCode2,
   FileImage,
   FilePlus,
@@ -34,6 +36,9 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  SquarePen,
+  Terminal,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -56,9 +61,9 @@ import { supportsSystemExplorerOpen } from '../../services/platform';
 import { openTerminalInDir } from '../../utils/openTerminalInDir';
 import { openNewAgentSession } from '../../utils/openAgentChat';
 import { enqueueAgentChatPaths } from '../../utils/agentChatAttachBus';
-import { fitContextMenuToViewport } from '../../utils/contextMenu';
 import { formatErrorMessage } from '../../utils/asyncAction';
 import { isBinaryFile } from '../../utils/fileExtensions';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import { normalizeConfiguredPath } from './file-utils';
 import { useAppStore } from '../../stores/appStore';
 import './FileManagerDialog.css';
@@ -328,7 +333,6 @@ export function FileManagerDialog({ open, initialPath, onClose }: FileManagerDia
   const searchRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const createInputRef = useRef<HTMLInputElement>(null);
-  const ctxMenuRef = useRef<HTMLDivElement>(null);
   const dragCounterRef = useRef(0);
 
   const showToast = useAppStore(s => s.showToast);
@@ -846,31 +850,6 @@ export function FileManagerDialog({ open, initialPath, onClose }: FileManagerDia
       showToast(`部分文件保存失败：${lastError}`, 'error');
     }
   }, [currentPath, refresh, showToast]);
-
-  // 右键菜单视口贴边
-  useLayoutEffect(() => {
-    if (!ctxMenu) return;
-    const menu = ctxMenuRef.current;
-    if (!menu) return;
-    const rect = menu.getBoundingClientRect();
-    const next = fitContextMenuToViewport(ctxMenu.x, ctxMenu.y, rect.width, rect.height);
-    if (next.x !== ctxMenu.x || next.y !== ctxMenu.y) {
-      setCtxMenu(current => (current ? { ...current, ...next } : current));
-    }
-  }, [ctxMenu]);
-
-  useEffect(() => {
-    if (!ctxMenu) return;
-    const close = () => setCtxMenu(null);
-    document.addEventListener('click', close);
-    document.addEventListener('wheel', close);
-    window.addEventListener('resize', close);
-    return () => {
-      document.removeEventListener('click', close);
-      document.removeEventListener('wheel', close);
-      window.removeEventListener('resize', close);
-    };
-  }, [ctxMenu]);
 
   // Esc 关闭抽屉（仅在没有二级弹窗/重命名/新建/菜单时）
   useEffect(() => {
@@ -1571,119 +1550,125 @@ export function FileManagerDialog({ open, initialPath, onClose }: FileManagerDia
         </div>
       </aside>
 
-      {ctxMenu && createPortal(
-        <div
-          ref={ctxMenuRef}
-          className="context-menu file-manager-context-menu"
-          style={{ left: ctxMenu.x, top: ctxMenu.y, zIndex: 11000 }}
-          onContextMenu={event => event.preventDefault()}
-        >
-          {ctxTargets.length > 0 ? (
-            <>
-              {ctxTargets.length === 1 && (
-                <div className="context-menu-item" onClick={() => { setCtxMenu(null); void activate(ctxTargets[0]); }}>
-                  打开
-                </div>
-              )}
-              {ctxTargets.length === 1 && !ctxTargets[0].is_directory && !isBinaryFile(ctxTargets[0].name) && (
-                <div className="context-menu-item" onClick={() => openInBuiltInEditor(ctxTargets[0])}>
-                  在内置编辑器中打开
-                </div>
-              )}
-              {activeNativeAgentTab && (
-                <div
-                  className="context-menu-item"
-                  onClick={() => sendPathsToAiChat(ctxTargets.map(n => n.path))}
+      {ctxMenu && (() => {
+        const first = ctxTargets[0];
+        const newAgentItems = (dir: string) => (
+          <>
+            <AppContextMenuItem icon={<Sparkles size={14} strokeWidth={1.6} />} onClick={() => void launchAgentInDir(dir, 'claude')}>
+              新建 Claude 会话
+            </AppContextMenuItem>
+            <AppContextMenuItem icon={<Sparkles size={14} strokeWidth={1.6} />} onClick={() => void launchAgentInDir(dir, 'codex')}>
+              新建 Codex 会话
+            </AppContextMenuItem>
+          </>
+        );
+        return (
+          <AppContextMenu x={ctxMenu.x} y={ctxMenu.y} onClose={() => setCtxMenu(null)} zIndex={11000} ariaLabel="文件管理器菜单">
+            {ctxTargets.length > 0 ? (
+              <>
+                {ctxTargets.length === 1 && (
+                  <AppContextMenuItem icon={first.is_directory ? <FolderOpen size={14} strokeWidth={1.6} /> : <ExternalLink size={14} strokeWidth={1.6} />} onClick={() => void activate(first)}>
+                    打开
+                  </AppContextMenuItem>
+                )}
+                {ctxTargets.length === 1 && !first.is_directory && !isBinaryFile(first.name) && (
+                  <AppContextMenuItem icon={<FileCode size={14} strokeWidth={1.6} />} onClick={() => openInBuiltInEditor(first)}>
+                    内置编辑器打开
+                  </AppContextMenuItem>
+                )}
+                {(activeNativeAgentTab || (ctxTargets.length === 1 && first.is_directory)) && <AppContextMenuSeparator />}
+                {activeNativeAgentTab && (
+                  <AppContextMenuItem
+                    icon={<Sparkles size={14} strokeWidth={1.6} />}
+                    badge={ctxTargets.length > 1 ? `${ctxTargets.length} 项` : undefined}
+                    onClick={() => sendPathsToAiChat(ctxTargets.map(n => n.path))}
+                  >
+                    引用到当前 AI 会话
+                  </AppContextMenuItem>
+                )}
+                {ctxTargets.length === 1 && first.is_directory && (
+                  <>
+                    <AppContextMenuItem icon={<Terminal size={14} strokeWidth={1.6} />} onClick={() => void openTerminalAt(first.path)}>
+                      在终端中打开
+                    </AppContextMenuItem>
+                    <AppContextMenuItem icon={<Sparkles size={14} strokeWidth={1.6} />} submenu={newAgentItems(first.path)}>
+                      新建 AI 会话
+                    </AppContextMenuItem>
+                  </>
+                )}
+                <AppContextMenuSeparator />
+                {ctxTargets.length === 1 && supportsSystemExplorerOpen() && (
+                  <AppContextMenuItem icon={<FolderOpen size={14} strokeWidth={1.6} />} onClick={() => void revealPath(first.path)}>
+                    在资源管理器中显示
+                  </AppContextMenuItem>
+                )}
+                {ctxTargets.length === 1 && canDownloadToBrowser() && (
+                  <AppContextMenuItem
+                    icon={<Download size={14} strokeWidth={1.6} />}
+                    hint={first.is_directory ? 'ZIP' : undefined}
+                    onClick={() => downloadToBrowser(first.path)}
+                  >
+                    {first.is_directory ? '下载文件夹' : '下载'}
+                  </AppContextMenuItem>
+                )}
+                <AppContextMenuItem
+                  icon={<Copy size={14} strokeWidth={1.6} />}
+                  badge={ctxTargets.length > 1 ? `${ctxTargets.length} 项` : undefined}
+                  onClick={() => {
+                    void copyTextToClipboard(
+                      ctxTargets.map(n => n.path).join('\n'),
+                      ctxTargets.length > 1 ? `已复制 ${ctxTargets.length} 个路径` : '已复制路径',
+                    );
+                  }}
                 >
-                  引用到当前 AI 会话{ctxTargets.length > 1 ? `（${ctxTargets.length} 项）` : ''}
-                </div>
-              )}
-              {ctxTargets.length === 1 && ctxTargets[0].is_directory && (
-                <>
-                  <div className="context-menu-separator" />
-                  <div className="context-menu-item" onClick={() => void openTerminalAt(ctxTargets[0].path)}>
-                    在此目录打开终端
-                  </div>
-                  <div className="context-menu-item" onClick={() => void launchAgentInDir(ctxTargets[0].path, 'claude')}>
-                    在此目录新建 Claude 会话
-                  </div>
-                  <div className="context-menu-item" onClick={() => void launchAgentInDir(ctxTargets[0].path, 'codex')}>
-                    在此目录新建 Codex 会话
-                  </div>
-                </>
-              )}
-              {ctxTargets.length === 1 && supportsSystemExplorerOpen() && (
-                <div className="context-menu-item" onClick={() => void revealPath(ctxTargets[0].path)}>
-                  在文件资源管理器中显示
-                </div>
-              )}
-              {ctxTargets.length === 1 && canDownloadToBrowser() && (
-                <div
-                  className="context-menu-item"
-                  onClick={() => { setCtxMenu(null); downloadToBrowser(ctxTargets[0].path); }}
+                  复制路径
+                </AppContextMenuItem>
+                {ctxTargets.length === 1 && (
+                  <AppContextMenuItem icon={<SquarePen size={14} strokeWidth={1.6} />} hint="F2" onClick={() => startRename(first)}>
+                    重命名
+                  </AppContextMenuItem>
+                )}
+                <AppContextMenuSeparator />
+                <AppContextMenuItem
+                  icon={<Trash2 size={14} strokeWidth={1.6} />}
+                  danger
+                  hint="Del"
+                  onClick={() => setConfirmDeleteNodes(ctxTargets)}
                 >
-                  {ctxTargets[0].is_directory ? '下载文件夹（ZIP）' : '下载'}
-                </div>
-              )}
-              <div className="context-menu-separator" />
-              <div
-                className="context-menu-item"
-                onClick={() => {
-                  setCtxMenu(null);
-                  void copyTextToClipboard(
-                    ctxTargets.map(n => n.path).join('\n'),
-                    ctxTargets.length > 1 ? `已复制 ${ctxTargets.length} 个路径` : '已复制路径',
-                  );
-                }}
-              >
-                复制路径{ctxTargets.length > 1 ? `（${ctxTargets.length} 项）` : ''}
-              </div>
-              {ctxTargets.length === 1 && (
-                <div className="context-menu-item" onClick={() => startRename(ctxTargets[0])}>重命名 (F2)</div>
-              )}
-              <div
-                className="context-menu-item danger"
-                onClick={() => { setConfirmDeleteNodes(ctxTargets); setCtxMenu(null); }}
-              >
-                删除{ctxTargets.length > 1 ? `（${ctxTargets.length} 项）` : ''} (Del)
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="context-menu-item" onClick={() => startCreate('file')}>新建文件</div>
-              <div className="context-menu-item" onClick={() => startCreate('folder')}>新建文件夹</div>
-              <div className="context-menu-item" onClick={() => { setCtxMenu(null); refresh(); }}>刷新 (F5)</div>
-              <div className="context-menu-separator" />
-              <div className="context-menu-item" onClick={() => void openTerminalAt(currentPath)}>
-                在此目录打开终端
-              </div>
-              <div className="context-menu-item" onClick={() => void launchAgentInDir(currentPath, 'claude')}>
-                在此目录新建 Claude 会话
-              </div>
-              <div className="context-menu-item" onClick={() => void launchAgentInDir(currentPath, 'codex')}>
-                在此目录新建 Codex 会话
-              </div>
-              {supportsSystemExplorerOpen() && (
-                <div className="context-menu-item" onClick={() => void revealPath(currentPath)}>
-                  在文件资源管理器中显示
-                </div>
-              )}
-              {canDownloadToBrowser() && (
-                <div
-                  className="context-menu-item"
-                  onClick={() => { setCtxMenu(null); downloadToBrowser(currentPath); }}
-                >
-                  下载文件夹（ZIP）
-                </div>
-              )}
-              <div className="context-menu-item" onClick={() => { setCtxMenu(null); void copyTextToClipboard(currentPath, '已复制当前路径'); }}>
-                复制当前路径
-              </div>
-            </>
-          )}
-        </div>,
-        document.body,
-      )}
+                  {ctxTargets.length > 1 ? `删除 ${ctxTargets.length} 项` : '删除…'}
+                </AppContextMenuItem>
+              </>
+            ) : (
+              <>
+                <AppContextMenuItem icon={<File size={14} strokeWidth={1.6} />} onClick={() => startCreate('file')}>新建文件</AppContextMenuItem>
+                <AppContextMenuItem icon={<FolderPlus size={14} strokeWidth={1.6} />} onClick={() => startCreate('folder')}>新建文件夹</AppContextMenuItem>
+                <AppContextMenuItem icon={<RefreshCw size={14} strokeWidth={1.6} />} hint="F5" onClick={() => refresh()}>刷新</AppContextMenuItem>
+                <AppContextMenuSeparator />
+                <AppContextMenuItem icon={<Terminal size={14} strokeWidth={1.6} />} onClick={() => void openTerminalAt(currentPath)}>
+                  在终端中打开
+                </AppContextMenuItem>
+                <AppContextMenuItem icon={<Sparkles size={14} strokeWidth={1.6} />} submenu={newAgentItems(currentPath)}>
+                  新建 AI 会话
+                </AppContextMenuItem>
+                <AppContextMenuSeparator />
+                {supportsSystemExplorerOpen() && (
+                  <AppContextMenuItem icon={<FolderOpen size={14} strokeWidth={1.6} />} onClick={() => void revealPath(currentPath)}>
+                    在资源管理器中显示
+                  </AppContextMenuItem>
+                )}
+                {canDownloadToBrowser() && (
+                  <AppContextMenuItem icon={<Download size={14} strokeWidth={1.6} />} hint="ZIP" onClick={() => downloadToBrowser(currentPath)}>
+                    下载文件夹
+                  </AppContextMenuItem>
+                )}
+                <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => void copyTextToClipboard(currentPath, '已复制当前路径')}>
+                  复制路径
+                </AppContextMenuItem>
+              </>
+            )}
+          </AppContextMenu>
+        );
+      })()}
 
       {confirmDeleteNodes && confirmDeleteNodes.length > 0 && (
         <ConfirmDialog

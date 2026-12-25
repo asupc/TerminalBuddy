@@ -1,0 +1,184 @@
+/* 统一右键菜单基座样式（.app-context-menu 独立作用域，不受遗留 .context-menu-item 全局规则影响）
+   变量全部来自 global.css 主题令牌，极光/仪器皮肤在各自皮肤文件中追加覆盖。 */
+
+.app-context-menu {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  min-width: 224px;
+  max-width: 320px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  box-shadow: var(--shadow-menu);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  user-select: none;
+  box-sizing: border-box;
+  outline: none;
+}
+
+.app-context-menu.acm-submenu {
+  min-width: 216px;
+  max-width: 300px;
+}
+
+.acm-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 3px 10px;
+  border-radius: var(--radius-sm, 6px);
+  cursor: pointer;
+  white-space: nowrap;
+  color: var(--text-primary);
+  background: transparent;
+  border: none;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.acm-item:hover:not(.disabled),
+.acm-item:focus-visible:not(.disabled),
+.acm-item.acm-expanded {
+  background: var(--list-hover-bg);
+  color: var(--text-primary);
+  outline: none;
+}
+
+.acm-item.disabled,
+.acm-item[aria-disabled="true"] {
+  opacity: 0.42;
+  cursor: default;
+  pointer-events: auto;
+}
+
+.acm-item.danger {
+  color: var(--danger);
+}
+
+.acm-item.danger .acm-icon {
+  color: var(--danger);
+}
+
+.acm-item.danger:hover:not(.disabled),
+.acm-item.danger:focus-visible:not(.disabled) {
+  color: var(--danger);
+  background: rgba(239, 107, 115, 0.12);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.acm-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+}
+
+.acm-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.acm-item.acm-checked .acm-icon {
+  color: var(--accent, #56cde4);
+}
+
+.acm-type-badge {
+  flex: 0 0 auto;
+  min-width: 28px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 16px;
+  font-family: Consolas, monospace;
+  text-align: center;
+  border-radius: 3px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+
+.acm-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acm-text-mono {
+  font-family: var(--font-mono, Consolas, monospace);
+  font-size: 12px;
+}
+
+.acm-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+
+.acm-hint {
+  flex-shrink: 0;
+  margin-left: 16px;
+  font-size: 11px;
+  font-family: var(--font-mono, Consolas, monospace);
+  color: var(--text-tertiary);
+}
+
+.acm-arrow {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  margin-left: 8px;
+  display: flex;
+  align-items: center;
+  color: var(--text-tertiary);
+}
+
+.acm-arrow svg {
+  width: 14px;
+  height: 14px;
+}
+
+.acm-sep {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.acm-label {
+  padding: 4px 10px 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+.acm-label.acm-context-header {
+  color: var(--text-primary);
+  font-weight: 500;
+  padding-bottom: 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border-subtle);
+  max-width: 290px;
+}

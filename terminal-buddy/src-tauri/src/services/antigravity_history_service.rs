@@ -462,11 +462,7 @@ fn scan_root(
     scan_roots(conn, &[root.to_path_buf()], limit)
 }
 
-fn scan_roots(
-    conn: &Connection,
-    roots: &[PathBuf],
-    limit: usize,
-) -> Result<SessionHistoryScanResult, String> {
+fn ensure_analyzer_version(conn: &Connection) -> Result<(), String> {
     let version = conn
         .query_row(
             "SELECT value FROM antigravity_index_state WHERE key = 'analyzer_version'",
@@ -490,6 +486,163 @@ fn scan_roots(
             .map_err(|error| error.to_string())?;
         transaction.commit().map_err(|error| error.to_string())?;
     }
+    Ok(())
+}
+
+fn index_file(
+    conn: &Connection,
+    file: &SessionFile,
+    summaries: &HashMap<String, SummaryMeta>,
+    native_meta: &HashMap<String, (String, String)>,
+) -> Result<bool, String> {
+    let Ok(content) = fs::read_to_string(&file.path) else {
+        return Ok(false);
+    };
+    let transcript = antigravity_transcript::parse(&content);
+    let summary = summaries.get(&file.id);
+    let native_fallback = native_meta.get(&file.id);
+    let title = summary
+        .map(|m| m.title.trim())
+        .filter(|t| !t.is_empty())
+        .map(|t| excerpt(t, 80))
+        .or_else(|| {
+            (!transcript.first_prompt.is_empty()).then(|| excerpt(&transcript.first_prompt, 80))
+        })
+        .or_else(|| {
+            native_fallback
+                .map(|(_, t)| t.trim())
+                .filter(|t| !t.is_empty() && *t != "新对话")
+                .map(|t| excerpt(t, 80))
+        })
+        .unwrap_or_else(|| format!("Antigravity 会话 {}", excerpt(&file.id, 8)));
+    let project_dir = summary
+        .map(|m| m.project_dir.clone())
+        .filter(|d| !d.trim().is_empty())
+        .or_else(|| native_fallback.map(|(dir, _)| dir.clone()))
+        .unwrap_or_default();
+    let updated_at = transcript
+        .updated_at
+        .or_else(|| summary.and_then(|m| m.updated_at))
+        .unwrap_or(file.mtime);
+
+    let item = SessionHistoryItem {
+        session_id: file.id.clone(),
+        project_dir,
+        file_path: file.path.to_string_lossy().into_owned(),
+        title,
+        custom_title: None,
+        started_at: transcript.started_at,
+        updated_at,
+        message_count: transcript.message_count,
+        input_tokens: transcript.input_tokens,
+        output_tokens: transcript.output_tokens,
+        model: transcript.model,
+        starred: false,
+        archived: false,
+    };
+    let json = serde_json::to_string(&item).map_err(|error| error.to_string())?;
+    let transaction = conn
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    transaction
+        .execute(
+            "INSERT INTO antigravity_sessions (session_id, file_path, file_mtime, file_size, project_dir, updated_at, item_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(session_id) DO UPDATE SET file_path=excluded.file_path, file_mtime=excluded.file_mtime,
+             file_size=excluded.file_size, project_dir=excluded.project_dir, updated_at=excluded.updated_at, item_json=excluded.item_json",
+            params![file.id, item.file_path, file.mtime, file.size, item.project_dir, item.updated_at, json],
+        )
+        .map_err(|error| format!("写入 Antigravity 会话索引失败: {error}"))?;
+    transaction
+        .execute(
+            "DELETE FROM antigravity_messages WHERE session_id = ?1",
+            [&file.id],
+        )
+        .map_err(|error| error.to_string())?;
+    {
+        let mut insert = transaction
+            .prepare("INSERT INTO antigravity_messages (session_id, seq, content, timestamp) VALUES (?1, ?2, ?3, ?4)")
+            .map_err(|error| error.to_string())?;
+        for message in transcript.messages {
+            let text = std::iter::once(message.text)
+                .chain(
+                    message
+                        .tools
+                        .into_iter()
+                        .map(|tool| format!("{} {}", tool.name, tool.summary)),
+                )
+                .filter(|part| !part.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if text.is_empty() {
+                continue;
+            }
+            insert
+                .execute(params![file.id, message.seq, text, message.timestamp])
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    transaction
+        .commit()
+        .map_err(|error| format!("提交 Antigravity 会话索引失败: {error}"))?;
+    Ok(true)
+}
+
+/// 按 conversation_id 直接定位各根目录下 brain/<id>/ 的转录文件做单文件补索引。
+fn index_session_in_roots(
+    conn: &Connection,
+    roots: &[PathBuf],
+    session_id: &str,
+) -> Result<bool, String> {
+    if session_id.trim().is_empty()
+        || session_id == "."
+        || session_id == ".."
+        || session_id.starts_with('.')
+        || session_id.contains(['/', '\\'])
+    {
+        return Ok(false);
+    }
+    let mut summaries: HashMap<String, SummaryMeta> = HashMap::new();
+    let mut best: Option<SessionFile> = None;
+    for root in roots {
+        for (id, meta) in read_summary_metadata(root) {
+            summaries.entry(id).or_insert(meta);
+        }
+        let brain_dir = root.join("brain").join(session_id);
+        if !brain_dir.is_dir() || summaries.get(session_id).is_some_and(|m| m.is_subagent) {
+            continue;
+        }
+        let Some(path) = find_transcript_in_brain_dir(&brain_dir) else { continue };
+        let Ok(metadata) = fs::metadata(&path) else { continue };
+        let mtime = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0);
+        let candidate = SessionFile {
+            id: session_id.to_string(),
+            path,
+            mtime,
+            size: metadata.len() as i64,
+        };
+        if best.as_ref().is_none_or(|old| candidate.mtime > old.mtime) {
+            best = Some(candidate);
+        }
+    }
+    let Some(file) = best else { return Ok(false) };
+    ensure_analyzer_version(conn)?;
+    let native_meta = read_native_antigravity_meta();
+    let _guard = index_lock()?;
+    index_file(conn, &file, &summaries, &native_meta)
+}
+
+fn scan_roots(
+    conn: &Connection,
+    roots: &[PathBuf],
+    limit: usize,
+) -> Result<SessionHistoryScanResult, String> {
+    ensure_analyzer_version(conn)?;
 
     let mut summaries = HashMap::new();
     let mut files_by_id: HashMap<String, SessionFile> = HashMap::new();
@@ -547,97 +700,9 @@ fn scan_roots(
     let native_meta = read_native_antigravity_meta();
     let mut updated = 0;
     for file in outdated.iter().take(limit) {
-        let Ok(content) = fs::read_to_string(&file.path) else {
-            continue;
-        };
-        let transcript = antigravity_transcript::parse(&content);
-        let summary = summaries.get(&file.id);
-        let native_fallback = native_meta.get(&file.id);
-        let title = summary
-            .map(|m| m.title.trim())
-            .filter(|t| !t.is_empty())
-            .map(|t| excerpt(t, 80))
-            .or_else(|| {
-                (!transcript.first_prompt.is_empty()).then(|| excerpt(&transcript.first_prompt, 80))
-            })
-            .or_else(|| {
-                native_fallback
-                    .map(|(_, t)| t.trim())
-                    .filter(|t| !t.is_empty() && *t != "新对话")
-                    .map(|t| excerpt(t, 80))
-            })
-            .unwrap_or_else(|| format!("Antigravity 会话 {}", excerpt(&file.id, 8)));
-        let project_dir = summary
-            .map(|m| m.project_dir.clone())
-            .filter(|d| !d.trim().is_empty())
-            .or_else(|| native_fallback.map(|(dir, _)| dir.clone()))
-            .unwrap_or_default();
-        let updated_at = transcript
-            .updated_at
-            .or_else(|| summary.and_then(|m| m.updated_at))
-            .unwrap_or(file.mtime);
-
-        let item = SessionHistoryItem {
-            session_id: file.id.clone(),
-            project_dir,
-            file_path: file.path.to_string_lossy().into_owned(),
-            title,
-            custom_title: None,
-            started_at: transcript.started_at,
-            updated_at,
-            message_count: transcript.message_count,
-            input_tokens: transcript.input_tokens,
-            output_tokens: transcript.output_tokens,
-            model: transcript.model,
-            starred: false,
-            archived: false,
-        };
-        let json = serde_json::to_string(&item).map_err(|error| error.to_string())?;
-        let transaction = conn
-            .unchecked_transaction()
-            .map_err(|error| error.to_string())?;
-        transaction
-            .execute(
-                "INSERT INTO antigravity_sessions (session_id, file_path, file_mtime, file_size, project_dir, updated_at, item_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(session_id) DO UPDATE SET file_path=excluded.file_path, file_mtime=excluded.file_mtime,
-                 file_size=excluded.file_size, project_dir=excluded.project_dir, updated_at=excluded.updated_at, item_json=excluded.item_json",
-                params![file.id, item.file_path, file.mtime, file.size, item.project_dir, item.updated_at, json],
-            )
-            .map_err(|error| format!("写入 Antigravity 会话索引失败: {error}"))?;
-        transaction
-            .execute(
-                "DELETE FROM antigravity_messages WHERE session_id = ?1",
-                [&file.id],
-            )
-            .map_err(|error| error.to_string())?;
-        {
-            let mut insert = transaction
-                .prepare("INSERT INTO antigravity_messages (session_id, seq, content, timestamp) VALUES (?1, ?2, ?3, ?4)")
-                .map_err(|error| error.to_string())?;
-            for message in transcript.messages {
-                let text = std::iter::once(message.text)
-                    .chain(
-                        message
-                            .tools
-                            .into_iter()
-                            .map(|tool| format!("{} {}", tool.name, tool.summary)),
-                    )
-                    .filter(|part| !part.trim().is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if text.is_empty() {
-                    continue;
-                }
-                insert
-                    .execute(params![file.id, message.seq, text, message.timestamp])
-                    .map_err(|error| error.to_string())?;
-            }
+        if index_file(conn, file, &summaries, &native_meta)? {
+            updated += 1;
         }
-        transaction
-            .commit()
-            .map_err(|error| format!("提交 Antigravity 会话索引失败: {error}"))?;
-        updated += 1;
     }
 
     let seen: HashSet<_> = files.iter().map(|file| file.id.as_str()).collect();
@@ -762,13 +827,24 @@ fn item_in(conn: &Connection, session_id: &str) -> Result<SessionHistoryItem, St
     STORE.get_item(conn, None, session_id)
 }
 
-fn get_replay_in(
+fn get_replay_in_with<F>(
     conn: &Connection,
     session_id: &str,
     offset: usize,
     limit: usize,
-) -> Result<SessionReplayPage, String> {
-    let item = item_in(conn, session_id)?;
+    on_missing: F,
+) -> Result<SessionReplayPage, String>
+where
+    F: FnOnce(&Connection) -> Result<bool, String>,
+{
+    let item = match item_in(conn, session_id) {
+        Ok(item) => Some(item),
+        Err(_) => {
+            on_missing(conn)?;
+            item_in(conn, session_id).ok()
+        }
+    }
+    .ok_or_else(|| format!("{} 会话记录不存在（可能已被删除）", STORE.label))?;
     let content = fs::read_to_string(&item.file_path)
         .map_err(|error| format!("读取 Antigravity 会话失败: {error}"))?;
     let transcript = antigravity_transcript::parse(&content);
@@ -788,6 +864,18 @@ fn get_replay_in(
         output_tokens: transcript.output_tokens,
         started_at: transcript.started_at.or(item.started_at),
         updated_at: transcript.updated_at.unwrap_or(item.updated_at),
+    })
+}
+
+fn get_replay_in(
+    conn: &Connection,
+    session_id: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<SessionReplayPage, String> {
+    get_replay_in_with(conn, session_id, offset, limit, |conn| {
+        let roots = resolve_antigravity_roots()?;
+        index_session_in_roots(conn, &roots, session_id)
     })
 }
 

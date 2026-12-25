@@ -1,11 +1,17 @@
 import { useEffect, useState, type FC } from 'react';
-import { createPortal } from 'react-dom';
+import { Copy, Download, MessageSquare, Pin, SquareTerminal, Terminal, Trash2, X } from 'lucide-react';
 import { aiSessionDelete, aiSessionGet, type AiSession } from '../../services/tauri';
 import { useAppStore, type NativeAgentTab } from '../../stores/appStore';
 import { describeAgentLaunchConfig, launchTerminalFromAgentTab } from '../../utils/agentTabTerminalLaunch';
 import { handoffNativeSessionToTerminal } from '../../utils/agentTerminalHandoff';
 import { downloadSessionMarkdown } from '../agent-chat/ChatExport';
-import './AgentTabContextMenu.css';
+import { showConfirmWithCheckbox } from '../../services/dialog';
+import {
+  AppContextMenu,
+  AppContextMenuItem,
+  AppContextMenuLabel,
+  AppContextMenuSeparator,
+} from '../shared/context-menu';
 
 interface AgentTabContextMenuProps {
   x: number;
@@ -16,8 +22,8 @@ interface AgentTabContextMenuProps {
 }
 
 /**
- * 原生会话标签的右键菜单：与终端标签的「以此配置新建终端」对齐。
- * 菜单挂在标签栏 / 会话树上，关闭会话、定位标签等操作仍走各自的入口。
+ * 原生会话标签的右键菜单：所有宿主统一包含置顶；删除统一走确认框（可勾选删除前导出 Markdown 备份），
+ * 不再单独平铺「先导出再删除」和免确认「删除会话」两个并排项。
  */
 export const AgentTabContextMenu: FC<AgentTabContextMenuProps> = ({ x, y, tab, onClose, onTogglePin }) => {
   const closeAgentTab = useAppStore(state => state.closeAgentTab);
@@ -48,77 +54,89 @@ export const AgentTabContextMenu: FC<AgentTabContextMenuProps> = ({ x, y, tab, o
     }
   };
 
-  const exportAndRemoveSession = async () => {
+  const confirmDeleteSession = async () => {
     onClose();
+    const { confirmed, checked } = await showConfirmWithCheckbox(
+      `确定删除会话「${tab.title}」吗？底层 AI 会话记录将被删除。`,
+      {
+        title: '删除会话',
+        confirmText: '删除',
+        cancelText: '取消',
+        danger: true,
+        checkboxLabel: '删除前导出为 Markdown 备份',
+        checkboxDefault: true,
+      },
+    );
+    if (!confirmed) return;
     try {
-      const full = session ?? await aiSessionGet(tab.sessionId);
-      downloadSessionMarkdown(full);
+      if (checked) {
+        const full = session ?? await aiSessionGet(tab.sessionId);
+        const file = downloadSessionMarkdown(full);
+        showToast(`已导出 ${file}，正在删除会话`, 'success');
+      }
       await aiSessionDelete(tab.sessionId);
       closeAgentTab(tab.key);
     } catch (reason) {
-      showToast('导出或删除会话失败：' + String(reason), 'error');
+      showToast('导出或删除会话失败（未继续执行删除）：' + String(reason), 'error');
     }
   };
 
-  const removeSession = () => {
-    onClose();
-    aiSessionDelete(tab.sessionId)
-      .then(() => closeAgentTab(tab.key))
-      .catch(reason => showToast('删除会话失败：' + String(reason), 'error'));
+  const handleTogglePin = () => {
+    if (onTogglePin) onTogglePin();
+    else useAppStore.getState().updateAgentTab(tab.key, { pinned: !tab.pinned });
   };
 
-  // 标签栏与会话树都带 overflow 滚动容器，菜单必须挂到 body 才不会被裁切。
-  return createPortal(
-    <>
-      <div
-        className="context-menu-overlay"
-        onClick={onClose}
-        onContextMenu={event => { event.preventDefault(); onClose(); }}
-      />
-      <div className="context-menu" style={{ left: x, top: y }}>
-        <div className="agent-tab-menu-head" title={`${providerLabel} · ${tab.projectPath}`}>{configLabel}</div>
-        <div className="context-menu-item" onClick={() => { setActiveAgentTab(tab.key); onClose(); }}>
-          打开会话
-        </div>
-        <div className="context-menu-item" title="使用底层 CLI 会话 ID 在终端中无损接管继续对话" onClick={() => {
-          onClose();
-          void handoffNativeSessionToTerminal(tab, session).catch(err => {
-            showToast(`切换至 CLI 终端失败：${String(err)}`, 'error');
-          });
-        }}>
-          在 CLI 终端中继续此会话
-        </div>
-        <div className="context-menu-item" title={launchHint.hint} onClick={() => {
+  return (
+    <AppContextMenu x={x} y={y} onClose={onClose} ariaLabel="AI 会话菜单">
+      <AppContextMenuLabel header title={`${providerLabel} · ${tab.projectPath}`}>
+        {providerLabel} · {configLabel}
+      </AppContextMenuLabel>
+      <AppContextMenuItem icon={<MessageSquare size={14} strokeWidth={1.6} />} onClick={() => { setActiveAgentTab(tab.key); onClose(); }}>
+        打开会话
+      </AppContextMenuItem>
+      <AppContextMenuItem icon={<Terminal size={14} strokeWidth={1.6} />} title="使用底层 CLI 会话 ID 在终端中无损接管继续对话" onClick={() => {
+        onClose();
+        void handoffNativeSessionToTerminal(tab, session).catch(err => {
+          showToast(`切换至 CLI 终端失败：${String(err)}`, 'error');
+        });
+      }}>
+        接管到终端
+      </AppContextMenuItem>
+      <AppContextMenuItem
+        icon={<SquareTerminal size={14} strokeWidth={1.6} />}
+        badge={!launchHint.exact ? '基础命令' : undefined}
+        title={launchHint.hint}
+        onClick={() => {
           onClose();
           void launchTerminalFromAgentTab(tab);
-        }}>
-          以此配置新建终端
-          {!launchHint.exact && <span className="agent-tab-menu-note">基础命令</span>}
-        </div>
-        {onTogglePin && (
-          <div className="context-menu-item" onClick={() => { onTogglePin(); onClose(); }}>
-            {tab.pinned ? '取消置顶' : '置顶'}
-          </div>
-        )}
-        <div className="context-menu-item" onClick={() => {
-          navigator.clipboard.writeText(tab.projectPath).catch(() => {});
-          onClose();
-        }}>复制项目路径</div>
-        <div className="context-menu-item" onClick={() => { void exportMarkdown(); }}>
-          导出为 Markdown (.md)
-        </div>
-        <div className="context-menu-separator" />
-        <div className="context-menu-item" onClick={() => { closeAgentTab(tab.key); onClose(); }}>
-          关闭标签
-        </div>
-        <div className="context-menu-item" onClick={() => { void exportAndRemoveSession(); }}>
-          先导出再删除
-        </div>
-        <div className="context-menu-item danger" onClick={removeSession}>
-          删除会话
-        </div>
-      </div>
-    </>,
-    document.body,
+        }}
+      >
+        以此配置新建终端
+      </AppContextMenuItem>
+      <AppContextMenuSeparator />
+      <AppContextMenuItem icon={<Pin size={14} strokeWidth={1.6} />} onClick={() => { handleTogglePin(); onClose(); }}>
+        {tab.pinned ? '取消置顶' : '置顶'}
+      </AppContextMenuItem>
+      <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => {
+        navigator.clipboard.writeText(tab.projectPath).catch(() => {});
+      }}>
+        复制项目路径
+      </AppContextMenuItem>
+      <AppContextMenuItem icon={<Download size={14} strokeWidth={1.6} />} hint=".md" onClick={() => { void exportMarkdown(); }}>
+        导出为 Markdown…
+      </AppContextMenuItem>
+      <AppContextMenuSeparator />
+      <AppContextMenuItem icon={<X size={14} strokeWidth={1.6} />} onClick={() => { closeAgentTab(tab.key); onClose(); }}>
+        关闭标签
+      </AppContextMenuItem>
+      <AppContextMenuSeparator />
+      <AppContextMenuItem
+        icon={<Trash2 size={14} strokeWidth={1.6} />}
+        danger
+        onClick={() => { void confirmDeleteSession(); }}
+      >
+        删除会话…
+      </AppContextMenuItem>
+    </AppContextMenu>
   );
 };

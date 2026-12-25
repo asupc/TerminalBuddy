@@ -1,20 +1,23 @@
 .artifact-preview-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1200;
-  background: rgba(0, 0, 0, 0.62);
-  backdrop-filter: blur(4px);
+  z-index: 10000;
+  background: rgba(6, 8, 12, 0.8);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
 }
 
+/* 面板表面使用不透明的 --bg-elevated：皮肤（如极光浮岛）的 --bg-primary 是半透明玻璃色，
+   直接用于弹窗会让底层对话透上来。 */
 .artifact-preview-panel {
   position: relative;
   display: flex;
   flex-direction: column;
-  background: var(--bg-primary, #111317);
+  background: var(--bg-elevated, #161920);
   color: var(--text-primary, #e6edf3);
   border-left: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
   min-width: 360px;
@@ -25,10 +28,10 @@
 
 .artifact-preview-panel.is-drawer.is-expanded {
   position: fixed;
-  inset: 16px;
+  inset: 24px;
   width: auto !important;
   height: auto;
-  z-index: 1150;
+  z-index: auto;
   border: 1px solid var(--border-color, rgba(255, 255, 255, 0.14));
   border-radius: 12px;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
@@ -238,7 +241,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--bg-primary, #0d1015);
+  background: var(--bg-elevated, #0d1015);
 }
 
 .artifact-preview-state {

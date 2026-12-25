@@ -1,5 +1,6 @@
 import { FC, useState } from 'react';
-import { FileX2, Plus, RotateCcw } from 'lucide-react';
+import { Copy, FileX2, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import { useAppStore } from '../../stores/appStore';
 
 interface ExclusionSettingsProps {
@@ -110,22 +111,32 @@ export const ExclusionSettings: FC<ExclusionSettingsProps> = ({ askConfirm, setC
         </div>
       </div>
 
-      {exclusionContextMenu && (
-        <div className="context-menu-overlay" onClick={() => setExclusionContextMenu(null)} />
-      )}
-      {exclusionContextMenu && (
-        <div className="context-menu" style={{ left: exclusionContextMenu.x, top: exclusionContextMenu.y }}>
-          <div className="context-menu-item danger" onClick={() => {
-            const idx = exclusionContextMenu.idx;
-            const pattern = exclusionPatterns[idx];
-            setExclusionContextMenu(null);
-            askConfirm(`确定删除排除规则「${pattern}」？`, () => {
-              setConfirmDialog(null);
-              setExclusionPatterns(exclusionPatterns.filter((_, i) => i !== idx));
-            });
-          }}>删除</div>
-        </div>
-      )}
+      {exclusionContextMenu && (() => {
+        const pattern = exclusionPatterns[exclusionContextMenu.idx] ?? '';
+        return (
+          <AppContextMenu x={exclusionContextMenu.x} y={exclusionContextMenu.y} onClose={() => setExclusionContextMenu(null)} minWidth={160} ariaLabel="排除规则菜单">
+            <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} disabled={!pattern} onClick={() => {
+              if (pattern) navigator.clipboard.writeText(pattern).catch(() => {});
+            }}>
+              复制规则文本
+            </AppContextMenuItem>
+            <AppContextMenuSeparator />
+            <AppContextMenuItem
+              icon={<Trash2 size={14} strokeWidth={1.6} />}
+              danger
+              onClick={() => {
+                const idx = exclusionContextMenu.idx;
+                askConfirm(`确定删除排除规则「${pattern}」？`, () => {
+                  setConfirmDialog(null);
+                  setExclusionPatterns(exclusionPatterns.filter((_, i) => i !== idx));
+                });
+              }}
+            >
+              删除规则…
+            </AppContextMenuItem>
+          </AppContextMenu>
+        );
+      })()}
     </div>
   );
 };

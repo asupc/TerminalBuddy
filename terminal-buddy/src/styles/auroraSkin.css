@@ -303,6 +303,11 @@
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .claude-hist.dock-right {
   border-right: 1px solid var(--aur-stroke-1);
 }
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .context-inspector {
+  border-radius: 20px;
+  border: 1px solid var(--aur-stroke-1);
+  align-self: stretch;
+}
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .activity-bar {
   width: 48px;
   border-radius: 18px;
@@ -427,12 +432,13 @@
 }
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-session-row {
   border-radius: 13px;
-  height: auto;
+  height: 34px;
   min-height: 34px;
   padding: 6px 9px;
   margin-bottom: 2px;
   border: 1px solid transparent;
   font-weight: 500;
+  line-height: 18px;
 }
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-session-row:hover {
   background: var(--aur-card-bg);
@@ -870,6 +876,7 @@
 
 /* ---------- 13. 全局浮层：右键菜单、下拉、命令面板、Toast、模态对话框 ---------- */
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .context-menu,
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-context-menu,
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-popover,
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-mention-menu,
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .agent-width-popover {
@@ -882,8 +889,18 @@
   border-radius: 8px;
   margin: 1px 4px;
 }
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-context-menu .acm-item {
+  border-radius: 8px;
+}
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .context-menu-item:hover {
   background: var(--aur-active-grad);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-context-menu .acm-item:hover:not(.disabled) {
+  background: var(--aur-active-grad);
+}
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .app-context-menu .acm-item.danger:hover:not(.disabled) {
+  color: var(--danger);
+  background: rgba(239, 107, 115, 0.14);
 }
 
 /* 这些浮层在自身样式里使用半透明的 --bg-primary / --bg-secondary，且 portal 到 body 悬浮，

@@ -7,7 +7,7 @@ import { showConfirm } from './dialog';
 import { isDraftEditorPath } from '../hooks/useSessionCloseActions';
 
 export type HotkeyActionId =
-  | 'showWindow' | 'toggleConfigNav' | 'toggleFileNav'
+  | 'showWindow' | 'toggleConfigNav' | 'toggleFileNav' | 'toggleRightHistory'
   | 'openSettings' | 'newTerminal' | 'closeTab';
 
 export interface HotkeyActionMeta {
@@ -21,6 +21,7 @@ export const HOTKEY_ACTIONS: HotkeyActionMeta[] = [
   { id: 'showWindow', name: '呼出程序窗口', desc: '全局快捷键，应用在托盘或后台时按下可唤出窗口', defaultHotkey: 'Ctrl+Alt+T' },
   { id: 'toggleConfigNav', name: '项目与命令面板开关', desc: '显示或隐藏左侧项目与命令面板', defaultHotkey: 'Ctrl+Shift+C' },
   { id: 'toggleFileNav', name: '文件与 Git 面板开关', desc: '显示或隐藏左侧文件与 Git 面板', defaultHotkey: 'Ctrl+Shift+E' },
+  { id: 'toggleRightHistory', name: '上下文检查器开关', desc: '显示或隐藏右侧上下文检查器（含历史会话 / 变更 / 遥测，所有皮肤可用）', defaultHotkey: 'Ctrl+Shift+H' },
   { id: 'openSettings', name: '打开设置', desc: '打开设置弹窗', defaultHotkey: 'Ctrl+,' },
   { id: 'newTerminal', name: '新建终端', desc: '新建一个 PowerShell 终端', defaultHotkey: 'Ctrl+Shift+N' },
   { id: 'closeTab', name: '关闭当前标签', desc: '关闭当前激活的终端标签', defaultHotkey: 'Ctrl+W' },
@@ -47,6 +48,7 @@ export const registerHotkeyAction = (id: HotkeyActionId, fn: () => void): void =
 // 内联执行器（store 动作,无需组件上下文）
 registerHotkeyAction('toggleConfigNav', () => useAppStore.getState().toggleConfigPanel());
 registerHotkeyAction('toggleFileNav', () => useAppStore.getState().toggleFileTree());
+registerHotkeyAction('toggleRightHistory', () => useAppStore.getState().toggleRightHistory());
 registerHotkeyAction('openSettings', () => useAppStore.getState().openSettingsDialog());
 // 关闭当前标签：与 TabNav / TerminalTabBar 单标签关闭逻辑一致；
 // 编辑器脏页签与活跃终端（正在执行任务）先弹窗确认，避免误按快捷键丢失未保存内容或杀掉正在执行任务的终端

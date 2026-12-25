@@ -146,11 +146,11 @@
 }
 
 /* ── 图片预览弹窗 ─────────────────────────────────────────── */
-/* fixed 定位：弹窗渲染在滚动容器内部，靠 fixed 覆盖整个窗口而不受滚动影响。 */
+/* fixed 定位 + Portal 到 body：覆盖整个窗口，不被面板裁剪或压在皮肤顶栏之下。 */
 .agent-image-lightbox {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 10000;
   display: flex;
   flex-direction: column;
   background: rgba(8, 10, 12, 0.86);

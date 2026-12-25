@@ -1,5 +1,6 @@
 import { CSSProperties, FC, KeyboardEvent, PointerEvent, memo, useEffect, useRef, useState, useCallback } from 'react';
-import { Columns2, Eye, FileCode2, FileWarning, TriangleAlert, X } from 'lucide-react';
+import { Clipboard, Code, Columns2, Copy, Eye, FileCode2, FileWarning, Redo, Replace, Scissors, Search, TextSelect, TriangleAlert, Undo, WandSparkles, X, type LucideIcon } from 'lucide-react';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import Editor, { DiffEditor, type DiffOnMount, type OnMount } from '@monaco-editor/react';
 import { editor as MonacoEditor, KeyMod, KeyCode, type IDisposable } from 'monaco-editor';
 import { attachSafeDiffModelDisposal } from '../../utils/monacoLoader';
@@ -13,22 +14,30 @@ import { MarkdownPreview, MarkdownPreviewHandle } from './MarkdownPreview';
 import { showAlert } from '../../services/dialog';
 import './TextEditor.css';
 
-const CONTEXT_MENU_ITEMS = [
-  { id: 'editor.action.clipboardCutAction', label: '剪切', shortcut: 'Ctrl+X' },
-  { id: 'editor.action.clipboardCopyAction', label: '复制', shortcut: 'Ctrl+C' },
-  { id: 'editor.action.clipboardPasteAction', label: '粘贴', shortcut: 'Ctrl+V' },
-  { id: '---' },
-  { id: 'editor.action.selectAll', label: '全选', shortcut: 'Ctrl+A' },
-  { id: '---' },
-  { id: 'editor.action.undo', label: '撤销', shortcut: 'Ctrl+Z' },
-  { id: 'editor.action.redo', label: '重做', shortcut: 'Ctrl+Y' },
-  { id: '---' },
-  { id: 'actions.find', label: '查找', shortcut: 'Ctrl+F' },
-  { id: 'editor.action.startFindReplaceAction', label: '替换', shortcut: 'Ctrl+H' },
-  { id: '---' },
-  { id: 'editor.action.formatDocument', label: '格式化文档', shortcut: 'Shift+Alt+F' },
-  { id: 'editor.action.commentLine', label: '切换行注释', shortcut: 'Ctrl+/' },
-  { id: 'editor.action.blockComment', label: '切换块注释', shortcut: 'Shift+Alt+A' },
+interface EditorMenuEntry {
+  id: string;
+  label?: string;
+  shortcut?: string;
+  icon?: LucideIcon;
+  selectionRequired?: boolean;
+  separator?: boolean;
+}
+
+const CONTEXT_MENU_ITEMS: EditorMenuEntry[] = [
+  { id: 'editor.action.clipboardCutAction', label: '剪切', shortcut: 'Ctrl+X', icon: Scissors, selectionRequired: true },
+  { id: 'editor.action.clipboardCopyAction', label: '复制', shortcut: 'Ctrl+C', icon: Copy, selectionRequired: true },
+  { id: 'editor.action.clipboardPasteAction', label: '粘贴', shortcut: 'Ctrl+V', icon: Clipboard },
+  { id: 'editor.action.selectAll', label: '全选', shortcut: 'Ctrl+A', icon: TextSelect },
+  { separator: true, id: 'sep-1' },
+  { id: 'editor.action.undo', label: '撤销', shortcut: 'Ctrl+Z', icon: Undo },
+  { id: 'editor.action.redo', label: '重做', shortcut: 'Ctrl+Y', icon: Redo },
+  { separator: true, id: 'sep-2' },
+  { id: 'actions.find', label: '查找', shortcut: 'Ctrl+F', icon: Search },
+  { id: 'editor.action.startFindReplaceAction', label: '替换', shortcut: 'Ctrl+H', icon: Replace },
+  { separator: true, id: 'sep-3' },
+  { id: 'editor.action.formatDocument', label: '格式化文档', shortcut: 'Shift+Alt+F', icon: WandSparkles },
+  { id: 'editor.action.commentLine', label: '切换行注释', shortcut: 'Ctrl+/', icon: Code },
+  { id: 'editor.action.blockComment', label: '切换块注释', shortcut: 'Shift+Alt+A', icon: Code },
 ];
 
 const MARKDOWN_PREVIEW_DEFAULT_WIDTH = 50;
@@ -56,6 +65,7 @@ const TEXT_EDITOR_DIFF_OPTIONS: MonacoEditor.IDiffEditorConstructionOptions = {
   scrollBeyondLastLine: false,
   wordWrap: 'on',
   renderOverviewRuler: false,
+  contextmenu: false,
 };
 
 const handleConflictDiffMount: DiffOnMount = (diffEditor) => {
@@ -113,7 +123,7 @@ export const TextEditor: FC<TextEditorProps> = memo(({
   const containerRef = useRef<HTMLDivElement>(null);
   const [content, setContent] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; hasSelection: boolean } | null>(null);
   const [conflictNotice, setConflictNotice] = useState(false);
   const [diffDiskContent, setDiffDiskContent] = useState<string | null>(null);
   const [saveNotify, setSaveNotify] = useState<{ type: 'saving' | 'success' | 'error'; msg: string } | null>(null);
@@ -604,21 +614,9 @@ export const TextEditor: FC<TextEditorProps> = memo(({
 
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
-    setCtxMenu({ x: e.clientX, y: e.clientY });
+    const selection = editorRef.current?.getSelection();
+    setCtxMenu({ x: e.clientX, y: e.clientY, hasSelection: Boolean(selection && !selection.isEmpty()) });
   }, []);
-
-  useEffect(() => {
-    if (!ctxMenu) return;
-    const close = () => setCtxMenu(null);
-    document.addEventListener('click', close);
-    document.addEventListener('keydown', close);
-    document.addEventListener('wheel', close);
-    return () => {
-      document.removeEventListener('click', close);
-      document.removeEventListener('keydown', close);
-      document.removeEventListener('wheel', close);
-    };
-  }, [ctxMenu]);
 
   const handleMenuItemClick = useCallback((actionId: string) => {
     editorRef.current?.getAction(actionId)?.run();
@@ -794,25 +792,23 @@ export const TextEditor: FC<TextEditorProps> = memo(({
         </div>
       )}
       {ctxMenu && (
-        <>
-          <div className="editor-ctx-overlay" onClick={() => setCtxMenu(null)} />
-          <div className="editor-ctx-menu" style={{ left: ctxMenu.x, top: ctxMenu.y }}>
-            {CONTEXT_MENU_ITEMS.map((item, idx) =>
-              item.id === '---' ? (
-                <div key={`sep-${idx}`} className="editor-ctx-separator" />
-              ) : (
-                <div
-                  key={item.id}
-                  className="editor-ctx-item"
-                  onClick={() => handleMenuItemClick(item.id)}
-                >
-                  <span>{item.label}</span>
-                  <span className="editor-ctx-shortcut">{item.shortcut}</span>
-                </div>
-              )
-            )}
-          </div>
-        </>
+        <AppContextMenu x={ctxMenu.x} y={ctxMenu.y} onClose={() => setCtxMenu(null)} minWidth={200} ariaLabel="编辑器菜单">
+          {CONTEXT_MENU_ITEMS.map(item => {
+            if (item.separator) return <AppContextMenuSeparator key={item.id} />;
+            const Icon = item.icon;
+            return (
+              <AppContextMenuItem
+                key={item.id}
+                icon={Icon ? <Icon size={14} strokeWidth={1.6} /> : undefined}
+                hint={item.shortcut}
+                disabled={Boolean(item.selectionRequired && !ctxMenu.hasSelection)}
+                onClick={() => handleMenuItemClick(item.id)}
+              >
+                {item.label}
+              </AppContextMenuItem>
+            );
+          })}
+        </AppContextMenu>
       )}
       {conflictNotice && (
         <div className="editor-conflict-banner" role="alert">

@@ -36,26 +36,32 @@ export const createProfilesSlice = (
 	configPanelVisible: true,
 	fileTreeVisible: false,
 	historyPanelVisible: false,
-	// 从状态栏 Agent 历史入口等位置请求打开会话历史时，指定要展示的来源；
-	// focusToken 每次请求自增，侧栏风格据此把隐藏的历史面板切到前台。
+	// 打开右侧常驻会话历史时，可指定要展示的来源；focusToken 每次请求自增供宿主兜底展开。
 	historyPanelProvider: null,
 	historyPanelFocusToken: 0,
-	openHistoryPanel: (provider) =>
-		set((state) => {
-			const willOpen = !state.historyPanelVisible;
-			if (willOpen) {
-				const s = getAppSettings();
-				saveAppSettings({ ...s, historyPanelAutoExpand: true });
-			}
-			return {
-				historyPanelVisible: true,
-				historyPanelProvider: provider ?? state.historyPanelProvider,
-				historyPanelFocusToken: state.historyPanelFocusToken + 1,
-				terminalLayoutVersion: willOpen
-					? state.terminalLayoutVersion + 1
-					: state.terminalLayoutVersion,
-			};
-		}),
+	openHistoryPanel: (provider) => {
+		const s = getAppSettings();
+		const willOpen = !s.agentRightHistoryPinned;
+		if (willOpen) saveAppSettings({ ...s, agentRightHistoryPinned: true });
+		return set((state) => ({
+			historyPanelProvider: provider ?? state.historyPanelProvider,
+			historyPanelFocusToken: state.historyPanelFocusToken + 1,
+			terminalLayoutVersion: willOpen
+				? state.terminalLayoutVersion + 1
+				: state.terminalLayoutVersion,
+		}));
+	},
+	toggleRightHistory: () => {
+		const s = getAppSettings();
+		saveAppSettings({ ...s, agentRightHistoryPinned: !s.agentRightHistoryPinned });
+		return set((state) => ({ terminalLayoutVersion: state.terminalLayoutVersion + 1 }));
+	},
+	closeRightHistory: () => {
+		const s = getAppSettings();
+		if (!s.agentRightHistoryPinned) return;
+		saveAppSettings({ ...s, agentRightHistoryPinned: false });
+		return set((state) => ({ terminalLayoutVersion: state.terminalLayoutVersion + 1 }));
+	},
 	toggleConfigPanel: () =>
 		set((state) => {
 			const next = !state.configPanelVisible;

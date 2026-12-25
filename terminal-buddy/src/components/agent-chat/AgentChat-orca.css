@@ -1670,6 +1670,25 @@
   color: var(--text-primary);
 }
 
+/* 用户可调的原生会话字号：--native-chat-font-size 由 NativeChatPage 根节点内联注入。
+   选择器权重刻意高于皮肤覆盖（如极光皮肤对 assistant 气泡的 13.5px 固定字号），保证各皮肤下均生效。 */
+.agent-chat-page.native[data-native-font-size] .agent-chat-messages .agent-bubble.user,
+.agent-chat-page.native[data-native-font-size] .agent-chat-messages .agent-bubble.assistant {
+  font-size: var(--native-chat-font-size, 14px);
+}
+
+.agent-chat-page.native[data-native-font-size] .agent-chat-markdown pre {
+  font-size: 0.88em;
+}
+
+.agent-chat-page.native .agent-chat-markdown pre code {
+  font-size: inherit;
+}
+
+.agent-chat-page.native .agent-composer-card .agent-input {
+  font-size: calc(var(--native-chat-font-size, 14px) - 1px);
+}
+
 .agent-chat-page.native .agent-chat-markdown p {
   margin: 0.65em 0;
 }
@@ -1684,10 +1703,10 @@
   color: var(--text-primary);
 }
 
-.agent-chat-page.native .agent-chat-markdown h1 { font-size: 17px; }
-.agent-chat-page.native .agent-chat-markdown h2 { font-size: 15.5px; }
-.agent-chat-page.native .agent-chat-markdown h3 { font-size: 14.5px; }
-.agent-chat-page.native .agent-chat-markdown h4 { font-size: 13.5px; }
+.agent-chat-page.native .agent-chat-markdown h1 { font-size: 1.22em; }
+.agent-chat-page.native .agent-chat-markdown h2 { font-size: 1.1em; }
+.agent-chat-page.native .agent-chat-markdown h3 { font-size: 1.04em; }
+.agent-chat-page.native .agent-chat-markdown h4 { font-size: 0.96em; }
 
 .agent-chat-page.native .agent-chat-markdown ul,
 .agent-chat-page.native .agent-chat-markdown ol {
@@ -1742,7 +1761,7 @@
   margin: 0.85em 0;
   border-collapse: collapse;
   width: 100%;
-  font-size: 13px;
+  font-size: 0.93em;
 }
 
 .agent-chat-page.native .agent-chat-markdown th,

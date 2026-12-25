@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Copy, ExternalLink, Eye, FolderOpen, Globe } from 'lucide-react';
 import DOMPurify from 'dompurify';
 import hljs from '../../utils/hljs';
 import MarkdownIt from 'markdown-it';
@@ -12,7 +12,7 @@ import {
 } from '../../services/preview';
 import { openInExplorer, openPath, openUrl } from '../../services/tauri';
 import { supportsSystemExplorerOpen } from '../../services/platform';
-import { fitContextMenuToViewport } from '../../utils/contextMenu';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import { useAppStore } from '../../stores/appStore';
 import {
   buildFileLinkTooltip,
@@ -198,7 +198,6 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   const [expanded, setExpanded] = useState(false);
   const [throttledText, setThrottledText] = useState(text);
   const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
   const lastRenderAtRef = useRef(0);
 
   useEffect(() => {
@@ -219,36 +218,6 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     }, STREAM_THROTTLE_MS - elapsed);
     return () => window.clearTimeout(timer);
   }, [text, streaming]);
-
-  useEffect(() => {
-    if (!ctxMenu) return;
-    const close = () => setCtxMenu(null);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close();
-    };
-    document.addEventListener('click', close);
-    document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('wheel', close, { passive: true });
-    return () => {
-      document.removeEventListener('click', close);
-      document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('wheel', close);
-    };
-  }, [ctxMenu]);
-
-  const adjustMenuPosition = useCallback(() => {
-    const menu = menuRef.current;
-    if (!menu || !ctxMenu) return;
-    const { width, height } = menu.getBoundingClientRect();
-    const next = fitContextMenuToViewport(ctxMenu.x, ctxMenu.y, width, height);
-    if (next.x !== ctxMenu.x || next.y !== ctxMenu.y) {
-      setCtxMenu(prev => (prev ? { ...prev, ...next } : prev));
-    }
-  }, [ctxMenu]);
-
-  useLayoutEffect(() => {
-    if (ctxMenu) adjustMenuPosition();
-  }, [ctxMenu, adjustMenuPosition]);
 
   const activeText = streaming ? throttledText : text;
   // 流式尾块豁免截断（审查 V-3）：正在增长的消息被截断时，贴底观看的正文
@@ -432,99 +401,53 @@ export const ChatMarkdown = memo(function ChatMarkdown({
           展开全部（{text.length} 字符）
         </button>
       )}
-      {ctxMenu && createPortal(
-        <div
-          ref={menuRef}
-          className="context-menu"
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          onClick={event => event.stopPropagation()}
-        >
+      {ctxMenu && (
+        <AppContextMenu x={ctxMenu.x} y={ctxMenu.y} onClose={() => setCtxMenu(null)} minWidth={200} ariaLabel="链接菜单">
           {ctxMenu.kind === 'file' ? (
             <>
-              <div
-                className="context-menu-item"
-                onClick={() => {
-                  const target = ctxMenu.fullPath;
-                  setCtxMenu(null);
-                  openSystemPath(target);
-                }}
-              >
-                打开
-              </div>
               {ctxMenu.canPreview && (
-                <div
-                  className="context-menu-item"
-                  onClick={() => {
-                    const target = ctxMenu.fullPath;
-                    setCtxMenu(null);
-                    onPreviewFile?.(target);
-                  }}
-                >
+                <AppContextMenuItem icon={<Eye size={14} strokeWidth={1.6} />} onClick={() => onPreviewFile?.(ctxMenu.fullPath)}>
                   内置预览
-                </div>
+                </AppContextMenuItem>
               )}
+              <AppContextMenuItem icon={<ExternalLink size={14} strokeWidth={1.6} />} onClick={() => openSystemPath(ctxMenu.fullPath)}>
+                系统默认程序打开
+              </AppContextMenuItem>
               {supportsSystemExplorerOpen() && (
-                <div
-                  className="context-menu-item"
-                  onClick={() => {
-                    const target = ctxMenu.fullPath;
-                    setCtxMenu(null);
-                    revealInExplorer(target);
-                  }}
-                >
-                  在文件管理器中查看
-                </div>
+                <AppContextMenuItem icon={<FolderOpen size={14} strokeWidth={1.6} />} onClick={() => revealInExplorer(ctxMenu.fullPath)}>
+                  在资源管理器中显示
+                </AppContextMenuItem>
               )}
-              <div className="context-menu-separator" />
-              <div
-                className="context-menu-item"
-                onClick={() => {
-                  const target = ctxMenu.fullPath;
-                  setCtxMenu(null);
-                  void copyTextWithToast(target, '路径');
-                }}
-              >
-                复制路径
-              </div>
-              {ctxMenu.name && ctxMenu.name !== ctxMenu.fullPath && (
-                <div
-                  className="context-menu-item"
-                  onClick={() => {
-                    const name = ctxMenu.name;
-                    setCtxMenu(null);
-                    void copyTextWithToast(name, '文件名');
-                  }}
+              <AppContextMenuSeparator />
+              {ctxMenu.name && ctxMenu.name !== ctxMenu.fullPath ? (
+                <AppContextMenuItem
+                  icon={<Copy size={14} strokeWidth={1.6} />}
+                  submenu={(
+                    <>
+                      <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => void copyTextWithToast(ctxMenu.fullPath, '路径')}>完整路径</AppContextMenuItem>
+                      <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => void copyTextWithToast(ctxMenu.name, '文件名')}>文件名</AppContextMenuItem>
+                    </>
+                  )}
                 >
-                  复制文件名
-                </div>
+                  复制
+                </AppContextMenuItem>
+              ) : (
+                <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => void copyTextWithToast(ctxMenu.fullPath, '路径')}>
+                  复制路径
+                </AppContextMenuItem>
               )}
             </>
           ) : (
             <>
-              <div
-                className="context-menu-item"
-                onClick={() => {
-                  const url = ctxMenu.url;
-                  setCtxMenu(null);
-                  openExternalUrl(url);
-                }}
-              >
-                打开网址
-              </div>
-              <div
-                className="context-menu-item"
-                onClick={() => {
-                  const url = ctxMenu.url;
-                  setCtxMenu(null);
-                  void copyTextWithToast(url, '链接地址');
-                }}
-              >
+              <AppContextMenuItem icon={<Globe size={14} strokeWidth={1.6} />} onClick={() => openExternalUrl(ctxMenu.url)}>
+                在默认浏览器中打开
+              </AppContextMenuItem>
+              <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => void copyTextWithToast(ctxMenu.url, '链接地址')}>
                 复制链接地址
-              </div>
+              </AppContextMenuItem>
             </>
           )}
-        </div>,
-        document.body,
+        </AppContextMenu>
       )}
     </>
   );

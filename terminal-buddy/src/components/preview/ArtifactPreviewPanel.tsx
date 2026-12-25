@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Code2,
   Download,
@@ -539,8 +540,10 @@ export function ArtifactPreviewPanel({
     </div>
   );
 
-  if (mode === 'modal') {
-    return (
+  // Portal 到 body：脱离会话面板/文件树的 overflow 与局部层叠上下文（如极光浮岛的群岛浮层），
+  // 保证深色遮罩覆盖整个程序窗口（含顶栏与状态栏）。
+  if (mode === 'modal' || expanded) {
+    return createPortal(
       <div
         className="artifact-preview-backdrop"
         onClick={e => {
@@ -548,7 +551,8 @@ export function ArtifactPreviewPanel({
         }}
       >
         {content}
-      </div>
+      </div>,
+      document.body,
     );
   }
 

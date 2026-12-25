@@ -121,6 +121,16 @@ export const AGENT_CHAT_WIDTH_MAX = 100;
 export const AGENT_CHAT_WIDTH_PRESETS: ReadonlyArray<number> = [50, 65, 80, 100];
 export const AGENT_CHAT_WIDTH_OPTIONS: ReadonlyArray<number> = AGENT_CHAT_WIDTH_PRESETS;
 
+export const NATIVE_CHAT_FONT_SIZE_MIN = 11;
+export const NATIVE_CHAT_FONT_SIZE_MAX = 24;
+export const NATIVE_CHAT_FONT_SIZE_DEFAULT = 14;
+export const NATIVE_CHAT_FONT_SIZE_PRESETS: ReadonlyArray<number> = [12, 14, 16, 18];
+
+export const clampNativeChatFontSize = (value: unknown): number => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return NATIVE_CHAT_FONT_SIZE_DEFAULT;
+  return Math.min(NATIVE_CHAT_FONT_SIZE_MAX, Math.max(NATIVE_CHAT_FONT_SIZE_MIN, Math.round(value)));
+};
+
 export const clampAgentChatWidth = (value: unknown): AgentChatWidth => {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 80;
   return Math.min(AGENT_CHAT_WIDTH_MAX, Math.max(AGENT_CHAT_WIDTH_MIN, Math.round(value)));
@@ -199,12 +209,14 @@ export interface AppSettings {
   defaultAgentPermissionMode: AgentDefaultPermissionMode;
   /** 用户消息快捷定位：在原生会话与 TUI 终端右侧显示用户消息导轨（默认开启）。 */
   messageQuickJump: boolean;
-  /** 打开项目对应的 Agent 会话时，在右侧常驻显示该 Agent 的会话历史。 */
+  /** 右侧常驻上下文检查器（历史 / 变更 / 遥测）展开状态，全皮肤通用。 */
   agentRightHistoryPinned: boolean;
   /** 原生会话用户消息对齐方式：right = 右对齐卡片（默认），left = 左对齐文档风。 */
   agentMessageAlignment: AgentMessageAlignment;
   /** 原生会话内容宽度百分比档位：50 / 80（默认）/ 100（两边对齐）。 */
   agentChatWidth: AgentChatWidth;
+  /** 原生会话正文字号（px，范围 11–24，默认 14）。 */
+  nativeChatFontSize: number;
   /** 原生会话输入卡片自定义宽度（px，始终横向居中）；null 表示跟随对话内容宽度。 */
   agentComposerWidth: number | null;
   /** 原生会话输入框自定义高度（px，仅作用于输入框）；null 表示随内容自适应。 */
@@ -232,6 +244,8 @@ export interface AppSettings {
   /** 实验性功能：隐藏独立会话标签导航，在「项目与任务」树中直接展示已打开会话。 */
   experimentalProjectTasks: boolean;
   showProjectConfigs: boolean;
+  /** 在工作区 / 项目与命令等导航中隐藏的项目（或旧式配置分组）名称；设置页仍可查看并恢复。 */
+  hiddenProjects: string[];
   /** 整体界面表面不透明度百分比：0 为完全透明，最大值为 80。 */
   appOpacityBySkin: Record<DecorativeThemeSkin, number>;
   /** 极光浮岛环境光氛围色（仅 aurora / aurora-light 皮肤下生效）。 */
@@ -242,7 +256,7 @@ export interface AppSettings {
   instrumentAccent: InstrumentAccent;
   /** 精密仪器紧凑读数密度：收窄导航与标签轨道高度。 */
   instrumentCompact: boolean;
-  /** 精密仪器右侧上下文检查器展开状态。 */
+  /** @deprecated 仅保留兼容旧存档；右侧检查器已全皮肤通用，展开状态统一用 agentRightHistoryPinned。 */
   instrumentInspector: boolean;
   /** 工作台形态：现有经典/统一工作台 或 并行指挥舱工作台。 */
   workbenchMode: WorkbenchMode;
@@ -288,6 +302,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   agentRightHistoryPinned: false,
   agentMessageAlignment: 'right',
   agentChatWidth: 80,
+  nativeChatFontSize: NATIVE_CHAT_FONT_SIZE_DEFAULT,
   agentComposerWidth: null,
   agentComposerHeight: null,
   agentAutoArchiveEnabled: false,
@@ -310,6 +325,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   terminalFontSize2x2: 11,
   experimentalProjectTasks: false,
   showProjectConfigs: false,
+  hiddenProjects: [],
   appOpacityBySkin: {
     cartoon: 0,
     starry: 0,
@@ -458,6 +474,7 @@ export const initAppSettings = async (): Promise<void> => {
       parsed.agentChatWidth = isAgentChatWidth(parsed.agentChatWidth)
         ? clampAgentChatWidth(parsed.agentChatWidth)
         : DEFAULT_SETTINGS.agentChatWidth;
+      parsed.nativeChatFontSize = clampNativeChatFontSize(parsed.nativeChatFontSize);
       parsed.agentComposerWidth = typeof parsed.agentComposerWidth === 'number'
         && Number.isFinite(parsed.agentComposerWidth)
         && parsed.agentComposerWidth >= 200
@@ -472,6 +489,9 @@ export const initAppSettings = async (): Promise<void> => {
       if (!isWorkbenchMode(parsed.workbenchMode)) parsed.workbenchMode = DEFAULT_SETTINGS.workbenchMode;
       if (!isDeckLayout(parsed.deckLayout)) parsed.deckLayout = DEFAULT_SETTINGS.deckLayout;
       if (!isDeckDensity(parsed.deckDensity)) parsed.deckDensity = DEFAULT_SETTINGS.deckDensity;
+      parsed.hiddenProjects = Array.isArray(parsed.hiddenProjects)
+        ? Array.from(new Set(parsed.hiddenProjects.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))))
+        : [];
       _cachedSettings = parsed as AppSettings;
       applyAppOpacity(getAppSettings());
       applyAuroraSkinAttributes(getAppSettings());
@@ -488,6 +508,7 @@ export const initAppSettings = async (): Promise<void> => {
 export const saveAppSettings = (settings: AppSettings) => {
   const normalizedSettings: AppSettings = {
     ...settings,
+    nativeChatFontSize: clampNativeChatFontSize(settings.nativeChatFontSize),
     appOpacityBySkin: getAppOpacities(settings),
     titlebarButtons: getTitlebarButtons(settings),
   };
@@ -501,6 +522,17 @@ export const saveAppSettings = (settings: AppSettings) => {
     .then(() => writeClientData('settings', content));
   void _pendingSettingsSave.catch(() => {});
   window.dispatchEvent(new CustomEvent('app-settings-changed'));
+};
+
+/** 设置某项目（或旧式配置分组）在导航中的隐藏状态；落盘与通知复用 saveAppSettings。 */
+export const setProjectHidden = (projectName: string, hidden: boolean): void => {
+  const name = projectName.trim();
+  if (!name) return;
+  const current = getAppSettings();
+  const next = new Set(current.hiddenProjects);
+  if (hidden) next.add(name);
+  else next.delete(name);
+  saveAppSettings({ ...current, hiddenProjects: Array.from(next) });
 };
 
 // --- 快捷键格式化与匹配 ---

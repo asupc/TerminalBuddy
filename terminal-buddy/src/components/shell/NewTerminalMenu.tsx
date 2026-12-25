@@ -283,7 +283,7 @@ export const NewTerminalMenu: FC<NewTerminalMenuProps> = ({
           {serverUsesWindowsPaths() ? 'PowerShell' : 'Bash'}
         </div>
         <div className="context-menu-item" onClick={() => { onStartBlankTerminal(serverUsesWindowsPaths() ? 'cmd' : 'sh'); onClose(); }}>
-          {serverUsesWindowsPaths() ? 'CMD' : 'Shell'}
+          {serverUsesWindowsPaths() ? 'CMD' : 'sh'}
         </div>
         <div className="context-menu-item" onClick={() => { onStartTextEditor(); onClose(); }}>
           文本编辑器

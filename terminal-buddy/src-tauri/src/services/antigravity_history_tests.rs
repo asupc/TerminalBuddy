@@ -182,3 +182,27 @@ fn workspace_uri_to_path_handles_non_ascii_without_panicking() {
     assert_eq!(workspace_uri_to_path("普通文本12345"), None);
     assert!(workspace_uri_to_path("file:///tmp/%E4%B8%AD%E6%96%87").is_some());
 }
+
+
+#[test]
+fn get_replay_indexes_unindexed_conversation_on_demand() {
+    let fixture = Fixture::new();
+    let conn = fixture.connection();
+    let id = "conv-lazy-1";
+    fixture.write_transcript(id, "接管到终端", "已在终端接管");
+    fixture.create_summaries_db(&[(id, "终端接管会话", r#"["file:///d:/proj"]"#, "", 0)]);
+    let roots = [fixture.0.clone()];
+
+    let page = get_replay_in_with(&conn, id, 0, 10, |c| index_session_in_roots(c, &roots, id))
+        .expect("未全量扫描时按需补索引并回放成功");
+    assert_eq!(page.project_dir, r"D:\proj");
+    assert_eq!(page.title, "终端接管会话");
+
+    let cached = get_replay_in_with(&conn, id, 0, 1, |_| panic!("不应重复补索引"))
+        .expect("已入索引直接回放");
+    assert_eq!(cached.total, page.total);
+
+    let missing = get_replay_in_with(&conn, "missing-conv", 0, 1, |c| index_session_in_roots(c, &roots, "missing-conv"));
+    assert!(missing.unwrap_err().contains("会话记录不存在"));
+    assert!(!index_session_in_roots(&conn, &roots, ".hidden").unwrap());
+}

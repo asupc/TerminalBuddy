@@ -1,5 +1,5 @@
 import React, { FC, useMemo, useState, useCallback, useRef, useEffect, useLayoutEffect } from 'react';
-import { Plus } from 'lucide-react';
+import { Copy, Edit, FolderOpen, Pencil, Pin, Play, Plus, Terminal, Trash2 } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { buildClaudeRefCommand, deleteProfile as deleteProfileCmd, getAllProfiles, updateProfile, saveConfigNavWidth, getBackendAppSettings, openInExplorer, saveProjects } from '../../services/tauri';
 import { openTerminalInDir } from '../../utils/openTerminalInDir';
@@ -18,7 +18,10 @@ import { ProjectEditDialog } from '../shared/ProjectEditDialog';
 import { ProjectDeleteDialog } from '../shared/ProjectDeleteDialog';
 import { ProjectTasksView, type RecentAgentLaunch } from './ProjectTasksView';
 import { ConfiguredTerminalMenuItem } from '../shell/NewTerminalMenu';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import { useSessionCloseActions } from '../../hooks/useSessionCloseActions';
+import { useHiddenProjectNames } from '../../hooks/useHiddenProjectNames';
+import { isGroupHidden } from '../../utils/projectVisibility';
 import { effectiveProfilePath } from '../../utils/projectPath';
 import { defaultShellType, isDockerClient, serverUsesWindowsPaths, supportsSystemExplorerOpen } from '../../services/platform';
 import './ConfigNav.css';
@@ -57,6 +60,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
 }) => {
   const profiles = useAppStore(s => s.profiles);
   const projects = useAppStore(s => s.projects);
+  const hiddenProjects = useHiddenProjectNames();
   const sessions = useAppStore(s => s.sessions);
   const agentTabs = useAppStore(s => s.agentTabs);
   const gitChangesTab = useAppStore(s => s.gitChangesTab);
@@ -165,9 +169,9 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
       filtered = profiles.filter(p => p.name.toLowerCase().includes(query));
     }
 
-    // 置顶项单独抽出，聚合到永远位于最顶部的虚拟【置顶】分组
-    const pinnedItems = filtered.filter(p => p.pinned);
-    const normalItems = filtered.filter(p => !p.pinned);
+    // 置顶项单独抽出，聚合到永远位于最顶部的虚拟【置顶】分组（隐藏项目下的置顶配置同样不展示）
+    const pinnedItems = filtered.filter(p => p.pinned && !isGroupHidden(hiddenProjects, p.group));
+    const normalItems = filtered.filter(p => !p.pinned && !isGroupHidden(hiddenProjects, p.group));
 
     const toLeaf = (p: Profile): TreeItem => ({
       id: p.id,
@@ -179,7 +183,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
 
     // Projects are flat entities; unlike legacy groups their names are not slash-separated paths.
     const result: TreeItem[] = projects
-      .filter(project => experimentalProjectTasks || !configSearchQuery.trim() || normalItems.some(p => p.group === project.name))
+      .filter(project => !isGroupHidden(hiddenProjects, project.name) && (experimentalProjectTasks || !configSearchQuery.trim() || normalItems.some(p => p.group === project.name)))
       .map(project => ({
         id: project.name, label: project.name, isGroup: true,
         children: normalItems.filter(p => p.group === project.name).map(toLeaf),
@@ -206,7 +210,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
     }
 
     return result;
-  }, [profiles, projects, configSearchQuery, experimentalProjectTasks]);
+  }, [profiles, projects, configSearchQuery, experimentalProjectTasks, hiddenProjects]);
 
   const handleToggle = (groupId: string) => {
     setExpandedGroups(prev => {
@@ -265,38 +269,26 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
     setGroupContextMenu({ x: e.clientX, y: e.clientY, group: groupId });
   }, []);
 
-  const isLocalProfile = (p: Profile) => p.terminalType === 'powershell' || p.terminalType === 'pwsh' || p.terminalType === 'cmd';
+  const isLocalProfile = (p: Profile) => isModelRefLocalType(p.terminalType);
   const hasStartupPath = (p: Profile) => !!effectiveProfilePath(p, projects);
 
   const adjustContextMenuPosition = useCallback(() => {
     const menu = contextMenuRef.current;
-    if (!menu) return;
-
+    if (!menu || !blankContextMenu) return;
     const { width: menuWidth, height: menuHeight } = menu.getBoundingClientRect();
-
-    if (contextMenu) {
-      const next = fitContextMenuToViewport(contextMenu.x, contextMenu.y, menuWidth, menuHeight);
-      if (next.x !== contextMenu.x || next.y !== contextMenu.y) {
-        setContextMenu(prev => prev ? { ...prev, ...next } : prev);
-      }
-      return;
+    const next = fitContextMenuToViewport(blankContextMenu.x, blankContextMenu.y, menuWidth, menuHeight);
+    if (next.x !== blankContextMenu.x || next.y !== blankContextMenu.y) {
+      setBlankContextMenu(prev => prev ? { ...prev, ...next } : prev);
     }
-
-    if (blankContextMenu) {
-      const next = fitContextMenuToViewport(blankContextMenu.x, blankContextMenu.y, menuWidth, menuHeight);
-      if (next.x !== blankContextMenu.x || next.y !== blankContextMenu.y) {
-        setBlankContextMenu(prev => prev ? { ...prev, ...next } : prev);
-      }
-    }
-  }, [contextMenu, blankContextMenu]);
+  }, [blankContextMenu]);
 
   useLayoutEffect(() => {
-    if (!contextMenu && !blankContextMenu) return;
+    if (!blankContextMenu) return;
     adjustContextMenuPosition();
-  }, [contextMenu, blankContextMenu, adjustContextMenuPosition, projects, profiles]);
+  }, [blankContextMenu, adjustContextMenuPosition, projects, profiles]);
 
   useEffect(() => {
-    if (!contextMenu && !blankContextMenu) return;
+    if (!blankContextMenu) return;
     const close = () => closeContextMenu();
     document.addEventListener('mousedown', close);
     document.addEventListener('keydown', close);
@@ -306,13 +298,13 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
       document.removeEventListener('keydown', close);
       document.removeEventListener('wheel', close);
     };
-  }, [contextMenu, blankContextMenu]);
+  }, [blankContextMenu]);
 
   useEffect(() => {
-    if (!contextMenu && !blankContextMenu) return;
+    if (!blankContextMenu) return;
     window.addEventListener('resize', adjustContextMenuPosition);
     return () => window.removeEventListener('resize', adjustContextMenuPosition);
-  }, [contextMenu, blankContextMenu, adjustContextMenuPosition]);
+  }, [blankContextMenu, adjustContextMenuPosition]);
 
   const handleDeleteProfile = async (profileId: string) => {
     setConfirmDelete(profileId);
@@ -367,8 +359,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
       <ClaudeModelMenuSection
         key={source}
         source={source}
-        itemClassName="context-menu-item"
-        separatorClassName="context-menu-separator"
+        mode="submenu"
         title={source === 'claude' ? 'Claude 模型' : 'Codex 模型'}
         onPickModel={(providerId, modelId, effort) => onPickModel(source, providerId, modelId, effort)}
         onGotoProviders={() => gotoProvidersSettings(source)}
@@ -464,7 +455,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
     const handler = (e: MouseEvent) => {
       if (e.button !== 0) return;
       const target = e.target as HTMLElement | null;
-      if (target?.closest('.tab-nav-item, .tab-nav-settings-btn, .project-tasks-config-group, .context-menu, .context-menu-overlay')) {
+      if (target?.closest('.tab-nav-item, .tab-nav-settings-btn, .project-tasks-config-group, .context-menu, .context-menu-overlay, .app-context-menu')) {
         return;
       }
       useAppStore.getState().setLastClickRegion('config');
@@ -526,14 +517,6 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
     || scheduledTasksTabOpen
     || claudeReplayTabs.length > 0;
 
-  const profilePinMenuItem = contextMenu && (
-    <div className="context-menu-item" onClick={() => {
-      const target = profiles.find(profile => profile.id === contextMenu.profileId);
-      if (target) handleTogglePin(target);
-      closeContextMenu();
-    }}>{profiles.find(profile => profile.id === contextMenu.profileId)?.pinned ? '取消置顶' : '置顶'}</div>
-  );
-
   return (
     <div
       ref={containerRef}
@@ -542,7 +525,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
       onMouseDown={(e) => {
         if (e.button !== 0) return;
         const target = e.target as HTMLElement | null;
-        if (target?.closest('.tab-nav-item, .tab-nav-settings-btn, .project-tasks-config-group, .context-menu, .context-menu-overlay')) {
+        if (target?.closest('.tab-nav-item, .tab-nav-settings-btn, .project-tasks-config-group, .context-menu, .context-menu-overlay, .app-context-menu')) {
           return;
         }
         useAppStore.getState().setLastClickRegion('config');
@@ -632,89 +615,100 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
         )}
       </div>
 
-      {contextMenu && (
-        <div ref={contextMenuRef} className="context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} onMouseDown={(e) => e.stopPropagation()}>
-          <div className="context-menu-item" onClick={() => {
-            const target = profiles.find((p) => p.id === contextMenu.profileId);
-            if (target) onStartTerminal(target);
-            closeContextMenu();
-          }}>启动</div>
-          {experimentalProjectTasks && profilePinMenuItem}
-          <div className="context-menu-item" onClick={async () => {
-            const target = profiles.find((p) => p.id === contextMenu.profileId);
-            closeContextMenu();
-            if (target) {
-              // 空白终端没有 profile 可回退分组，必须显式带上所属项目，
-              // 否则会话标签会落到“默认”分组。
-              // 启动后焦点转到新会话，状态栏不再跟随面板选中项。
-              useAppStore.getState().setLastClickRegion('tab');
-              try { await openTerminalInDir(effectiveProfilePath(target, projects) || undefined, { groupName: target.group || undefined }); }
-              catch (err) { console.error(err); }
-            }
-          }}>命令行</div>
-          {(() => {
-            const target = profiles.find((p) => p.id === contextMenu.profileId);
-            // 仅本地 shell 类型显示模型区：后端 ssh/docker/k8s 分支会丢弃引用；
-            // Claude / Codex 引用命令会整体替换 startup_commands。
-            if (!target || !isModelRefLocalType(target.terminalType)) return null;
-            return modelMenuSections(commandModelSources(target.startupCommands), (source, providerId, modelId, effort) => {
-              if (source === 'claude') startProfileWithModel(target, providerId, modelId);
-              else startProfileWithCodexModel(target, providerId, modelId, effort);
-            });
-          })()}
-          <div className="context-menu-item" onClick={() => {
-            const target = profiles.find((p) => p.id === contextMenu.profileId);
-            closeContextMenu();
-            if (target) onAddProfile(target.group || '默认');
-          }}>添加配置</div>
-          {(() => {
-            const target = profiles.find((p) => p.id === contextMenu.profileId);
-            if (!target || !isLocalProfile(target) || !hasStartupPath(target)) return null;
-            return (
+      {contextMenu && (() => {
+        const target = profiles.find(p => p.id === contextMenu.profileId);
+        const path = target && hasStartupPath(target) ? effectiveProfilePath(target, projects) : '';
+        const localPath = target && isLocalProfile(target) ? path : '';
+        const sources = target && isModelRefLocalType(target.terminalType)
+          ? commandModelSources(target.startupCommands)
+          : [];
+        return (
+          <AppContextMenu x={contextMenu.x} y={contextMenu.y} onClose={closeContextMenu} ariaLabel="配置菜单">
+            <AppContextMenuItem icon={<Play size={14} strokeWidth={1.6} />} onClick={() => {
+              if (target) onStartTerminal(target);
+            }}>
+              启动
+            </AppContextMenuItem>
+            <AppContextMenuItem icon={<Terminal size={14} strokeWidth={1.6} />} onClick={async () => {
+              closeContextMenu();
+              if (target) {
+                useAppStore.getState().setLastClickRegion('tab');
+                try { await openTerminalInDir(effectiveProfilePath(target, projects) || undefined, { groupName: target.group || undefined }); }
+                catch (err) { console.error(err); }
+              }
+            }}>
+              在终端中打开
+            </AppContextMenuItem>
+            {sources.length > 0 && (
               <>
+                <AppContextMenuSeparator />
+                {modelMenuSections(sources, (source, providerId, modelId, effort) => {
+                  if (!target) return;
+                  if (source === 'claude') startProfileWithModel(target, providerId, modelId);
+                  else startProfileWithCodexModel(target, providerId, modelId, effort);
+                })}
+              </>
+            )}
+            {localPath && (
+              <>
+                <AppContextMenuSeparator />
                 {supportsSystemExplorerOpen() && (
-                  <div className="context-menu-item" onClick={async () => {
-                    const t = profiles.find((p) => p.id === contextMenu.profileId);
-                    closeContextMenu();
-                    if (t) {
-                      try { await openInExplorer(effectiveProfilePath(t, projects)); }
+                  <AppContextMenuItem icon={<FolderOpen size={14} strokeWidth={1.6} />} onClick={async () => {
+                    if (target) {
+                      try { await openInExplorer(effectiveProfilePath(target, projects)); }
                       catch (err) { console.error(err); }
                     }
-                  }}>打开目录</div>
+                  }}>
+                    在资源管理器中显示
+                  </AppContextMenuItem>
                 )}
-                <div className="context-menu-item" onClick={() => {
-                  const t = profiles.find((p) => p.id === contextMenu.profileId);
-                  if (t) navigator.clipboard.writeText(effectiveProfilePath(t, projects)).catch(() => {});
-                  closeContextMenu();
-                }}>复制启动路径</div>
+                <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => {
+                  if (target) navigator.clipboard.writeText(effectiveProfilePath(target, projects)).catch(() => {});
+                }}>
+                  复制启动路径
+                </AppContextMenuItem>
               </>
-            );
-          })()}
-          <div className="context-menu-item" onClick={() => {
-            const target = profiles.find((p) => p.id === contextMenu.profileId);
-            if (target) onEditProfile(target);
-            closeContextMenu();
-          }}>编辑</div>
-          {!experimentalProjectTasks && profilePinMenuItem}
-          <div className="context-menu-item" onClick={() => {
-            const target = profiles.find((p) => p.id === contextMenu.profileId);
-            if (target) onCopyProfile(target);
-            closeContextMenu();
-          }}>复制</div>
-          <div className="context-menu-item" onClick={() => {
-            const profile = profiles.find((p) => p.id === contextMenu.profileId);
-            if (profile) {
-              setRenamingProfileId(profile.id);
-              setRenamingProfileName(profile.name);
-            }
-            closeContextMenu();
-          }}>重命名</div>
-          <div className="context-menu-item danger" onClick={() => {
-            handleDeleteProfile(contextMenu.profileId);
-            closeContextMenu();
-          }}>删除</div>
-        </div>
-      )}
+            )}
+            <AppContextMenuSeparator />
+            {target && (
+              <AppContextMenuItem icon={<Pin size={14} strokeWidth={1.6} />} onClick={() => { void handleTogglePin(target); }}>
+                {target.pinned ? '取消置顶' : '置顶'}
+              </AppContextMenuItem>
+            )}
+            <AppContextMenuItem icon={<Pencil size={14} strokeWidth={1.6} />} onClick={() => {
+              if (target) {
+                setRenamingProfileId(target.id);
+                setRenamingProfileName(target.name);
+              }
+            }}>
+              重命名
+            </AppContextMenuItem>
+            <AppContextMenuItem icon={<Edit size={14} strokeWidth={1.6} />} onClick={() => {
+              if (target) onEditProfile(target);
+            }}>
+              编辑配置…
+            </AppContextMenuItem>
+            <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => {
+              if (target) onCopyProfile(target);
+            }}>
+              创建副本
+            </AppContextMenuItem>
+            <AppContextMenuItem icon={<Plus size={14} strokeWidth={1.6} />} onClick={() => {
+              if (target) onAddProfile(target.group || '默认');
+            }}>
+              添加配置到此分组…
+            </AppContextMenuItem>
+            <AppContextMenuSeparator />
+            <AppContextMenuItem
+              icon={<Trash2 size={14} strokeWidth={1.6} />}
+              danger
+              onClick={() => handleDeleteProfile(contextMenu.profileId)}
+            >
+              删除配置…
+            </AppContextMenuItem>
+          </AppContextMenu>
+        );
+      })()}
 
       {groupContextMenu && (
         <ProjectContextMenu
@@ -739,7 +733,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="context-menu-item" onClick={() => { onAddProfile(projects[0]?.name); closeContextMenu(); }}>
+          <div className="context-menu-item" onClick={() => { onAddProfile(projects.find(p => !isGroupHidden(hiddenProjects, p.name))?.name); closeContextMenu(); }}>
             添加配置
           </div>
           <div className="context-menu-item" onClick={() => editProject()}>添加项目</div>
@@ -752,7 +746,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
                     {serverUsesWindowsPaths() ? 'PowerShell' : 'Bash'}
                   </div>
                   <div className="context-menu-item" onClick={() => { onStartBlankTerminal(serverUsesWindowsPaths() ? 'cmd' : 'sh'); closeContextMenu(); }}>
-                    {serverUsesWindowsPaths() ? 'CMD' : 'Shell'}
+                    {serverUsesWindowsPaths() ? 'CMD' : 'sh'}
                   </div>
                 </>
               )}

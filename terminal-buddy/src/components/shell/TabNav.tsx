@@ -13,6 +13,8 @@ import type { TreeItem } from '../file-explorer/TreeView';
 import { ConfirmDialog, Dialog } from '../shared/Dialog';
 import { buildGroupTree, type GroupNode } from '../../utils/groupTree';
 import { projectForDirectory } from '../../utils/projectPath';
+import { isGroupHidden } from '../../utils/projectVisibility';
+import { useHiddenProjectNames } from '../../hooks/useHiddenProjectNames';
 import type { ExtraParamMode, Profile, TerminalSession } from '../../types';
 import { SessionTreeItem } from './SessionTreeItem';
 import { TabContextMenu } from './TabContextMenu';
@@ -49,6 +51,7 @@ export const TabNav: FC<TabSidebarProps> = ({ isActive, isSidebarMode, profiles,
   const sessions = useAppStore(s => s.sessions);
   const taskSummaries = useTaskSummaryStore(s => s.summaries);
   const projects = useAppStore(s => s.projects);
+  const hiddenProjects = useHiddenProjectNames();
   const tabGroups = useAppStore(s => s.groups);
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const gitHistoryTab = useAppStore(s => s.gitHistoryTab);
@@ -331,7 +334,7 @@ export const TabNav: FC<TabSidebarProps> = ({ isActive, isSidebarMode, profiles,
         ],
       }));
 
-    const items = toTreeItems(tree);
+    const items = toTreeItems(tree.filter(node => !isGroupHidden(hiddenProjects, node.path)));
 
     // Editor sessions as a flat top-level group
     if (editorSessions.length > 0) {
@@ -354,7 +357,7 @@ export const TabNav: FC<TabSidebarProps> = ({ isActive, isSidebarMode, profiles,
     }
 
     return items;
-  }, [sessions, agentTabs, projects, profiles, tabGroups, terminalActivities, settingsVersion, taskSummaries, gitChangesTab, gitHistoryTab]);
+  }, [sessions, agentTabs, projects, profiles, tabGroups, terminalActivities, settingsVersion, taskSummaries, gitChangesTab, gitHistoryTab, hiddenProjects]);
 
   // Mirror the project/profile grouping in the configuration navigation.
   const submenuTree = useMemo(() => {
@@ -363,15 +366,17 @@ export const TabNav: FC<TabSidebarProps> = ({ isActive, isSidebarMode, profiles,
       label: profile.name,
       data: profile,
     });
-    const normalProfiles = profiles.filter(profile => !profile.pinned);
-    const items: TreeItem[] = projects.map(project => ({
-      id: project.name,
-      label: project.name,
-      isGroup: true,
-      children: normalProfiles.filter(profile => profile.group === project.name).map(profileItem),
-    }));
+    const normalProfiles = profiles.filter(profile => !profile.pinned && !isGroupHidden(hiddenProjects, profile.group));
+    const items: TreeItem[] = projects
+      .filter(project => !isGroupHidden(hiddenProjects, project.name))
+      .map(project => ({
+        id: project.name,
+        label: project.name,
+        isGroup: true,
+        children: normalProfiles.filter(profile => profile.group === project.name).map(profileItem),
+      }));
     for (const group of new Set(normalProfiles.map(profile => profile.group || '默认'))) {
-      if (!items.some(item => item.id === group)) {
+      if (!isGroupHidden(hiddenProjects, group) && !items.some(item => item.id === group)) {
         items.push({
           id: group,
           label: group,
@@ -382,12 +387,12 @@ export const TabNav: FC<TabSidebarProps> = ({ isActive, isSidebarMode, profiles,
     }
     // 与“项目与命令”面板保持一致：项目按名称自然排序，置顶分组仍在最前。
     items.sort((a, b) => a.label.localeCompare(b.label, 'zh-CN', { numeric: true, sensitivity: 'base' }));
-    const pinned = profiles.filter(profile => profile.pinned);
+    const pinned = profiles.filter(profile => profile.pinned && !isGroupHidden(hiddenProjects, profile.group));
     if (pinned.length > 0) {
       items.unshift({ id: '__pinned__', label: '置顶', isGroup: true, children: pinned.map(profileItem) });
     }
     return items;
-  }, [profiles, projects]);
+  }, [profiles, projects, hiddenProjects]);
 
   // Flatten expanded items for keyboard nav (recursive for nested groups)
   const visibleSubmenuItems = useMemo(() => {

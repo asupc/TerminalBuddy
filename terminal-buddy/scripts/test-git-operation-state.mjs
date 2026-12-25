@@ -284,7 +284,7 @@ const tests = [
     const store = {
       currentDirectory: root, activeSessionId: 'a', activeSpecialTab: null,
       sessions: [{ id: 'a', terminalType: 'powershell' }], sessionDirectories: {},
-      profiles: [], projects: [], fileRoots: [root, otherRoot], fileTreeVisible: true,
+      profiles: [], projects: [], fileRoots: [root, otherRoot], fileTreeVisible: true, openEditorSession() {},
       fileSortBy: 'name', fileSortDir: 'asc', addFileRoot() {}, removeFileRoot() {}, setFileSort() {},
     };
     const useStore = selector => selector(store); useStore.getState = () => store;
@@ -299,13 +299,22 @@ const tests = [
       '../../services/tauri': { getBackendAppSettings: async () => ({}) },
       '../../stores/appStore': { useAppStore: useStore },
       '../../hooks/useActiveTabProjectDirectory': { useActiveTabProjectDirectory: () => root },
+      '../../hooks/useHiddenProjectNames': { useHiddenProjectNames: () => new Set() },
+      '../../utils/projectVisibility': { isGroupHidden: () => false },
+      '../../utils/fileExtensions': { isBinaryFile: () => false },
+      '../shared/context-menu': {
+        AppContextMenu: props => props.children,
+        AppContextMenuItem: props => props.submenu ? [props.children, props.submenu] : (props.children ?? null),
+        AppContextMenuSeparator: () => null,
+        AppContextMenuLabel: props => props.children ?? null,
+      },
       '../../utils/projectPath': {}, '../../utils/openTerminalInDir': {}, '../../utils/contextMenu': {},
       '../../utils/terminalResizeEvent': {}, '../../services/dialog': {},
       '../../services/fileDownload': { canDownloadToBrowser: () => false, downloadToBrowser: async () => {} },
       '../../services/gitOperationState': operations, '../../services/gitStatusCache': cache,
       '../git/GitOperationsHost': { GitOperationsHost: fakeHost }, './RemoteFileTree': {}, '../shared/Dialog': {},
       '../preview/ArtifactPreviewPanel': { ArtifactPreviewPanel: () => null },
-      '../../services/preview': { canPreviewFile: () => false, openFilePreview: async () => {} },
+      '../../services/preview': { canPreviewFile: () => false, openFilePreview: async () => {}, isPreviewableFilePath: () => false },
       './ConfiguredFileRoot': { ConfiguredFileRoot: fakeRoot },
       '../../services/platform': { supportsSystemExplorerOpen: () => false, serverPathsCaseInsensitive: () => true },
       './file-utils': load('src/components/file-explorer/file-utils.ts', {

@@ -91,6 +91,14 @@ const openTerminal = load('src/utils/openTerminalInDir.ts', {
   './projectPath': load('src/utils/projectPath.ts', { '../services/platform': { serverUsesWindowsPaths: () => false } }),
   './claudeLaunch': claudeLaunch, './codexLaunch': codexLaunch, './antigravityLaunch': antigravityLaunch,
 });
+function MenuItemStub() { return null; }
+const AppMenuStub = ({ children }) => children;
+const contextMenuMock = {
+  AppContextMenu: AppMenuStub,
+  AppContextMenuItem: MenuItemStub,
+  AppContextMenuSeparator: () => null,
+  AppContextMenuLabel: () => null,
+};
 const { TabContextMenu } = load('src/components/shell/TabContextMenu.tsx', {
   react: {
     useState: v => [typeof v === 'function' ? v() : v, () => {}],
@@ -109,6 +117,7 @@ const { TabContextMenu } = load('src/components/shell/TabContextMenu.tsx', {
   '../../utils/agentCommands': agentCommands,
   '../../utils/agentTerminalHandoff': { handoffTerminalToNativeSession: async () => {} },
   '../shared/ClaudeModelMenuSection': { ClaudeModelMenuSection: () => null },
+  '../shared/context-menu': contextMenuMock,
   '../claude-history/resumeClaudeSession': { resumeClaudeSession: async () => {} },
   '../../services/tauri': tauri,
   '../../services/platform': { supportsSystemExplorerOpen: () => true },
@@ -270,7 +279,7 @@ const elements = node => Array.isArray(node) ? node.flatMap(elements)
   : node && typeof node === 'object' ? [node, ...elements(node.props?.children)] : [];
 const content = node => typeof node === 'string' ? node
   : Array.isArray(node) ? node.map(content).join('') : node && typeof node === 'object' ? content(node.props?.children) : '';
-const menuRows = tree => elements(tree).filter(node => node.props?.className === 'context-menu-item');
+const menuRows = tree => elements(tree).filter(node => node.type === MenuItemStub);
 let toggledSession;
 const pinMenu = TabContextMenu({
   x: 0, y: 0, sessionId: legacy.id, sessions: [legacy], profiles: [],
@@ -279,7 +288,9 @@ const pinMenu = TabContextMenu({
 });
 const terminalRows = menuRows(pinMenu);
 const terminalLabels = terminalRows.map(content);
-assert.equal(terminalLabels.indexOf('置顶'), terminalLabels.indexOf('以此配置新建终端') + 1);
+assert.ok(terminalLabels.indexOf('置顶') > terminalLabels.indexOf('以此配置新建终端'), '置顶位于启动区之后的管理组');
+assert.equal(terminalLabels.at(-1), '关闭', '关闭固定在菜单最底部');
+assert.ok(!terminalRows.at(-1).props.danger, '关闭操作不再标红');
 terminalRows.find(row => content(row) === '置顶').props.onClick();
 assert.equal(toggledSession, legacy);
 
@@ -287,12 +298,14 @@ const { AgentTabContextMenu } = load('src/components/shell/AgentTabContextMenu.t
   react: { useState: () => [null, () => {}], useEffect: () => {} },
   'react-dom': { createPortal: children => children },
   '../../services/tauri': {},
-  '../../stores/appStore': { useAppStore: selector => selector(state) },
+  '../../stores/appStore': { useAppStore: Object.assign(selector => selector(state), { getState: () => state }) },
   '../../utils/agentTabTerminalLaunch': {
     describeAgentLaunchConfig: () => ({ hint: '', exact: true }), launchTerminalFromAgentTab() {},
   },
   '../../utils/agentTerminalHandoff': { handoffNativeSessionToTerminal: async () => {} },
-  '../agent-chat/ChatExport': { exportChatAsMarkdown: async () => {}, exportChatAsHtml: async () => {} },
+  '../../services/dialog': { showConfirmWithCheckbox: async () => ({ confirmed: false, checked: true }) },
+  '../agent-chat/ChatExport': { downloadSessionMarkdown: () => 'backup.md' },
+  '../shared/context-menu': contextMenuMock,
   './AgentTabContextMenu.css': {},
 });
 let agentPinToggled = false;
@@ -305,4 +318,4 @@ const agentLabels = agentRows.map(content);
 assert.equal(agentLabels.indexOf('取消置顶'), agentLabels.findIndex(label => label.includes('以此配置新建终端')) + 1);
 agentRows.find(row => content(row) === '取消置顶').props.onClick();
 assert.equal(agentPinToggled, true);
-console.log('PASS: 终端和原生会话菜单的置顶/取消置顶紧跟启动操作，点击触发正确回调');
+console.log('PASS: 终端和原生会话菜单的置顶/取消置顶点击触发正确回调，关闭置底且不标红');

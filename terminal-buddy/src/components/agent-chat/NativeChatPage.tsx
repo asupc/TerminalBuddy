@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { AlignLeft, AlignRight, Bell, BellOff, Bot, Command, Compass, TerminalSquare, Download, Eraser, GitBranch, Minimize2, MoveHorizontal, Globe } from 'lucide-react';
+import { AlignLeft, AlignRight, Bell, BellOff, Bot, Command, Compass, TerminalSquare, Download, Eraser, GitBranch, Minimize2, MoveHorizontal, Globe, Type } from 'lucide-react';
 import { convertFileSrc } from '../../services/remoteWorkspace/core';
 import { AgentIcon } from './AgentIcon';
 import { ChatNodeRail, type ChatNode } from './ChatNodeRail';
@@ -47,7 +47,7 @@ import { handoffNativeSessionToTerminal } from '../../utils/agentTerminalHandoff
 import { AgentMessageList, type AgentMessageListHandle, type ChatBlock } from './AgentMessageList';
 import { AgentDrawer } from './AgentDrawer';
 import { ArtifactPreviewPanel } from '../preview/ArtifactPreviewPanel';
-import { isPreviewableFilePath, resolveSessionFilePath, type PreviewTarget } from '../../services/preview';
+import { detectPreviewFileKind, isPreviewableFilePath, resolveSessionFilePath, type PreviewTarget } from '../../services/preview';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatComposer, type DraftFileAttachment } from './ChatComposer';
 import { UsagePanel } from './UsagePanel';
@@ -70,7 +70,11 @@ import {
   AGENT_CHAT_WIDTH_MAX,
   AGENT_CHAT_WIDTH_MIN,
   AGENT_CHAT_WIDTH_PRESETS,
+  NATIVE_CHAT_FONT_SIZE_MAX,
+  NATIVE_CHAT_FONT_SIZE_MIN,
+  NATIVE_CHAT_FONT_SIZE_PRESETS,
   clampAgentChatWidth,
+  clampNativeChatFontSize,
   getAppSettings,
   saveAppSettings,
   type AgentChatWidth,
@@ -448,16 +452,23 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const [chatWidth, setChatWidth] = useState<AgentChatWidth>(
     () => clampAgentChatWidth(getAppSettings().agentChatWidth),
   );
+  const [chatFontSize, setChatFontSize] = useState<number>(
+    () => clampNativeChatFontSize(getAppSettings().nativeChatFontSize),
+  );
   const [widthPopoverOpen, setWidthPopoverOpen] = useState(false);
+  const [fontPopoverOpen, setFontPopoverOpen] = useState(false);
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const widthPopoverRef = useRef<HTMLDivElement>(null);
   const widthBtnRef = useRef<HTMLButtonElement>(null);
+  const fontPopoverRef = useRef<HTMLDivElement>(null);
+  const fontBtnRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const sync = () => {
       const next = getAppSettings();
       setMessageQuickJump(next.messageQuickJump);
       setMessageAlignment(next.agentMessageAlignment);
       setChatWidth(next.agentChatWidth);
+      setChatFontSize(clampNativeChatFontSize(next.nativeChatFontSize));
     };
     window.addEventListener('app-settings-changed', sync);
     return () => window.removeEventListener('app-settings-changed', sync);
@@ -476,16 +487,31 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       saveAppSettings({ ...current, agentChatWidth: nextWidth });
     }
   }, []);
+  const updateChatFontSize = useCallback((raw: number) => {
+    const nextSize = clampNativeChatFontSize(raw);
+    setChatFontSize(nextSize);
+    const current = getAppSettings();
+    if (current.nativeChatFontSize !== nextSize) {
+      saveAppSettings({ ...current, nativeChatFontSize: nextSize });
+    }
+  }, []);
 
   useEffect(() => {
-    if (!widthPopoverOpen) return;
+    if (!widthPopoverOpen && !fontPopoverOpen) return;
     const onDown = (event: MouseEvent) => {
       const target = event.target as Node;
-      if (widthPopoverRef.current?.contains(target) || widthBtnRef.current?.contains(target)) return;
-      setWidthPopoverOpen(false);
+      if (widthPopoverOpen && !widthPopoverRef.current?.contains(target) && !widthBtnRef.current?.contains(target)) {
+        setWidthPopoverOpen(false);
+      }
+      if (fontPopoverOpen && !fontPopoverRef.current?.contains(target) && !fontBtnRef.current?.contains(target)) {
+        setFontPopoverOpen(false);
+      }
     };
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') setWidthPopoverOpen(false);
+      if (event.key === 'Escape') {
+        setWidthPopoverOpen(false);
+        setFontPopoverOpen(false);
+      }
     };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
@@ -493,7 +519,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [widthPopoverOpen]);
+  }, [widthPopoverOpen, fontPopoverOpen]);
   // 子代理抽屉：记录选中的 (agent, subagentKey)。抽屉只读 messages，不影响主列表虚拟化。
   const [selected, setSelected] = useState<SelectedSubagent | null>(null);
   // 关闭抽屉后把焦点还给触发它的 chip（按 taskId 找回；chip 可能已被淘汰，找不到就算了）。
@@ -2116,8 +2142,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       ref={pageRootRef}
       className="agent-chat-page native"
       data-content-width={chatWidth}
+      data-native-font-size={chatFontSize}
       data-has-rail={messageQuickJump && outlineNodes.length > 0 ? 'true' : 'false'}
-      style={{ '--agent-content-width-pct': `${chatWidth}%` } as CSSProperties}
+      style={{ '--agent-content-width-pct': `${chatWidth}%`, '--native-chat-font-size': `${chatFontSize}px` } as CSSProperties}
     >
       <header className="agent-chat-header">
         <div className="agent-chat-heading">
@@ -2205,6 +2232,50 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
                       onClick={() => updateChatWidth(val)}
                     >
                       {val}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="agent-width-control">
+            <button
+              ref={fontBtnRef}
+              type="button"
+              className={`agent-header-icon-btn${fontPopoverOpen ? ' active' : ''}`}
+              onClick={() => setFontPopoverOpen(v => !v)}
+              title={`会话字号：${chatFontSize}px（点击调整 11–24px）`}
+              aria-label={`调整会话字号，当前 ${chatFontSize}px`}
+              aria-expanded={fontPopoverOpen}
+            >
+              <Type aria-hidden="true" />
+              <span className="agent-header-count">{chatFontSize}px</span>
+            </button>
+            {fontPopoverOpen && (
+              <div ref={fontPopoverRef} className="agent-width-popover" role="dialog" aria-label="调整会话字号">
+                <div className="agent-width-popover-head">
+                  <span>会话字号</span>
+                  <span className="agent-width-popover-val">{chatFontSize}px</span>
+                </div>
+                <input
+                  type="range"
+                  className="agent-width-slider"
+                  min={NATIVE_CHAT_FONT_SIZE_MIN}
+                  max={NATIVE_CHAT_FONT_SIZE_MAX}
+                  step={1}
+                  value={chatFontSize}
+                  aria-label="会话字号像素值"
+                  onChange={e => updateChatFontSize(Number(e.target.value))}
+                />
+                <div className="agent-width-presets">
+                  {NATIVE_CHAT_FONT_SIZE_PRESETS.map(val => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`agent-width-preset${chatFontSize === val ? ' active' : ''}`}
+                      onClick={() => updateChatFontSize(val)}
+                    >
+                      {val}px
                     </button>
                   ))}
                 </div>
@@ -2337,7 +2408,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         )}
         {previewTarget && (
           <ArtifactPreviewPanel
-            mode="drawer"
+            mode={previewTarget.kind === 'file' && ['image', 'svg'].includes(detectPreviewFileKind(previewTarget.path) ?? '') ? 'modal' : 'drawer'}
             target={previewTarget}
             onClose={() => setPreviewTarget(null)}
             onChangeTarget={setPreviewTarget}

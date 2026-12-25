@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   CalendarClock,
   ChevronRight,
+  Copy,
   FileText,
   Folder,
   FolderOpen,
@@ -12,7 +13,9 @@ import {
   Plus,
   Search,
   Sparkles,
+  SquarePen,
   Terminal,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useAppStore, sessionReplayTabKey, type TerminalActivityState } from '../../stores/appStore';
@@ -26,6 +29,7 @@ import {
   writeClientData,
 } from '../../services/tauri';
 import { isDockerClient } from '../../services/platform';
+import { useHiddenProjectNames } from '../../hooks/useHiddenProjectNames';
 import { useResizablePanel } from '../../hooks/useResizablePanel';
 import { useSessionCloseActions } from '../../hooks/useSessionCloseActions';
 import {
@@ -52,6 +56,7 @@ import { ProjectLaunchMenuItems } from '../shared/ProjectLaunchMenuItems';
 import { TabContextMenu } from '../shell/TabContextMenu';
 import { AgentTabContextMenu } from '../shell/AgentTabContextMenu';
 import { ConfirmDialog, Dialog } from '../shared/Dialog';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import type { ExtraParamMode, Profile, Project, TerminalSession } from '../../types';
 import './UnifiedWorkspaceNav.css';
 
@@ -118,6 +123,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
   onAddProfile,
 }) => {
   const projects = useAppStore(s => s.projects);
+  const hiddenProjects = useHiddenProjectNames();
   const profiles = useAppStore(s => s.profiles);
   const sessions = useAppStore(s => s.sessions);
   const agentTabs = useAppStore(s => s.agentTabs);
@@ -191,7 +197,6 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
   const [renameBaseline, setRenameBaseline] = useState('');
   const renameInputRef = useRef<HTMLInputElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
-  const profileMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void refreshClaudeLaunchTargets();
@@ -274,7 +279,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     if (!quickCmdPopover && !quickAiPopover && !profileContextMenu && !tabContextMenu && !agentTabMenu) return;
     const onPointerDown = (e: MouseEvent) => {
       if (popoverRef.current?.contains(e.target as Node)) return;
-      if (profileMenuRef.current?.contains(e.target as Node)) return;
+      if (e.target instanceof Element && e.target.closest('.app-context-menu')) return;
       setQuickCmdPopover(null);
       setQuickAiPopover(null);
       setProfileContextMenu(null);
@@ -301,15 +306,6 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
   }, [quickCmdPopover, quickAiPopover]);
 
   useEffect(() => {
-    const el = profileMenuRef.current;
-    if (!el || !profileContextMenu) return;
-    const rect = el.getBoundingClientRect();
-    const pos = fitContextMenuToViewport(profileContextMenu.x, profileContextMenu.y, rect.width, rect.height);
-    el.style.left = `${pos.x}px`;
-    el.style.top = `${pos.y}px`;
-  }, [profileContextMenu]);
-
-  useEffect(() => {
     if (renamingSessionId && renameInputRef.current) {
       renameInputRef.current.focus();
       renameInputRef.current.select();
@@ -327,7 +323,8 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     gitHistoryTab,
     taskSummaries,
     searchQuery,
-  }), [projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries, searchQuery]);
+    hiddenGroups: hiddenProjects,
+  }), [projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries, searchQuery, hiddenProjects]);
 
   // Status counts across all opened tabs (terminals, editors, agents, git views, replay, scheduled tasks)
   const statusCounts = useMemo(() => {
@@ -492,7 +489,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
             className="uwn-icon-btn"
             title="新建快捷命令"
             aria-label="新建快捷命令"
-            onClick={() => onAddProfile(projects[0]?.name)}
+            onClick={() => onAddProfile(projects.find(p => !hiddenProjects.has(p.name))?.name)}
           >
             <Plus size={15} strokeWidth={2} />
           </button>
@@ -1046,37 +1043,33 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
         document.body,
       )}
 
-      {/* Profile Context Menu */}
-      {profileContextMenu && createPortal(
-        <div
-          ref={profileMenuRef}
-          className="context-menu"
-          style={{ left: profileContextMenu.x, top: profileContextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
+      {/* Profile Context Menu：与配置面板保持一致的「启动 / 编辑配置… / 创建副本 / 删除配置…」用词 */}
+      {profileContextMenu && (
+        <AppContextMenu
+          x={profileContextMenu.x}
+          y={profileContextMenu.y}
+          onClose={() => setProfileContextMenu(null)}
+          minWidth={180}
+          ariaLabel="快捷命令菜单"
         >
-          <div className="context-menu-item" onClick={() => {
-            const p = profileContextMenu.profile;
-            setProfileContextMenu(null);
-            onStartTerminal(p);
-          }}>运行</div>
-          <div className="context-menu-item" onClick={() => {
-            const p = profileContextMenu.profile;
-            setProfileContextMenu(null);
-            onEditProfile(p);
-          }}>编辑</div>
-          <div className="context-menu-item" onClick={() => {
-            const p = profileContextMenu.profile;
-            setProfileContextMenu(null);
-            onCopyProfile(p);
-          }}>复制</div>
-          <div className="context-menu-separator" />
-          <div className="context-menu-item danger" onClick={() => {
-            const id = profileContextMenu.profile.id;
-            setProfileContextMenu(null);
-            setConfirmDeleteProfileId(id);
-          }}>删除</div>
-        </div>,
-        document.body,
+          <AppContextMenuItem icon={<Play size={14} strokeWidth={1.6} />} onClick={() => onStartTerminal(profileContextMenu.profile)}>
+            启动
+          </AppContextMenuItem>
+          <AppContextMenuItem icon={<SquarePen size={14} strokeWidth={1.6} />} onClick={() => onEditProfile(profileContextMenu.profile)}>
+            编辑配置…
+          </AppContextMenuItem>
+          <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => onCopyProfile(profileContextMenu.profile)}>
+            创建副本
+          </AppContextMenuItem>
+          <AppContextMenuSeparator />
+          <AppContextMenuItem
+            icon={<Trash2 size={14} strokeWidth={1.6} />}
+            danger
+            onClick={() => setConfirmDeleteProfileId(profileContextMenu.profile.id)}
+          >
+            删除配置…
+          </AppContextMenuItem>
+        </AppContextMenu>
       )}
 
       {/* Project Context Menu */}
@@ -1119,8 +1112,12 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
           }}
           onCloseOthers={(keepId: string) => {
             setTabContextMenu(null);
+            const target = sessions.find(s => s.id === keepId);
+            // 修复：编辑器菜单的「关闭其他编辑器」此前会遍历关闭所有非当前会话（含运行中的终端）。
             for (const s of sessions) {
-              if (s.id !== keepId) handleCloseTerminal(s.id);
+              if (s.id === keepId) continue;
+              if (target?.sessionType === 'editor' && s.sessionType !== 'editor') continue;
+              handleCloseTerminal(s.id);
             }
           }}
         />

@@ -537,6 +537,18 @@
   right: auto;
 }
 
+/* 嵌入上下文检查器「历史」Tab：占满宿主宽度、去掉自身边框与背景层级 */
+.claude-hist.embedded {
+  flex: 1;
+  width: 100% !important;
+  height: auto;
+  min-width: 0;
+  max-width: none;
+  min-height: 0;
+  background: transparent;
+  border: none;
+}
+
 .claude-hist-titlebar-btn {
   display: inline-flex;
   align-items: center;

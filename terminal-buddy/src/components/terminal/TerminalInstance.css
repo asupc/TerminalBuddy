@@ -50,43 +50,6 @@
   opacity: 0 !important;
 }
 
-.terminal-context-menu {
-  position: fixed;
-  z-index: 1000;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 4px;
-  min-width: 120px;
-  max-height: calc(100vh - 16px);
-  overflow-y: auto;
-  box-sizing: border-box;
-  box-shadow: var(--shadow-menu);
-}
-
-.context-menu-item {
-  padding: 6px 16px;
-  color: var(--text-primary);
-  cursor: pointer;
-  font-size: 13px;
-}
-
-.context-menu-item:hover {
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-}
-
-/* 终端画布右键菜单容器（.terminal-context-menu）为固定深色，其菜单项沿用深色配色，不随应用主题切换。
-   用 .terminal-context-menu 作用域限定，避免污染通用 .context-menu（连接面板、标签栏等跟随主题的菜单）。 */
-.terminal-context-menu .context-menu-item {
-  color: var(--text-primary);
-}
-
-.terminal-context-menu .context-menu-item:hover {
-  background: var(--list-hover-bg);
-  color: var(--text-primary);
-}
-
 /* URL Ctrl+click cursor */
 html.tb-ctrl-pressed .terminal-instance .xterm-hyperlink,
 .terminal-instance.ctrl-hover .xterm-hyperlink {

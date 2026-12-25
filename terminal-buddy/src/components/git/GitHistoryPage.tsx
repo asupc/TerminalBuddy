@@ -10,6 +10,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuLabel, AppContextMenuSeparator } from '../shared/context-menu';
 import {
   Copy,
   Crosshair,
@@ -559,21 +560,6 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
     setDraggingSplit('vertical');
   }, [filesPaneWidth, lowerHeight]);
 
-  // 关闭右键菜单
-  useEffect(() => {
-    if (!contextMenu) return;
-    const dismiss = () => setContextMenu(null);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setContextMenu(null);
-    };
-    window.addEventListener('click', dismiss);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('click', dismiss);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [contextMenu]);
-
   const handleRowClick = useCallback((event: ReactMouseEvent<HTMLDivElement>, commit: GitCommit) => {
     if ((event.ctrlKey || event.metaKey) && selectedHash && selectedHash !== commit.hash) {
       if (!isSyntheticCommit(selectedHash) && !isSyntheticCommit(commit.hash)) {
@@ -586,13 +572,11 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
   }, [selectedHash]);
 
   const handleRowContextMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>, commit: GitCommit) => {
-    if (isSyntheticCommit(commit.hash)) return;
     event.preventDefault();
+    if (isSyntheticCommit(commit.hash)) return;
     setSelectedHash(commit.hash);
     setCompareHash(null);
-    const x = Math.max(8, Math.min(event.clientX, window.innerWidth - 224));
-    const y = Math.max(8, Math.min(event.clientY, window.innerHeight - 216));
-    setContextMenu({ x, y, commit });
+    setContextMenu({ x: event.clientX, y: event.clientY, commit });
   }, []);
 
   const locateCurrentHistory = useCallback(() => {
@@ -912,66 +896,52 @@ export const GitHistoryPage: FC<GitHistoryPageProps> = ({ repoRoot, branch }) =>
 
       {/* 右键菜单 */}
       {contextMenu && (
-        <div
-          className="git-history-context-menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="git-history-context-header">
-            <code>{contextMenu.commit.shortHash}</code>
-            <span>{contextMenu.commit.subject}</span>
-          </div>
-          <button
-            type="button"
+        <AppContextMenu x={contextMenu.x} y={contextMenu.y} onClose={() => setContextMenu(null)} minWidth={248} ariaLabel="提交记录菜单">
+          <AppContextMenuLabel header title={contextMenu.commit.subject}>
+            <code style={{ marginRight: 6 }}>{contextMenu.commit.shortHash}</code>{contextMenu.commit.subject}
+          </AppContextMenuLabel>
+          <AppContextMenuItem
+            icon={<GitBranchPlus size={14} strokeWidth={1.6} />}
             disabled={actionBusy}
-            onClick={() => {
-              const target = contextMenu.commit;
-              setContextMenu(null);
-              setBranchDialogCommit(target);
-            }}
+            onClick={() => setBranchDialogCommit(contextMenu.commit)}
           >
-            <GitBranchPlus size={13} />
-            <span>基于此提交创建分支…</span>
-          </button>
-          <button
-            type="button"
+            基于此提交新建分支…
+          </AppContextMenuItem>
+          <AppContextMenuItem
+            icon={<GitCommitVertical size={14} strokeWidth={1.6} />}
+            hint="cherry-pick"
             disabled={actionBusy}
             onClick={() => void handleCherryPick(contextMenu.commit)}
           >
-            <GitCommitVertical size={13} />
-            <span>Cherry-Pick 拣选此提交</span>
-          </button>
-          <button
-            type="button"
+            拣选此提交
+          </AppContextMenuItem>
+          <AppContextMenuItem
+            icon={<Undo2 size={14} strokeWidth={1.6} />}
+            hint="revert"
             disabled={actionBusy}
+            title="生成一个反向提交来撤销此提交（保留提交历史）"
             onClick={() => void handleRevertCommit(contextMenu.commit)}
           >
-            <Undo2 size={13} />
-            <span>Revert 撤销此提交</span>
-          </button>
-          <div className="git-history-context-sep" />
-          <button
-            type="button"
-            className="danger"
-            disabled={actionBusy}
-            onClick={() => {
-              const target = contextMenu.commit;
-              setContextMenu(null);
-              setResetDialogCommit(target);
-            }}
-          >
-            <RotateCcw size={13} />
-            <span>Reset 当前分支到此提交…</span>
-          </button>
-          <div className="git-history-context-sep" />
-          <button
-            type="button"
+            撤销此提交
+          </AppContextMenuItem>
+          <AppContextMenuItem
+            icon={<Copy size={14} strokeWidth={1.6} />}
             onClick={() => void handleCopyHash(contextMenu.commit)}
           >
-            <Copy size={13} />
-            <span>复制 Commit Hash</span>
-          </button>
-        </div>
+            复制 Commit Hash
+          </AppContextMenuItem>
+          <AppContextMenuSeparator />
+          <AppContextMenuItem
+            icon={<RotateCcw size={14} strokeWidth={1.6} />}
+            danger
+            hint="reset"
+            disabled={actionBusy}
+            title="移动当前分支指针到此提交（危险操作）"
+            onClick={() => setResetDialogCommit(contextMenu.commit)}
+          >
+            重置分支到此提交…
+          </AppContextMenuItem>
+        </AppContextMenu>
       )}
 
       {branchDialogCommit && (

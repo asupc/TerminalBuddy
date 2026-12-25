@@ -1,11 +1,16 @@
-import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FC, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, FileDiff, GitBranch, History, PanelRightClose, RefreshCw } from 'lucide-react';
-import { useAppStore, nativeAgentTabKey } from '../../stores/appStore';
+import { useAppStore } from '../../stores/appStore';
 import { effectiveProfilePath } from '../../utils/projectPath';
 import { getGitRepositoryStatus, gitGetChangedFiles, type GitChangedFile, type GitRepositoryStatus } from '../../services/tauri/git';
 import { aiSessionList, AI_SESSION_UPDATE_EVENT, type AiSession } from '../../services/tauri/aiChat';
 import { listenTauri } from '../../services/tauri/events';
-import { getAppSettings, isInstrumentSkin, saveAppSettings } from '../../utils/settings';
+import { getAppSettings } from '../../utils/settings';
+import './ContextInspectorPanel.css';
+
+const HistoryPanel = lazy(() =>
+  import('../claude-history/HistoryPanel').then(module => ({ default: module.HistoryPanel })),
+);
 
 type InspectorTab = 'changes' | 'history' | 'telemetry';
 
@@ -17,15 +22,6 @@ const STATUS_LABEL: Record<string, string> = {
   stopping: '停止中',
   interrupted: '已中断',
   error: '异常',
-};
-
-const formatTime = (ts: number): string => {
-  if (!ts) return '—';
-  const diff = Date.now() - ts;
-  if (diff < 60_000) return '刚刚';
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
 const fileBadgeClass = (file: GitChangedFile): string => {
@@ -43,9 +39,18 @@ const fileBadgeText = (file: GitChangedFile): string => {
   return 'M';
 };
 
-/** 仅在 instrument / instrument-light 皮肤下挂载的右侧上下文检查器。 */
-export const ContextInspectorPanel: FC<{ onClose: () => void }> = ({ onClose }) => {
-  const [tab, setTab] = useState<InspectorTab>('changes');
+/** 全皮肤通用的右侧上下文检查器：变更 / 历史 / 遥测 三个 Tab 合并在一个面板里。 */
+export const ContextInspectorPanel: FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
+  const [tab, setTab] = useState<InspectorTab>('history');
+  const historyMountedRef = useRef(false);
+  if (tab === 'history') historyMountedRef.current = true;
+  const historyFocusToken = useAppStore(s => s.historyPanelFocusToken);
+  const lastFocusTokenRef = useRef(historyFocusToken);
+  useEffect(() => {
+    if (historyFocusToken === lastFocusTokenRef.current) return;
+    lastFocusTokenRef.current = historyFocusToken;
+    if (historyFocusToken > 0) setTab('history');
+  }, [historyFocusToken]);
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const activeSpecialTab = useAppStore(s => s.activeSpecialTab);
   const activeAgentTabKey = useAppStore(s => s.activeAgentTabKey);
@@ -55,7 +60,6 @@ export const ContextInspectorPanel: FC<{ onClose: () => void }> = ({ onClose }) 
   const profiles = useAppStore(s => s.profiles);
   const projects = useAppStore(s => s.projects);
   const currentDirectory = useAppStore(s => s.currentDirectory);
-  const openAgentTab = useAppStore(s => s.openAgentTab);
   const openGitChangesTab = useAppStore(s => s.openGitChangesTab);
   const showToast = useAppStore(s => s.showToast);
 
@@ -82,7 +86,6 @@ export const ContextInspectorPanel: FC<{ onClose: () => void }> = ({ onClose }) 
   const [gitLoading, setGitLoading] = useState(false);
 
   const [aiSessions, setAiSessions] = useState<AiSession[]>([]);
-  const [sessionsLoading, setSessionsLoading] = useState(false);
 
   const projectRef = useRef(projectPath);
   projectRef.current = projectPath;
@@ -114,22 +117,22 @@ export const ContextInspectorPanel: FC<{ onClose: () => void }> = ({ onClose }) 
   }, []);
 
   const loadAiSessions = useCallback(async () => {
-    setSessionsLoading(true);
     try {
       const list = await aiSessionList();
       setAiSessions(Array.isArray(list) ? list : []);
     } catch {
       setAiSessions([]);
-    } finally {
-      setSessionsLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    if (!open) return;
     void loadGit(projectPath);
-  }, [projectPath, loadGit]);
+  }, [open, projectPath, loadGit]);
 
+  // 只有遥测 Tab 可见时才拉取并轮询 AI 会话读数，避免隐藏时产生后台 IPC 开销。
   useEffect(() => {
+    if (!open || tab !== 'telemetry') return;
     void loadAiSessions();
     let disposed = false;
     let unlisten: (() => void) | null = null;
@@ -148,21 +151,7 @@ export const ContextInspectorPanel: FC<{ onClose: () => void }> = ({ onClose }) 
       if (unlisten) unlisten();
       window.clearInterval(timer);
     };
-  }, [loadAiSessions, loadGit]);
-
-  const openSession = (s: AiSession) => {
-    openAgentTab({
-      key: nativeAgentTabKey(s.id),
-      shape: 'native',
-      sessionId: s.id,
-      title: s.title || 'AI 会话',
-      provider: s.provider,
-      projectPath: s.projectPath,
-      model: s.model ?? null,
-      status: s.status,
-      openedAt: Date.now(),
-    });
-  };
+  }, [open, tab, loadAiSessions, loadGit]);
 
   const activeAiSession = useMemo(() => {
     if (activeSpecialTab !== 'agent-chat' || !activeAgentTab || activeAgentTab.shape !== 'native') return null;
@@ -188,11 +177,6 @@ export const ContextInspectorPanel: FC<{ onClose: () => void }> = ({ onClose }) 
     return { ctx, used, win, pct, toolCount, todoDone, todoTotal: activeAiSession.todos?.length ?? 0 };
   }, [activeAiSession]);
 
-  const historyList = useMemo(
-    () => [...aiSessions].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 20),
-    [aiSessions],
-  );
-
   const openChangesPage = (filePath?: string) => {
     if (!projectPath) {
       showToast('当前没有可用的项目目录', 'error');
@@ -206,7 +190,7 @@ export const ContextInspectorPanel: FC<{ onClose: () => void }> = ({ onClose }) 
   };
 
   return (
-    <aside className="context-inspector" aria-label="上下文检查器">
+    <aside className="context-inspector" aria-label="上下文检查器" style={open ? undefined : { display: 'none' }}>
       <div className="context-inspector-head">
         <span>上下文检查器</span>
         <button type="button" className="context-inspector-close" title="收起检查器" aria-label="收起上下文检查器" onClick={onClose}>
@@ -244,7 +228,18 @@ export const ContextInspectorPanel: FC<{ onClose: () => void }> = ({ onClose }) 
         </button>
       </div>
 
-      <div className="context-inspector-body">
+      <div className={`context-inspector-body${tab === 'history' ? ' history-mode' : ''}`}>
+        {historyMountedRef.current && (
+          <div className="context-inspector-history-slot" style={tab === 'history' ? undefined : { display: 'none' }}>
+            <Suspense fallback={<div className="ci-empty">正在加载会话历史…</div>}>
+              <HistoryPanel
+                dockSide="right"
+                embedded
+                isActive={open && tab === 'history'}
+              />
+            </Suspense>
+          </div>
+        )}
         {tab === 'changes' && (
           <>
             <div className="ci-section">
@@ -305,8 +300,8 @@ export const ContextInspectorPanel: FC<{ onClose: () => void }> = ({ onClose }) 
                       <span className="ci-file-name">{file.path}</span>
                       {(file.additions > 0 || file.deletions > 0) && (
                         <span className="ci-mono" style={{ fontSize: 10 }}>
-                          <span style={{ color: 'var(--ins-green)' }}>+{file.additions}</span>{' '}
-                          <span style={{ color: 'var(--ins-red)' }}>−{file.deletions}</span>
+                          <span style={{ color: 'var(--ci-green)' }}>+{file.additions}</span>{' '}
+                          <span style={{ color: 'var(--ci-red)' }}>−{file.deletions}</span>
                         </span>
                       )}
                     </div>
@@ -323,42 +318,6 @@ export const ContextInspectorPanel: FC<{ onClose: () => void }> = ({ onClose }) 
               </div>
             </div>
           </>
-        )}
-
-        {tab === 'history' && (
-          <div className="ci-section">
-            <div className="ci-section-title">
-              <span>最近 AI 会话</span>
-              <span className="ci-mono">{historyList.length}</span>
-            </div>
-            {historyList.length === 0 ? (
-              <div className="ci-empty">
-                {sessionsLoading ? '正在加载会话列表…' : '暂无原生 AI 会话记录'}
-              </div>
-            ) : (
-              historyList.map(s => {
-                const isCurrent = activeAiSession?.id === s.id;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    className={`ci-hist-row${isCurrent ? ' active' : ''}`}
-                    onClick={() => openSession(s)}
-                    title={`在标签页中打开：${s.title}`}
-                  >
-                    <div className="ci-hist-title">{s.title || '未命名会话'}</div>
-                    <div className="ci-hist-meta">
-                      <span>{s.provider.toUpperCase()} · {STATUS_LABEL[s.status] || s.status}</span>
-                      <span className="ci-mono">{formatTime(s.updatedAt)}</span>
-                    </div>
-                  </button>
-                );
-              })
-            )}
-            <div className="ci-muted" style={{ marginTop: 8, lineHeight: 1.5 }}>
-              点击任一会话会在中央工作区打开（或聚焦）对应原生会话标签，终端与 PTY 保持不重建。
-            </div>
-          </div>
         )}
 
         {tab === 'telemetry' && (
@@ -429,7 +388,7 @@ export const ContextInspectorPanel: FC<{ onClose: () => void }> = ({ onClose }) 
                   </div>
                   <div className="ci-row-between">
                     <span className="ci-muted">等待审批</span>
-                    <span className="ci-mono" style={{ color: 'var(--ins-amber)' }}>
+                    <span className="ci-mono" style={{ color: 'var(--ci-amber)' }}>
                       {aiSessions.filter(s => s.status === 'approval' || (s.approvals?.length ?? 0) > 0).length}
                     </span>
                   </div>
@@ -447,45 +406,25 @@ export const ContextInspectorPanel: FC<{ onClose: () => void }> = ({ onClose }) 
   );
 };
 
-/** 皮肤与开关自治宿主：只在 instrument / instrument-light 下渲染检查器或重开按钮。 */
-export const InstrumentInspectorHost: FC = () => {
+/** 全皮肤通用的自治宿主：展开状态统一走 agentRightHistoryPinned（与顶栏/运行栏按钮、Ctrl+Shift+H 同步）。 */
+export const ContextInspectorHost: FC = () => {
   const windowMode = useAppStore(s => s.windowMode);
-  const [skin, setSkin] = useState(() => document.documentElement.getAttribute('data-skin'));
-  const [openPref, setOpenPref] = useState(() => getAppSettings().instrumentInspector !== false);
-  const [desktopWide, setDesktopWide] = useState(() => window.innerWidth >= 1024);
+  const [open, setOpen] = useState(() => getAppSettings().agentRightHistoryPinned);
+  const everOpenedRef = useRef(open);
+  if (open) everOpenedRef.current = true;
 
   useEffect(() => {
-    const syncTheme = () => setSkin(document.documentElement.getAttribute('data-skin'));
-    const syncSettings = () => setOpenPref(getAppSettings().instrumentInspector !== false);
-    const onResize = () => setDesktopWide(window.innerWidth >= 1024);
-    window.addEventListener('app-theme-changed', syncTheme);
+    const syncSettings = () => setOpen(getAppSettings().agentRightHistoryPinned);
     window.addEventListener('app-settings-changed', syncSettings);
-    window.addEventListener('resize', onResize);
-    return () => {
-      window.removeEventListener('app-theme-changed', syncTheme);
-      window.removeEventListener('app-settings-changed', syncSettings);
-      window.removeEventListener('resize', onResize);
-    };
+    return () => window.removeEventListener('app-settings-changed', syncSettings);
   }, []);
 
-  const setOpenPrefPersisted = (open: boolean) => {
-    saveAppSettings({ ...getAppSettings(), instrumentInspector: open });
-  };
+  if (windowMode === 'panels-hidden' || !everOpenedRef.current) return null;
 
-  if (!isInstrumentSkin(skin) || windowMode === 'panels-hidden' || !desktopWide) return null;
-
-  if (!openPref) {
-    return (
-      <button
-        type="button"
-        className="context-inspector-reopen"
-        onClick={() => setOpenPrefPersisted(true)}
-        title="展开上下文检查器"
-      >
-        <PanelRightClose size={12} /> 检查器
-      </button>
-    );
-  }
-
-  return <ContextInspectorPanel onClose={() => setOpenPrefPersisted(false)} />;
+  return (
+    <ContextInspectorPanel
+      open={open}
+      onClose={() => useAppStore.getState().closeRightHistory()}
+    />
+  );
 };

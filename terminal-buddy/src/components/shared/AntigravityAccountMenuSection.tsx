@@ -1,83 +1,83 @@
-import { FC } from 'react';
+import { type FC } from 'react';
 import { Settings2 } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { AgentIcon } from '../agent-chat/AgentIcon';
-import './ClaudeModelMenuSection.css';
+import {
+  AppContextMenuItem,
+  AppContextMenuSeparator,
+} from './context-menu';
 
 interface AntigravityAccountMenuSectionProps {
-  itemClassName: string;
-  separatorClassName: string;
-  /** 分组标题，默认 Antigravity (agy)，历史恢复场景可传「指定账号恢复」。 */
+  /** 分组/子菜单标题：启动场景默认「Antigravity 账号」，历史恢复可传「指定账号恢复」。 */
   title?: string;
+  /** flat 平铺（少用）或 submenu 收进一个子菜单项（默认）。 */
+  mode?: 'submenu' | 'flat';
   /** 选择某个账号启动：`null` 表示系统当前默认登录态，否则为已录入账号 ID。 */
   onPickAccount: (accountId: string | null) => void;
   /** 跳转到设置页管理 Antigravity 多账号。 */
   onManageAccounts: () => void;
+  /** @deprecated 兼容旧调用参数。 */
+  itemClassName?: string;
+  /** @deprecated 兼容旧调用参数。 */
+  separatorClassName?: string;
 }
 
 /**
- * 项目右键菜单的「Antigravity (agy)」启动区：
- * 直接平铺已录入账号（不再使用二级子菜单），点击即按所选账号隔离并行启动。
+ * Antigravity 账号菜单区：统一收进子菜单（账号数通常不多但全部平铺会拉长一级菜单），
+ * 底部常驻「管理/配置 Antigravity 账号…」入口。账号标签使用统一 badge 样式，不再出现裸文本。
  */
 export const AntigravityAccountMenuSection: FC<AntigravityAccountMenuSectionProps> = ({
-  itemClassName,
-  separatorClassName,
-  title = 'Antigravity (agy)',
+  title = 'Antigravity 账号',
+  mode = 'submenu',
   onPickAccount,
   onManageAccounts,
 }) => {
   const accountState = useAppStore(s => s.antigravityAccountState);
   const accounts = accountState?.accounts ?? [];
 
-  return (
+  const accountRows = (
     <>
-      <div className={separatorClassName} />
-      <div className={`${itemClassName} claude-model-menu-head`}>
-        {title}
-      </div>
-      {accounts.map(account => (
-        <div
-          key={account.id}
-          className={itemClassName}
-          data-launch-agent="antigravity"
-          title={account.email ? `${account.alias} (${account.email})` : account.alias}
-          onClick={() => onPickAccount(account.id)}
-        >
-          <span className="claude-model-menu-icon">
-            <AgentIcon provider="antigravity" />
-          </span>
-          <span className="claude-model-menu-label">{account.alias}</span>
-          {account.planTier && <span className="claude-model-menu-tag">{account.planTier}</span>}
-          {account.isDefault && <span className="claude-model-menu-tag">默认</span>}
-        </div>
-      ))}
-      <div
-        className={itemClassName}
-        data-launch-agent="antigravity"
+      {accounts.map(account => {
+        const badges = [account.planTier, account.isDefault ? '默认' : ''].filter(Boolean);
+        return (
+          <AppContextMenuItem
+            key={account.id}
+            icon={<AgentIcon provider="antigravity" />}
+            dataAgent="antigravity"
+            badge={badges.length > 0 ? badges.join(' · ') : undefined}
+            title={account.email ? `${account.alias} (${account.email})` : account.alias}
+            onClick={() => onPickAccount(account.id)}
+          >
+            {account.alias}
+          </AppContextMenuItem>
+        );
+      })}
+      <AppContextMenuItem
+        icon={<AgentIcon provider="antigravity" />}
+        dataAgent="antigravity"
         title="使用本机系统当前登录的 agy 账号"
         onClick={() => onPickAccount(null)}
       >
-        <span className="claude-model-menu-icon">
-          <AgentIcon provider="antigravity" />
-        </span>
-        <span className="claude-model-menu-label">
-          {accounts.length > 0 ? '系统默认登录' : '默认账号启动'}
-        </span>
-      </div>
-      {accounts.length === 0 && (
-        <div
-          className={itemClassName}
-          onClick={e => {
-            e.stopPropagation();
-            onManageAccounts();
-          }}
-        >
-          <span className="claude-model-menu-icon">
-            <Settings2 size={14} strokeWidth={1.6} />
-          </span>
-          <span>配置 Antigravity 账号…</span>
-        </div>
-      )}
+        {accounts.length > 0 ? '系统默认登录' : '默认账号启动'}
+      </AppContextMenuItem>
+      <AppContextMenuSeparator />
+      <AppContextMenuItem
+        icon={<Settings2 size={14} strokeWidth={1.6} />}
+        onClick={() => onManageAccounts()}
+      >
+        {accounts.length === 0 ? '配置 Antigravity 账号…' : '管理 Antigravity 账号…'}
+      </AppContextMenuItem>
     </>
+  );
+
+  if (mode === 'flat') return accountRows;
+
+  return (
+    <AppContextMenuItem
+      icon={<AgentIcon provider="antigravity" />}
+      submenu={accountRows}
+    >
+      {title}
+    </AppContextMenuItem>
   );
 };

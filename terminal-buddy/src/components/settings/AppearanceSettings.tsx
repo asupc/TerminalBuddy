@@ -357,7 +357,7 @@ export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, upda
               ['checkUpdate', '检查更新', RefreshCw],
               ['aiUsage', 'AI 用量', BarChart3],
               ['splitMode', '分屏', Columns2],
-              ['rightHistory', '会话历史', PanelRightOpen],
+              ['rightHistory', '右侧检查器', PanelRightOpen],
               ['themePicker', '皮肤设置', Palette],
               ['about', '关于', Info],
             ] as ReadonlyArray<[keyof TitlebarButtonsVisibility, string, LucideIcon]>).map(([key, label, Icon]) => {
@@ -605,18 +605,8 @@ export const AppearanceSettings: FC<AppearanceSettingsProps> = ({ settings, upda
         </div>
         <div className="settings-row">
           <div className="settings-row-info">
-            <div className="settings-row-title">右侧上下文检查器</div>
-            <p className="settings-row-desc">在精密仪器皮肤下于右侧显示「变更 / 历史 / 遥测」常驻检查器，方便随时核对未提交改动、历史会话与上下文用量。</p>
-          </div>
-          <div className="settings-row-ctrl">
-            <label className="settings-toggle">
-              <input
-                type="checkbox"
-                aria-label="显示上下文检查器"
-                checked={settings.instrumentInspector !== false}
-                onChange={e => updateSetting('instrumentInspector', e.target.checked)}
-              />
-            </label>
+            <div className="settings-row-title">右侧上下文检查器（全皮肤通用）</div>
+            <p className="settings-row-desc">检查器已合并为全皮肤基础面板，内含「变更 / 历史 / 遥测」三个 Tab（历史与完整会话历史功能合一）。展开状态由右侧常驻开关统一控制（顶栏 / 运行栏按钮、快捷键默认 Ctrl+Shift+H，或行为设置中的常驻开关）。</p>
           </div>
         </div>
       </div>

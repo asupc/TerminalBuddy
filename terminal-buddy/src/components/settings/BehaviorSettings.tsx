@@ -3,7 +3,7 @@ import { isBrowserClient } from '../../services/platform';
 import { saveCloseBehavior, saveEnableTabNavigation, saveSingleInstance, saveLaunchAtLogin, saveLaunchWindowMode, saveTerminalLoadingMode, saveNativeChatSessions, saveAgentAutoArchive, saveAgentIdleRecycle, getDefaultTerminalStatus, setDefaultTerminalEnabled, getWebApiStatus, type VsCodeTerminalSupport, type DefaultTerminalStatus } from '../../services/tauri';
 import { useAppStore } from '../../stores/appStore';
 import { showAlert } from '../../services/dialog';
-import { AGENT_CHAT_WIDTH_MAX, AGENT_CHAT_WIDTH_MIN, AGENT_CHAT_WIDTH_PRESETS, clampAgentChatWidth, type AppSettings } from '../../utils/settings';
+import { AGENT_CHAT_WIDTH_MAX, AGENT_CHAT_WIDTH_MIN, AGENT_CHAT_WIDTH_PRESETS, NATIVE_CHAT_FONT_SIZE_MAX, NATIVE_CHAT_FONT_SIZE_MIN, NATIVE_CHAT_FONT_SIZE_PRESETS, clampAgentChatWidth, clampNativeChatFontSize, type AppSettings } from '../../utils/settings';
 import './SettingsAccessibility.css';
 
 interface BehaviorSettingsProps {
@@ -269,6 +269,44 @@ export const BehaviorSettings: FC<BehaviorSettingsProps> = ({ settings, updateSe
 
         <div className="settings-row">
           <div className="settings-row-info">
+            <div className="settings-row-title">原生会话字号</div>
+            <p className="settings-row-desc">
+              调整原生会话的用户消息、AI 回复、标题与代码块字号，输入框字号同步缩放（默认 14px）；也可在会话顶栏快速调整。
+            </p>
+          </div>
+          <div className="settings-row-ctrl">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <input
+                type="range"
+                min={NATIVE_CHAT_FONT_SIZE_MIN}
+                max={NATIVE_CHAT_FONT_SIZE_MAX}
+                step={1}
+                value={clampNativeChatFontSize(settings.nativeChatFontSize)}
+                aria-label="原生会话字号"
+                onChange={e => updateSetting('nativeChatFontSize', clampNativeChatFontSize(Number(e.target.value)))}
+                style={{ width: 150, accentColor: 'var(--accent)', cursor: 'pointer' }}
+              />
+              <span style={{ minWidth: 40, fontFamily: 'var(--font-mono, monospace)', fontSize: 12, color: 'var(--text-primary)' }}>
+                {clampNativeChatFontSize(settings.nativeChatFontSize)}px
+              </span>
+              <div className="breathing-light-mode-options">
+                {NATIVE_CHAT_FONT_SIZE_PRESETS.map(val => (
+                  <button
+                    key={val}
+                    type="button"
+                    className={`breathing-light-mode ${clampNativeChatFontSize(settings.nativeChatFontSize) === val ? 'active' : ''}`}
+                    onClick={() => updateSetting('nativeChatFontSize', val)}
+                  >
+                    <span>{val}px</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="settings-row">
+          <div className="settings-row-info">
             <div className="settings-row-title">用户消息快捷定位</div>
             <p className="settings-row-desc">
               在原生会话与 AI 终端右侧显示用户消息导轨，悬停预览每轮问答，点击直接在窗口内滚动定位到该条用户消息。
@@ -288,9 +326,9 @@ export const BehaviorSettings: FC<BehaviorSettingsProps> = ({ settings, updateSe
 
         <div className="settings-row">
           <div className="settings-row-info">
-            <div className="settings-row-title">右侧常驻显示 Agent 会话历史</div>
+            <div className="settings-row-title">右侧常驻上下文检查器（含会话历史）</div>
             <p className="settings-row-desc">
-              开启后，打开项目对应的 Claude / Codex / Antigravity 会话时，在工作区右侧常驻显示该项目的对应 Agent 会话历史。
+              所有皮肤与布局通用：在工作区右侧常驻显示上下文检查器，内含「变更 / 历史 / 遥测」三个 Tab，其中「历史」与完整会话历史功能合一（多 Agent 聚合、全文检索、归档与恢复）。可通过顶栏 / 运行栏按钮或快捷键（默认 Ctrl+Shift+H）随时开关。
             </p>
           </div>
           <div className="settings-row-ctrl">
@@ -300,7 +338,7 @@ export const BehaviorSettings: FC<BehaviorSettingsProps> = ({ settings, updateSe
                 checked={settings.agentRightHistoryPinned}
                 onChange={e => updateSetting('agentRightHistoryPinned', e.target.checked)}
               />
-              <span className="settings-sr-only">右侧常驻显示 Agent 会话历史</span>
+              <span className="settings-sr-only">右侧常驻上下文检查器</span>
             </label>
           </div>
         </div>

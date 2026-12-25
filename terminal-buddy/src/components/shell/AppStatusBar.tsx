@@ -1,13 +1,18 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Copy,
   Cpu,
+  ExternalLink,
   Folder,
+  FolderOpen,
   FolderTree,
   Globe2,
   MemoryStick,
   SquareTerminal,
+  Terminal,
 } from 'lucide-react';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import type { Profile, SessionHistoryProvider, TerminalType } from '../../types';
 import { useAppStore, type NativeAgentTab } from '../../stores/appStore';
 import { useTaskSummaryStore } from '../../stores/taskSummaryStore';
@@ -278,7 +283,6 @@ export const AppStatusBar = memo(function AppStatusBar() {
   const showToast = useAppStore(s => s.showToast);
   const [fileManagerOpen, setFileManagerOpen] = useState(false);
   const [dirMenu, setDirMenu] = useState<{ x: number; y: number; path: string; canBrowseLocal: boolean } | null>(null);
-  const dirMenuRef = useRef<HTMLDivElement>(null);
   // 合并后的历史入口：记住当前在浮层中选中的 Agent。
   const [agentHistoryOpen, setAgentHistoryOpen] = useState<SessionHistoryProvider | null>(null);
   const [agentHistoryAnchor, setAgentHistoryAnchor] = useState<{ left: number; bottom: number } | null>(null);
@@ -287,19 +291,6 @@ export const AppStatusBar = memo(function AppStatusBar() {
 
   useEffect(() => subscribeStatusBarPopoverOpen('agent-history', () => setAgentHistoryOpen(null)), []);
   useEffect(() => subscribeStatusBarPopoverOpen('dir-menu', () => setDirMenu(null)), []);
-
-  useEffect(() => {
-    if (!dirMenu) return;
-    const close = () => setDirMenu(null);
-    document.addEventListener('click', close);
-    document.addEventListener('wheel', close);
-    window.addEventListener('resize', close);
-    return () => {
-      document.removeEventListener('click', close);
-      document.removeEventListener('wheel', close);
-      window.removeEventListener('resize', close);
-    };
-  }, [dirMenu]);
 
   // 选中的聊天标签：原生会话展示 Agent 状态，接力标签沿用背后的终端会话。
   const activeAgentTab = activeSpecialTab === 'agent-chat'
@@ -772,60 +763,38 @@ export const AppStatusBar = memo(function AppStatusBar() {
         />
       )}
 
-      {dirMenu && createPortal(
-        <div
-          ref={dirMenuRef}
-          className="context-menu"
-          style={{ left: dirMenu.x, top: dirMenu.y, zIndex: 10500 }}
-          onContextMenu={event => event.preventDefault()}
-        >
+      {dirMenu && (
+        <AppContextMenu x={dirMenu.x} y={dirMenu.y} onClose={() => setDirMenu(null)} zIndex={10500} minWidth={196} ariaLabel="目录菜单">
           {dirMenu.canBrowseLocal && (
-            <div
-              className="context-menu-item"
+            <AppContextMenuItem icon={<FolderOpen size={14} strokeWidth={1.6} />} onClick={() => setFileManagerOpen(true)}>
+              在文件管理器中打开
+            </AppContextMenuItem>
+          )}
+          {dirMenu.canBrowseLocal && (
+            <AppContextMenuItem
+              icon={<Terminal size={14} strokeWidth={1.6} />}
               onClick={() => {
-                setDirMenu(null);
-                setFileManagerOpen(true);
+                void openTerminalInDir(dirMenu.path).catch(err => showToast(`无法打开终端：${String(err)}`, 'error'));
               }}
             >
-              打开文件浏览器
-            </div>
+              在终端中打开
+            </AppContextMenuItem>
           )}
+          {dirMenu.canBrowseLocal && supportsSystemExplorerOpen() && <AppContextMenuSeparator />}
           {dirMenu.canBrowseLocal && supportsSystemExplorerOpen() && (
-            <div
-              className="context-menu-item"
+            <AppContextMenuItem
+              icon={<ExternalLink size={14} strokeWidth={1.6} />}
               onClick={() => {
-                const target = dirMenu.path;
-                setDirMenu(null);
-                void openInExplorer(target).catch(err => showToast(`无法打开资源管理器：${String(err)}`, 'error'));
+                void openInExplorer(dirMenu.path).catch(err => showToast(`无法打开资源管理器：${String(err)}`, 'error'));
               }}
             >
-              在系统资源管理器中打开
-            </div>
+              在资源管理器中显示
+            </AppContextMenuItem>
           )}
-          {dirMenu.canBrowseLocal && (
-            <div
-              className="context-menu-item"
-              onClick={() => {
-                const target = dirMenu.path;
-                setDirMenu(null);
-                void openTerminalInDir(target).catch(err => showToast(`无法打开终端：${String(err)}`, 'error'));
-              }}
-            >
-              在此目录打开终端
-            </div>
-          )}
-          <div
-            className="context-menu-item"
-            onClick={() => {
-              const target = dirMenu.path;
-              setDirMenu(null);
-              copyDirectory(target);
-            }}
-          >
+          <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => copyDirectory(dirMenu.path)}>
             复制路径
-          </div>
-        </div>,
-        document.body,
+          </AppContextMenuItem>
+        </AppContextMenu>
       )}
 
       {openAgentTarget && agentHistoryAnchor && createPortal(

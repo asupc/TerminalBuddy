@@ -1,6 +1,6 @@
 import { terminalTabTitle, useTaskSummaryStore } from '../../stores/taskSummaryStore';
 import { FC, memo, RefObject, useState, useEffect, useCallback, useRef } from 'react';
-import { CalendarClock, FileDiff, FileText, GitBranch, History, SquareTerminal, X } from 'lucide-react';
+import { CalendarClock, ChevronsLeft, ChevronsRight, FileDiff, FileText, GitBranch, History, PanelLeft, Pencil, SquareTerminal, X, XCircle } from 'lucide-react';
 import { isTerminalWorking, useAppStore, sessionReplayTabKey } from '../../stores/appStore';
 import { saveEnableTabNavigation } from '../../services/tauri';
 import { getAppSettings, saveAppSettings } from '../../utils/settings';
@@ -12,6 +12,7 @@ import { getTaskLaunchInfo } from '../../utils/taskLaunchInfo';
 import { isDockerClient } from '../../services/platform';
 import { ConfirmDialog, Dialog } from '../shared/Dialog';
 import { AgentTabContextMenu } from '../shell/AgentTabContextMenu';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import { cleanupDraftFiles, useSessionCloseActions } from '../../hooks/useSessionCloseActions';
 import type { TerminalSession } from '../../types';
 import './TerminalTabBar.css';
@@ -239,13 +240,6 @@ export const TerminalTabBar: FC = () => {
     closeBatch(idx < 0 ? [] : sessions.slice(idx + 1), '关闭右侧', '右侧');
   }, [closeBatch, sessions]);
 
-  useEffect(() => {
-    if (!contextMenu) return;
-    const handler = () => setContextMenu(null);
-    document.addEventListener('click', handler);
-    return () => document.removeEventListener('click', handler);
-  }, [contextMenu]);
-
   // F2 快速重命名标签
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -458,62 +452,63 @@ export const TerminalTabBar: FC = () => {
         </div>
       ))}
       {contextMenu && (
-        <>
-          <div className="context-menu-overlay" onClick={() => setContextMenu(null)} />
-          <div className="context-menu" style={{ left: contextMenu.x, top: contextMenu.y }}>
-            <div className="context-menu-item" onClick={() => {
-              const session = sessions.find(s => s.id === contextMenu.sessionId);
-              if (session) {
-                // 编辑所见即所得：输入框初始值取标签当前显示的标题（含摘要）
-                const displayed = terminalTabTitle(session.profileName, useTaskSummaryStore.getState().summaries[session.id], session.manualTitle);
-                setRenameValue(displayed);
-                renameBaselineRef.current = displayed;
-                setRenamingSessionId(session.id);
-                setTimeout(() => renameInputRef.current?.select(), 0);
-              }
-              setContextMenu(null);
-            }}>重命名</div>
-            <div
-              className={`context-menu-item ${sessionIdx(contextMenu.sessionId) <= 0 ? 'disabled' : ''}`}
-              onClick={() => {
-                if (sessionIdx(contextMenu.sessionId) > 0) {
-                  closeLeft(contextMenu.sessionId);
-                }
-                setContextMenu(null);
-              }}
-            >关闭左侧</div>
-            <div
-              className={`context-menu-item ${sessionIdx(contextMenu.sessionId) >= sessions.length - 1 ? 'disabled' : ''}`}
-              onClick={() => {
-                if (sessionIdx(contextMenu.sessionId) < sessions.length - 1) {
-                  closeRight(contextMenu.sessionId);
-                }
-                setContextMenu(null);
-              }}
-            >关闭右侧</div>
-            <div
-              className={`context-menu-item ${sessions.length <= 1 ? 'disabled' : ''}`}
-              onClick={() => {
-                if (sessions.length > 1) {
-                  closeOthers(contextMenu.sessionId);
-                }
-                setContextMenu(null);
-              }}
-            >关闭其他</div>
-            <div className="context-menu-item" onClick={() => {
-              setContextMenu(null);
-              const s = getAppSettings();
-              saveAppSettings({ ...s, enableTabNavigation: true });
-              saveEnableTabNavigation(true).catch(console.error);
-              window.dispatchEvent(new CustomEvent('tab-navigation-changed'));
-            }}>切换为纵向会话标签</div>
-            <div className="context-menu-separator" />
-            <div className="context-menu-item danger" onClick={() => {
-              handleCloseTerminal(contextMenu.sessionId);
-              setContextMenu(null);
-            }}>关闭</div>
-          </div>
-        </>
+        <AppContextMenu x={contextMenu.x} y={contextMenu.y} onClose={() => setContextMenu(null)} ariaLabel="标签菜单">
+          <AppContextMenuItem icon={<Pencil size={14} strokeWidth={1.6} />} hint="F2" onClick={() => {
+            const session = sessions.find(s => s.id === contextMenu.sessionId);
+            if (session) {
+              // 编辑所见即所得：输入框初始值取标签当前显示的标题（含摘要）
+              const displayed = terminalTabTitle(session.profileName, useTaskSummaryStore.getState().summaries[session.id], session.manualTitle);
+              setRenameValue(displayed);
+              renameBaselineRef.current = displayed;
+              setRenamingSessionId(session.id);
+              setTimeout(() => renameInputRef.current?.select(), 0);
+            }
+          }}>
+            重命名
+          </AppContextMenuItem>
+          <AppContextMenuSeparator />
+          <AppContextMenuItem
+            icon={<ChevronsLeft size={14} strokeWidth={1.6} />}
+            disabled={sessionIdx(contextMenu.sessionId) <= 0}
+            onClick={() => closeLeft(contextMenu.sessionId)}
+          >
+            关闭左侧
+          </AppContextMenuItem>
+          <AppContextMenuItem
+            icon={<ChevronsRight size={14} strokeWidth={1.6} />}
+            disabled={sessionIdx(contextMenu.sessionId) >= sessions.length - 1}
+            onClick={() => closeRight(contextMenu.sessionId)}
+          >
+            关闭右侧
+          </AppContextMenuItem>
+          <AppContextMenuItem
+            icon={<XCircle size={14} strokeWidth={1.6} />}
+            disabled={sessions.length <= 1}
+            onClick={() => closeOthers(contextMenu.sessionId)}
+          >
+            关闭其他
+          </AppContextMenuItem>
+          <AppContextMenuItem
+            icon={<X size={14} strokeWidth={1.6} />}
+            danger
+            disabled={sessions.length === 0}
+            onClick={() => closeBatch(sessions, '关闭全部标签', '全部')}
+          >
+            关闭全部标签…
+          </AppContextMenuItem>
+          <AppContextMenuItem icon={<X size={14} strokeWidth={1.6} />} onClick={() => handleCloseTerminal(contextMenu.sessionId)}>
+            关闭
+          </AppContextMenuItem>
+          <AppContextMenuSeparator />
+          <AppContextMenuItem icon={<PanelLeft size={14} strokeWidth={1.6} />} onClick={() => {
+            const s = getAppSettings();
+            saveAppSettings({ ...s, enableTabNavigation: true });
+            saveEnableTabNavigation(true).catch(console.error);
+            window.dispatchEvent(new CustomEvent('tab-navigation-changed'));
+          }}>
+            切换为纵向会话标签
+          </AppContextMenuItem>
+        </AppContextMenu>
       )}
       {agentTabMenu && (() => {
         const tab = agentTabs.find(item => item.key === agentTabMenu.key && item.shape === 'native');

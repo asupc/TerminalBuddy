@@ -1,5 +1,6 @@
 import { FC, type KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { FolderCog, FolderPlus, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { Copy, Eye, EyeOff, FolderCog, FolderPlus, Pencil, Plus, Search, SquarePen, Trash2, X } from 'lucide-react';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import {
   createProfile,
   deleteProfile as deleteProfileCmd,
@@ -8,6 +9,8 @@ import {
 } from '../../services/tauri';
 import { useAppStore } from '../../stores/appStore';
 import { effectiveProfilePath } from '../../utils/projectPath';
+import { setProjectHidden } from '../../utils/settings';
+import { useHiddenProjectNames } from '../../hooks/useHiddenProjectNames';
 import type { Profile, Project } from '../../types';
 import { ConfigEditDialog } from '../profile-config/ConfigEditDialog';
 import { ProjectEditDialog } from '../shared/ProjectEditDialog';
@@ -61,6 +64,7 @@ export const ProfilesSettings: FC<ProfilesSettingsProps> = ({ askConfirm, dismis
   const profiles = useAppStore(state => state.profiles);
   const projects = useAppStore(state => state.projects);
   const setProfiles = useAppStore(state => state.setProfiles);
+  const hiddenProjects = useHiddenProjectNames();
   const [search, setSearch] = useState('');
   const [groupTab, setGroupTab] = useState<string>(ALL_GROUPS_ID);
   const [showDialog, setShowDialog] = useState(false);
@@ -73,6 +77,7 @@ export const ProfilesSettings: FC<ProfilesSettingsProps> = ({ askConfirm, dismis
   const groupButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const trimmedSearch = search.trim();
+  const isCurrentGroupHidden = groupTab !== ALL_GROUPS_ID && hiddenProjects.has(groupTab);
 
   const searchMatchedProfiles = useMemo(() => {
     if (!trimmedSearch) return profiles;
@@ -117,16 +122,6 @@ export const ProfilesSettings: FC<ProfilesSettingsProps> = ({ askConfirm, dismis
       setGroupTab(ALL_GROUPS_ID);
     }
   }, [groupTab, groupsWithCount]);
-
-  useEffect(() => {
-    if (!contextMenu && !groupContextMenu) return;
-    const closeMenus = () => {
-      setContextMenu(null);
-      setGroupContextMenu(null);
-    };
-    document.addEventListener('click', closeMenus);
-    return () => document.removeEventListener('click', closeMenus);
-  }, [contextMenu, groupContextMenu]);
 
   const handleSearchChange = (value: string) => {
     setSearch(value);
@@ -254,16 +249,17 @@ export const ProfilesSettings: FC<ProfilesSettingsProps> = ({ askConfirm, dismis
               {groupsWithCount.map(({ name, count }) => {
                 const isActive = groupTab === name;
                 const isZero = Boolean(trimmedSearch) && count === 0;
+                const isHidden = hiddenProjects.has(name);
                 return (
                   <button
                     key={name}
                     ref={el => { groupButtonRefs.current[name] = el; }}
-                    className={`settings-split-nav-item ${isActive ? 'active' : ''}${isZero ? ' is-zero' : ''}`}
+                    className={`settings-split-nav-item ${isActive ? 'active' : ''}${isZero ? ' is-zero' : ''}${isHidden ? ' is-hidden' : ''}`}
                     type="button"
                     role="tab"
                     aria-selected={isActive}
                     tabIndex={isActive ? 0 : -1}
-                    title={name}
+                    title={isHidden ? `${name}（已隐藏，在工作区与项目导航中不可见）` : name}
                     onClick={() => setGroupTab(name)}
                     onKeyDown={event => handleGroupKeyDown(event, name)}
                     onContextMenu={event => {
@@ -273,6 +269,7 @@ export const ProfilesSettings: FC<ProfilesSettingsProps> = ({ askConfirm, dismis
                     }}
                   >
                     <span className="settings-split-nav-label">{name}</span>
+                    {isHidden && <span className="settings-hidden-tag">已隐藏</span>}
                     <span className="cmd-tab-count">{count}</span>
                   </button>
                 );
@@ -286,6 +283,7 @@ export const ProfilesSettings: FC<ProfilesSettingsProps> = ({ askConfirm, dismis
                 <span className="settings-split-main-title">
                   {groupTab === ALL_GROUPS_ID ? '全部连接' : groupTab}
                 </span>
+                {isCurrentGroupHidden && <span className="settings-hidden-tag">已隐藏</span>}
                 {selectedProject?.path && (
                   <span className="settings-split-main-sub mono" title={selectedProject.path}>
                     {selectedProject.path}
@@ -293,6 +291,17 @@ export const ProfilesSettings: FC<ProfilesSettingsProps> = ({ askConfirm, dismis
                 )}
               </div>
               <div className="settings-split-main-meta">
+                {groupTab !== ALL_GROUPS_ID && (
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm settings-split-header-btn"
+                    title={isCurrentGroupHidden ? '在工作区、项目与命令等导航中恢复显示该项目' : '在工作区、项目与命令等导航中隐藏该项目'}
+                    onClick={() => setProjectHidden(groupTab, !isCurrentGroupHidden)}
+                  >
+                    {isCurrentGroupHidden ? <Eye size={13} aria-hidden="true" /> : <EyeOff size={13} aria-hidden="true" />}
+                    {isCurrentGroupHidden ? '显示项目' : '隐藏项目'}
+                  </button>
+                )}
                 {groupTab !== ALL_GROUPS_ID && (
                   <button
                     type="button"
@@ -382,26 +391,13 @@ export const ProfilesSettings: FC<ProfilesSettingsProps> = ({ askConfirm, dismis
         </div>
       </div>
 
-      {(contextMenu || groupContextMenu) && (
-        <div
-          className="context-menu-overlay"
-          onClick={() => {
-            setContextMenu(null);
-            setGroupContextMenu(null);
-          }}
-        />
-      )}
-
       {contextMenu && (
-        <div className="context-menu" style={{ left: contextMenu.x, top: contextMenu.y }}>
-          <div className="context-menu-item" onClick={() => {
+        <AppContextMenu x={contextMenu.x} y={contextMenu.y} onClose={() => setContextMenu(null)} minWidth={168} ariaLabel="连接菜单">
+          <AppContextMenuItem icon={<SquarePen size={14} strokeWidth={1.6} />} onClick={() => openEditor(contextMenu.profile)}>
+            编辑连接…
+          </AppContextMenuItem>
+          <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={async () => {
             const profile = contextMenu.profile;
-            setContextMenu(null);
-            openEditor(profile);
-          }}>编辑</div>
-          <div className="context-menu-item" onClick={async () => {
-            const profile = contextMenu.profile;
-            setContextMenu(null);
             try {
               const copied = await createProfile(`${profile.name} (副本)`, profile.group || '默认', profile.terminalType);
               await updateProfile({ ...profile, id: copied.id, name: `${profile.name} (副本)`, pinned: false });
@@ -409,41 +405,33 @@ export const ProfilesSettings: FC<ProfilesSettingsProps> = ({ askConfirm, dismis
             } catch (error) {
               void showAlert('复制失败: ' + String(error), '复制失败');
             }
-          }}>复制</div>
-          <div className="context-menu-separator" />
-          <div className="context-menu-item danger" onClick={() => {
-            const profile = contextMenu.profile;
-            setContextMenu(null);
-            confirmDelete(profile);
-          }}>删除</div>
-        </div>
+          }}>
+            创建副本
+          </AppContextMenuItem>
+          <AppContextMenuSeparator />
+          <AppContextMenuItem icon={<Trash2 size={14} strokeWidth={1.6} />} danger onClick={() => confirmDelete(contextMenu.profile)}>
+            删除连接…
+          </AppContextMenuItem>
+        </AppContextMenu>
       )}
 
       {groupContextMenu && (
-        <div className="context-menu" style={{ left: groupContextMenu.x, top: groupContextMenu.y }}>
-          <div className="context-menu-item" onClick={() => {
-            const group = groupContextMenu.group;
-            setGroupContextMenu(null);
-            openEditor(null, group);
-          }}>在此分组新建连接</div>
-          <div className="context-menu-item" onClick={() => {
-            const group = groupContextMenu.group;
-            setGroupContextMenu(null);
-            setEditingProject(group);
-          }}>
-            {projects.some(project => project.name === groupContextMenu.group) ? '编辑项目' : '配置项目路径'}
-          </div>
+        <AppContextMenu x={groupContextMenu.x} y={groupContextMenu.y} onClose={() => setGroupContextMenu(null)} minWidth={196} ariaLabel="分组菜单">
+          <AppContextMenuItem icon={<Plus size={14} strokeWidth={1.6} />} onClick={() => openEditor(null, groupContextMenu.group)}>
+            在此分组新建连接
+          </AppContextMenuItem>
+          <AppContextMenuItem icon={<Pencil size={14} strokeWidth={1.6} />} onClick={() => setEditingProject(groupContextMenu.group)}>
+            配置项目路径…
+          </AppContextMenuItem>
           {projects.some(project => project.name === groupContextMenu.group) && (
             <>
-              <div className="context-menu-separator" />
-              <div className="context-menu-item danger" onClick={() => {
-                const group = groupContextMenu.group;
-                setGroupContextMenu(null);
-                setDeletingProject(group);
-              }}>删除项目</div>
+              <AppContextMenuSeparator />
+              <AppContextMenuItem icon={<Trash2 size={14} strokeWidth={1.6} />} danger onClick={() => setDeletingProject(groupContextMenu.group)}>
+                删除项目…
+              </AppContextMenuItem>
             </>
           )}
-        </div>
+        </AppContextMenu>
       )}
 
       {showDialog && (

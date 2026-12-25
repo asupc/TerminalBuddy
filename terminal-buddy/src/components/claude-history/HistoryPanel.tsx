@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
+  Layers,
   PanelRightClose,
   Star,
   StarOff,
@@ -26,11 +27,11 @@ import { normalizeProjectPath, projectForDirectory } from '../../utils/projectPa
 import { useActiveTabProjectDirectory } from '../../hooks/useActiveTabProjectDirectory';
 import { useResizablePanel } from '../../hooks/useResizablePanel';
 import { notifyTerminalPanelResize } from '../../utils/terminalResizeEvent';
-import { fitContextMenuToViewport } from '../../utils/contextMenu';
 import { ConfirmDialog } from '../shared/Dialog';
 import { AgentIcon } from '../agent-chat/AgentIcon';
 import { ClaudeExportDialog } from './ClaudeExportDialog';
 import { SessionContextMenuItems, SessionContextMenuRow } from './SessionContextMenuItems';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuLabel, AppContextMenuSeparator } from '../shared/context-menu';
 import { useAgentSessionActions } from './useAgentSessionActions';
 import type { Project, SessionHistoryProvider } from '../../types';
 import { AGENT_HISTORY_AUTO_ARCHIVED_EVENT, sessionHistory } from '../../services/sessionHistory';
@@ -60,6 +61,8 @@ interface HistoryPanelProps {
   preferredProvider?: SessionHistoryProvider;
   /** 点击面板标题栏隐藏按钮时的回调（右侧常驻面板使用）。 */
   onClose?: () => void;
+  /** 嵌入上下文检查器等宿主容器：隐藏自身标题栏与拖拽条，宽度跟随宿主。 */
+  embedded?: boolean;
 }
 
 function formatTime(millis: number | null): string {
@@ -167,7 +170,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   providers: SessionHistoryProvider[];
   onProviderChange: (provider: SessionHistoryProvider) => void;
   focusToken: number;
-}> = ({ isSidebarMode = false, isActive = true, dockSide = 'left', onClose, provider, providers, onProviderChange, focusToken }) => {
+}> = ({ isSidebarMode = false, isActive = true, dockSide = 'left', onClose, embedded = false, provider, providers, onProviderChange, focusToken }) => {
   const isRightUnified = dockSide === 'right';
   const activeProviders = useMemo<SessionHistoryProvider[]>(
     () => (isRightUnified ? providers : [provider]),
@@ -210,7 +213,6 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   const [deleteTarget, setDeleteTarget] = useState<UnifiedSessionItem[]>([]);
   // 分组手动翻转过的目录（默认态随过滤状态翻转，见 isGroupExpanded）
   const [toggledDirs, setToggledDirs] = useState<Set<string>>(() => new Set());
-  const menuRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   // 指针最后一次按下是否落在本面板内：快捷键只认这个，不认面板是否可见
   const pointerInPanelRef = useRef(false);
@@ -278,20 +280,21 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   }, [isResizing, width]);
 
   useEffect(() => {
+    if (embedded) return;
     getBackendAppSettings()
       .then(s => setWidth(isSidebarMode ? s.configNavWidth || 250 : s.fileNavWidth || 250))
       .catch(() => {});
-  }, [isSidebarMode, setWidth]);
+  }, [embedded, isSidebarMode, setWidth]);
 
   useEffect(() => {
-    if (!isSidebarMode) return;
+    if (!isSidebarMode || embedded) return;
     const syncWidth = (event: Event) => {
       const next = (event as CustomEvent<number>).detail;
       if (Number.isFinite(next)) setWidth(next);
     };
     window.addEventListener('navigation-width-changed', syncWidth);
     return () => window.removeEventListener('navigation-width-changed', syncWidth);
-  }, [isSidebarMode, setWidth]);
+  }, [embedded, isSidebarMode, setWidth]);
 
   // 过滤生效 ↔ 全目录视图切换时清掉手动翻转，让默认态接管：
   // 切页签收窄到单项目 → 该分组自动展开；× 掉过滤 → 各分组自动收起
@@ -426,14 +429,6 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
       void unlisten.then(fn => fn());
     };
   }, [load, isActive]);
-
-  // 点击空白关闭右键菜单
-  useEffect(() => {
-    if (!contextMenu) return;
-    const dismiss = () => setContextMenu(null);
-    document.addEventListener('click', dismiss);
-    return () => document.removeEventListener('click', dismiss);
-  }, [contextMenu]);
 
   // 记录指针最后按下的位置是否在面板内。本面板自身的 F2/Del 用 pointerInPanelRef 判：
   // lastClickRegion 落进终端区不会改写，那样终端里敲 Delete 会被当成删除会话记录。
@@ -587,10 +582,7 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
       selectionAnchor.current = key;
     }
     setSelectedId(key);
-    const MENU_W = 210;
-    const MENU_H = 320;
-    const pos = fitContextMenuToViewport(e.clientX, e.clientY, MENU_W, MENU_H);
-    setContextMenu({ x: pos.x, y: pos.y, item });
+    setContextMenu({ x: e.clientX, y: e.clientY, item });
   }, [selectedIds]);
 
   const handleRenameSubmit = useCallback(async (item: UnifiedSessionItem) => {
@@ -741,24 +733,28 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
   return (
     <div
       ref={rootRef}
-      className={`claude-hist${isSidebarMode ? ' sidebar-mode' : ''}${dockSide === 'right' ? ' dock-right' : (historyPanelVisible ? '' : ' collapsed')}`}
-      style={dockSide === 'right' && !isActive ? { display: 'none' } : { width }}
+      className={embedded
+        ? 'claude-hist embedded'
+        : `claude-hist${isSidebarMode ? ' sidebar-mode' : ''}${dockSide === 'right' ? ' dock-right' : (historyPanelVisible ? '' : ' collapsed')}`}
+      style={embedded ? undefined : (dockSide === 'right' && !isActive ? { display: 'none' } : { width })}
     >
-      <div className="panel-titlebar">
-        <span className="panel-title">会话历史</span>
-        <span className="panel-title-count">{items.length}</span>
-        {onClose && (
-          <button
-            type="button"
-            className="claude-hist-titlebar-btn"
-            title="隐藏会话历史"
-            aria-label="隐藏会话历史"
-            onClick={onClose}
-          >
-            <PanelRightClose size={14} />
-          </button>
-        )}
-      </div>
+      {!embedded && (
+        <div className="panel-titlebar">
+          <span className="panel-title">会话历史</span>
+          <span className="panel-title-count">{items.length}</span>
+          {onClose && (
+            <button
+              type="button"
+              className="claude-hist-titlebar-btn"
+              title="隐藏会话历史"
+              aria-label="隐藏会话历史"
+              onClick={onClose}
+            >
+              <PanelRightClose size={14} />
+            </button>
+          )}
+        </div>
+      )}
       {!isRightUnified && (
         <div className="session-history-tabs" role="tablist" aria-label="会话来源">
           {providers.map((source, index) => (
@@ -978,44 +974,59 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
         })}
       </div>
 
-      <div
-        className={`resize-handle ${isResizing ? 'active' : ''}`}
-        {...resizeHandleProps}
-      />
+      {!embedded && (
+        <div
+          className={`resize-handle ${isResizing ? 'active' : ''}`}
+          {...resizeHandleProps}
+        />
+      )}
 
       {contextMenu && contextMenuItem && (
-        <div
-          ref={menuRef}
-          className="claude-hist-context"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={e => e.stopPropagation()}
-        >
-          {selectedItems.length > 1 ? <>
-            <div className="claude-hist-fulltext-head">已选 {selectedItems.length} 条会话</div>
-            <SessionContextMenuRow icon={Star} label="批量收藏" onClick={() => { void handleBulkFlag(selectedItems, { starred: true }); setContextMenu(null); }} />
-            <SessionContextMenuRow icon={StarOff} label="批量取消收藏" onClick={() => { void handleBulkFlag(selectedItems, { starred: false }); setContextMenu(null); }} />
-            <SessionContextMenuRow icon={Archive} label="批量归档" onClick={() => { void handleBulkFlag(selectedItems, { archived: true }); setContextMenu(null); }} />
-            <SessionContextMenuRow icon={ArchiveRestore} label="批量取消归档" onClick={() => { void handleBulkFlag(selectedItems, { archived: false }); setContextMenu(null); }} />
-            <SessionContextMenuRow icon={Trash2} label="批量删除…" danger onClick={() => { setDeleteTarget(selectedItems); setContextMenu(null); }} />
-          </> : <>
-          <SessionContextMenuItems
-            provider={contextMenuItem.provider}
-            item={contextMenuItem}
-            onCloseMenu={() => setContextMenu(null)}
-            onResume={() => { void handleResume(contextMenuItem); }}
-            onResumeWithModel={(_item, vendor) => { void handleResume(contextMenuItem, vendor); }}
-            onResumeAntigravityWithAccount={(_item, accountId) => handleResumeAntigravityWithAccount(contextMenuItem, accountId)}
-            onReplay={() => handleReplay(contextMenuItem.sessionId, itemTitle(contextMenuItem), contextMenuItem.projectDir, contextMenuItem.provider)}
-            onExport={() => setExportTarget(contextMenuItem)}
-            onStartRename={() => {
-              setRenameValue(itemTitle(contextMenuItem));
-              setRenamingId(sessionRowKey(contextMenuItem.provider, contextMenuItem.sessionId));
-            }}
-            onToggleFlag={(_item, flags) => { void handleToggleFlag(contextMenuItem, flags); }}
-            onDelete={() => setDeleteTarget([contextMenuItem])}
-          />
-          </>}
-        </div>
+        <AppContextMenu x={contextMenu.x} y={contextMenu.y} onClose={() => setContextMenu(null)} minWidth={208} ariaLabel="历史会话菜单">
+          {selectedItems.length > 1 ? (
+            <>
+              <AppContextMenuLabel header>已选 {selectedItems.length} 条会话</AppContextMenuLabel>
+              <AppContextMenuItem
+                icon={<Layers size={14} strokeWidth={1.6} />}
+                submenu={(
+                  <>
+                    <SessionContextMenuRow icon={Star} label="收藏" onClick={() => { void handleBulkFlag(selectedItems, { starred: true }); }} />
+                    <SessionContextMenuRow icon={StarOff} label="取消收藏" onClick={() => { void handleBulkFlag(selectedItems, { starred: false }); }} />
+                    <SessionContextMenuRow icon={Archive} label="归档" onClick={() => { void handleBulkFlag(selectedItems, { archived: true }); }} />
+                    <SessionContextMenuRow icon={ArchiveRestore} label="取消归档" onClick={() => { void handleBulkFlag(selectedItems, { archived: false }); }} />
+                  </>
+                )}
+              >
+                整理所选
+              </AppContextMenuItem>
+              <AppContextMenuSeparator />
+              <AppContextMenuItem
+                icon={<Trash2 size={14} strokeWidth={1.6} />}
+                danger
+                onClick={() => { setDeleteTarget(selectedItems); setContextMenu(null); }}
+              >
+                {`删除 ${selectedItems.length} 条记录…`}
+              </AppContextMenuItem>
+            </>
+          ) : (
+            <SessionContextMenuItems
+              provider={contextMenuItem.provider}
+              item={contextMenuItem}
+              onCloseMenu={() => setContextMenu(null)}
+              onResume={() => { void handleResume(contextMenuItem); }}
+              onResumeWithModel={(_item, vendor) => { void handleResume(contextMenuItem, vendor); }}
+              onResumeAntigravityWithAccount={(_item, accountId) => handleResumeAntigravityWithAccount(contextMenuItem, accountId)}
+              onReplay={() => handleReplay(contextMenuItem.sessionId, itemTitle(contextMenuItem), contextMenuItem.projectDir, contextMenuItem.provider)}
+              onExport={() => setExportTarget(contextMenuItem)}
+              onStartRename={() => {
+                setRenameValue(itemTitle(contextMenuItem));
+                setRenamingId(sessionRowKey(contextMenuItem.provider, contextMenuItem.sessionId));
+              }}
+              onToggleFlag={(_item, flags) => { void handleToggleFlag(contextMenuItem, flags); }}
+              onDelete={() => setDeleteTarget([contextMenuItem])}
+            />
+          )}
+        </AppContextMenu>
       )}
 
       {exportTarget && (

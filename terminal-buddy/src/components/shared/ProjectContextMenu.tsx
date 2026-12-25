@@ -1,13 +1,21 @@
-import { FC, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type FC } from 'react';
+import { Copy, Eye, EyeOff, FolderOpen, Layers, Pencil, Pin, Plus, Trash2 } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
-import { openInExplorer } from '../../services/tauri';
+import { openInExplorer, saveProjects } from '../../services/tauri';
 import { supportsSystemExplorerOpen } from '../../services/platform';
 import type { Profile } from '../../types';
-import { fitContextMenuToViewport } from '../../utils/contextMenu';
+import { setProjectHidden } from '../../utils/settings';
+import { useHiddenProjectNames } from '../../hooks/useHiddenProjectNames';
+import { ProjectLaunchMenuItems, type TrackProjectAgentLaunch } from './ProjectLaunchMenuItems';
+import {
+  AppContextMenu,
+  AppContextMenuItem,
+  AppContextMenuSeparator,
+} from './context-menu';
+
 const PROFILE_TYPE_ICONS: Record<string, string> = {
   powershell: 'PS', pwsh: 'PS7', cmd: 'CMD', ssh: 'SSH', docker: 'DK', k8s: 'K8S', mstsc: 'RDP',
 };
-import { ProjectLaunchMenuItems, type TrackProjectAgentLaunch } from './ProjectLaunchMenuItems';
 
 interface ProjectContextMenuProps {
   x: number;
@@ -24,8 +32,8 @@ interface ProjectContextMenuProps {
 }
 
 /**
- * 项目 / 配置分组右键菜单。
- * 「项目与命令」面板与会话标签栏的分组右键共用，保证两处菜单项与启动行为始终同步。
+ * 项目 / 配置分组右键菜单（「项目与命令」与会话标签栏分组共用）。
+ * 默认供应商模型一级平铺快速启动；账号与项目配置收子菜单；销毁操作沉底标红。
  */
 export const ProjectContextMenu: FC<ProjectContextMenuProps> = ({
   x,
@@ -41,118 +49,121 @@ export const ProjectContextMenu: FC<ProjectContextMenuProps> = ({
 }) => {
   const projects = useAppStore(s => s.projects);
   const profiles = useAppStore(s => s.profiles);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ x, y });
+  const hiddenProjects = useHiddenProjectNames();
 
   const project = projects.find(item => item.name === groupName);
   const projectPath = project?.path;
+  const hasLaunch = Boolean(project && projectPath);
   const groupProfiles = profiles.filter(p => (p.group || '默认') === groupName);
-  // 删除项目只在该分组不再承载任何配置时提供（与旧面板行为一致）。
+  // 有配置时不允许直接删除项目：改为常显禁用并说明原因，避免菜单高度忽大忽小。
   const hasProfiles = groupProfiles.length > 0;
 
-  useLayoutEffect(() => {
-    const menu = menuRef.current;
-    if (!menu) return;
-    const { width: menuWidth, height: menuHeight } = menu.getBoundingClientRect();
-    const next = fitContextMenuToViewport(x, y, menuWidth, menuHeight);
-    setPos(prev => (prev.x === next.x && prev.y === next.y ? prev : next));
-  }, [x, y, projects, profiles]);
-
-  useEffect(() => {
-    const close = () => onClose();
-    const closeOnOutside = (event: Event) => {
-      if (
-        event.target instanceof Element
-        && (menuRef.current?.contains(event.target) || event.target.closest('.claude-model-submenu'))
-      ) {
-        return;
-      }
-      onClose();
-    };
-    document.addEventListener('mousedown', closeOnOutside);
-    document.addEventListener('keydown', close);
-    document.addEventListener('wheel', closeOnOutside);
-    window.addEventListener('resize', close);
-    return () => {
-      document.removeEventListener('mousedown', closeOnOutside);
-      document.removeEventListener('keydown', close);
-      document.removeEventListener('wheel', closeOnOutside);
-      window.removeEventListener('resize', close);
-    };
-  }, [onClose]);
+  const handleTogglePin = async () => {
+    if (onTogglePin) {
+      onTogglePin(groupName);
+      return;
+    }
+    if (!project?.path.trim()) return;
+    const currentProjects = useAppStore.getState().projects;
+    const updated = currentProjects.map(item => (
+      item.name === groupName ? { ...item, pinned: !item.pinned } : item
+    ));
+    try {
+      await saveProjects(updated.filter(item => item.path.trim()));
+      useAppStore.getState().setProjects(updated);
+    } catch (error) {
+      useAppStore.getState().showToast(`保存项目置顶状态失败：${String(error)}`, 'error');
+    }
+  };
 
   return (
-    <div ref={menuRef} className="context-menu" style={{ left: pos.x, top: pos.y }} onMouseDown={(e) => e.stopPropagation()}>
+    <AppContextMenu x={x} y={y} onClose={onClose} ariaLabel="项目菜单">
       {project && projectPath && (
         <ProjectLaunchMenuItems
           project={project}
           onLaunched={onClose}
           onAgentLaunch={onAgentLaunch}
-          afterCommandLine={onTogglePin && (
-            <div className="context-menu-item" onClick={() => { onTogglePin(groupName); onClose(); }}>
-              {project.pinned ? '取消置顶' : '置顶'}
-            </div>
-          )}
         />
       )}
       {groupProfiles.length > 0 && (
         <>
-          {project && projectPath && <div className="context-menu-separator" />}
-          <div className="context-menu-section-label">项目配置</div>
-          {groupProfiles.map(profile => {
-            const typeLabel = PROFILE_TYPE_ICONS[profile.terminalType] || profile.terminalType.toUpperCase();
-            return (
-              <div
-                key={profile.id}
-                className="context-menu-item context-menu-profile-item"
-                title={profile.startupCommands?.filter(Boolean).join(' && ') || profile.name}
-                onClick={() => {
-                  useAppStore.getState().setLastClickRegion('tab');
-                  onClose();
-                  onStartTerminal(profile);
-                }}
-              >
-                <span className="config-nav-icon-type">{typeLabel}</span>
-                <span
-                  className="context-menu-profile-name"
-                  style={profile.tabColor ? { color: profile.tabColor } : undefined}
+          <AppContextMenuSeparator />
+          <AppContextMenuItem
+            icon={<Layers size={14} strokeWidth={1.6} />}
+            submenu={groupProfiles.map(profile => {
+              const typeLabel = PROFILE_TYPE_ICONS[profile.terminalType] || profile.terminalType.toUpperCase();
+              return (
+                <AppContextMenuItem
+                  key={profile.id}
+                  typeBadge={typeLabel}
+                  title={profile.startupCommands?.filter(Boolean).join(' && ') || profile.name}
+                  onClick={() => {
+                    useAppStore.getState().setLastClickRegion('tab');
+                    onStartTerminal(profile);
+                  }}
                 >
                   {profile.name}
-                </span>
-              </div>
-            );
-          })}
+                </AppContextMenuItem>
+              );
+            })}
+          >
+            启动项目配置
+          </AppContextMenuItem>
         </>
       )}
-      {((project && projectPath) || groupProfiles.length > 0) && (
-        <div className="context-menu-separator" />
-      )}
-      {project && projectPath && (
+      {hasLaunch && projectPath && (
         <>
+          <AppContextMenuSeparator />
           {supportsSystemExplorerOpen() && (
-            <div className="context-menu-item" onClick={async () => {
-              onClose();
+            <AppContextMenuItem icon={<FolderOpen size={14} strokeWidth={1.6} />} onClick={async () => {
               try { await openInExplorer(projectPath); }
               catch (err) { console.error(err); }
-            }}>打开目录</div>
+            }}>
+              在资源管理器中显示
+            </AppContextMenuItem>
           )}
-          <div className="context-menu-item" onClick={() => {
+          <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => {
             navigator.clipboard.writeText(projectPath).catch(() => {});
-            onClose();
-          }}>复制启动路径</div>
+          }}>
+            复制项目路径
+          </AppContextMenuItem>
+          <AppContextMenuItem icon={<Pin size={14} strokeWidth={1.6} />} onClick={() => { void handleTogglePin(); }}>
+            {project?.pinned ? '取消置顶' : '置顶'}
+          </AppContextMenuItem>
         </>
       )}
-      <div className="context-menu-item" onClick={() => { onAddProfile(groupName); onClose(); }}>
-        添加配置
-      </div>
-      <div className="context-menu-item" onClick={() => { onEditProject(groupName); onClose(); }}>
-        编辑项目
-      </div>
-      {!hasProfiles && (
-        <div className="context-menu-item danger" onClick={() => { onDeleteProject(groupName); onClose(); }}>
-          删除项目
-        </div>
-      )}
-    </div>
+      <AppContextMenuSeparator />
+      <AppContextMenuItem icon={<Plus size={14} strokeWidth={1.6} />} onClick={() => onAddProfile(groupName)}>
+        添加配置…
+      </AppContextMenuItem>
+      <AppContextMenuItem icon={<Pencil size={14} strokeWidth={1.6} />} onClick={() => onEditProject(groupName)}>
+        编辑项目…
+      </AppContextMenuItem>
+      <AppContextMenuItem
+        icon={hiddenProjects.has(groupName)
+          ? <Eye size={14} strokeWidth={1.6} />
+          : <EyeOff size={14} strokeWidth={1.6} />}
+        onClick={() => {
+          setProjectHidden(groupName, !hiddenProjects.has(groupName));
+          onClose();
+        }}
+      >
+        {hiddenProjects.has(groupName) ? '显示项目' : '隐藏项目'}
+      </AppContextMenuItem>
+      <AppContextMenuSeparator />
+      <AppContextMenuItem
+        icon={<Trash2 size={14} strokeWidth={1.6} />}
+        danger
+        disabled={hasProfiles}
+        title={hasProfiles ? '请先移除分组内的配置后再删除项目' : undefined}
+        onClick={() => {
+          if (hasProfiles) return;
+          onDeleteProject(groupName);
+          onClose();
+        }}
+      >
+        删除项目…
+      </AppContextMenuItem>
+    </AppContextMenu>
   );
 };

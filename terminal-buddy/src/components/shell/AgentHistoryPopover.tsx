@@ -1,19 +1,18 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type RefObject,
 } from 'react';
-import { createPortal } from 'react-dom';
 import { listen } from './../../services/remoteWorkspace/events';
 import { Play, RefreshCw, Star, X } from 'lucide-react';
 import { AgentIcon } from '../agent-chat/AgentIcon';
 import { ConfirmDialog } from '../shared/Dialog';
 import { ClaudeExportDialog } from '../claude-history/ClaudeExportDialog';
 import { SessionContextMenuItems } from '../claude-history/SessionContextMenuItems';
+import { AppContextMenu } from '../shared/context-menu';
 import { useAgentSessionActions } from '../claude-history/useAgentSessionActions';
 import { AGENT_HISTORY_AUTO_ARCHIVED_EVENT, sessionHistory } from '../../services/sessionHistory';
 import {
@@ -23,7 +22,6 @@ import {
 import { formatSessionTokens } from '../../utils/asyncAction';
 import { useAppStore } from '../../stores/appStore';
 import { resumedAntigravitySessionId } from '../../utils/antigravityLaunch';
-import { fitContextMenuToViewport } from '../../utils/contextMenu';
 import { projectForDirectory } from '../../utils/projectPath';
 import type { SessionHistoryProvider } from '../../types';
 import './AgentHistoryPopover.css';
@@ -113,7 +111,6 @@ export function AgentHistoryPopover({
   const [exportTarget, setExportTarget] = useState<ClaudeSessionItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ClaudeSessionItem | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const requestRef = useRef(0);
   const modalOpenRef = useRef(false);
@@ -215,19 +212,13 @@ export function AgentHistoryPopover({
       const target = event.target as Node;
       if (popoverRef.current?.contains(target) || anchorRef.current?.contains(target)) return;
       // 右键菜单及其子菜单通过 portal 挂在 body 下，不算「外部点击」。
-      if (menuRef.current?.contains(target)) return;
-      if (target instanceof Element && target.closest('.claude-model-submenu')) return;
+      if (target instanceof Element && target.closest('.app-context-menu')) return;
       onClose();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       // 模态框或行内重命名激活时把 Escape 留给它们处理。
       if (modalOpenRef.current || renamingRef.current) return;
-      // 右键菜单打开时先收菜单，再按一次才关浮层。
-      if (menuRef.current) {
-        setContextMenu(null);
-        return;
-      }
       onClose();
     };
     const handleResize = () => {
@@ -243,45 +234,12 @@ export function AgentHistoryPopover({
     };
   }, [anchorRef, onClose]);
 
-  // 点击菜单/子菜单以外的位置收起右键菜单。
-  useEffect(() => {
-    if (!contextMenu) return;
-    const dismiss = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (menuRef.current?.contains(target)) return;
-      if (target instanceof Element && target.closest('.claude-model-submenu')) return;
-      setContextMenu(null);
-    };
-    document.addEventListener('pointerdown', dismiss);
-    return () => document.removeEventListener('pointerdown', dismiss);
-  }, [contextMenu]);
-
   // 右键菜单里的「指定模型恢复」需要供应商/模型目录：打开菜单时刷新一次。
   useEffect(() => {
     if (!contextMenu) return;
     if (provider === 'claude') void refreshClaudeLaunchTargets();
     else if (provider === 'codex') void refreshCodexLaunchTargets();
   }, [contextMenu, provider, refreshClaudeLaunchTargets, refreshCodexLaunchTargets]);
-
-  // 首帧按鼠标位置渲染，量出真实尺寸后再贴边修正（模型数量决定菜单高度，不能预估）。
-  // 供应商目录异步到达会让菜单变高，用 ResizeObserver 再校正一次。
-  useLayoutEffect(() => {
-    const menu = menuRef.current;
-    if (!menu || !contextMenu) return;
-    const reposition = () => {
-      const { width, height } = menu.getBoundingClientRect();
-      const pos = fitContextMenuToViewport(contextMenu.anchorX, contextMenu.anchorY, width, height);
-      setContextMenu(current => {
-        if (!current) return current;
-        if (Math.abs(pos.x - current.x) <= 0.5 && Math.abs(pos.y - current.y) <= 0.5) return current;
-        return { ...current, x: pos.x, y: pos.y };
-      });
-    };
-    reposition();
-    const observer = new ResizeObserver(reposition);
-    observer.observe(menu);
-    return () => observer.disconnect();
-  }, [contextMenu]);
 
   const liveSessionIds = useMemo(() => {
     const set = new Set<string>();
@@ -572,18 +530,12 @@ export function AgentHistoryPopover({
         <span>{`${visibleItems.length} 条 · 双击恢复 · 右键更多操作`}</span>
       </div>
 
-      {contextMenu && contextMenuItem && createPortal(
-        <div
-          ref={menuRef}
-          className="claude-hist-context agent-history-context"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={event => event.stopPropagation()}
-          onContextMenu={event => event.preventDefault()}
-        >
+      {contextMenu && contextMenuItem && (
+        <AppContextMenu x={contextMenu.x} y={contextMenu.y} onClose={() => setContextMenu(null)} zIndex={9300} minWidth={208} ariaLabel="历史会话菜单">
           <SessionContextMenuItems
             provider={provider}
             item={contextMenuItem}
-            submenuClassName="agent-history-model-submenu"
+            resumeHint="Enter"
             onCloseMenu={() => setContextMenu(null)}
             onBeforeOpenSettings={onClose}
             onResume={item => { void resumeItem(item); }}
@@ -598,8 +550,7 @@ export function AgentHistoryPopover({
             onToggleFlag={(item, flags) => { void handleToggleFlag(item, flags); }}
             onDelete={setDeleteTarget}
           />
-        </div>,
-        document.body,
+        </AppContextMenu>
       )}
 
       {exportTarget && (

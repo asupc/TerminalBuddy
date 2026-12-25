@@ -268,8 +268,8 @@ export const WorkspaceRunBar: FC<WorkspaceRunBarProps> = ({
           <button
             type="button"
             className={`wrb-icon-btn${rightHistoryPinned ? ' active' : ''}`}
-            title={rightHistoryPinned ? '隐藏 Agent 会话历史' : '显示 Agent 会话历史'}
-            aria-label={rightHistoryPinned ? '隐藏 Agent 会话历史' : '显示 Agent 会话历史'}
+            title={rightHistoryPinned ? '隐藏上下文检查器（历史 / 变更 / 遥测）' : '显示上下文检查器（历史 / 变更 / 遥测）'}
+            aria-label={rightHistoryPinned ? '隐藏上下文检查器' : '显示上下文检查器'}
             aria-pressed={rightHistoryPinned}
             onClick={onToggleRightHistory}
           >

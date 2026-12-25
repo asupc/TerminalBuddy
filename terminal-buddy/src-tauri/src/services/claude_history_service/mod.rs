@@ -664,34 +664,127 @@ fn search_in(
     Ok(hits)
 }
 
-pub fn get_replay(session_id: &str, offset: usize, limit: usize) -> Result<ClaudeReplayPage, String> {
-    let conn = DatabaseService::open()?;
-    let row = conn
-        .query_row(
-            "SELECT s.file_path, s.title, s.first_prompt, s.project_dir, s.model,
-                    s.input_tokens, s.output_tokens, s.started_at, s.updated_at, m.custom_title
-             FROM claude_sessions s
-             LEFT JOIN claude_session_meta m ON m.session_id = s.session_id
-             WHERE s.session_id = ?1",
-            [session_id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, i64>(5)?,
-                    row.get::<_, i64>(6)?,
-                    row.get::<_, Option<i64>>(7)?,
-                    row.get::<_, i64>(8)?,
-                    row.get::<_, Option<String>>(9)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(|error| format!("查询 Claude 会话失败: {}", error))?
-        .ok_or_else(|| "会话记录不存在（可能已被删除）".to_string())?;
+type ReplayRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+    i64,
+    i64,
+    Option<i64>,
+    i64,
+    Option<String>,
+);
+
+fn load_replay_row(conn: &Connection, session_id: &str) -> Result<Option<ReplayRow>, String> {
+    conn.query_row(
+        "SELECT s.file_path, s.title, s.first_prompt, s.project_dir, s.model,
+                s.input_tokens, s.output_tokens, s.started_at, s.updated_at, m.custom_title
+         FROM claude_sessions s
+         LEFT JOIN claude_session_meta m ON m.session_id = s.session_id
+         WHERE s.session_id = ?1",
+        [session_id],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, Option<i64>>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, Option<String>>(9)?,
+            ))
+        },
+    )
+    .optional()
+    .map_err(|error| format!("查询 Claude 会话失败: {}", error))
+}
+
+fn valid_session_id(session_id: &str) -> bool {
+    !session_id.trim().is_empty()
+        && session_id != "."
+        && session_id != ".."
+        && !session_id.contains(['/', '\\'])
+}
+
+/// 索引只在做历史面板扫描时增量更新；刚从原生会话转到 CLI 终端的会话可能尚未入索引。
+/// 回放/接管未命中时按 `<session_id>.jsonl` 文件名精确定位并单文件补索引，避免全量扫描。
+fn index_session_in_projects_dir(
+    conn: &Connection,
+    projects_dir: &Path,
+    session_id: &str,
+) -> Result<bool, String> {
+    if !valid_session_id(session_id) {
+        return Ok(false);
+    }
+    let entries = match fs::read_dir(projects_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("读取 Claude 项目目录失败: {}", error)),
+    };
+    let mut candidates: Vec<(PathBuf, fs::Metadata)> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if !kind.is_dir() { continue; }
+        let path = entry.path().join(format!("{session_id}.jsonl"));
+        if let Ok(meta) = fs::metadata(&path) {
+            if meta.is_file() {
+                candidates.push((path, meta));
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    candidates.sort_by_key(|(_, meta)| {
+        std::cmp::Reverse(meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis()))
+    });
+    let (path, meta) = &candidates[0];
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|since| since.as_millis() as i64)
+        .unwrap_or(0);
+    let file = SessionFile {
+        session_id: session_id.to_string(),
+        path: path.clone(),
+        mtime,
+        size: meta.len() as i64,
+    };
+    ensure_analyzer_version(conn)?;
+    let _guard = index_lock()?;
+    index_files(conn, &[&file])?;
+    Ok(true)
+}
+
+fn index_missing_session(conn: &Connection, session_id: &str) -> Result<bool, String> {
+    let root = projects_root()?;
+    index_session_in_projects_dir(conn, &root, session_id)
+}
+
+fn get_replay_with<F>(
+    conn: &Connection,
+    session_id: &str,
+    offset: usize,
+    limit: usize,
+    on_missing: F,
+) -> Result<ClaudeReplayPage, String>
+where
+    F: FnOnce(&Connection) -> Result<bool, String>,
+{
+    let row = match load_replay_row(conn, session_id)? {
+        Some(row) => Some(row),
+        None => {
+            on_missing(conn)?;
+            load_replay_row(conn, session_id)?
+        }
+    }
+    .ok_or_else(|| "会话记录不存在（可能已被删除）".to_string())?;
     let (file_path, title, first_prompt, project_dir, model, input_tokens, output_tokens, started_at, updated_at, custom_title) = row;
 
     let content = fs::read_to_string(&file_path)
@@ -718,6 +811,13 @@ pub fn get_replay(session_id: &str, offset: usize, limit: usize) -> Result<Claud
         output_tokens,
         started_at,
         updated_at,
+    })
+}
+
+pub fn get_replay(session_id: &str, offset: usize, limit: usize) -> Result<ClaudeReplayPage, String> {
+    let conn = DatabaseService::open()?;
+    get_replay_with(&conn, session_id, offset, limit, |conn| {
+        index_missing_session(conn, session_id)
     })
 }
 

@@ -206,11 +206,7 @@ fn parse_thread_names(content: &str) -> HashMap<String, String> {
     names
 }
 
-fn scan_root(
-    conn: &Connection,
-    root: &Path,
-    limit: usize,
-) -> Result<SessionHistoryScanResult, String> {
+fn ensure_analyzer_version(conn: &Connection) -> Result<(), String> {
     let version = conn
         .query_row(
             "SELECT value FROM codex_index_state WHERE key = 'analyzer_version'",
@@ -230,6 +226,140 @@ fn scan_root(
             .map_err(|error| error.to_string())?;
         transaction.commit().map_err(|error| error.to_string())?;
     }
+    Ok(())
+}
+
+fn index_file(conn: &Connection, file: &SessionFile) -> Result<bool, String> {
+    let Ok(content) = fs::read_to_string(&file.path) else {
+        return Ok(false);
+    };
+    let transcript = codex_transcript::parse(&content);
+    let item = SessionHistoryItem {
+        session_id: file.id.clone(),
+        project_dir: transcript.project_dir,
+        file_path: file.path.to_string_lossy().into_owned(),
+        title: transcript
+            .title
+            .unwrap_or_else(|| format!("Codex 会话 {}", excerpt(&file.id, 8))),
+        custom_title: None,
+        started_at: transcript.started_at,
+        updated_at: transcript.updated_at.unwrap_or(file.mtime),
+        message_count: transcript.messages.len() as i64,
+        input_tokens: transcript.input_tokens,
+        output_tokens: transcript.output_tokens,
+        model: transcript.model,
+        starred: false,
+        archived: file.archived,
+    };
+    let json = serde_json::to_string(&item).map_err(|error| error.to_string())?;
+    let transaction = conn
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    transaction.execute(
+        "INSERT INTO codex_sessions (session_id, file_path, file_mtime, file_size, project_dir, updated_at, item_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(session_id) DO UPDATE SET file_path=excluded.file_path, file_mtime=excluded.file_mtime,
+         file_size=excluded.file_size, project_dir=excluded.project_dir, updated_at=excluded.updated_at, item_json=excluded.item_json",
+        params![file.id, item.file_path, file.mtime, file.size, item.project_dir, item.updated_at, json],
+    ).map_err(|error| format!("写入 Codex 会话索引失败: {error}"))?;
+    transaction
+        .execute(
+            "DELETE FROM codex_messages WHERE session_id = ?1",
+            [&file.id],
+        )
+        .map_err(|error| error.to_string())?;
+    {
+        let mut insert = transaction.prepare("INSERT INTO codex_messages (session_id, seq, content, timestamp) VALUES (?1, ?2, ?3, ?4)")
+            .map_err(|error| error.to_string())?;
+        for message in transcript.messages {
+            let text = std::iter::once(message.text)
+                .chain(
+                    message
+                        .tools
+                        .into_iter()
+                        .map(|tool| format!("{} {}", tool.name, tool.summary)),
+                )
+                .collect::<Vec<_>>()
+                .join("\n");
+            insert
+                .execute(params![file.id, message.seq, text, message.timestamp])
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    transaction
+        .commit()
+        .map_err(|error| format!("提交 Codex 会话索引失败: {error}"))?;
+    Ok(true)
+}
+
+/// 按 session_id 在 rollout 文件名后缀中定向查找并补索引单个会话（未做全量扫描时不误报不存在）。
+fn index_session_in_root(
+    conn: &Connection,
+    root: &Path,
+    target_id: &str,
+) -> Result<bool, String> {
+    if target_id.trim().is_empty()
+        || target_id == "."
+        || target_id == ".."
+        || target_id.contains(['/', '\\'])
+    {
+        return Ok(false);
+    }
+    let suffix = format!("{target_id}.jsonl");
+    let mut stack: Vec<(PathBuf, bool)> = vec![
+        (root.join("sessions"), false),
+        (root.join("archived_sessions"), true),
+    ];
+    let mut candidates: Vec<SessionFile> = Vec::new();
+    while let Some((dir, archived)) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("读取 Codex 会话目录 {} 失败: {error}", dir.display())),
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = entry.path();
+            if kind.is_dir() {
+                stack.push((path, archived));
+                continue;
+            }
+            if !kind.is_file() { continue; }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with("rollout-") || !name.ends_with(&suffix) {
+                continue;
+            }
+            if session_id(&path).as_deref() != Some(target_id) { continue; }
+            let Ok(metadata) = entry.metadata() else { continue };
+            let mtime = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0);
+            candidates.push(SessionFile {
+                id: target_id.to_string(),
+                path,
+                mtime,
+                size: metadata.len() as i64,
+                archived,
+            });
+        }
+    }
+    candidates.sort_by_key(|file| (file.archived, std::cmp::Reverse(file.mtime)));
+    let Some(best) = candidates.first() else { return Ok(false) };
+    ensure_analyzer_version(conn)?;
+    let _guard = index_lock()?;
+    index_file(conn, best)
+}
+
+fn scan_root(
+    conn: &Connection,
+    root: &Path,
+    limit: usize,
+) -> Result<SessionHistoryScanResult, String> {
+    ensure_analyzer_version(conn)?;
     let existing = {
         let mut statement = conn
             .prepare("SELECT file_path, session_id, file_mtime, file_size FROM codex_sessions")
@@ -279,66 +409,9 @@ fn scan_root(
     outdated.sort_by(|a, b| b.mtime.cmp(&a.mtime));
     let mut updated = 0;
     for file in outdated.iter().take(limit) {
-        let Ok(content) = fs::read_to_string(&file.path) else {
-            continue;
-        };
-        let transcript = codex_transcript::parse(&content);
-        let item = SessionHistoryItem {
-            session_id: file.id.clone(),
-            project_dir: transcript.project_dir,
-            file_path: file.path.to_string_lossy().into_owned(),
-            title: transcript
-                .title
-                .unwrap_or_else(|| format!("Codex 会话 {}", excerpt(&file.id, 8))),
-            custom_title: None,
-            started_at: transcript.started_at,
-            updated_at: transcript.updated_at.unwrap_or(file.mtime),
-            message_count: transcript.messages.len() as i64,
-            input_tokens: transcript.input_tokens,
-            output_tokens: transcript.output_tokens,
-            model: transcript.model,
-            starred: false,
-            archived: file.archived,
-        };
-        let json = serde_json::to_string(&item).map_err(|error| error.to_string())?;
-        let transaction = conn
-            .unchecked_transaction()
-            .map_err(|error| error.to_string())?;
-        transaction.execute(
-            "INSERT INTO codex_sessions (session_id, file_path, file_mtime, file_size, project_dir, updated_at, item_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(session_id) DO UPDATE SET file_path=excluded.file_path, file_mtime=excluded.file_mtime,
-             file_size=excluded.file_size, project_dir=excluded.project_dir, updated_at=excluded.updated_at, item_json=excluded.item_json",
-            params![file.id, item.file_path, file.mtime, file.size, item.project_dir, item.updated_at, json],
-        ).map_err(|error| format!("写入 Codex 会话索引失败: {error}"))?;
-        transaction
-            .execute(
-                "DELETE FROM codex_messages WHERE session_id = ?1",
-                [&file.id],
-            )
-            .map_err(|error| error.to_string())?;
-        {
-            let mut insert = transaction.prepare("INSERT INTO codex_messages (session_id, seq, content, timestamp) VALUES (?1, ?2, ?3, ?4)")
-                .map_err(|error| error.to_string())?;
-            for message in transcript.messages {
-                let text = std::iter::once(message.text)
-                    .chain(
-                        message
-                            .tools
-                            .into_iter()
-                            .map(|tool| format!("{} {}", tool.name, tool.summary)),
-                    )
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                insert
-                    .execute(params![file.id, message.seq, text, message.timestamp])
-                    .map_err(|error| error.to_string())?;
-            }
+        if index_file(conn, file)? {
+            updated += 1;
         }
-        transaction
-            .commit()
-            .map_err(|error| format!("提交 Codex 会话索引失败: {error}"))?;
-        updated += 1;
     }
     let seen: HashSet<_> = files.iter().map(|file| file.id.as_str()).collect();
     let mut statement = conn
@@ -481,13 +554,26 @@ fn item_in(
     STORE.get_item(conn, Some(names), session_id)
 }
 
-pub fn get_replay(
+fn get_replay_with<F>(
+    conn: &Connection,
+    root: &Path,
     session_id: &str,
     offset: usize,
     limit: usize,
-) -> Result<SessionReplayPage, String> {
-    let root = super::codex_provider_service::resolve_config_dir()?;
-    let item = item_in(&DatabaseService::open()?, &thread_names(&root), session_id)?;
+    on_missing: F,
+) -> Result<SessionReplayPage, String>
+where
+    F: FnOnce(&Connection, &Path, &str) -> Result<bool, String>,
+{
+    let names = thread_names(root);
+    let item = match item_in(conn, &names, session_id) {
+        Ok(item) => Some(item),
+        Err(_) => {
+            on_missing(conn, root, session_id)?;
+            item_in(conn, &names, session_id).ok()
+        }
+    }
+    .ok_or_else(|| format!("{} 会话记录不存在（可能已被删除）", STORE.label))?;
     let content = fs::read_to_string(&item.file_path)
         .map_err(|error| format!("读取 Codex 会话失败: {error}"))?;
     let transcript = codex_transcript::parse(&content);
@@ -508,6 +594,15 @@ pub fn get_replay(
         started_at: transcript.started_at.or(item.started_at),
         updated_at: transcript.updated_at.unwrap_or(item.updated_at),
     })
+}
+
+pub fn get_replay(
+    session_id: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<SessionReplayPage, String> {
+    let root = super::codex_provider_service::resolve_config_dir()?;
+    get_replay_with(&DatabaseService::open()?, &root, session_id, offset, limit, index_session_in_root)
 }
 
 pub fn rename_session(session_id: &str, title: &str) -> Result<(), String> {
@@ -809,5 +904,30 @@ mod tests {
         let markdown = render_markdown_for_assistant("标题", "/work", None, 1, &messages, "Codex");
         assert!(markdown.contains("## Codex"));
         assert!(!markdown.contains("## Claude"));
+    }
+    #[test]
+    fn get_replay_indexes_unindexed_rollout_on_demand() {
+        let fixture = Fixture::new();
+        let conn = fixture.connection();
+        let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        fixture.write(
+            &format!("sessions/2026/12/25/rollout-2026-12-25-{id}.jsonl"),
+            id,
+            r"D:\proj",
+            "接管回原生",
+        );
+
+        let page = get_replay_with(&conn, &fixture.0, id, 0, 10, index_session_in_root)
+            .expect("未全量扫描时按需补索引并回放成功");
+        assert_eq!(page.project_dir, r"D:\proj");
+        assert!(!page.messages.is_empty());
+
+        let cached = get_replay_with(&conn, &fixture.0, id, 0, 1, |_, _, _| panic!("不应重复补索引"))
+            .expect("已入索引直接回放");
+        assert_eq!(cached.total, page.total);
+
+        let missing = get_replay_with(&conn, &fixture.0, "missing-id", 0, 1, index_session_in_root);
+        assert!(missing.unwrap_err().contains("会话记录不存在"));
+        assert!(!index_session_in_root(&conn, &fixture.0, "../escape").unwrap());
     }
 }

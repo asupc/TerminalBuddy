@@ -1,4 +1,5 @@
-import { FC, type ReactNode } from 'react';
+import { type FC } from 'react';
+import { Terminal } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { openTerminalInDir } from '../../utils/openTerminalInDir';
 import { openNewAgentSession } from '../../utils/openAgentChat';
@@ -6,6 +7,7 @@ import { projectEnabledAgents, projectModelSources, type Project } from '../../t
 import { useAgentAvailability } from '../../hooks/useAgentAvailability';
 import { ClaudeModelMenuSection } from './ClaudeModelMenuSection';
 import { AntigravityAccountMenuSection } from './AntigravityAccountMenuSection';
+import { AppContextMenuItem, AppContextMenuSeparator } from './context-menu';
 
 export type TrackProjectAgentLaunch = (launch: () => Promise<string | undefined>) => void;
 
@@ -15,17 +17,14 @@ interface ProjectLaunchMenuItemsProps {
   /** 任一启动项被点击后的回调，外层负责关闭菜单。 */
   onLaunched: () => void;
   onAgentLaunch?: TrackProjectAgentLaunch;
-  /** 紧接命令行入口展示的菜单项。 */
-  afterCommandLine?: ReactNode;
 }
 
 /**
- * 项目右键菜单的「启动」区：命令行 / Claude·Codex 模型 / Antigravity CLI。
- * 「项目与命令」面板的项目右键和会话标签栏「新建配置终端」的项目悬停菜单共用，
- * 保证两处的启动行为与菜单内容始终同步。
- * 已有的原生会话不在这里列出：聊天标签会持久化并归在项目的标签分组下。
+ * 项目右键菜单的「启动」区：在终端中打开、Claude/Codex 默认供应商模型一级平铺（一键直达），
+ * 非默认供应商收进「其他供应商 ›」，Antigravity 账号收进子菜单。
+ * 「项目与命令」面板的项目右键和其他启动入口共用，保证两处的启动行为与菜单内容始终同步。
  */
-export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ project, onLaunched, onAgentLaunch, afterCommandLine }) => {
+export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ project, onLaunched, onAgentLaunch }) => {
   // 直接读取启动时加载的环境缓存；尚未确认可用时隐藏反重力入口。
   const agentAvailability = useAgentAvailability();
   const showAntigravity = projectEnabledAgents(project).antigravity && agentAvailability?.antigravity === true;
@@ -54,30 +53,31 @@ export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ projec
 
   return (
     <>
-      <div className="context-menu-item" onClick={() => {
+      <AppContextMenuItem icon={<Terminal size={14} strokeWidth={1.6} />} onClick={() => {
         // 启动后焦点转到新会话：状态栏不再跟随「项目与命令」面板的选中项。
         useAppStore.getState().setLastClickRegion('tab');
         onLaunched();
         void openTerminalInDir(project.path, { groupName: project.name }).catch(console.error);
-      }}>命令行</div>
-      {afterCommandLine}
+      }}>
+        在终端中打开
+      </AppContextMenuItem>
+      <AppContextMenuSeparator />
       {projectModelSources(project)
         .filter(source => agentAvailability?.[source] ?? true)
         .map(source => (
-        <ClaudeModelMenuSection
-          key={source}
-          source={source}
-          itemClassName="context-menu-item"
-          separatorClassName="context-menu-separator"
-          title={source === 'claude' ? 'Claude 模型' : 'Codex 模型'}
-          onPickModel={(providerId, modelId, effort) => launchAgent(source, providerId, modelId, effort)}
-          onGotoProviders={() => gotoProvidersSettings(source)}
-        />
-      ))}
+          <ClaudeModelMenuSection
+            key={source}
+            source={source}
+            mode="flat-default"
+            title={source === 'claude' ? 'Claude 模型' : 'Codex 模型'}
+            onPickModel={(providerId, modelId, effort) => launchAgent(source, providerId, modelId, effort)}
+            onGotoProviders={() => gotoProvidersSettings(source)}
+          />
+        ))}
       {showAntigravity && (
         <AntigravityAccountMenuSection
-          itemClassName="context-menu-item"
-          separatorClassName="context-menu-separator"
+          mode="submenu"
+          title="Antigravity 账号"
           onPickAccount={(accountId) => {
             const providerId = accountId ? `antigravity:${accountId}` : 'default:antigravity';
             launchAgent('antigravity', providerId, '');

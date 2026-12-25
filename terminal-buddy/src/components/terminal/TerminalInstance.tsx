@@ -21,7 +21,6 @@ import './TerminalInstance.css';
 import { resolveSplitFontSize, recolorCodexInputBuffer } from './instance-utils';
 import {
   TerminalContextMenuState, RightClickPasteState,
-  fitFloatingElementToViewport,
   hasTuiInputChrome,
   installStableImeAnchor,
   resolveCdTarget, detectAndTrackCd,
@@ -110,7 +109,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const windowMode = useAppStore(s => s.windowMode);
-  const contextMenuRef = useRef<HTMLDivElement>(null);
   const colorThemeRef = useRef(colorTheme);
   const codexTuiRef = useRef(false);
   const rightClickPasteRef = useRef<RightClickPasteState>({
@@ -146,36 +144,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     sendPastedText(text, submit);
     xtermRef.current?.focus();
   }, [sendPastedText]);
-
-  const adjustTerminalContextMenuPosition = useCallback(() => {
-    if (!contextMenu.visible) return;
-    const menu = contextMenuRef.current;
-    if (!menu) return;
-
-    const { width: menuWidth, height: menuHeight } = menu.getBoundingClientRect();
-    const next = fitFloatingElementToViewport(
-      contextMenu.anchorX,
-      contextMenu.anchorY,
-      contextMenu.anchorY,
-      menuWidth,
-      menuHeight
-    );
-
-    if (next.x !== contextMenu.x || next.y !== contextMenu.y) {
-      setContextMenu(prev => prev.visible ? { ...prev, ...next } : prev);
-    }
-  }, [contextMenu]);
-
-
-  useLayoutEffect(() => {
-    adjustTerminalContextMenuPosition();
-  }, [adjustTerminalContextMenuPosition]);
-
-  useEffect(() => {
-    if (!contextMenu.visible) return;
-    window.addEventListener('resize', adjustTerminalContextMenuPosition);
-    return () => window.removeEventListener('resize', adjustTerminalContextMenuPosition);
-  }, [contextMenu.visible, adjustTerminalContextMenuPosition]);
 
   const applyXtermTheme = useCallback((term: Terminal) => {
     const currentTheme = colorThemeRef.current;
@@ -786,11 +754,14 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     searchAddonRef.current?.clearDecorations();
   }, []);
 
-  const handleContextMenuAction = useCallback((action: 'copy' | 'paste') => {
+  const handleContextMenuAction = useCallback((action: 'copy' | 'paste' | 'selectAll') => {
     const terminal = xtermRef.current;
     if (!terminal) return;
     if (action === 'copy') {
       if (contextMenu.selection) copyDesktopSelection(contextMenu.selection);
+      terminal.focus();
+    } else if (action === 'selectAll') {
+      terminal.selectAll();
       terminal.focus();
     } else if (!readOnlyRef.current) {
       void pasteFromClipboard().then((result) => {
@@ -805,20 +776,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
     }
     setContextMenu({ x: 0, y: 0, anchorX: 0, anchorY: 0, visible: false });
   }, [contextMenu.selection, sendPastedText, terminalId]);
-
-  // Close context menu on click outside, keydown, or scroll
-  useEffect(() => {
-    if (!contextMenu.visible) return;
-    const close = () => setContextMenu({ x: 0, y: 0, anchorX: 0, anchorY: 0, visible: false });
-    document.addEventListener('click', close, { once: true });
-    document.addEventListener('keydown', close);
-    document.addEventListener('wheel', close);
-    return () => {
-      document.removeEventListener('click', close);
-      document.removeEventListener('keydown', close);
-      document.removeEventListener('wheel', close);
-    };
-  }, [contextMenu.visible]);
 
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
@@ -852,7 +809,6 @@ export const TerminalInstance: FC<TerminalInstanceProps> = memo(({
         onCloseSearch={handleCloseSearch}
         contextMenu={contextMenu}
         setContextMenu={setContextMenu}
-        contextMenuRef={contextMenuRef}
         readOnly={readOnly}
         onContextMenuAction={handleContextMenuAction}
         pasteImageOpen={pasteImageOpen}

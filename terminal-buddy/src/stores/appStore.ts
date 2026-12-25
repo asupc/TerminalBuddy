@@ -374,14 +374,18 @@ export interface AppState {
 	configPanelVisible: boolean;
 	fileTreeVisible: boolean;
 	historyPanelVisible: boolean;
-	/** 最近一次显式指定的历史来源；状态栏 Agent 历史入口用它切到对应 Agent。 */
+	/** 最近一次显式指定的历史来源；openHistoryPanel 用它切到对应 Agent。 */
 	historyPanelProvider: SessionHistoryProvider | null;
-	/** 每次请求聚焦历史面板自增；侧栏风格据此把面板切到前台。 */
+	/** 每次请求打开右侧检查器历史 Tab 自增，供宿主聚焦/兜底展开。 */
 	historyPanelFocusToken: number;
 	toggleConfigPanel: () => void;
 	toggleFileTree: () => void;
 	toggleHistoryPanel: () => void;
-	/** 打开（并聚焦）会话历史面板，可指定要展示的 Agent 来源。 */
+	/** 切换右侧上下文检查器（全皮肤、全布局通用，持久化 agentRightHistoryPinned）。 */
+	toggleRightHistory: () => void;
+	/** 收起右侧上下文检查器。 */
+	closeRightHistory: () => void;
+	/** 打开右侧上下文检查器并切到「历史」Tab，可指定要展示的 Agent 来源；所有皮肤通用。 */
 	openHistoryPanel: (provider?: SessionHistoryProvider) => void;
 
 	// Config panel search

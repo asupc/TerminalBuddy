@@ -1,11 +1,11 @@
-import { FC, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { FC, useEffect } from 'react';
+import { ArrowLeftRight, Copy, FolderOpen, Pencil, Pin, SquareTerminal, X, XCircle } from 'lucide-react';
 import { isTerminalWorking, useAppStore } from '../../stores/appStore';
 import { showConfirm } from '../../services/dialog';
 import { useTaskSummaryStore } from '../../stores/taskSummaryStore';
 import { effectiveProfilePath } from '../../utils/projectPath';
 import { openTerminalInDir } from '../../utils/openTerminalInDir';
 import { withoutResumeArgs } from '../../utils/commandParams';
-import { fitContextMenuToViewport } from '../../utils/contextMenu';
 import { inheritableClaudeArgs, isClaudeCommand, isClaudeLaunchProfile, isModelRefLocalType, parseClaudeRef } from '../../utils/claudeLaunch';
 import { getTaskLaunchInfo } from '../../utils/taskLaunchInfo';
 import { currentClaudeCommand } from '../../utils/agentCommands';
@@ -22,6 +22,7 @@ import { resumeClaudeSession } from '../claude-history/resumeClaudeSession';
 import { resumedCodexSessionId } from '../../utils/codexLaunch';
 import { resumedAntigravitySessionId } from '../../utils/antigravityLaunch';
 import { handoffTerminalToNativeSession } from '../../utils/agentTerminalHandoff';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 
 interface TabContextMenuProps {
   x: number;
@@ -59,8 +60,6 @@ export const TabContextMenu: FC<TabContextMenuProps> = ({
   const refreshClaudeLaunchTargets = useAppStore(s => s.refreshClaudeLaunchTargets);
   const taskSummary = useTaskSummaryStore(s => s.summaries[sessionId]);
   const taskProvider = useTaskSummaryStore(s => s.providers[sessionId]);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ x, y });
 
   const profile = session && session.sessionType !== 'editor'
     ? profiles.find(p => p.id === session.profileId)
@@ -118,14 +117,6 @@ export const TabContextMenu: FC<TabContextMenuProps> = ({
       void refreshClaudeLaunchTargets();
     }
   }, [isClaudeSession, claudeLaunchTargetsLoaded, refreshClaudeLaunchTargets]);
-
-  useLayoutEffect(() => {
-    const menu = menuRef.current;
-    if (!menu) return;
-    const { width: menuWidth, height: menuHeight } = menu.getBoundingClientRect();
-    const next = fitContextMenuToViewport(x, y, menuWidth, menuHeight);
-    setPos(prev => (prev.x === next.x && prev.y === next.y ? prev : next));
-  }, [x, y, isClaudeSession, claudeLaunchTargetsLoaded]);
 
   const closeReplacedTerminal = () => {
     if (!session) return;
@@ -253,22 +244,38 @@ export const TabContextMenu: FC<TabContextMenuProps> = ({
     }
   };
 
+  const isEditor = session?.sessionType === 'editor';
+  const isLocalShell = isModelRefLocalType(profile?.terminalType || session?.terminalType || '');
+  const rawPath = isEditor
+    ? (session && /^([a-zA-Z]:[\\/]|\/|\\\\)/.test(session.profileId) ? session.profileId : '')
+    : ((profile && effectiveProfilePath(profile, useAppStore.getState().projects))
+      || useAppStore.getState().sessionDirectories[sessionId]
+      || session?.startupPath
+      || '');
+  const launchPath = !isEditor && isLocalShell ? rawPath : '';
+  const editorPath = isEditor ? rawPath : '';
+
+  const handleTogglePin = (target: TerminalSession) => {
+    if (onTogglePin) onTogglePin(target);
+    else useAppStore.getState().updateSession(target.id, { pinned: !target.pinned });
+  };
+
   return (
-    <div ref={menuRef} className="context-menu" style={{ left: pos.x, top: pos.y }}>
-      <div className="context-menu-item" onClick={() => { onRename(session); onClose(); }}>
+    <AppContextMenu x={x} y={y} onClose={onClose} ariaLabel="会话菜单">
+      <AppContextMenuItem icon={<Pencil size={14} strokeWidth={1.6} />} onClick={() => { onRename(session); onClose(); }}>
         重命名
-      </div>
-      {detectedAgentProvider && (
-        <div
-          className="context-menu-item"
+      </AppContextMenuItem>
+      {detectedAgentProvider && !isEditor && (
+        <AppContextMenuItem
+          icon={<ArrowLeftRight size={14} strokeWidth={1.6} />}
           title="将当前终端中的 AI 会话无损切换到原生聊天界面继续"
           onClick={() => { onClose(); void openInNativeChat(); }}
         >
-          在原生会话中接管
-        </div>
+          接管到原生会话
+        </AppContextMenuItem>
       )}
-      {session && session.sessionType !== 'editor' && (profile || isProjectSession) && (
-        <div className="context-menu-item" onClick={() => {
+      {session && !isEditor && (profile || isProjectSession) && (
+        <AppContextMenuItem icon={<SquareTerminal size={14} strokeWidth={1.6} />} onClick={() => {
           if (profile) {
             onStartTerminal(
               profile,
@@ -290,71 +297,93 @@ export const TabContextMenu: FC<TabContextMenuProps> = ({
             }).catch(error => useAppStore.getState().showToast('启动终端失败：' + String(error), 'error'));
           }
           onClose();
-        }}>以此配置新建终端</div>
+        }}>
+          以此配置新建终端
+        </AppContextMenuItem>
       )}
       {isClaudeSession && (
-        <ClaudeModelMenuSection
-          source="claude"
-          itemClassName="context-menu-item"
-          separatorClassName="context-menu-separator"
-          title="切换模型恢复"
-          currentModel={currentClaudeModel}
-          onPickModel={(providerId, modelId) => {
-            onClose();
-            void switchClaudeSessionModel(providerId, modelId);
-          }}
-          onGotoProviders={() => {
-            useAppStore.getState().setProviderSettingsTab('claude');
-            useAppStore.getState().openSettingsDialog('llm-providers');
-            onClose();
-          }}
-        />
-      )}
-      {isClaudeSession && <div className="context-menu-separator" />}
-      {session && onTogglePin && (
-        <div className="context-menu-item" onClick={() => { onTogglePin(session); onClose(); }}>
-          {session.pinned ? '取消置顶' : '置顶'}
-        </div>
-      )}
-      {session && session.sessionType !== 'editor' && (
-        <div className="context-menu-item" onClick={() => {
-          navigator.clipboard.writeText(session.profileName).catch(() => {});
-          onClose();
-        }}>复制配置名</div>
-      )}
-      {(() => {
-        if (!session || session.sessionType === 'editor') return null;
-        // 无 profile 的会话（项目右键/文件与 Git 面板打开的空白终端）回退到会话记录目录
-        const terminalType = profile?.terminalType || session.terminalType;
-        const isLocal = terminalType === 'powershell' || terminalType === 'pwsh' || terminalType === 'cmd';
-        const state = useAppStore.getState();
-        const path = (profile && effectiveProfilePath(profile, state.projects))
-          || state.sessionDirectories[sessionId];
-        if (!isLocal || !path) return null;
-        return (
-          <>
-            {supportsSystemExplorerOpen() && (
-              <div className="context-menu-item" onClick={async () => {
-                onClose();
-                try { await openInExplorer(path); }
-                catch (err) { console.error(err); }
-              }}>打开目录</div>
-            )}
-            <div className="context-menu-item" onClick={() => {
-              navigator.clipboard.writeText(path).catch(() => {});
+        <>
+          <AppContextMenuSeparator />
+          <ClaudeModelMenuSection
+            source="claude"
+            mode="submenu"
+            title="切换模型恢复"
+            currentModel={currentClaudeModel}
+            onPickModel={(providerId, modelId) => {
               onClose();
-            }}>复制启动路径</div>
-          </>
-        );
-      })()}
-      <div className="context-menu-item danger" onClick={() => { onCloseSession(sessionId); onClose(); }}>
-        关闭
-      </div>
-      {session?.sessionType === 'editor' && (
-        <div className="context-menu-item" onClick={() => { onCloseOthers(sessionId); onClose(); }}>
-          关闭其它
-        </div>
+              void switchClaudeSessionModel(providerId, modelId);
+            }}
+            onGotoProviders={() => {
+              useAppStore.getState().setProviderSettingsTab('claude');
+              useAppStore.getState().openSettingsDialog('llm-providers');
+              onClose();
+            }}
+          />
+        </>
       )}
-    </div>
+      <AppContextMenuSeparator />
+      {session && (
+        <AppContextMenuItem icon={<Pin size={14} strokeWidth={1.6} />} onClick={() => { handleTogglePin(session); onClose(); }}>
+          {session.pinned ? '取消置顶' : '置顶'}
+        </AppContextMenuItem>
+      )}
+      {launchPath && supportsSystemExplorerOpen() && (
+        <AppContextMenuItem icon={<FolderOpen size={14} strokeWidth={1.6} />} onClick={async () => {
+          try { await openInExplorer(launchPath); }
+          catch (err) { console.error(err); }
+        }}>
+          在资源管理器中显示
+        </AppContextMenuItem>
+      )}
+      {editorPath && (
+        <>
+          {supportsSystemExplorerOpen() && (
+            <AppContextMenuItem icon={<FolderOpen size={14} strokeWidth={1.6} />} onClick={async () => {
+              try { await openInExplorer(editorPath); }
+              catch (err) { console.error(err); }
+            }}>
+              在资源管理器中显示
+            </AppContextMenuItem>
+          )}
+          <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => {
+            navigator.clipboard.writeText(editorPath).catch(() => {});
+          }}>
+            复制文件路径
+          </AppContextMenuItem>
+        </>
+      )}
+      {!isEditor && session && (
+        launchPath ? (
+          <AppContextMenuItem
+            icon={<Copy size={14} strokeWidth={1.6} />}
+            submenu={(
+              <>
+                <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => {
+                  navigator.clipboard.writeText(session.profileName).catch(() => {});
+                }}>配置名</AppContextMenuItem>
+                <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => {
+                  navigator.clipboard.writeText(launchPath).catch(() => {});
+                }}>启动路径</AppContextMenuItem>
+              </>
+            )}
+          >
+            复制
+          </AppContextMenuItem>
+        ) : (
+          <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => {
+            navigator.clipboard.writeText(session.profileName).catch(() => {});
+          }}>复制配置名</AppContextMenuItem>
+        )
+      )}
+      <AppContextMenuSeparator />
+      {isEditor && (
+        <AppContextMenuItem icon={<XCircle size={14} strokeWidth={1.6} />} onClick={() => { onCloseOthers(sessionId); onClose(); }}>
+          关闭其他编辑器
+        </AppContextMenuItem>
+      )}
+      <AppContextMenuItem icon={<X size={14} strokeWidth={1.6} />} onClick={() => { onCloseSession(sessionId); onClose(); }}>
+        关闭
+      </AppContextMenuItem>
+    </AppContextMenu>
   );
 };

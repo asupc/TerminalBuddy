@@ -13,6 +13,7 @@ import {
   type SessionLeaf,
 } from '../../utils/projectTasksTree';
 import { agentChatTabKey, getVisibleActiveTabKey, sessionTabKey } from '../../utils/tabActivation';
+import { useHiddenProjectNames } from '../../hooks/useHiddenProjectNames';
 import { AgentTabContextMenu } from '../shell/AgentTabContextMenu';
 import { TabContextMenu } from '../shell/TabContextMenu';
 import { ProfileLeaf, SessionLeafItem, type SessionLeafContext, type TaskSection } from './ProjectTasksLeaves';
@@ -94,6 +95,7 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
 }) => {
   const profiles = useAppStore(s => s.profiles);
   const projects = useAppStore(s => s.projects);
+  const hiddenProjects = useHiddenProjectNames();
   const sessions = useAppStore(s => s.sessions);
   const tabGroups = useAppStore(s => s.groups);
   const activeSessionId = useAppStore(s => s.activeSessionId);
@@ -224,7 +226,8 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
     gitHistoryTab,
     taskSummaries,
     searchQuery,
-  }), [projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries, searchQuery]);
+    hiddenGroups: hiddenProjects,
+  }), [projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries, searchQuery, hiddenProjects]);
 
   // 会话启动后的定位使用完整树模型，避免搜索过滤影响会话识别。
   const fullModel = useMemo(() => (
@@ -239,9 +242,10 @@ export const ProjectTasksView: FC<ProjectTasksViewProps> = ({
         gitHistoryTab,
         taskSummaries,
         searchQuery: '',
+        hiddenGroups: hiddenProjects,
       })
       : model
-  ), [searchQuery, model, projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries]);
+  ), [searchQuery, model, projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries, hiddenProjects]);
 
   useEffect(() => {
     if (!viewStateLoaded || recentAgentLaunches.length === 0) return;

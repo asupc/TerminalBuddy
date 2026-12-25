@@ -1,6 +1,7 @@
 import { FC } from 'react';
 import { useAppStore } from '../../stores/appStore';
 import { saveProjects } from '../../services/tauri';
+import { setProjectHidden } from '../../utils/settings';
 import { ConfirmDialog } from './Dialog';
 
 interface ProjectDeleteDialogProps {
@@ -27,6 +28,7 @@ export const ProjectDeleteDialog: FC<ProjectDeleteDialogProps> = ({ projectName,
         try {
           await saveProjects(updated.filter(p => p.path.trim()));
           setProjects(updated);
+          setProjectHidden(projectName, false);
           onClose();
         } catch (error) { console.error('删除项目失败:', error); }
       })()}

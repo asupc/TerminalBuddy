@@ -7,7 +7,7 @@ import { lazy, memo, Suspense, useEffect, useState, useCallback, useRef } from '
 import { getCurrentWindow } from './services/remoteWorkspace/window';
 import { listen } from './services/remoteWorkspace/events';
 import { TitleBar } from "./components/shell/TitleBar";
-import { InstrumentInspectorHost } from "./components/shell/ContextInspectorPanel";
+import { ContextInspectorHost } from "./components/shell/ContextInspectorPanel";
 import { ParallelDeckShell } from "./components/deck/ParallelDeckShell";
 import { AppStatusBar } from "./components/shell/AppStatusBar";
 import { ConfigNav } from "./components/profile-config/ConfigNav";
@@ -112,24 +112,20 @@ function App() {
   const [agentRightHistoryPinned, setAgentRightHistoryPinned] = useState(() => getAppSettings().agentRightHistoryPinned);
   const [sidebarPanel, setSidebarPanel] = useState<SidebarPanel | null>(() => getAppSettings().sidebarPanel);
   // 文件与历史面板首次可见才挂载，之后保留组件状态，隐藏时暂停目录读取与历史刷新。
-  const [everOpened, setEverOpened] = useState({ files: false, history: false, rightHistory: false });
+  const [everOpened, setEverOpened] = useState({ files: false, history: false });
   const filePanelActive = !isUnifiedLayout && panelSettingsReady && windowMode !== 'panels-hidden'
     && (effectiveUiStyle === 'sidebar' ? sidebarPanel === 'files' : fileTreeVisible);
   const historyPanelActive = !isUnifiedLayout && panelSettingsReady && windowMode !== 'panels-hidden'
     && (effectiveUiStyle === 'sidebar' ? sidebarPanel === 'history' : historyPanelVisible);
-  const rightHistoryActive = panelSettingsReady && agentRightHistoryPinned && windowMode !== 'panels-hidden' && !historyPanelActive;
 
   useEffect(() => {
-    if (!filePanelActive && !historyPanelActive && !rightHistoryActive) return;
+    if (!filePanelActive && !historyPanelActive) return;
     setEverOpened(prev => {
       const files = prev.files || filePanelActive;
       const history = prev.history || historyPanelActive;
-      const rightHistory = prev.rightHistory || rightHistoryActive;
-      return files === prev.files && history === prev.history && rightHistory === prev.rightHistory
-        ? prev
-        : { files, history, rightHistory };
+      return files === prev.files && history === prev.history ? prev : { files, history };
     });
-  }, [filePanelActive, historyPanelActive, rightHistoryActive]);
+  }, [filePanelActive, historyPanelActive]);
 
   const rightHistoryResizeInitRef = useRef(false);
   useEffect(() => {
@@ -138,18 +134,10 @@ function App() {
       return;
     }
     notifyTerminalPanelResize();
-  }, [rightHistoryActive]);
+  }, [agentRightHistoryPinned]);
 
   const handleToggleRightHistory = useCallback(() => {
-    const current = getAppSettings();
-    saveAppSettings({ ...current, agentRightHistoryPinned: !current.agentRightHistoryPinned });
-  }, []);
-
-  const handleCloseRightHistory = useCallback(() => {
-    const current = getAppSettings();
-    if (current.agentRightHistoryPinned) {
-      saveAppSettings({ ...current, agentRightHistoryPinned: false });
-    }
+    useAppStore.getState().toggleRightHistory();
   }, []);
 
   useEffect(() => {
@@ -162,16 +150,19 @@ function App() {
     const v = localStorage.getItem('appUpdate.lastCheckedAt');
     return v ? Number(v) : null;
   });
-  // 状态栏 Agent 历史入口请求聚焦会话历史：侧栏风格下面板互斥，需要把它切到前台
-  // （首次还要解除懒挂载）。只认 focusToken 的变化，切换界面风格本身不触发。
+  // openHistoryPanel 请求打开右侧会话历史：正常已由 store 写入设置，
+  // 这里在 focusToken 变化时兜底确保右侧面板处于展开状态（所有皮肤与布局一致）。
   const lastHistoryFocusTokenRef = useRef(historyPanelFocusToken);
   useEffect(() => {
     if (historyPanelFocusToken === lastHistoryFocusTokenRef.current) return;
     lastHistoryFocusTokenRef.current = historyPanelFocusToken;
-    if (historyPanelFocusToken <= 0 || effectiveUiStyle !== 'sidebar') return;
-    setEverOpened(prev => (prev.history ? prev : { ...prev, history: true }));
-    setSidebarPanel('history');
-  }, [historyPanelFocusToken, effectiveUiStyle]);
+    if (historyPanelFocusToken <= 0) return;
+    const settings = getAppSettings();
+    if (!settings.agentRightHistoryPinned) {
+      saveAppSettings({ ...settings, agentRightHistoryPinned: true });
+    }
+    setAgentRightHistoryPinned(true);
+  }, [historyPanelFocusToken]);
 
   useEffect(() => {
     checkAppUpdate()
@@ -957,17 +948,7 @@ function App() {
             />
           ) : undefined}
         />
-        {(rightHistoryActive || everOpened.rightHistory) && (
-          <Suspense fallback={null}>
-            <HistoryPanel
-              isSidebarMode={true}
-              isActive={rightHistoryActive}
-              dockSide="right"
-              onClose={handleCloseRightHistory}
-            />
-          </Suspense>
-        )}
-        <InstrumentInspectorHost />
+        <ContextInspectorHost />
       </div>
       <ParallelDeckShell onStartTerminal={handleStartTerminal} />
       {showStatusBar && windowMode !== 'panels-hidden' && <AppStatusBar />}

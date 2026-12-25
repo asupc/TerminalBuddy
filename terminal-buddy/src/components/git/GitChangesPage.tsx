@@ -2,10 +2,13 @@ import { FC, useCallback, useEffect, useMemo, useRef, useState, type ReactElemen
 import { DiffEditor, type DiffOnMount } from '@monaco-editor/react';
 import type { editor as MonacoEditor } from 'monaco-editor';
 import { attachSafeDiffModelDisposal } from '../../utils/monacoLoader';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Columns2,
+  Copy,
   Folder,
   FolderOpen,
   List,
@@ -316,17 +319,6 @@ export const GitChangesPage: FC<GitChangesPageProps> = ({ repoRoot, branch, init
   useEffect(() => () => {
     loadSeqRef.current += 1;
   }, []);
-
-  useEffect(() => {
-    if (!fileContextMenu) return;
-    const close = () => setFileContextMenu(null);
-    document.addEventListener('click', close);
-    document.addEventListener('keydown', close);
-    return () => {
-      document.removeEventListener('click', close);
-      document.removeEventListener('keydown', close);
-    };
-  }, [fileContextMenu]);
 
   const loadFiles = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -966,44 +958,54 @@ export const GitChangesPage: FC<GitChangesPageProps> = ({ repoRoot, branch, init
         </div>
       </div>
 
-      {fileContextMenu && (
-        <div
-          className="context-menu"
-          style={{ left: fileContextMenu.x, top: fileContextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div
-            className="context-menu-item"
-            onClick={() => {
-              toggleFileCheck(fileContextMenu.file.path);
-              setFileContextMenu(null);
-            }}
-          >
-            {checkedPaths.has(fileContextMenu.file.path) ? '取消勾选此文件' : '勾选此文件提交'}
-          </div>
-          <div
-            className="context-menu-item"
-            onClick={() => {
-              navigator.clipboard.writeText(fileContextMenu.file.path).catch(() => {});
-              showToast(`已复制路径：${fileContextMenu.file.path}`, 'info');
-              setFileContextMenu(null);
-            }}
-          >
-            复制相对路径
-          </div>
-          <div className="context-menu-separator" />
-          <div
-            className="context-menu-item danger"
-            onClick={() => {
-              const target = fileContextMenu.file.path;
-              setFileContextMenu(null);
-              void handleRevertPaths([target]);
-            }}
-          >
-            还原此文件 (Revert)…
-          </div>
-        </div>
-      )}
+      {fileContextMenu && (() => {
+        const isChecked = checkedPaths.has(fileContextMenu.file.path);
+        return (
+          <AppContextMenu x={fileContextMenu.x} y={fileContextMenu.y} onClose={() => setFileContextMenu(null)} minWidth={200} ariaLabel="变更文件菜单">
+            <AppContextMenuItem
+              icon={<Check size={14} strokeWidth={1.6} />}
+              checked={isChecked}
+              onClick={() => toggleFileCheck(fileContextMenu.file.path)}
+            >
+              包含在提交中
+            </AppContextMenuItem>
+            <AppContextMenuItem
+              icon={<Copy size={14} strokeWidth={1.6} />}
+              submenu={(
+                <>
+                  <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => {
+                    const rel = fileContextMenu.file.path;
+                    void navigator.clipboard.writeText(rel).then(() => showToast(`已复制路径：${rel}`, 'info'));
+                  }}>相对路径</AppContextMenuItem>
+                  <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => {
+                    const cleanRoot = repoRoot ? repoRoot.replace(/[\\/]$/, '') : '';
+                    const cleanRel = fileContextMenu.file.path.replace(/^[\\/]/, '');
+                    const abs = cleanRoot ? `${cleanRoot}/${cleanRel}` : fileContextMenu.file.path;
+                    void navigator.clipboard.writeText(abs).then(() => showToast(`已复制路径：${abs}`, 'info'));
+                  }}>完整路径</AppContextMenuItem>
+                </>
+              )}
+            >
+              复制路径
+            </AppContextMenuItem>
+            <AppContextMenuSeparator />
+            <AppContextMenuItem
+              icon={<RotateCcw size={14} strokeWidth={1.6} />}
+              danger
+              hint="Revert"
+              disabled={reverting}
+              title={reverting ? '正在还原文件，请稍候' : undefined}
+              onClick={() => {
+                const target = fileContextMenu.file.path;
+                setFileContextMenu(null);
+                void handleRevertPaths([target]);
+              }}
+            >
+              还原此文件…
+            </AppContextMenuItem>
+          </AppContextMenu>
+        );
+      })()}
     </div>
   );
 };

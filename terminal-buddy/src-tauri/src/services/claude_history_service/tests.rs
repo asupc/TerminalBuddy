@@ -412,3 +412,38 @@ fn list_sessions_filters_project_dir_regardless_of_case_and_separator() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+
+#[test]
+fn get_replay_indexes_unindexed_session_on_demand() {
+    let conn = Connection::open_in_memory().expect("打开内存库");
+    init_claude_schema(&conn).expect("建表");
+    ensure_analyzer_version(&conn).expect("对齐索引版本");
+
+    let root = std::env::temp_dir().join(format!("tb-claude-lazy-{}", uuid::Uuid::new_v4()));
+    let sid = "11111111-2222-3333-4444-555555555555";
+    let project_dir = root.join("D--gitee-TerminalBuddy");
+    fs::create_dir_all(&project_dir).expect("创建临时项目目录");
+    fs::write(project_dir.join(format!("{sid}.jsonl")), sample_transcript_lines()).expect("写入 transcript");
+
+    // 尚未做任何全量扫描，claude_sessions 中不存在该会话：回放应触发单文件补索引。
+    let page = get_replay_with(&conn, sid, 0, 100, |c| {
+        index_session_in_projects_dir(c, &root, sid)
+    })
+    .expect("按需补索引后回放成功");
+    assert_eq!(page.project_dir, "D:\\gitee\\TerminalBuddy");
+    assert_eq!(page.total, 6);
+
+    // 已入索引后再次读取不再调用补索引回调。
+    let cached = get_replay_with(&conn, sid, 0, 1, |_| panic!("已入索引不应重复补索引"))
+        .expect("已入索引直接回放");
+    assert_eq!(cached.total, 6);
+
+    // 不存在的会话仍报原错误，路径穿越参数被拒绝。
+    let missing = get_replay_with(&conn, "does-not-exist", 0, 10, |c| {
+        index_session_in_projects_dir(c, &root, "does-not-exist")
+    });
+    assert!(missing.unwrap_err().contains("会话记录不存在"));
+    assert!(!index_session_in_projects_dir(&conn, &root, "../outside").unwrap());
+    let _ = fs::remove_dir_all(&root);
+}

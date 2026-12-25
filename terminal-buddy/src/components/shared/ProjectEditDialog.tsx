@@ -5,6 +5,7 @@ import { Dialog } from './Dialog';
 import type { EnabledAgents, Project } from '../../types';
 import { projectEnabledAgents } from '../../types';
 import { normalizeProjectPath } from '../../utils/projectPath';
+import { getAppSettings, saveAppSettings } from '../../utils/settings';
 import { open as openDirectory } from '@tauri-apps/plugin-dialog';
 
 interface ProjectEditDialogProps {
@@ -61,6 +62,15 @@ export const ProjectEditDialog: FC<ProjectEditDialogProps> = ({ targetName, onCl
         if (changed) setProfiles(await getAllProfiles());
       }
       setProjects(updated);
+      if (editingProject && editingProject.name !== name) {
+        const current = getAppSettings();
+        if (current.hiddenProjects.includes(editingProject.name)) {
+          saveAppSettings({
+            ...current,
+            hiddenProjects: [...current.hiddenProjects.filter(item => item !== editingProject.name), name],
+          });
+        }
+      }
       onClose();
     } catch (error) { setProjectError(String(error)); }
   };

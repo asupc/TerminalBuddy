@@ -27,9 +27,9 @@ function load(file, mocks = {}) {
     if (name.startsWith('.')) throw new Error('Missing mock: ' + name);
     return require(name);
   };
-  new Function('require', 'module', 'exports', 'document', outputText)(mockedRequire, module, module.exports, {
+  new Function('require', 'module', 'exports', 'document', 'window', outputText)(mockedRequire, module, module.exports, {
     body: {}, hidden: false, addEventListener() {}, removeEventListener() {},
-  });
+  }, { setTimeout: (fn) => { fn(); return 0; }, clearTimeout: () => {} });
   return module.exports;
 }
 
@@ -388,6 +388,7 @@ const { ProjectTasksView } = load('src/components/profile-config/ProjectTasksVie
   '../shell/TabContextMenu': { TabContextMenu: Noop },
   './ProjectTasksLeaves': projectTasksLeaves,
   '../../utils/visibility': { onPageVisible: () => () => {} },
+  '../../hooks/useHiddenProjectNames': { useHiddenProjectNames: () => new Set() },
   '../file-explorer/TreeView.css': {}, '../shell/TabNav.css': {},
 });
 let profileLaunches = 0;

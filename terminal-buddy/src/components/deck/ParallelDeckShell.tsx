@@ -36,6 +36,8 @@ import {
   type DeckLayout,
 } from '../../utils/settings';
 import { notifyTerminalPanelResize } from '../../utils/terminalResizeEvent';
+import { isGroupHidden } from '../../utils/projectVisibility';
+import { useHiddenProjectNames } from '../../hooks/useHiddenProjectNames';
 import { ApprovalInbox } from './ApprovalInbox';
 import { useGlobalApprovals, type DeckApprovalItem, type GlobalApprovalsApi } from './useGlobalApprovals';
 
@@ -95,6 +97,7 @@ export const ParallelDeckShell: FC<{ onStartTerminal: (profile: Profile) => void
   const agentTabs = useAppStore(s => s.agentTabs);
   const profiles = useAppStore(s => s.profiles);
   const projects = useAppStore(s => s.projects);
+  const hiddenProjects = useHiddenProjectNames();
   const sessionDirectories = useAppStore(s => s.sessionDirectories);
   const setActiveSession = useAppStore(s => s.setActiveSession);
   const setActiveSpecialTab = useAppStore(s => s.setActiveSpecialTab);
@@ -175,20 +178,24 @@ export const ParallelDeckShell: FC<{ onStartTerminal: (profile: Profile) => void
 
   const projectsList = useMemo<DeckProject[]>(() => {
     const map = new Map<string, DeckProject>();
+    const hiddenPaths = (projects ?? [])
+      .filter(p => hiddenProjects.has(p.name) && p.path)
+      .map(p => normPath(p.path).toLowerCase());
     const add = (name: string, path: string) => {
       const norm = normPath(path);
       if (!norm) return;
       const key = norm.toLowerCase();
+      if (hiddenPaths.some(hp => key === hp || key.startsWith(`${hp}/`))) return;
       if (!map.has(key)) map.set(key, { key, name: name || norm.split('/').pop() || '项目', path: norm });
     };
-    (projects ?? []).forEach(p => add(p.name, p.path));
+    (projects ?? []).forEach(p => { if (!hiddenProjects.has(p.name)) add(p.name, p.path); });
     agentTabs.forEach(t => { if (t.shape === 'native' && t.projectPath) add('', t.projectPath); });
     Object.values(approvals.sessions).forEach(s => { if (s.projectPath) add('', s.projectPath); });
     if (map.size === 0) {
-      profiles.forEach(p => { if (p.startupPath) add(p.name, p.startupPath); });
+      profiles.forEach(p => { if (p.startupPath && !isGroupHidden(hiddenProjects, p.group)) add(p.name, p.startupPath); });
     }
     return [...map.values()];
-  }, [projects, profiles, approvals.sessions, agentTabs]);
+  }, [projects, profiles, approvals.sessions, agentTabs, hiddenProjects]);
 
   const activeAgentTab = useMemo(() => agentTabs.find(t => t.key === activeAgentTabKey) ?? null, [agentTabs, activeAgentTabKey]);
 

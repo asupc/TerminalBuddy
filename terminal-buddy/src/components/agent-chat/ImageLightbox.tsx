@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Download, X } from 'lucide-react';
 
 /**
@@ -49,7 +50,9 @@ export const ImageLightbox = memo(function ImageLightbox({ images, index, onInde
 
   if (!current) return null;
 
-  return (
+  // Portal 到 body：脱离会话面板的层叠上下文/overflow 容器，
+  // 避免皮肤抬高的顶栏（如极光浮岛 .titlebar z-index:50）盖在预览之上。
+  return createPortal(
     <div
       className="agent-image-lightbox"
       role="dialog"
@@ -89,6 +92,7 @@ export const ImageLightbox = memo(function ImageLightbox({ images, index, onInde
           </button>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 });

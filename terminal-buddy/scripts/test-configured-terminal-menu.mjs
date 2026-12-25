@@ -93,8 +93,11 @@ const { ConfigNav } = load('src/components/profile-config/ConfigNav.tsx', {
   '../shared/ProjectEditDialog': {}, '../shared/ProjectDeleteDialog': {},
   './ProjectTasksView': { ProjectTasksView: () => null },
   '../shell/NewTerminalMenu': { ConfiguredTerminalMenuItem },
+  '../shared/context-menu': { AppContextMenu: ({ children }) => children, AppContextMenuItem: () => null, AppContextMenuSeparator: () => null },
   '../../hooks/useSessionCloseActions': { useSessionCloseActions: () => ({}) },
   '../../utils/projectPath': {},
+  '../../utils/projectVisibility': load('src/utils/projectVisibility.ts'),
+  '../../hooks/useHiddenProjectNames': { useHiddenProjectNames: () => new Set() },
   '../../services/platform': { isDockerClient: () => false, serverUsesWindowsPaths: () => true, defaultShellType: () => 'cmd' },
 });
 const renderConfig = (experimentalProjectTasks = true) => {

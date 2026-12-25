@@ -461,8 +461,8 @@ export const TitleBar: FC<TitleBarProps> = ({
               type="button"
               className={`titlebar-btn titlebar-action-btn ${rightHistoryPinned ? 'active' : ''}`}
               onClick={onToggleRightHistory}
-              title={rightHistoryPinned ? '隐藏 Agent 会话历史' : '显示 Agent 会话历史'}
-              aria-label={rightHistoryPinned ? '隐藏 Agent 会话历史' : '显示 Agent 会话历史'}
+              title={rightHistoryPinned ? '隐藏上下文检查器（历史 / 变更 / 遥测）' : '显示上下文检查器（历史 / 变更 / 遥测）'}
+              aria-label={rightHistoryPinned ? '隐藏上下文检查器' : '显示上下文检查器'}
               aria-pressed={rightHistoryPinned}
             >
               {rightHistoryPinned ? <PanelRightClose aria-hidden="true" /> : <PanelRightOpen aria-hidden="true" />}

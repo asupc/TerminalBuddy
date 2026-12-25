@@ -1,5 +1,6 @@
 import { FC, RefObject } from 'react';
-import { X } from 'lucide-react';
+import { Clipboard, Copy, Image as ImageIcon, TextSelect, X } from 'lucide-react';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import type { SearchAddon } from '@xterm/addon-search';
 import { PasteImageDialog } from '../claude-images/PasteImageDialog';
 import { type TerminalContextMenuState } from './terminal-helpers';
@@ -15,9 +16,8 @@ export interface TerminalOverlaysProps {
   onCloseSearch: () => void;
   contextMenu: TerminalContextMenuState;
   setContextMenu: (v: TerminalContextMenuState) => void;
-  contextMenuRef: RefObject<HTMLDivElement | null>;
   readOnly?: boolean;
-  onContextMenuAction: (action: 'copy' | 'paste') => void;
+  onContextMenuAction: (action: 'copy' | 'paste' | 'selectAll') => void;
   pasteImageOpen: boolean;
   setPasteImageOpen: (v: boolean) => void;
   onPasteImageInsert: (text: string, submit: boolean) => void;
@@ -34,7 +34,6 @@ export const TerminalOverlays: FC<TerminalOverlaysProps> = ({
   onCloseSearch,
   contextMenu,
   setContextMenu,
-  contextMenuRef,
   readOnly,
   onContextMenuAction,
   pasteImageOpen,
@@ -86,33 +85,35 @@ export const TerminalOverlays: FC<TerminalOverlaysProps> = ({
       </div>
     )}
     {contextMenu.visible && (
-      <div
-        ref={contextMenuRef}
-        className="terminal-context-menu"
-        style={{ left: contextMenu.x, top: contextMenu.y }}
+      <AppContextMenu
+        x={contextMenu.x}
+        y={contextMenu.y}
+        onClose={() => setContextMenu({ x: 0, y: 0, anchorX: 0, anchorY: 0, visible: false })}
+        minWidth={208}
+        ariaLabel="终端右键菜单"
       >
-        <div
-          className={`context-menu-item${contextMenu.selection ? '' : ' disabled'}`}
-          aria-disabled={!contextMenu.selection}
-          onClick={() => onContextMenuAction('copy')}
-        >
+        <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} hint="Ctrl+C" disabled={!contextMenu.selection} onClick={() => onContextMenuAction('copy')}>
           复制
-        </div>
-        <div className="context-menu-item" onClick={() => onContextMenuAction('paste')}>
+        </AppContextMenuItem>
+        <AppContextMenuItem icon={<Clipboard size={14} strokeWidth={1.6} />} hint="Ctrl+V" disabled={Boolean(readOnly)} onClick={() => onContextMenuAction('paste')}>
           粘贴
-        </div>
-        <div
-          className={`context-menu-item${readOnly ? ' disabled' : ''}`}
+        </AppContextMenuItem>
+        <AppContextMenuItem
+          icon={<ImageIcon size={14} strokeWidth={1.6} />}
+          disabled={Boolean(readOnly)}
           title="剪贴板图片转为 @路径 引用（Claude Code）"
           onClick={() => {
             if (readOnly) return;
             setPasteImageOpen(true);
-            setContextMenu({ x: 0, y: 0, anchorX: 0, anchorY: 0, visible: false });
           }}
         >
           粘贴图片…
-        </div>
-      </div>
+        </AppContextMenuItem>
+        <AppContextMenuSeparator />
+        <AppContextMenuItem icon={<TextSelect size={14} strokeWidth={1.6} />} onClick={() => onContextMenuAction('selectAll')}>
+          全选
+        </AppContextMenuItem>
+      </AppContextMenu>
     )}
     {pasteImageOpen && (
       <PasteImageDialog onClose={() => setPasteImageOpen(false)} onInsert={onPasteImageInsert} />

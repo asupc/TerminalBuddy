@@ -21,30 +21,38 @@ import { useAppStore } from '../../stores/appStore';
 import { runWithToast } from '../../utils/asyncAction';
 import type { SessionHistoryProvider } from '../../types';
 import type { ClaudeVendorRef } from './resumeClaudeSession';
-import './HistoryPanel.css';
+import {
+  AppContextMenuItem,
+  AppContextMenuSeparator,
+} from '../shared/context-menu';
 
 export interface SessionContextMenuRowProps {
   icon: LucideIcon;
   label: string;
   hint?: string;
   danger?: boolean;
+  disabled?: boolean;
   onClick: () => void;
 }
 
+/** 统一菜单行（历史面板单选/多选与状态栏历史浮层共用，内部走 AppContextMenuItem）。 */
 export const SessionContextMenuRow: FC<SessionContextMenuRowProps> = ({
   icon: Icon,
   label,
   hint,
   danger,
+  disabled,
   onClick,
 }) => (
-  <div className={`claude-hist-context-item${danger ? ' danger' : ''}`} onClick={onClick}>
-    <span className="claude-hist-context-icon">
-      <Icon size={14} strokeWidth={1.6} />
-    </span>
-    <span className="claude-hist-context-label">{label}</span>
-    {hint && <span className="claude-hist-context-hint">{hint}</span>}
-  </div>
+  <AppContextMenuItem
+    icon={<Icon size={14} strokeWidth={1.6} />}
+    hint={hint || undefined}
+    danger={danger}
+    disabled={disabled}
+    onClick={() => onClick()}
+  >
+    {label}
+  </AppContextMenuItem>
 );
 
 export interface SessionContextMenuItemsProps {
@@ -67,13 +75,14 @@ export interface SessionContextMenuItemsProps {
 
 /**
  * 侧边栏会话历史与底部状态栏历史浮层共用的单条会话右键菜单项。
+ * 顺序：恢复主操作 → 详情/导出 → 模型或账号恢复子菜单 → 管理（重命名/收藏/归档）→ 复制与跳转 → 删除沉底。
  */
 export const SessionContextMenuItems: FC<SessionContextMenuItemsProps> = ({
   provider,
   item,
   submenuClassName,
   resumeLabel = '恢复会话',
-  resumeHint = '（双击）',
+  resumeHint,
   onCloseMenu,
   onBeforeOpenSettings,
   onResume,
@@ -101,11 +110,20 @@ export const SessionContextMenuItems: FC<SessionContextMenuItemsProps> = ({
         hint={resumeHint}
         onClick={() => { onCloseMenu(); onResume(item); }}
       />
+      <SessionContextMenuRow
+        icon={Eye}
+        label="查看详情与回放"
+        onClick={() => { onCloseMenu(); onReplay(item); }}
+      />
+      <SessionContextMenuRow
+        icon={Download}
+        label="导出…"
+        onClick={() => { onExport(item); onCloseMenu(); }}
+      />
       {provider !== 'antigravity' && (
         <ClaudeModelMenuSection
           source={provider}
-          itemClassName="claude-hist-context-item"
-          separatorClassName="claude-hist-context-sep"
+          mode="submenu"
           submenuClassName={submenuClassName}
           title="指定模型恢复"
           onPickModel={(providerId, modelId, reasoningEffort) => {
@@ -117,8 +135,7 @@ export const SessionContextMenuItems: FC<SessionContextMenuItemsProps> = ({
       )}
       {provider === 'antigravity' && (
         <AntigravityAccountMenuSection
-          itemClassName="claude-hist-context-item"
-          separatorClassName="claude-hist-context-sep"
+          mode="submenu"
           title="指定账号恢复"
           onPickAccount={(accountId) => {
             onCloseMenu();
@@ -127,20 +144,11 @@ export const SessionContextMenuItems: FC<SessionContextMenuItemsProps> = ({
           onManageAccounts={() => openProviderSettings('antigravity')}
         />
       )}
-      <SessionContextMenuRow
-        icon={Eye}
-        label="查看详情 / 回放"
-        onClick={() => { onCloseMenu(); onReplay(item); }}
-      />
-      <SessionContextMenuRow
-        icon={Download}
-        label="导出…"
-        onClick={() => { onExport(item); onCloseMenu(); }}
-      />
-      <div className="claude-hist-context-sep" />
+      <AppContextMenuSeparator />
       <SessionContextMenuRow
         icon={Pencil}
-        label="重命名…"
+        label="重命名"
+        hint="F2"
         onClick={() => { onStartRename(item); onCloseMenu(); }}
       />
       <SessionContextMenuRow
@@ -153,13 +161,7 @@ export const SessionContextMenuItems: FC<SessionContextMenuItemsProps> = ({
         label={item.archived ? '取消归档' : '归档'}
         onClick={() => { onToggleFlag(item, { archived: !item.archived }); onCloseMenu(); }}
       />
-      <SessionContextMenuRow
-        icon={Trash2}
-        label="删除记录…"
-        danger
-        onClick={() => { onDelete(item); onCloseMenu(); }}
-      />
-      <div className="claude-hist-context-sep" />
+      <AppContextMenuSeparator />
       <SessionContextMenuRow
         icon={Copy}
         label="复制会话 ID"
@@ -174,13 +176,21 @@ export const SessionContextMenuItems: FC<SessionContextMenuItemsProps> = ({
       {supportsSystemExplorerOpen() && (
         <SessionContextMenuRow
           icon={FolderOpen}
-          label="打开所在文件夹"
+          label="在资源管理器中显示"
           onClick={() => {
             void runWithToast(() => openInExplorer(item.filePath));
             onCloseMenu();
           }}
         />
       )}
+      <AppContextMenuSeparator />
+      <SessionContextMenuRow
+        icon={Trash2}
+        label="删除记录…"
+        hint="Del"
+        danger
+        onClick={() => { onDelete(item); onCloseMenu(); }}
+      />
     </>
   );
 };

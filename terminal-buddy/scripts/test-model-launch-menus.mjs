@@ -61,6 +61,9 @@ const types = load('src/types/index.ts');
 const projectPath = load('src/utils/projectPath.ts', { '../services/platform': { serverUsesWindowsPaths: () => false } });
 const TreeView = () => null;
 const ClaudeModelMenuSection = () => null;
+const AppContextMenu = ({ children }) => children;
+const AppContextMenuItem = () => null;
+const contextMenuMock = { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator: () => null, AppContextMenuLabel: () => null };
 const AntigravityAccountMenuSection = () => null;
 const event = { preventDefault() {}, stopPropagation() {}, clientX: 30, clientY: 40,
   currentTarget: { getBoundingClientRect: () => ({ left: 30, bottom: 40 }) } };
@@ -103,14 +106,24 @@ function desktopWithProject(project, availability = { claude: true, codex: true,
     '../agent-chat/AgentIcon': { AgentIcon: () => null },
     './ClaudeModelMenuSection': { ClaudeModelMenuSection },
     './AntigravityAccountMenuSection': { AntigravityAccountMenuSection },
+    './context-menu': contextMenuMock,
   });
+  const hiddenState = { names: new Set(), setCalls: [] };
+  const setProjectHiddenMock = (name, hidden) => {
+    hiddenState.setCalls.push([name, hidden]);
+    if (hidden) hiddenState.names.add(name);
+    else hiddenState.names.delete(name);
+  };
   const ProjectContextMenu = load('src/components/shared/ProjectContextMenu.tsx', {
     react,
     '../../stores/appStore': { useAppStore },
     '../../services/tauri': claudeRef,
     '../../services/platform': { supportsSystemExplorerOpen: () => false },
     '../../utils/contextMenu': { fitContextMenuToViewport: ({ x, y }) => ({ x, y }) },
+    '../../utils/settings': { setProjectHidden: setProjectHiddenMock },
+    '../../hooks/useHiddenProjectNames': { useHiddenProjectNames: () => hiddenState.names },
     './ProjectLaunchMenuItems': launchMenu,
+    './context-menu': contextMenuMock,
   }).ProjectContextMenu;
   const { ConfigNav } = load('src/components/profile-config/ConfigNav.tsx', {
     react, '../../stores/appStore': { useAppStore }, '../../services/tauri': claudeRef,
@@ -122,6 +135,7 @@ function desktopWithProject(project, availability = { claude: true, codex: true,
     '../shared/ClaudeModelMenuSection': { ClaudeModelMenuSection },
     '../shared/ProjectLaunchMenuItems': launchMenu, '../shared/ProjectContextMenu': { ProjectContextMenu },
     '../shared/ProjectEditDialog': {}, '../shared/ProjectDeleteDialog': {},
+    '../shared/context-menu': contextMenuMock,
     '../shell/NewTerminalMenu': { ConfiguredTerminalMenuItem: () => null },
     './ProjectTasksView': { ProjectTasksView: () => null },
     '../../hooks/useSessionCloseActions': {
@@ -134,6 +148,8 @@ function desktopWithProject(project, availability = { claude: true, codex: true,
     '@tauri-apps/plugin-dialog': {},
     '../../types': types,
     '../../utils/projectPath': projectPath, '../../services/platform': { isDockerClient: () => false, supportsSystemExplorerOpen: () => false },
+    '../../utils/projectVisibility': load('src/utils/projectVisibility.ts'),
+    '../../hooks/useHiddenProjectNames': { useHiddenProjectNames: () => hiddenState.names },
   });
   function render() {
     react.begin();
@@ -143,24 +159,29 @@ function desktopWithProject(project, availability = { claude: true, codex: true,
   tree.props.onContextMenu(event, kind === 'profile' ? { data: profile } : { isGroup: true, id: project.name });
   const rendered = nodes(render());
   let launchNodes = [];
+  let projectMenuNodes = [];
   if (kind === 'group') {
     const projectMenu = rendered.find(node => node.type === ProjectContextMenu);
-    const projectMenuNodes = nodes(ProjectContextMenu(projectMenu.props));
+    projectMenuNodes = nodes(ProjectContextMenu(projectMenu.props));
     const launchElement = projectMenuNodes.find(node => node.type === launchMenu.ProjectLaunchMenuItems);
     launchNodes = [...projectMenuNodes, ...nodes(launchMenu.ProjectLaunchMenuItems(launchElement.props))];
   } else {
-    const profileMenu = rendered.find(node => node.props?.className === 'context-menu');
+    const profileMenu = rendered.find(node => node.type === AppContextMenu);
     launchNodes = nodes(profileMenu);
   }
   const sections = launchNodes.filter(node => node.type === ClaudeModelMenuSection);
   const agyItems = launchNodes.filter(node => node.type === AntigravityAccountMenuSection);
   if (sections.length) {
-    assert.ok(launchNodes.indexOf(sections[0]) > launchNodes.findIndex(node => node.props?.children === '命令行'));
+    assert.ok(launchNodes.indexOf(sections[0]) > launchNodes.findIndex(node => node.props?.children === '在终端中打开'));
   }
   if (agyItems.length) {
-    assert.ok(launchNodes.indexOf(agyItems[0]) > launchNodes.findIndex(node => node.props?.children === '命令行'));
+    assert.ok(launchNodes.indexOf(agyItems[0]) > launchNodes.findIndex(node => node.props?.children === '在终端中打开'));
   }
-  return { sections, agyItems, launches, antigravityLaunches, settings, profile, project };
+  return {
+    sections, agyItems, launches, antigravityLaunches, settings, profile, project,
+    hiddenState, TreeView, projectMenuNodes,
+    renderConfigTree: () => { react.begin(); return render(); },
+  };
   };
 }
 
@@ -253,3 +274,16 @@ for (const terminalType of ['ssh', 'docker', 'k8s']) {
   assert.equal(desktop('claude', 'profile', terminalType).sections.length, 0);
 }
 console.log('PASS: 项目/配置菜单排序、双向模型切换、Antigravity CLI 启动、命令整体替换、目录保留及配置入口；普通命令和远程终端不显示模型区');
+
+// 右键「隐藏项目」后写入隐藏集合，且「项目与命令」树不再包含该项目。
+{
+  const d = desktop('claude', 'group', 'cmd');
+  const itemsBefore = d.projectMenuNodes.filter(node => node.type === AppContextMenuItem).map(node => node.props.children);
+  assert.ok(itemsBefore.includes('隐藏项目'), '项目右键提供隐藏项目入口');
+  d.projectMenuNodes.find(node => node.type === AppContextMenuItem && node.props.children === '隐藏项目').props.onClick();
+  assert.deepEqual(d.hiddenState.setCalls, [[d.project.name, true]]);
+  assert.ok(d.hiddenState.names.has(d.project.name));
+  const navItems = nodes(d.renderConfigTree()).find(node => node.type === d.TreeView).props.items;
+  assert.ok(!navItems.some(item => item.id === d.project.name), '隐藏后项目与命令导航不再显示该项目');
+  console.log('PASS: 项目右键隐藏入口与「项目与命令」导航过滤');
+}

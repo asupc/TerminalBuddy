@@ -1,8 +1,10 @@
-import { FC, useMemo, useState, useEffect } from 'react';
+import { FC, useMemo, useState } from 'react';
+import { Copy, FolderOpen, X } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { openInExplorer } from '../../services/tauri';
 import { supportsSystemExplorerOpen } from '../../services/platform';
 import type { TransferItem } from '../../types';
+import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 
 function formatSize(bytes: number): string {
   if (bytes === 0) return '0 B';
@@ -43,19 +45,6 @@ export const TransferPanel: FC<TransferPanelProps> = ({ terminalId, profileId })
   }), [transfers]);
 
   const completedCount = transfers.filter((t) => t.status === 'completed').length;
-
-  useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
-    document.addEventListener('click', close);
-    document.addEventListener('keydown', close);
-    document.addEventListener('wheel', close);
-    return () => {
-      document.removeEventListener('click', close);
-      document.removeEventListener('keydown', close);
-      document.removeEventListener('wheel', close);
-    };
-  }, [contextMenu]);
 
   if (sorted.length === 0) {
     return (
@@ -127,25 +116,46 @@ export const TransferPanel: FC<TransferPanelProps> = ({ terminalId, profileId })
           </button>
         </div>
       )}
-      {contextMenu && contextMenu.item.status === 'completed' && contextMenu.item.direction === 'download' && (
-        <div
-          className="context-menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {supportsSystemExplorerOpen() && (
-          <div className="context-menu-item" onClick={() => {
-            const path = contextMenu.item.localPath.replace(/\//g, '\\');
-            const sep = path.lastIndexOf('\\');
-            const dir = sep >= 0 ? path.substring(0, sep) : path;
-            openInExplorer(dir).catch(console.error);
-            setContextMenu(null);
-          }}>
-            在资源管理器中打开
-          </div>
-          )}
-        </div>
-      )}
+      {contextMenu && (() => {
+        const { item } = contextMenu;
+        const canReveal = item.status === 'completed' && item.direction === 'download' && supportsSystemExplorerOpen();
+        return (
+          <AppContextMenu x={contextMenu.x} y={contextMenu.y} onClose={() => setContextMenu(null)} minWidth={180} ariaLabel="传输记录菜单">
+            {canReveal && (
+              <AppContextMenuItem icon={<FolderOpen size={14} strokeWidth={1.6} />} onClick={() => {
+                const path = item.localPath.replace(/\//g, '\\');
+                const sep = path.lastIndexOf('\\');
+                const dir = sep >= 0 ? path.substring(0, sep) : path;
+                openInExplorer(dir).catch(console.error);
+              }}>
+                在资源管理器中显示
+              </AppContextMenuItem>
+            )}
+            <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => {
+              navigator.clipboard.writeText(item.localPath).catch(() => {});
+            }}>
+              复制本地路径
+            </AppContextMenuItem>
+            <AppContextMenuItem icon={<Copy size={14} strokeWidth={1.6} />} onClick={() => {
+              navigator.clipboard.writeText(item.remotePath).catch(() => {});
+            }}>
+              复制远程路径
+            </AppContextMenuItem>
+            {item.status !== 'active' && (
+              <>
+                <AppContextMenuSeparator />
+                <AppContextMenuItem
+                  icon={<X size={14} strokeWidth={1.6} />}
+                  title="仅从列表移除该记录，不删除磁盘文件"
+                  onClick={() => removeTransfer(item.id)}
+                >
+                  从列表移除该记录
+                </AppContextMenuItem>
+              </>
+            )}
+          </AppContextMenu>
+        );
+      })()}
     </div>
   );
 };
