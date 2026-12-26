@@ -453,7 +453,7 @@ if (import.meta.env.MODE === 'browser-demo' && typeof window !== 'undefined' && 
       case 'get_file_size':
         return new TextEncoder().encode(MOCK_FILE_CONTENTS[args.path] ?? '').byteLength;
       case 'get_file_meta':
-        return { size: 1024, lastModified: Date.now() };
+        return { size: 1024, lastModified: Date.now(), isDir: false };
       case 'open_path':
       case 'open_in_explorer':
       case 'save_file_content':

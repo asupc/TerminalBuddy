@@ -48,6 +48,7 @@ import { AgentMessageList, type AgentMessageListHandle, type ChatBlock } from '.
 import { AgentDrawer } from './AgentDrawer';
 import { ArtifactPreviewPanel } from '../preview/ArtifactPreviewPanel';
 import { detectPreviewFileKind, isPreviewableFilePath, resolveSessionFilePath, type PreviewTarget } from '../../services/preview';
+import { resolveChatFileTarget } from './chatFileOpen';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatComposer, type DraftFileAttachment } from './ChatComposer';
 import { UsagePanel } from './UsagePanel';
@@ -2063,22 +2064,32 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   }, [busy, effectiveWorkDir, currentTurnChanges, currentTurnHasToolActivity]);
 
   const handleOpenFileLink = useCallback((relPath: string, line?: number) => {
-    const fullPath = resolveSessionFilePath(relPath, effectiveWorkDir || tab.projectPath);
-    if (!fullPath || fullPath.includes('..')) return;
-    // 文本类文件交给内置文本编辑器；图片 / PDF 等二进制预览文件保持内置预览。
-    if (!isBinaryFile(fullPath)) {
-      useAppStore.getState().openEditorSession(fullPath);
-      return;
-    }
-    if (!line && isPreviewableFilePath(fullPath)) {
-      setPreviewTarget({
-        kind: 'file',
-        path: fullPath,
-        rootDir: effectiveWorkDir || tab.projectPath,
-      });
-      return;
-    }
-    void openPath(fullPath).catch(reason => setError(`打开文件失败：${String(reason)}`));
+    const bases = [effectiveWorkDir, tab.projectPath].filter(Boolean);
+    void resolveChatFileTarget(relPath, bases).then(target => {
+      if (!target) {
+        useAppStore.getState().showToast(`未找到该文件，无法打开：${relPath}`, 'error');
+        return;
+      }
+      const fullPath = target.path;
+      if (target.isDir) {
+        void openPath(fullPath).catch(reason => setError(`打开文件夹失败：${String(reason)}`));
+        return;
+      }
+      // 文本类文件交给内置文本编辑器；图片 / PDF 等二进制预览文件保持内置预览。
+      if (!isBinaryFile(fullPath)) {
+        useAppStore.getState().openEditorSession(fullPath);
+        return;
+      }
+      if (!line && isPreviewableFilePath(fullPath)) {
+        setPreviewTarget({
+          kind: 'file',
+          path: fullPath,
+          rootDir: effectiveWorkDir || tab.projectPath,
+        });
+        return;
+      }
+      void openPath(fullPath).catch(reason => setError(`打开文件失败：${String(reason)}`));
+    });
   }, [effectiveWorkDir, tab.projectPath]);
 
   const handleOpenGitDiff = useCallback((filePath: string) => {
@@ -2123,12 +2134,17 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   }, [effectiveWorkDir, handleOpenFileLink, sessionGitChanges, tab.projectPath]);
 
   const handlePreviewFile = useCallback((rawPath: string) => {
-    const fullPath = resolveSessionFilePath(rawPath, effectiveWorkDir || tab.projectPath);
-    if (!fullPath || fullPath.includes('..')) return;
-    setPreviewTarget({
-      kind: 'file',
-      path: fullPath,
-      rootDir: effectiveWorkDir || tab.projectPath,
+    const bases = [effectiveWorkDir, tab.projectPath].filter(Boolean);
+    void resolveChatFileTarget(rawPath, bases).then(target => {
+      if (!target || target.isDir) {
+        useAppStore.getState().showToast(`未找到可预览的文件：${rawPath}`, 'error');
+        return;
+      }
+      setPreviewTarget({
+        kind: 'file',
+        path: target.path,
+        rootDir: effectiveWorkDir || tab.projectPath,
+      });
     });
   }, [effectiveWorkDir, tab.projectPath]);
 

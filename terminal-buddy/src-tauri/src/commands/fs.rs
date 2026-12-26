@@ -6,6 +6,7 @@ use std::fs;
 pub struct FileMeta {
     last_modified: u64,
     size: u64,
+    is_dir: bool,
 }
 
 fn should_exclude(name: &str, patterns: Option<&Vec<String>>) -> bool {
@@ -455,12 +456,30 @@ pub fn get_file_meta(path: String) -> Result<FileMeta, String> {
     Ok(FileMeta {
         last_modified,
         size: meta.len(),
+        is_dir: meta.is_dir(),
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::validate_new_file_name;
+    use super::{get_file_meta, validate_new_file_name};
+
+    #[test]
+    fn file_meta_reports_is_dir() {
+        let dir = std::env::temp_dir().join(format!("tb-filemeta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.txt");
+        std::fs::write(&file, b"hello").unwrap();
+
+        let dir_meta = get_file_meta(dir.to_string_lossy().to_string()).unwrap();
+        assert!(dir_meta.is_dir);
+        let file_meta = get_file_meta(file.to_string_lossy().to_string()).unwrap();
+        assert!(!file_meta.is_dir);
+        assert_eq!(file_meta.size, 5);
+
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
+    }
 
     /// 普通中英文名称、多重扩展名、点开头的隐藏文件都应通过，并原样返回。
     #[test]

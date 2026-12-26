@@ -2,12 +2,17 @@ import { getFileMeta, searchWorkspaceFiles } from '../../services/tauri';
 import type { WorkspaceFileMatch } from '../../services/tauri/fs';
 
 export interface ResolveChatFileDeps {
-  fileExists?: (fullPath: string) => Promise<boolean>;
+  statPath?: (fullPath: string) => Promise<{ isDir: boolean } | null>;
   searchFiles?: (rootDir: string, query: string, limit: number) => Promise<WorkspaceFileMatch[]>;
 }
 
+export interface ResolvedChatTarget {
+  path: string;
+  isDir: boolean;
+}
+
 const defaultDeps: Required<ResolveChatFileDeps> = {
-  fileExists: path => getFileMeta(path).then(() => true, () => false),
+  statPath: path => getFileMeta(path).then(meta => ({ isDir: Boolean(meta.isDir) }), () => null),
   searchFiles: (root, query, limit) => searchWorkspaceFiles(root, query, limit).catch(() => []),
 };
 
@@ -119,23 +124,24 @@ export function pickBestWorkspaceMatch(rawPath: string, matches: WorkspaceFileMa
 }
 
 /**
- * 解析聊天中的文件引用为磁盘上真实存在的文件绝对路径：
- * 1. 依次检查工作目录/项目根拼接的候选绝对路径（或原绝对路径）是否存在；
+ * 解析聊天中的文件/目录引用为磁盘上真实存在的绝对路径（区分文件与目录）：
+ * 1. 依次检查工作目录/项目根拼接的候选绝对路径（或原绝对路径）是否存在（含目录，目录由调用方在资源管理器打开）；
  * 2. 直接拼接不存在时（如 AI 省略了子包前缀、只写了文件名、或相对的是子目录 cwd），
- *    在工作区内按文件名搜索并挑选尾部路径最匹配的结果；
- * 3. 找不到返回 null，调用方不得直接打开内置编辑器（避免打开空白/报错的新建文件页）。
+ *    在工作区内按文件名搜索并挑选尾部路径最匹配的「文件」结果；
+ * 3. 找不到返回 null，调用方不得打开内置编辑器或内置预览。
  */
 export async function resolveChatFileTarget(
   rawPath: string,
   bases: Array<string | undefined | null>,
   deps: ResolveChatFileDeps = {},
-): Promise<string | null> {
-  const exists = deps.fileExists ?? defaultDeps.fileExists;
+): Promise<ResolvedChatTarget | null> {
+  const statPath = deps.statPath ?? defaultDeps.statPath;
   const search = deps.searchFiles ?? defaultDeps.searchFiles;
 
   const candidates = buildDirectCandidates(rawPath, bases);
   for (const candidate of candidates) {
-    if (await exists(candidate)) return candidate;
+    const stat = await statPath(candidate);
+    if (stat) return { path: candidate, isDir: stat.isDir };
   }
 
   const clean = rawPath.trim().replace(/\\/g, '/').replace(/^["']+|["']+$/g, '');
@@ -151,7 +157,8 @@ export async function resolveChatFileTarget(
     const best = pickBestWorkspaceMatch(clean, matches);
     if (best) {
       const fullPath = normalizeFsPath(`${root}/${best.path}`);
-      if (await exists(fullPath)) return fullPath;
+      const stat = await statPath(fullPath);
+      if (stat && !stat.isDir) return { path: fullPath, isDir: false };
     }
   }
   return null;

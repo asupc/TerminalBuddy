@@ -123,6 +123,17 @@ const KNOWN_FILE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs|rs|kt|kts|java|py|go|rb|ph
 const UUID_PREFIX_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:[\\/]|$)/i;
 const DATE_LIKE_RE = /^\d{2,4}\/\d{1,2}\/\d{1,2}$/;
 
+// 常见无扩展名文件名（这些才是文件，其余无扩展名路径按目录处理，避免 D:\terminal-buddy 等文件夹被当成文件）
+const KNOWN_EXTENSIONLESS_FILE_RE = /^(?:dockerfile|makefile|gemfile|rakefile|procfile|license|readme|\.gitignore|\.gitattributes|\.dockerignore|\.editorconfig|\.npmrc|\.env)$/i;
+
+function hasPlausibleFileName(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const base = normalized.slice(normalized.lastIndexOf('/') + 1);
+  if (KNOWN_EXTENSIONLESS_FILE_RE.test(base)) return true;
+  const dot = base.lastIndexOf('.');
+  return dot > 0 && dot < base.length - 1;
+}
+
 // 常见命令行可执行程序名（用于区分 `node scripts/a.mjs` 这类命令与真实带空格文件路径）
 const COMMAND_NAME_RE = /^(?:node|npm|npx|pnpm|yarn|bun|deno|python[0-9.]*|pip[0-9.]*|uv|cargo|rustc|go|git|gh|docker(?:-compose)?|kubectl|helm|cd|ls|dir|cat|type|echo|rm|cp|mv|mkdir|rmdir|touch|grep|rg|find|sed|awk|bash|sh|zsh|fish|powershell|pwsh|cmd|curl|wget|ssh|scp|sftp|chmod|chown|ps|kill|export|source|make|cmake|mvn|java|javac|dotnet|gradlew|gradlew\.bat|tauri|vite|vitest|jest|eslint|prettier|tsc|claude|codex|antigravity|adb|flutter|dart)(?:\.exe|\.cmd|\.ps1)?$/i;
 
@@ -144,15 +155,18 @@ function looksLikeCommandLine(value: string): boolean {
 const TRAILING_PUNCT_RE = /[.,;:!?)\]'"`]+$/;
 const BOUNDARY_CHARS = '([{\'"`（【「《：，；、';
 
-/** 校验纯文本候选路径，过滤越界、UUID、日期、占位符及常见误判。 */
+/** 校验纯文本候选路径，过滤目录、越界、UUID、日期、占位符及常见误判。 */
 function isValidPlainPathCandidate(raw: string, allowSpaces = false): boolean {
-  const { filePath } = splitPathAndLine(raw);
+  // 以分隔符结尾或最后一段无文件扩展名（且无行号定位）的路径视为目录，不识别成文件链接
+  if (/[\\/]$/.test(raw.trim())) return false;
+  const { filePath, line } = splitPathAndLine(raw);
   if (!filePath || filePath.length < 3 || filePath.includes('..')) return false;
   if (/^https?:\/\//i.test(filePath) || filePath.startsWith('//')) return false;
   if (/[<>|*?"]/.test(filePath)) return false;
   if (!allowSpaces && /\s/.test(filePath)) return false;
   if (allowSpaces && /\s/.test(filePath) && looksLikeCommandLine(filePath)) return false;
   if (UUID_PREFIX_RE.test(filePath) || DATE_LIKE_RE.test(filePath)) return false;
+  if (!line && !hasPlausibleFileName(filePath)) return false;
 
   // 1. Windows 盘符绝对路径（如 D:\github\... 或 C:/Users/...）
   if (/^[A-Za-z]:[\\/][^\\/]+/.test(filePath)) {
@@ -170,7 +184,6 @@ function isValidPlainPathCandidate(raw: string, allowSpaces = false): boolean {
   }
 
   const hasSep = /[\\/]/.test(filePath);
-  const { line } = splitPathAndLine(raw);
 
   // 4. 带行号的代码文件引用（如 ChatMarkdown.tsx:42 或 src/main.rs#L10）
   if (line && KNOWN_FILE_EXT_RE.test(filePath)) {
@@ -182,17 +195,20 @@ function isValidPlainPathCandidate(raw: string, allowSpaces = false): boolean {
     return true;
   }
 
+  // 5b. 纯文件名（无分隔符但带已知扩展名，或已知无扩展名文件如 Dockerfile / package.json / ChatMarkdown.tsx）
+  if (!hasSep) {
+    return KNOWN_FILE_EXT_RE.test(filePath) || KNOWN_EXTENSIONLESS_FILE_RE.test(filePath);
+  }
+
   // 6. 带路径分隔符的已知扩展名文件（如 scripts/build-windows-portable.ps1）
   if (hasSep && KNOWN_FILE_EXT_RE.test(filePath)) {
     return true;
   }
 
-  // 7. 多级相对目录路径（至少 3 段，如 build/snow-shot-msvc-release/snow_shot/Release/assets/ocr）
-  if (hasSep) {
+  // 7. 多级相对路径（文件名需带已知代码/文本扩展名，目录由打开时检测处理）
+  if (hasSep && KNOWN_FILE_EXT_RE.test(filePath)) {
     const segments = filePath.replace(/\\/g, '/').replace(/\/+$/, '').split('/').filter(Boolean);
-    if (segments.length >= 3 && segments.every(seg => /^[A-Za-z0-9._-]+$/.test(seg)) && !segments.every(seg => /^\d+$/.test(seg))) {
-      return true;
-    }
+    if (segments.length >= 3) return true;
   }
 
   return false;
@@ -328,6 +344,29 @@ function linkifyInlineCode(codeBlockHtml: string): string {
   }
 
   return codeBlockHtml;
+}
+
+/**
+ * 解析 Markdown `[label](href)` 中的本地文件链接目标（`file:///`、相对路径、`D:\...` 等）；
+ * 外部 URL（http/mailto/锚点等）或非文件型路径返回 null。
+ */
+export function parseMarkdownLocalHref(rawHref: string): ParsedFileRef | null {
+  const trimmed = rawHref.trim();
+  if (!trimmed || trimmed.startsWith('#')) return null;
+  if (/^file:\/\//i.test(trimmed)) return parseFileUri(trimmed);
+  // 单字母盘符（如 C:/a.ts）不是协议；其余 `xxx:` 视为外部协议
+  if (/^[A-Za-z][A-Za-z0-9+.-]{1,}:|^\/\//i.test(trimmed)) return null;
+  let decoded = trimmed;
+  try { decoded = decodeURIComponent(trimmed); } catch { /* 保留原串 */ }
+  const hashMatch = decoded.match(/#L(\d+)(?:-L?(\d+))?$/i);
+  if (hashMatch) decoded = decoded.slice(0, decoded.length - hashMatch[0].length);
+  if (!isValidPlainPathCandidate(decoded, true)) return null;
+  const parsed = splitPathAndLine(decoded);
+  if (hashMatch) {
+    parsed.line = hashMatch[1];
+    parsed.endLine = hashMatch[2];
+  }
+  return parsed;
 }
 
 /**

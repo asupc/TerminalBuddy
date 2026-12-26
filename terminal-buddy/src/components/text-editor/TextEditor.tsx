@@ -177,6 +177,7 @@ export const TextEditor: FC<TextEditorProps> = memo(({
       // 先取 meta 再读内容：若文件在两步之间被外部修改，记录的 mtime 落后于磁盘，
       // 下次轮询仍会发现并重载；反过来（记新 mtime 留旧内容）会造成漏检。
       const meta = await getFileMeta(targetPath);
+      if (meta.isDir) throw new Error('该路径是文件夹，不是文件');
       if (seq !== loadSeqRef.current || filePathRef.current !== targetPath) return false;
       if (!forceReload && diskMetaRef.current.lastModified !== 0
         && meta.lastModified === diskMetaRef.current.lastModified && meta.size === diskMetaRef.current.size) {

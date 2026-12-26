@@ -20,9 +20,9 @@ import {
   enhanceChatMarkdownLinks,
   escapeHtml,
   isMacPlatform,
-  parseFileUri,
+  parseMarkdownLocalHref,
 } from './chatMarkdownLinks';
-import { resolveChatFileTarget } from './chatFileOpen';
+import { resolveChatFileTarget, type ResolvedChatTarget } from './chatFileOpen';
 
 /** 聊天消息专用的轻量 Markdown 渲染：无滚动同步，仅做安全 HTML，并支持文件路径高亮/右键菜单、URL Ctrl+左键打开、图片/HTML/远程端口预览入口。 */
 const markdown = new MarkdownIt({
@@ -75,22 +75,21 @@ const defaultLinkOpenRender = markdown.renderer.rules.link_open
 markdown.renderer.rules.link_open = (tokens, idx, options, env, self) => {
   const token = tokens[idx];
   const rawHref = token.attrGet('href') ?? '';
-  if (/^file:\/\//i.test(rawHref.trim())) {
-    const parsed = parseFileUri(rawHref);
-    if (parsed) {
-      const previewable = !parsed.line && isPreviewableFilePath(parsed.filePath);
-      token.attrSet('href', '#');
-      token.attrJoin('class', previewable ? 'agent-file-link is-previewable' : 'agent-file-link');
-      token.attrSet('data-file-path', parsed.filePath);
-      token.attrSet('data-file-line', parsed.line ?? '');
-      if (parsed.endLine) {
-        token.attrSet('data-file-end-line', parsed.endLine);
-      }
-      if (previewable) {
-        token.attrSet('data-previewable', '1');
-      }
-      token.attrSet('title', buildFileLinkTooltip(parsed.filePath, parsed.line, parsed.endLine));
+  // 支持 file:///、相对路径（src/a.ts）、盘符绝对路径等本地文件链接，统一走点击时的真实路径解析与存在性校验。
+  const parsed = parseMarkdownLocalHref(rawHref);
+  if (parsed) {
+    const previewable = !parsed.line && isPreviewableFilePath(parsed.filePath);
+    token.attrSet('href', '#');
+    token.attrJoin('class', previewable ? 'agent-file-link is-previewable' : 'agent-file-link');
+    token.attrSet('data-file-path', parsed.filePath);
+    token.attrSet('data-file-line', parsed.line ?? '');
+    if (parsed.endLine) {
+      token.attrSet('data-file-end-line', parsed.endLine);
     }
+    if (previewable) {
+      token.attrSet('data-previewable', '1');
+    }
+    token.attrSet('title', buildFileLinkTooltip(parsed.filePath, parsed.line, parsed.endLine));
   }
   return defaultLinkOpenRender(tokens, idx, options, env, self);
 };
@@ -269,7 +268,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     [workDir, projectPath],
   );
 
-  const resolveOrToast = async (rawPath: string): Promise<string | null> => {
+  const resolveOrToast = async (rawPath: string): Promise<ResolvedChatTarget | null> => {
     const resolved = await resolveChatFileTarget(rawPath, resolveBases);
     if (!resolved) {
       useAppStore.getState().showToast(`未找到该文件，无法打开：${rawPath}`, 'error');
@@ -280,8 +279,15 @@ export const ChatMarkdown = memo(function ChatMarkdown({
 
   type FileOpenMode = 'default' | 'editor' | 'preview' | 'system' | 'reveal';
   const openResolvedFile = (rawPath: string, lineRaw: string | undefined, mode: FileOpenMode) => {
-    void resolveOrToast(rawPath).then(fullPath => {
-      if (!fullPath) return;
+    void resolveOrToast(rawPath).then(target => {
+      if (!target) return;
+      const { path: fullPath, isDir } = target;
+      if (isDir) {
+        // 目录绝不交给文本编辑器或预览器：在资源管理器/系统中打开所在文件夹
+        if (mode === 'reveal') revealInExplorer(fullPath);
+        else openSystemPath(fullPath);
+        return;
+      }
       const line = lineRaw ? Number(lineRaw) : undefined;
       const binary = isBinaryFile(fullPath);
       if (mode === 'reveal') {
@@ -294,7 +300,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         if (onPreviewFile) onPreviewFile(fullPath);
         else openSystemPath(fullPath);
       } else if (!binary) {
-        // 文本类文件优先用内置文本编辑器打开（已确认磁盘上存在）
+        // 文本类文件优先用内置文本编辑器打开（已确认磁盘上存在且为文件）
         if (onOpenFileLink) onOpenFileLink(fullPath, line);
         else openBuiltInEditor(fullPath);
       } else if (onPreviewFile && (!lineRaw && isPreviewableFilePath(rawPath))) {
@@ -380,12 +386,18 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     }
 
     const anchor = el.closest<HTMLAnchorElement>('a.agent-file-link');
-    if (!anchor) return;
-    event.preventDefault();
-    if (window.getSelection()?.toString()) return;
-    const filePath = anchor.dataset.filePath;
-    if (!filePath) return;
-    openResolvedFile(filePath, anchor.dataset.fileLine, 'default');
+    if (anchor) {
+      event.preventDefault();
+      if (window.getSelection()?.toString()) return;
+      const filePath = anchor.dataset.filePath;
+      if (!filePath) return;
+      openResolvedFile(filePath, anchor.dataset.fileLine, 'default');
+      return;
+    }
+    // 其他未链接化的本地 <a> 禁止默认跳转，避免 WebView / 浏览器跳转到不存在的地址
+    if (el.closest<HTMLAnchorElement>('a')) {
+      event.preventDefault();
+    }
   };
 
   const handleMarkdownContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {

@@ -42,7 +42,7 @@ export const readFileBase64 = (path: string) => invoke<string>('read_file_base64
 export const writeFileContent = (path: string, content: string) => invoke<boolean>('write_file_content', { path, content });
 export const writeFileBytes = (path: string, base64Data: string) => invoke<boolean>('write_file_bytes', { path, base64Data });
 export const getFileSize = (path: string) => invoke<number>('get_file_size', { path });
-export const getFileMeta = (path: string) => invoke<{ lastModified: number; size: number }>('get_file_meta', { path });
+export const getFileMeta = (path: string) => invoke<{ lastModified: number; size: number; isDir: boolean }>('get_file_meta', { path });
 
 export interface WorkspaceFileMatch {
   path: string;
