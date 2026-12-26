@@ -100,15 +100,16 @@ data class AiPendingInput(
     val images: List<AiChatImage> = emptyList(),
 )
 
-/** `/` 补全清单：Claude 来自 `system/init`，Codex 来自内置命令与 `skills/list`。 */
+/** `/` 补全清单：Claude 来自 `system/init`，Codex 来自内置命令与 `skills/list`，Antigravity 来自 ACP `available_commands_update`。 */
 @Serializable
 data class AiSlashCatalog(
     val skills: List<String> = emptyList(), val slashCommands: List<String> = emptyList(),
     val terminalSlashCommands: List<String> = emptyList(),
+    val descriptions: Map<String, String> = emptyMap(),
 )
 
 /** 一条斜杠命令候选；Skill 与内建命令分组展示。 */
-data class AiSlashItem(val name: String, val isSkill: Boolean)
+data class AiSlashItem(val name: String, val isSkill: Boolean, val description: String? = null)
 
 /**
  * 输入框文本转候选：只认「以 / 或全角 ／ 开头且尚未写入空格」的草稿。
@@ -119,7 +120,7 @@ data class AiSlashItem(val name: String, val isSkill: Boolean)
 fun slashCompletions(
     catalog: AiSlashCatalog?,
     draft: String,
-    limit: Int = 12,
+    limit: Int = 40,
     includeTerminalCommands: Boolean = false,
 ): List<AiSlashItem> {
     if (catalog == null || draft.isEmpty()) return emptyList()
@@ -134,7 +135,7 @@ fun slashCompletions(
         .map(String::trim)
         .filter(String::isNotEmpty)
         .distinct()
-        .filterNot(terminal::contains)
+        .filter { it in skills || it !in terminal }
         .toList()
     val matched = if (normalized.isEmpty()) {
         candidates
@@ -144,12 +145,12 @@ fun slashCompletions(
         prefix + contains
     }
     return matched.asSequence()
-        .map { AiSlashItem(it, it in skills) }
+        .map { AiSlashItem(it, it in skills, catalog.descriptions[it]) }
         .take(limit)
         .toList()
 }
 
-/** 合并两份斜杠目录：保留主清单顺序并去重，同时补全来自服务端资产或兜底清单的技能与命令。 */
+/** 合并两份斜杠目录：保留主清单顺序并去重，同时补全来自服务端资产或兜底清单的技能、命令与描述。 */
 fun mergeSlashCatalogs(primary: AiSlashCatalog?, fallback: AiSlashCatalog?): AiSlashCatalog? {
     if (primary == null) return fallback
     if (fallback == null) return primary
@@ -162,21 +163,37 @@ fun mergeSlashCatalogs(primary: AiSlashCatalog?, fallback: AiSlashCatalog?): AiS
         .map(String::trim)
         .filter(String::isNotEmpty)
         .distinct()
-    return AiSlashCatalog(skills = skills, slashCommands = commands, terminalSlashCommands = terminal)
+    val descriptions = LinkedHashMap<String, String>().apply {
+        putAll(fallback.descriptions)
+        putAll(primary.descriptions)
+    }
+    return AiSlashCatalog(
+        skills = skills,
+        slashCommands = commands,
+        terminalSlashCommands = terminal,
+        descriptions = descriptions,
+    )
 }
 
 /** CLI 尚未上报 `system/init` 时的按 Agent 兜底命令清单，保证首次输入 `/` 也能唤起快速选择。 */
 fun defaultSlashCatalogForProvider(provider: String): AiSlashCatalog? = when (provider.lowercase()) {
     "claude" -> AiSlashCatalog(
-        slashCommands = listOf("compact", "clear", "model", "cost", "status", "review", "init", "memory", "plan", "help"),
+        slashCommands = listOf(
+            "compact", "clear", "plan", "review", "security-review", "pr-comments",
+            "simplify", "init", "memory", "context", "cost", "status", "model",
+            "effort", "fast", "mcp", "agents", "permissions", "diff", "btw", "export", "help",
+        ),
         terminalSlashCommands = listOf("doctor", "color", "focus", "reload-plugins"),
     )
     "codex" -> AiSlashCatalog(
-        slashCommands = listOf("review", "compact", "clear", "plan", "diff", "status", "init", "model", "mcp", "new", "approvals", "permissions", "help"),
-        terminalSlashCommands = listOf("new", "approvals", "permissions", "help"),
+        slashCommands = listOf("review", "plan", "compact", "clear", "diff", "status", "init", "model", "mcp", "fork", "fast", "new", "approvals", "permissions", "help"),
+        terminalSlashCommands = listOf("new", "approvals", "permissions"),
     )
     "antigravity" -> AiSlashCatalog(
-        slashCommands = listOf("model", "config", "permissions", "mcp", "plan", "context", "btw", "compact", "clear", "help"),
+        slashCommands = listOf(
+            "goal", "plan", "boost", "teamwork", "swarm", "grill-me", "learn",
+            "schedule", "browser", "compact", "usage", "clear", "model", "help",
+        ),
     )
     else -> null
 }
@@ -272,6 +289,8 @@ data class AiSession(
     /** 单会话独立 Git Worktree 隔离信息。 */
     val worktree: AiWorktreeInfo? = null,
     val reasoningEffort: String? = null,
+    /** Claude 回合后预测的下一步提示词（服务端可选下发，客户端不缓存丢失）。 */
+    val promptSuggestion: String? = null,
 ) {
     /** 服务端仍在该会话执行任务（含等待用户确认）。 */
     val running get() = status == "running" || status == "approval" || status == "background" || status == "stopping"
