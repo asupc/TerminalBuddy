@@ -320,9 +320,11 @@ export function parseUserMessageContent(
 
   const files = [...refFiles, ...inlineFiles];
 
-  const bodyText = keptParagraphs.join('\n\n');
+  let bodyText = keptParagraphs.join('\n\n');
   let goalInfo: ParsedGoalInfo | null = null;
-  const goalMatch = /(?:^|[\s([（【])[\/／]goal(?=$|[\s)\]）】.,;:!?，。；：！？])([\s\S]*)/i.exec(bodyText);
+  // 仅句首的 /goal 视为开启目标模式并抽离为顶部横幅，避免与横幅或正文内联标签重复展示；
+  // 句中的 /goal 仍作为普通内联标签高亮，不额外插入目标模式横幅。
+  const goalMatch = /^[\/／]goal(?=$|[\s)\]）】.,;:!?，。；：！？])([\s\S]*)/i.exec(bodyText);
   if (goalMatch) {
     const info = resolveSlashOrSkillInfo('goal', false, catalog);
     const afterGoal = (goalMatch[1] ?? '').trim();
@@ -331,6 +333,7 @@ export function parseUserMessageContent(
       description: info.description,
       summary: firstLine.slice(0, 120),
     };
+    bodyText = afterGoal;
   }
 
   return {

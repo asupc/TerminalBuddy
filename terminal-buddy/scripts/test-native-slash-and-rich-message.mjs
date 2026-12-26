@@ -107,18 +107,25 @@ assert.equal(parsed.files[2].lineCount, 3);
 assert.ok(parsed.files[2].inlineText.includes('# 需求说明'));
 assert.ok(parsed.goalInfo, '应识别出 /goal 目标模式');
 assert.match(parsed.goalInfo.description, /长程目标/);
+assert.ok(!parsed.bodyText.includes('/goal'), '句首 /goal 抽离为横幅后不应在正文重复显示');
 
 const segments = tokenizeUserBodyText(parsed.bodyText, catalog);
 const richTokens = segments.filter(seg => seg.kind !== 'text');
 assert.deepEqual(
   richTokens.map(t => ({ kind: t.kind, raw: t.raw, name: t.name })),
   [
-    { kind: 'goal', raw: '/goal', name: 'goal' },
     { kind: 'skill', raw: '/code-skeleton', name: 'code-skeleton' },
     { kind: 'skill', raw: '$token-audit', name: 'token-audit' },
     { kind: 'file', raw: '@src/main.ts:15', name: 'main.ts' },
   ],
-  '应精准识别 /goal、/skill、$skill 与内联 @file:line，同时排除环境变量 $LASTEXITCODE、Unix 路径 /Users/... 与英文冠词 the skill',
+  '应精准识别 /skill、$skill 与内联 @file:line，同时排除环境变量 $LASTEXITCODE、Unix 路径 /Users/... 与英文冠词 the skill',
+);
+
+const midGoal = parseUserMessageContent('请先讨论方案， /goal 目标留到后面再开启', catalog);
+assert.equal(midGoal.goalInfo, null, '句中提及 /goal 不应额外生成顶部目标模式横幅');
+assert.ok(
+  tokenizeUserBodyText(midGoal.bodyText, catalog).some(seg => seg.kind === 'goal' && seg.raw === '/goal'),
+  '句中 /goal 仍保留内联高亮标签',
 );
 
 const skeletonSeg = richTokens.find(t => t.name === 'code-skeleton');
