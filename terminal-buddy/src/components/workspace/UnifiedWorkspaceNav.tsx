@@ -11,7 +11,6 @@ import {
   GitBranch,
   Play,
   Plus,
-  Search,
   Sparkles,
   SquarePen,
   Terminal,
@@ -96,13 +95,6 @@ function getLeafLight(
   return 'none';
 }
 
-function statusPriority(light: IndicatorLight): number {
-  if (light === 'attention' || light === 'failed') return 0;
-  if (light === 'running') return 1;
-  if (light === 'completed') return 2;
-  return 3;
-}
-
 function matchesStatusFilter(_leaf: SessionLeaf, light: IndicatorLight, filter: StatusFilter): boolean {
   if (filter === 'all' || filter === 'active') return true;
   return light === 'attention' || light === 'failed';
@@ -143,6 +135,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
   const openScheduledTasksPage = useAppStore(s => s.openScheduledTasksPage);
   const closeScheduledTasksPage = useAppStore(s => s.closeScheduledTasksPage);
   const terminalActivities = useAppStore(s => s.terminalActivities);
+  const unreadTasks = useAppStore(s => s.unreadTasks);
   const selectedProfileId = useAppStore(s => s.selectedProfileId);
   const selectProfile = useAppStore(s => s.selectProfile);
   const lastClickRegion = useAppStore(s => s.lastClickRegion);
@@ -167,7 +160,6 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     handleDraftDiscard,
   } = useSessionCloseActions();
 
-  const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set());
   const [expandedCmdGroups, setExpandedCmdGroups] = useState<Set<string>>(() => new Set());
@@ -329,9 +321,8 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     gitChangesTab,
     gitHistoryTab,
     taskSummaries,
-    searchQuery,
     hiddenGroups: hiddenProjects,
-  }), [projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries, searchQuery, hiddenProjects]);
+  }), [projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries, hiddenProjects]);
 
   // Status counts across all opened tabs (terminals, editors, agents, git views, replay, scheduled tasks)
   const statusCounts = useMemo(() => {
@@ -352,9 +343,9 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
   const filteredGroups = useMemo(() => {
     const pinnedNames = new Set(projects.filter(p => p.pinned).map(p => p.name));
     const list = model.groups.map(group => {
+      // 会话保持稳定的打开顺序，不随执行/完成/待确认状态跳动，避免在树里来回换位。
       const sortedSessions = [...group.sessions]
-        .filter(leaf => matchesStatusFilter(leaf, getLeafLight(leaf, terminalActivities), statusFilter))
-        .sort((a, b) => statusPriority(getLeafLight(a, terminalActivities)) - statusPriority(getLeafLight(b, terminalActivities)));
+        .filter(leaf => matchesStatusFilter(leaf, getLeafLight(leaf, terminalActivities), statusFilter));
       return {
         ...group,
         sessions: sortedSessions,
@@ -460,7 +451,6 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     });
   };
 
-  const isSearching = searchQuery.trim().length > 0;
   const hasFooterItems = scheduledTasksTabOpen || claudeReplayTabs.length > 0;
 
   return (
@@ -502,30 +492,8 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
         </div>
       </div>
 
-      {/* Search + Status Filter Pills */}
+      {/* Status Filter Pills */}
       <div className="uwn-controls">
-        <div className="uwn-search-wrap">
-          <Search size={13} className="uwn-search-icon" aria-hidden="true" />
-          <input
-            type="text"
-            className="uwn-search-input"
-            placeholder="搜索项目、会话、命令…"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            aria-label="搜索工作区"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              className="uwn-search-clear"
-              onClick={() => setSearchQuery('')}
-              aria-label="清空搜索"
-            >
-              <X size={12} />
-            </button>
-          )}
-        </div>
-
         <div className="uwn-filter-pills" role="tablist" aria-label="按会话状态筛选">
           <button
             type="button"
@@ -577,7 +545,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
       <div className="uwn-tree" role="tree">
         {filteredGroups.length === 0 ? (
           <div className="uwn-empty">
-            {isSearching || statusFilter !== 'all' ? (
+            {statusFilter !== 'all' ? (
               <span>没有匹配的项目或会话</span>
             ) : (
               <>
@@ -596,8 +564,8 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
         ) : (
           filteredGroups.map(group => {
             const project = projectsByName.get(group.id);
-            const isExpanded = isSearching || !collapsedProjects.has(group.id);
-            const cmdExpanded = (isSearching && group.profiles.length > 0) || expandedCmdGroups.has(group.id);
+            const isExpanded = !collapsedProjects.has(group.id);
+            const cmdExpanded = expandedCmdGroups.has(group.id);
             const isProjectSelected = isNavSelectionActive && selectedProfileId === group.id;
             return (
               <div key={group.id} className="uwn-project-block" role="treeitem" aria-expanded={isExpanded} aria-selected={isProjectSelected}>
@@ -694,11 +662,12 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                       if (leaf.kind === 'agent') {
                         const tab = leaf.tab;
                         const active = !isNavSelectionActive && activeSpecialTab === 'agent-chat' && activeAgentTabKey === tab.key;
+                        const unread = Boolean(unreadTasks[`a:${tab.key}`]);
                         return (
                           <div
                             key={key}
-                            className={`uwn-session-row${active ? ' active' : ''}`}
-                            title={tab.title}
+                            className={`uwn-session-row${active ? ' active' : ''}${unread ? ' unread' : ''}`}
+                            title={unread ? `${tab.title}（任务已完成，点击查看）` : tab.title}
                             onClick={() => {
                               const store = useAppStore.getState();
                               store.setLastClickRegion('tab');
@@ -722,6 +691,9 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                             />
                             <AgentIcon provider={tab.provider} className="uwn-agent-icon" />
                             <span className="uwn-session-title">{tab.title}</span>
+                            {unread && (
+                              <span className="uwn-unread-dot" title="任务已完成，点击查看" aria-label="未读任务" />
+                            )}
                             <button
                               type="button"
                               className="uwn-close-btn"
@@ -746,12 +718,13 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                         const badge = session.sessionType === 'editor'
                           ? null
                           : (TYPE_BADGE[profile?.terminalType || ''] || 'SH');
+                        const unread = session.sessionType !== 'editor' && Boolean(unreadTasks[`t:${session.id}`]);
 
                         return (
                           <div
                             key={key}
-                            className={`uwn-session-row${active ? ' active' : ''}`}
-                            title={displayTitle}
+                            className={`uwn-session-row${active ? ' active' : ''}${unread ? ' unread' : ''}`}
+                            title={unread ? `${displayTitle}（任务已完成，点击查看）` : displayTitle}
                             onClick={() => activateTerminalSession(session.id)}
                             onAuxClick={(e) => {
                               if (e.button === 1) { e.preventDefault(); handleCloseTerminal(session.id); }
@@ -796,6 +769,9 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                               >
                                 {displayTitle}
                               </span>
+                            )}
+                            {unread && (
+                              <span className="uwn-unread-dot" title="任务已完成，点击查看" aria-label="未读任务" />
                             )}
                             <button
                               type="button"
@@ -856,7 +832,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                     })}
 
                     {/* Collapsible Quick Commands sub-section */}
-                    {(showQuickCommands || isSearching) && statusFilter === 'all' && group.profiles.length > 0 && (
+                    {showQuickCommands && statusFilter === 'all' && group.profiles.length > 0 && (
                       <div className="uwn-cmd-section">
                         <div
                           className="uwn-cmd-header"

@@ -1,7 +1,7 @@
 import { terminalTabTitle, useTaskSummaryStore } from '../../stores/taskSummaryStore';
-import { FC, memo, RefObject, useState, useEffect, useCallback, useRef } from 'react';
+import { FC, Fragment, memo, RefObject, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { CalendarClock, ChevronsLeft, ChevronsRight, FileDiff, FileText, GitBranch, History, PanelLeft, Pencil, SquareTerminal, X, XCircle } from 'lucide-react';
-import { isTerminalWorking, useAppStore, sessionReplayTabKey } from '../../stores/appStore';
+import { isTerminalWorking, useAppStore, sessionReplayTabKey, type AgentTab } from '../../stores/appStore';
 import { saveEnableTabNavigation } from '../../services/tauri';
 import { getAppSettings, saveAppSettings } from '../../utils/settings';
 import { getIndicatorLight, getIndicatorColor, getIndicatorTitle, getIndicatorClassName, getNativeAgentLight } from '../../utils/claudeIndicator';
@@ -14,6 +14,7 @@ import { ConfirmDialog, Dialog } from '../shared/Dialog';
 import { AgentTabContextMenu } from '../shell/AgentTabContextMenu';
 import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import { cleanupDraftFiles, useSessionCloseActions } from '../../hooks/useSessionCloseActions';
+import { buildSessionBarGroups } from '../../utils/tabBarGroups';
 import type { TerminalSession } from '../../types';
 import './TerminalTabBar.css';
 
@@ -50,11 +51,12 @@ const TerminalSessionTabItem = memo(function TerminalSessionTabItem({
   );
   const taskSummary = useTaskSummaryStore(s => s.summaries[session.id]);
   const taskProvider = useTaskSummaryStore(s => s.providers[session.id]);
+  const taskUnread = useAppStore(s => Boolean(s.unreadTasks[`t:${session.id}`]));
   const tabTitle = terminalTabTitle(session.profileName, taskSummary, session.manualTitle);
 
   return (
     <div
-      className={`terminal-tab ${isActive ? 'active' : ''}`}
+      className={`terminal-tab ${isActive ? 'active' : ''}${taskUnread ? ' unread' : ''}`}
       onClick={() => {
         const store = useAppStore.getState();
         if (store.splitMode !== 'off') {
@@ -136,7 +138,8 @@ const TerminalSessionTabItem = memo(function TerminalSessionTabItem({
               </>
             );
           })()}
-          <span className="terminal-tab-name" title={tabTitle} style={session.tabColor ? { color: session.tabColor } : undefined}>{tabTitle}</span>
+          <span className="terminal-tab-name" title={taskUnread ? `${tabTitle}（任务已完成，点击查看）` : tabTitle} style={session.tabColor ? { color: session.tabColor } : undefined}>{tabTitle}</span>
+          {taskUnread && <span className="terminal-tab-unread-dot" title="任务已完成，点击查看" aria-label="未读任务" />}
           {/* Docker 端所有会话都来自网页端，Web 标签没有区分度，故隐藏 */}
           {session.owner === 'web' && !isDockerClient() && <span className="terminal-owner-badge">Web</span>}
           {session.owner !== 'web' && takeover && (
@@ -186,6 +189,7 @@ export const TerminalTabBar: FC = () => {
   const openScheduledTasksPage = useAppStore(s => s.openScheduledTasksPage);
   const closeScheduledTasksPage = useAppStore(s => s.closeScheduledTasksPage);
   const agentTabs = useAppStore(s => s.agentTabs);
+  const unreadTasks = useAppStore(s => s.unreadTasks);
   const activeAgentTabKey = useAppStore(s => s.activeAgentTabKey);
   const closeAgentTab = useAppStore(s => s.closeAgentTab);
   const setActiveAgentTab = useAppStore(s => s.setActiveAgentTab);
@@ -226,19 +230,35 @@ export const TerminalTabBar: FC = () => {
     performClose();
   }, [closeSessionsWithBackend, setConfirmDialog]);
 
+  const projects = useAppStore(s => s.projects);
+  const profiles = useAppStore(s => s.profiles);
+  const tabGroups = useAppStore(s => s.groups);
+  // 横向会话标签按项目分组展示；批量关闭左右侧按视觉顺序计算。
+  const sessionBarGroups = useMemo(() => buildSessionBarGroups({
+    sessions,
+    agentTabs,
+    projects,
+    profiles,
+    tabGroups,
+  }), [sessions, agentTabs, projects, profiles, tabGroups]);
+  const orderedSessions = useMemo(
+    () => sessionBarGroups.flatMap(group => group.items.flatMap(item => item.kind === 'terminal' ? [item.session] : [])),
+    [sessionBarGroups],
+  );
+
   const closeOthers = useCallback((sessionId: string) => {
-    closeBatch(sessions.filter(session => session.id !== sessionId), '关闭其他', '其他');
-  }, [closeBatch, sessions]);
+    closeBatch(orderedSessions.filter(session => session.id !== sessionId), '关闭其他', '其他');
+  }, [closeBatch, orderedSessions]);
 
   const closeLeft = useCallback((sessionId: string) => {
-    const idx = sessions.findIndex(s => s.id === sessionId);
-    closeBatch(idx <= 0 ? [] : sessions.slice(0, idx), '关闭左侧', '左侧');
-  }, [closeBatch, sessions]);
+    const idx = orderedSessions.findIndex(s => s.id === sessionId);
+    closeBatch(idx <= 0 ? [] : orderedSessions.slice(0, idx), '关闭左侧', '左侧');
+  }, [closeBatch, orderedSessions]);
 
   const closeRight = useCallback((sessionId: string) => {
-    const idx = sessions.findIndex(s => s.id === sessionId);
-    closeBatch(idx < 0 ? [] : sessions.slice(idx + 1), '关闭右侧', '右侧');
-  }, [closeBatch, sessions]);
+    const idx = orderedSessions.findIndex(s => s.id === sessionId);
+    closeBatch(idx < 0 ? [] : orderedSessions.slice(idx + 1), '关闭右侧', '右侧');
+  }, [closeBatch, orderedSessions]);
 
   // F2 快速重命名标签
   useEffect(() => {
@@ -286,75 +306,89 @@ export const TerminalTabBar: FC = () => {
     setRenamingSessionId(null);
   }, []);
 
-  const sessionIdx = (id: string) => sessions.findIndex(s => s.id === id);
+  const sessionIdx = (id: string) => orderedSessions.findIndex(s => s.id === id);
+
+  const renderAgentTab = (tab: AgentTab) => (
+    <div
+      key={tab.key}
+      className={`terminal-tab ${activeSpecialTab === 'agent-chat' && activeAgentTabKey === tab.key ? 'active' : ''}${tab.shape === 'native' && unreadTasks[`a:${tab.key}`] ? 'unread' : ''}`}
+      onClick={() => setActiveAgentTab(tab.key)}
+      onContextMenu={tab.shape === 'native' ? (e) => {
+        e.preventDefault();
+        // 原生会话标签的右键菜单（含「以此配置新建终端」）；接力标签的菜单在终端上。
+        setAgentTabMenu({ x: e.clientX, y: e.clientY, key: tab.key });
+      } : undefined}
+      onAuxClick={(e) => {
+        if (e.button === 1) {
+          e.preventDefault();
+          closeAgentTab(tab.key);
+        }
+      }}
+      onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
+      title={tab.shape === 'native'
+        ? `${tab.provider === 'codex' ? 'Codex' : tab.provider === 'antigravity' ? 'Antigravity' : 'Claude Code'} · ${tab.title}`
+        : `终端接力 · ${tab.title}`}
+    >
+      {tab.shape === 'native' && (() => {
+        // 原生会话的呼吸灯由会话状态驱动（与终端 hook 指示灯同一套样式/动画）。
+        const light = getNativeAgentLight(tab.status);
+        return (
+          <span
+            className={`terminal-tab-dot${getIndicatorClassName(light)}`}
+            style={{ background: getIndicatorColor(light) }}
+            title={getIndicatorTitle(light, tab.provider) || undefined}
+            onClick={(e) => {
+              // 错误长红点击清除（本地确认）；等待确认不拦截，点击顺带打开聊天页处理。
+              if (light !== 'failed') return;
+              e.stopPropagation();
+              useAppStore.getState().updateAgentTab(tab.key, { status: 'idle' });
+            }}
+          />
+        );
+      })()}
+      {tab.shape === 'native'
+        ? <AgentIcon provider={tab.provider} className="terminal-tab-history-icon" />
+        : <SquareTerminal className="terminal-tab-history-icon" aria-hidden="true" />}
+      {/* 原生会话已有 Agent Logo，无需再显示 CLAUDE / CODEX 名称角标 */}
+      {tab.shape !== 'native' && <span className="terminal-tab-agent-badge">AGENT</span>}
+      <span className="terminal-tab-name">{tab.title}</span>
+      {tab.shape === 'native' && unreadTasks[`a:${tab.key}`] && (
+        <span className="terminal-tab-unread-dot" title="任务已完成，点击查看" aria-label="未读任务" />
+      )}
+      <button className="terminal-tab-close" onClick={event => { event.stopPropagation(); closeAgentTab(tab.key); }}
+        title="关闭" aria-label={`关闭 ${tab.title}`}><X aria-hidden="true" /></button>
+    </div>
+  );
 
   return (
     <div
       className="terminal-tab-bar"
       onMouseDown={() => useAppStore.getState().setLastClickRegion('tab')}
     >
-      {sessions.map((session) => (
-        <TerminalSessionTabItem
-          key={session.id}
-          session={session}
-          isActive={activeSpecialTab === null && activeSessionId === session.id}
-          isRenaming={renamingSessionId === session.id}
-          renameValue={renamingSessionId === session.id ? renameValue : ''}
-          renameInputRef={renameInputRef}
-          onRenameChange={setRenameValue}
-          onCommitRename={handleCommitRename}
-          onCancelRename={handleCancelRename}
-          onClose={handleCloseTerminal}
-          onOpenContextMenu={handleOpenContextMenu}
-        />
-      ))}
-      {agentTabs.map(tab => (
-        <div
-          key={tab.key}
-          className={`terminal-tab ${activeSpecialTab === 'agent-chat' && activeAgentTabKey === tab.key ? 'active' : ''}`}
-          onClick={() => setActiveAgentTab(tab.key)}
-          onContextMenu={tab.shape === 'native' ? (e) => {
-            e.preventDefault();
-            // 原生会话标签的右键菜单（含「以此配置新建终端」）；接力标签的菜单在终端上。
-            setAgentTabMenu({ x: e.clientX, y: e.clientY, key: tab.key });
-          } : undefined}
-          onAuxClick={(e) => {
-            if (e.button === 1) {
-              e.preventDefault();
-              closeAgentTab(tab.key);
-            }
-          }}
-          onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
-          title={tab.shape === 'native'
-            ? `${tab.provider === 'codex' ? 'Codex' : tab.provider === 'antigravity' ? 'Antigravity' : 'Claude Code'} · ${tab.title}`
-            : `终端接力 · ${tab.title}`}
-        >
-          {tab.shape === 'native' && (() => {
-            // 原生会话的呼吸灯由会话状态驱动（与终端 hook 指示灯同一套样式/动画）。
-            const light = getNativeAgentLight(tab.status);
-            return (
-              <span
-                className={`terminal-tab-dot${getIndicatorClassName(light)}`}
-                style={{ background: getIndicatorColor(light) }}
-                title={getIndicatorTitle(light, tab.provider) || undefined}
-                onClick={(e) => {
-                  // 错误长红点击清除（本地确认）；等待确认不拦截，点击顺带打开聊天页处理。
-                  if (light !== 'failed') return;
-                  e.stopPropagation();
-                  useAppStore.getState().updateAgentTab(tab.key, { status: 'idle' });
-                }}
-              />
-            );
-          })()}
-          {tab.shape === 'native'
-            ? <AgentIcon provider={tab.provider} className="terminal-tab-history-icon" />
-            : <SquareTerminal className="terminal-tab-history-icon" aria-hidden="true" />}
-          {/* 原生会话已有 Agent Logo，无需再显示 CLAUDE / CODEX 名称角标 */}
-          {tab.shape !== 'native' && <span className="terminal-tab-agent-badge">AGENT</span>}
-          <span className="terminal-tab-name">{tab.title}</span>
-          <button className="terminal-tab-close" onClick={event => { event.stopPropagation(); closeAgentTab(tab.key); }}
-            title="关闭" aria-label={`关闭 ${tab.title}`}><X aria-hidden="true" /></button>
-        </div>
+      {sessionBarGroups.map(group => (
+        <Fragment key={group.name}>
+          <span
+            className="terminal-tab-group-label"
+            title={`${group.name} 项目分组（${group.items.length} 个标签）`}
+          >
+            {group.name}
+          </span>
+          {group.items.map(item => item.kind === 'terminal' ? (
+            <TerminalSessionTabItem
+              key={item.session.id}
+              session={item.session}
+              isActive={activeSpecialTab === null && activeSessionId === item.session.id}
+              isRenaming={renamingSessionId === item.session.id}
+              renameValue={renamingSessionId === item.session.id ? renameValue : ''}
+              renameInputRef={renameInputRef}
+              onRenameChange={setRenameValue}
+              onCommitRename={handleCommitRename}
+              onCancelRename={handleCancelRename}
+              onClose={handleCloseTerminal}
+              onOpenContextMenu={handleOpenContextMenu}
+            />
+          ) : renderAgentTab(item.tab))}
+        </Fragment>
       ))}
       {scheduledTasksTabOpen && (
         <div
@@ -476,14 +510,14 @@ export const TerminalTabBar: FC = () => {
           </AppContextMenuItem>
           <AppContextMenuItem
             icon={<ChevronsRight size={14} strokeWidth={1.6} />}
-            disabled={sessionIdx(contextMenu.sessionId) >= sessions.length - 1}
+            disabled={sessionIdx(contextMenu.sessionId) >= orderedSessions.length - 1}
             onClick={() => closeRight(contextMenu.sessionId)}
           >
             关闭右侧
           </AppContextMenuItem>
           <AppContextMenuItem
             icon={<XCircle size={14} strokeWidth={1.6} />}
-            disabled={sessions.length <= 1}
+            disabled={orderedSessions.length <= 1}
             onClick={() => closeOthers(contextMenu.sessionId)}
           >
             关闭其他

@@ -13,6 +13,7 @@
 /* ---------- 1. 极光环境色氛围与按钮专用高对比渐变（4 组） ---------- */
 :is([data-skin="aurora"], [data-skin="aurora-light"]) {
   --aur-grad-btn: linear-gradient(135deg, #0369A1 0%, #4338CA 55%, #6D28D9 100%);
+  --aur-active-grad: linear-gradient(90deg, rgba(56, 189, 248, .20), rgba(167, 139, 250, .16));
   --aur-accent-2: #A78BFA;
 }
 
@@ -343,22 +344,26 @@
   font-weight: 700;
   letter-spacing: -0.2px;
 }
-:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar-nav-btn,
-:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar-btn {
-  border-radius: 999px;
-}
-:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar-nav-btn.active,
-:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar-btn.active {
-  background: var(--aur-active-grad);
-  color: var(--accent);
+:is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar {
+  --tb-action-width: 28px;
+  --tb-action-radius: 999px;
+  --tb-action-bg-hover: var(--aur-card-hover);
+  --tb-action-bg-active: var(--aur-active-grad);
+  --tb-action-fg-active: var(--accent);
+  --tb-action-border-active: transparent;
+  --tb-action-bg-active-hover: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 26%, transparent),
+    color-mix(in srgb, var(--aur-accent-2) 22%, transparent)
+  );
 }
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar-window-controls {
   gap: 2px;
 }
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .titlebar-window-btn {
   border-radius: 999px;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
 }
 
 /* 皮肤弹窗：使用不透明背板（挂在 titlebar 内未 Portal，避免弹窗内文字透背景） */
@@ -387,19 +392,9 @@
   border-bottom: none;
   padding: 2px 12px 10px;
 }
-:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-search-wrap,
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .tab-nav-search,
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .file-nav-search {
   border-radius: 11px;
-}
-:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-search-input {
-  border-radius: 11px;
-  background: var(--aur-card-bg);
-  border: 1px solid var(--aur-stroke-2);
-}
-:is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-search-input:focus {
-  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-filter-pills {
   gap: 6px;

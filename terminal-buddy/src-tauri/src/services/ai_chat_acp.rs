@@ -26,7 +26,9 @@ pub(super) fn initialize_request(id: u64) -> Value {
                 "name": "terminal_buddy_native",
                 "version": env!("CARGO_PKG_VERSION"),
             },
-            "clientCapabilities": {},
+            "clientCapabilities": {
+                "elicitation": { "form": {} }
+            },
         }
     })
 }
@@ -39,6 +41,30 @@ pub(super) fn session_new_request(id: u64, cwd: &str) -> Value {
         "params": {
             "cwd": cwd,
             "mcpServers": [],
+        }
+    })
+}
+
+pub(super) fn session_resume_request(id: u64, session_id: &str, cwd: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "session/resume",
+        "params": {
+            "sessionId": session_id,
+            "cwd": cwd,
+            "mcpServers": [],
+        }
+    })
+}
+
+pub(super) fn session_close_request(id: u64, session_id: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "session/close",
+        "params": {
+            "sessionId": session_id,
         }
     })
 }
@@ -134,9 +160,86 @@ pub(super) fn supports_load_session(init_result: &Value) -> bool {
         .pointer("/agentCapabilities/loadSession")
         .and_then(Value::as_bool)
         .unwrap_or(false)
-        || init_result
-            .pointer("/capabilities/session")
-            .is_some_and(|v| !v.is_null())
+}
+
+/// agy 在 `agentCapabilities.sessionCapabilities.resume` 中声明支持不回放历史的续接。
+pub(super) fn supports_resume_session(init_result: &Value) -> bool {
+    init_result
+        .pointer("/agentCapabilities/sessionCapabilities/resume")
+        .is_some_and(|value| !value.is_null())
+}
+
+pub(super) const ACP_ELICITATION_METHOD: &str = "acp/elicitationForm";
+pub(super) const ACP_ELICITATION_CONFIRM_METHOD: &str = "acp/elicitation";
+
+enum AcpElicitationKind {
+    Form(Vec<super::ai_chat_approval::ElicitationField>),
+    Confirm,
+}
+
+/// ACP `elicitation/create`（agy `ask_question` 工具的结构化提问）。
+pub(super) struct AcpElicitationRequest {
+    pub approval: AiApproval,
+    rpc_id: Value,
+    kind: AcpElicitationKind,
+}
+
+impl AcpElicitationRequest {
+    pub fn from_request(rpc_id: Value, params: &Value) -> Option<Self> {
+        if rpc_id.is_null() { return None; }
+        let message = params["message"].as_str().unwrap_or("请提供补充信息").trim().to_string();
+        let mode = params["mode"].as_str().unwrap_or("form");
+        if mode == "form" {
+            let schema = if params["requestedSchema"].is_object() { &params["requestedSchema"] } else { &params["requested_schema"] };
+            let (questions, fields) = super::ai_chat_approval::build_elicitation_questions(schema);
+            if !questions.is_empty() {
+                let details = json!({
+                    "toolName": "结构化提问",
+                    "title": message,
+                    "message": message,
+                    "input": {},
+                    "questions": questions,
+                });
+                return Some(Self {
+                    approval: AiApproval { id: Uuid::new_v4().to_string(), method: ACP_ELICITATION_METHOD.into(), details },
+                    rpc_id,
+                    kind: AcpElicitationKind::Form(fields),
+                });
+            }
+        }
+        let url = params["url"].as_str().unwrap_or("");
+        let reason = if url.is_empty() { message.clone() } else { format!("{message}\n\n{url}") };
+        let details = json!({
+            "toolName": "输入请求",
+            "title": message,
+            "reason": reason,
+            "input": params["requestedSchema"].clone(),
+        });
+        Some(Self {
+            approval: AiApproval { id: Uuid::new_v4().to_string(), method: ACP_ELICITATION_CONFIRM_METHOD.into(), details },
+            rpc_id,
+            kind: AcpElicitationKind::Confirm,
+        })
+    }
+
+    pub fn decline_response(&self) -> Value {
+        json!({"jsonrpc":"2.0","id":self.rpc_id,"result":{"action":"decline"}})
+    }
+
+    pub fn response(&self, answer: &AnswerAiApproval) -> Result<Value> {
+        let result = match &self.kind {
+            AcpElicitationKind::Confirm => {
+                if answer.decision == "accept" { json!({"action":"accept","content":{}}) } else { json!({"action":"decline"}) }
+            }
+            AcpElicitationKind::Form(fields) => {
+                if answer.decision == "accept" {
+                    let content = super::ai_chat_approval::elicitation_content(fields, answer)?;
+                    json!({"action":"accept","content":content})
+                } else { json!({"action":"decline"}) }
+            }
+        };
+        Ok(json!({"jsonrpc":"2.0","id":self.rpc_id,"result":result}))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -187,9 +290,10 @@ impl AcpPermissionRequest {
             .or_else(|| tool_call["kind"].as_str().filter(|s| !s.trim().is_empty()))
             .unwrap_or("工具执行确认")
             .to_string();
-        let tool_name = tool_call["kind"]
+        let tool_name = tool_call["name"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
+            .or_else(|| tool_call["kind"].as_str().filter(|s| !s.trim().is_empty()))
             .unwrap_or(&title)
             .to_string();
         let command = tool_call
@@ -302,93 +406,14 @@ impl AcpPermissionRequest {
     }
 }
 
-/// 解析 ACP `session/new`、`session/load` 或 `config_option_update` 里的动态配置项。
-/// 兼容标准 `configOptions` 数组，以及部分 v1 Agent 的 `modes` / `models` 字段。
+/// 解析 ACP `session/new`、`session/resume`、`session/load` 或 `config_option_update` 里的动态配置项。
+/// agy 1.6+ 始终下发标准扁平 `configOptions`（含 model / thought_level / mode），不再从旧 `models`/`modes` 合成。
 pub(super) fn parse_config_options(payload: &Value) -> Vec<AiConfigOption> {
     let mut result = Vec::new();
     if let Some(items) = payload["configOptions"].as_array() {
         for item in items {
             if let Some(option) = parse_single_config_option(item) {
                 result.push(option);
-            }
-        }
-    }
-    // 若 Agent 未下发标准 configOptions，回落解析 v1 modes / models，保证模型与模式可切换。
-    if !result.iter().any(|opt| opt.category.as_deref() == Some("model") || opt.id == "model") {
-        if let Some(models) = payload.get("models").and_then(Value::as_object) {
-            let current = models
-                .get("currentModelId")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let choices: Vec<AiConfigOptionChoice> = models
-                .get("availableModels")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|m| {
-                            let id = m["modelId"].as_str().or_else(|| m["id"].as_str())?;
-                            let name = m["name"].as_str().unwrap_or(id);
-                            Some(AiConfigOptionChoice {
-                                value: id.to_string(),
-                                name: name.to_string(),
-                                description: m["description"].as_str().map(str::to_string),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !choices.is_empty() {
-                result.push(AiConfigOption {
-                    id: "model".into(),
-                    name: "模型".into(),
-                    category: Some("model".into()),
-                    current_value: if current.is_empty() {
-                        choices[0].value.clone()
-                    } else {
-                        current
-                    },
-                    options: choices,
-                });
-            }
-        }
-    }
-    if !result.iter().any(|opt| opt.category.as_deref() == Some("mode") || opt.id == "mode") {
-        if let Some(modes) = payload.get("modes").and_then(Value::as_object) {
-            let current = modes
-                .get("currentModeId")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let choices: Vec<AiConfigOptionChoice> = modes
-                .get("availableModes")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|m| {
-                            let id = m["id"].as_str()?;
-                            let name = m["name"].as_str().unwrap_or(id);
-                            Some(AiConfigOptionChoice {
-                                value: id.to_string(),
-                                name: name.to_string(),
-                                description: m["description"].as_str().map(str::to_string),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !choices.is_empty() {
-                result.push(AiConfigOption {
-                    id: "mode".into(),
-                    name: "模式".into(),
-                    category: Some("mode".into()),
-                    current_value: if current.is_empty() {
-                        choices[0].value.clone()
-                    } else {
-                        current
-                    },
-                    options: choices,
-                });
             }
         }
     }
@@ -413,13 +438,7 @@ fn parse_single_config_option(item: &Value) -> Option<AiConfigOption> {
     let mut choices = Vec::new();
     if let Some(raw_options) = item["options"].as_array() {
         for entry in raw_options {
-            if let Some(group_items) = entry["options"].as_array() {
-                for sub in group_items {
-                    if let Some(choice) = parse_config_choice(sub) {
-                        choices.push(choice);
-                    }
-                }
-            } else if let Some(choice) = parse_config_choice(entry) {
+            if let Some(choice) = parse_config_choice(entry) {
                 choices.push(choice);
             }
         }
@@ -494,19 +513,31 @@ pub(super) fn parse_plan_entries(entries: &Value) -> Vec<AiTodo> {
 pub(super) fn parse_available_commands(commands: &Value) -> Option<SlashCatalog> {
     let items = commands.as_array()?;
     let mut slash_commands = Vec::new();
+    let mut descriptions = std::collections::BTreeMap::new();
     for item in items {
         let Some(name) = item["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
             continue;
         };
-        let normalized = name.strip_prefix('/').unwrap_or(name).to_string();
-        if !normalized.is_empty() && !slash_commands.contains(&normalized) {
-            slash_commands.push(normalized);
+        let normalized = name.strip_prefix('/').unwrap_or(name).trim().to_string();
+        if normalized.is_empty() {
+            continue;
+        }
+        if !slash_commands.contains(&normalized) {
+            slash_commands.push(normalized.clone());
+        }
+        if let Some(desc) = item["description"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            descriptions.entry(normalized).or_insert_with(|| desc.to_string());
         }
     }
     Some(SlashCatalog {
         skills: Vec::new(),
         slash_commands,
         terminal_slash_commands: Vec::new(),
+        descriptions,
     })
 }
 
@@ -555,9 +586,15 @@ pub(super) fn format_tool_call_text(update: &Value) -> String {
         lines.push(format!("$ {cmd}"));
     }
     if let Some(locations) = update["locations"].as_array() {
-        let paths: Vec<&str> = locations
+        let paths: Vec<String> = locations
             .iter()
-            .filter_map(|loc| loc["path"].as_str().filter(|p| !p.trim().is_empty()))
+            .filter_map(|loc| {
+                let path = loc["path"].as_str().filter(|p| !p.trim().is_empty())?;
+                Some(match loc.get("line").and_then(Value::as_i64) {
+                    Some(line) => format!("{path}:{line}"),
+                    None => path.to_string(),
+                })
+            })
             .collect();
         if !paths.is_empty() {
             lines.push(format!("路径：{}", paths.join(", ")));
@@ -592,6 +629,11 @@ pub(super) fn format_tool_call_text(update: &Value) -> String {
         if !body_texts.iter().any(|t| t.contains(output)) {
             body_texts.push(output.to_string());
         }
+    } else if update["rawOutput"].is_object() || update["rawOutput"].is_array() {
+        let rendered = update["rawOutput"].to_string();
+        if !body_texts.iter().any(|t| t.contains(&rendered)) {
+            body_texts.push(rendered.chars().take(8000).collect());
+        }
     }
     lines.extend(body_texts);
     lines.join("\n")
@@ -607,34 +649,29 @@ pub(super) fn parse_usage_update(update: &Value) -> (Option<u64>, Option<u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const SKIP_LABEL_FOR_TEST: &str = "（留空跳过）";
 
     #[test]
-    fn parses_grouped_and_flat_config_options() {
+    fn parses_flat_config_options() {
         let payload = json!({
             "configOptions": [
                 {
                     "id": "model",
                     "name": "Model",
                     "category": "model",
-                    "currentValue": "gemini-3.5-pro",
+                    "currentValue": "gemini-4-neon",
                     "options": [
-                        {
-                            "group": "Gemini",
-                            "name": "Gemini",
-                            "options": [
-                                { "value": "gemini-3.5-pro", "name": "Gemini 3.5 Pro" },
-                                { "value": "gemini-2.5-flash", "name": "Gemini 2.5 Flash" }
-                            ]
-                        }
+                        { "value": "gemini-4-neon", "name": "Gemini Neon" },
+                        { "value": "gemini-4-carbon", "name": "Gemini Carbon" }
                     ]
                 },
                 {
                     "id": "mode",
                     "name": "Mode",
                     "category": "mode",
-                    "currentValue": "code",
+                    "currentValue": "default",
                     "options": [
-                        { "value": "code", "name": "Code" },
+                        { "value": "default", "name": "Default" },
                         { "value": "plan", "name": "Plan" }
                     ]
                 }
@@ -645,31 +682,86 @@ mod tests {
         assert_eq!(parsed[0].options.len(), 2);
         assert_eq!(
             current_model_from_options(&parsed).as_deref(),
-            Some("gemini-3.5-pro")
+            Some("gemini-4-neon")
         );
     }
 
     #[test]
-    fn synthesizes_config_options_from_legacy_modes_and_models() {
+    fn ignores_legacy_modes_and_models_without_config_options() {
+        // agy 1.6+ 始终返回 configOptions；仅有旧 models/modes 时不伪造选项。
         let payload = json!({
             "models": {
-                "currentModelId": "gemini-4-neon",
-                "availableModels": [
-                    { "modelId": "gemini-4-neon", "name": "Gemini 4 Neon" }
-                ]
+                "currentModelId": "gemini-4-neon-high",
+                "availableModels": [{ "modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon" }]
             },
             "modes": {
-                "currentModeId": "code",
-                "availableModes": [
-                    { "id": "code", "name": "Code" },
-                    { "id": "ask", "name": "Ask" }
-                ]
+                "currentModeId": "default",
+                "availableModes": [{ "id": "default", "name": "Default" }]
             }
         });
-        let parsed = parse_config_options(&payload);
-        assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].id, "model");
-        assert_eq!(parsed[1].id, "mode");
+        assert!(parse_config_options(&payload).is_empty());
+    }
+
+    #[test]
+    fn elicitation_create_maps_options_and_restores_const_values() {
+        let req = AcpElicitationRequest::from_request(
+            json!(77),
+            &json!({
+                "sessionId": "s-1",
+                "mode": "form",
+                "message": "选择部署环境",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {
+                        "env": { "type": "string", "title": "环境", "oneOf": [
+                            { "const": "staging-eu", "title": "欧洲预发" },
+                            { "const": "prod-us", "title": "美东生产" }
+                        ]},
+                        "region": { "type": "string", "title": "可用区" }
+                    },
+                    "required": ["env"]
+                }
+            }),
+        ).unwrap();
+        assert_eq!(req.approval.method, ACP_ELICITATION_METHOD);
+        assert_eq!(req.approval.details["questions"][0]["options"][0]["label"], "欧洲预发");
+        // 第二题为非必填自由文本，带「留空跳过」选项；提交时选择跳过则不写入 content。
+        let resp = req.response(&AnswerAiApproval {
+            approval_id: req.approval.id.clone(),
+            decision: "accept".into(),
+            answers: json!({
+                "field-0": { "answers": ["美东生产"] },
+                "field-1": { "answers": [SKIP_LABEL_FOR_TEST] }
+            }),
+            feedback: None,
+            mode_override: None,
+        }).unwrap();
+        assert_eq!(resp["id"], 77);
+        assert_eq!(resp["result"]["action"], "accept");
+        assert_eq!(resp["result"]["content"]["env"], "prod-us");
+        assert!(resp["result"]["content"].get("region").is_none());
+
+        let decline = req.response(&AnswerAiApproval {
+            approval_id: req.approval.id.clone(),
+            decision: "decline".into(),
+            answers: json!({}),
+            feedback: None,
+            mode_override: None,
+        }).unwrap();
+        assert_eq!(decline["result"]["action"], "decline");
+    }
+
+    #[test]
+    fn resume_and_close_requests_use_expected_wire_shape() {
+        let resume = session_resume_request(9, "sess-1", "D:/work");
+        assert_eq!(resume["method"], "session/resume");
+        assert_eq!(resume["params"]["sessionId"], "sess-1");
+        assert_eq!(resume["params"]["cwd"], "D:/work");
+        let close = session_close_request(10, "sess-1");
+        assert_eq!(close["method"], "session/close");
+        assert_eq!(close["params"]["sessionId"], "sess-1");
+        assert!(supports_resume_session(&json!({"agentCapabilities": {"sessionCapabilities": {"resume": {}}}})));
+        assert!(!supports_resume_session(&json!({"agentCapabilities": {"loadSession": true}})));
     }
 
     #[test]
@@ -721,5 +813,7 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(catalog.slash_commands, vec!["review", "compact"]);
+        assert_eq!(catalog.descriptions.get("review").map(String::as_str), Some("Review diff"));
+        assert_eq!(catalog.descriptions.get("compact").map(String::as_str), Some("Compact context"));
     }
 }

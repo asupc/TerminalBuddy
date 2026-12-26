@@ -213,8 +213,8 @@ pub struct SetAiConfigOption {
     pub value: String,
 }
 
-/// `system/init` 提供的命令清单，随会话启动刷新。Codex 无此机制，为 None。
-#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+/// `system/init` 提供的命令清单，随会话启动刷新。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SlashCatalog {
     /// 已安装的 Skill（含插件带来的）；是 slash_commands 的子集。
@@ -223,6 +223,9 @@ pub struct SlashCatalog {
     pub slash_commands: Vec<String>,
     /// 纯 TUI 命令（doctor / color / focus / reload-plugins），对话中不可用。
     pub terminal_slash_commands: Vec<String>,
+    /// 斜杠命令与 Skill 的描述映射（键为不带前导 `/` 的命令名）。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub descriptions: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -300,6 +303,9 @@ pub struct AiSession {
     /// 主线程当前思考的实时快照（不落盘、不入聊天记录）：见 [`AiThinking`]。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<AiThinking>,
+    /// Claude 在回合结束后预测的下一步提示词（`prompt_suggestion` 事件）：前端展示为可点击建议。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_suggestion: Option<String>,
     /// 本会话发生过的上下文压缩次数（Claude compact / Codex thread compact）。
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub compactions: u32,
@@ -400,6 +406,7 @@ impl AiSession {
             todos: self.todos.clone(),
             agents: self.agents.clone(),
             thinking: self.thinking.clone(),
+            prompt_suggestion: self.prompt_suggestion.clone(),
             compactions: self.compactions,
             desktop_open: self.desktop_open,
             config_options: self.config_options.clone(),

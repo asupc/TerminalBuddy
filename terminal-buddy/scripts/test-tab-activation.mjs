@@ -492,4 +492,36 @@ state.removeSession('live-2');
 assert.equal(state.activeSessionId, 'live-1');
 console.log('PASS: 浏览器刷新保留激活历史顺序');
 
+// 8. lastTaskAt 忽略 PreToolUse 心跳，保证项目按最近任务排序时不抖动；未读标记随查看/新任务清除
+resetStore();
+state.addSession(makeSession('T-task'));
+assert.equal(state.applyClaudeHookActivity('T-task', 'idle', 1000), true);
+assert.equal(state.terminalActivities['T-task'].lastTaskAt, 1000);
+assert.equal(state.applyClaudeHookActivity('T-task', 'running', 2000), true);
+assert.equal(state.terminalActivities['T-task'].lastTaskAt, 2000, '新任务开始刷新 lastTaskAt');
+assert.equal(state.applyClaudeHookActivity('T-task', 'running', 3000), true);
+assert.equal(state.terminalActivities['T-task'].updatedAt, 3000);
+assert.equal(state.terminalActivities['T-task'].lastTaskAt, 2000, 'running→running 心跳不改变 lastTaskAt');
+state.handleTerminalInputActivity('T-task');
+assert.equal(state.terminalActivities['T-task'].lastTaskAt, 2000, '终端输入心跳不改变 lastTaskAt');
+state.markTaskUnread('t:T-task');
+assert.equal(state.unreadTasks['t:T-task'], true);
+// 新任务开始时清除旧未读
+assert.equal(state.applyClaudeHookActivity('T-task', 'attention', 3500), true);
+assert.equal(state.applyClaudeHookActivity('T-task', 'running', 4000), true);
+assert.equal(state.terminalActivities['T-task'].lastTaskAt, 4000);
+assert.equal(state.unreadTasks['t:T-task'], undefined, '新任务开始清除旧未读');
+assert.equal(state.applyClaudeHookActivity('T-task', 'completed', 5000), true);
+assert.equal(state.terminalActivities['T-task'].lastTaskAt, 5000);
+
+state.setActiveSession('T-task');
+state.markTaskUnread('t:T-task');
+state.markTaskUnread('a:agent:a1');
+assert.deepEqual(Object.keys(state.unreadTasks).sort(), ['a:agent:a1', 't:T-task']);
+state.setActiveAgentTab('agent:a1');
+assert.deepEqual(Object.keys(state.unreadTasks), ['t:T-task']);
+state.setActiveSession('T-task');
+assert.deepEqual(state.unreadTasks, {});
+console.log('PASS: lastTaskAt 抗心跳抖动，任务未读标记随查看或新任务清除');
+
 console.log('\nALL TAB ACTIVATION CHECKS PASSED!');

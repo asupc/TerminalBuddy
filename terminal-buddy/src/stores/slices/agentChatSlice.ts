@@ -131,11 +131,20 @@ export const createAgentChatSlice = (
 	},
 
 	setActiveAgentTab: (key) => {
-		set((state) => ({
-			activeAgentTabKey: key,
-			activeSpecialTab: "agent-chat",
-			tabActivationHistory: recordTabActivation(state.tabActivationHistory, agentChatTabKey(key)),
-		}));
+		set((state) => {
+			const unreadKey = `a:${key}`;
+			let unreadTasks = state.unreadTasks;
+			if (unreadTasks?.[unreadKey]) {
+				unreadTasks = { ...unreadTasks };
+				delete unreadTasks[unreadKey];
+			}
+			return {
+				activeAgentTabKey: key,
+				activeSpecialTab: "agent-chat",
+				tabActivationHistory: recordTabActivation(state.tabActivationHistory, agentChatTabKey(key)),
+				unreadTasks,
+			};
+		});
 		schedulePersist(get);
 	},
 });

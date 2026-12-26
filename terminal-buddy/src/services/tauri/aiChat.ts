@@ -161,6 +161,8 @@ export interface SlashCatalog {
   skills: string[];
   slashCommands: string[];
   terminalSlashCommands: string[];
+  /** 斜杠命令或 Skill 的简短描述（键为不带前导 `/` 的命令名）。 */
+  descriptions?: Record<string, string>;
 }
 
 export interface AiSession {
@@ -190,6 +192,8 @@ export interface AiSession {
   agents?: AiAgent[];
   /** 主线程当前思考的实时快照；无思考或回合结束时为 null。 */
   thinking?: AiThinking | null;
+  /** Claude 回合结束后预测的下一步提示词（prompt_suggestion 事件），可在输入框上方一键填入。 */
+  promptSuggestion?: string | null;
   /** 本会话发生过的上下文压缩次数。 */
   compactions?: number;
   /** 桌面端是否正打开着该会话（服务端运行时标记，不落盘）；手机端「已打开」据此展示。 */
@@ -202,8 +206,8 @@ export interface AiSession {
   threadId?: string | null;
   /** Plan 只读规划模式开关。 */
   planMode?: boolean;
-  /** 会话级执行权限模式（default / acceptEdits / bypassPermissions / null=沿用全局）。 */
-  permissionMode?: 'default' | 'acceptEdits' | 'bypassPermissions' | null;
+  /** 会话级执行权限模式（default / acceptEdits / bypassPermissions / auto(Claude) / null=沿用全局）。 */
+  permissionMode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'auto' | null;
   /** 分叉自其他会话时的来源信息。 */
   forkedFrom?: AiForkOrigin | null;
   /** 单会话独立 Git Worktree 信息。 */
@@ -339,7 +343,7 @@ export const aiSessionSetPlanMode = (id: string, enabled: boolean) =>
   invoke<AiSession>('ai_session_set_plan_mode', { id, enabled });
 export const aiSessionSetPermissionMode = (
   id: string,
-  mode: 'default' | 'acceptEdits' | 'bypassPermissions' | null,
+  mode: 'default' | 'acceptEdits' | 'bypassPermissions' | 'auto' | null,
 ) => invoke<AiSession>('ai_session_set_permission_mode', { id, mode });
 export const aiSessionHandoff = (
   id: string,

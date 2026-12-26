@@ -161,8 +161,9 @@
 :is([data-skin="command-deck"], [data-skin="command-deck-light"]) .terminal-panel {
   background: var(--pd-bg);
 }
-:is([data-skin="command-deck"], [data-skin="command-deck-light"]) .titlebar-btn,
-:is([data-skin="command-deck"], [data-skin="command-deck-light"]) .titlebar-nav-btn,
+:is([data-skin="command-deck"], [data-skin="command-deck-light"]) .titlebar {
+  --tb-action-bg-hover: var(--pd-card-2);
+}
 :is([data-skin="command-deck"], [data-skin="command-deck-light"]) .agent-btn {
   border-radius: 9px;
 }

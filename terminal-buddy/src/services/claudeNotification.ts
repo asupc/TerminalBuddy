@@ -249,6 +249,19 @@ export function applyTerminalEvent(event: ClaudeHookTerminalEvent, notify = true
   } else if (event.phase === 'completed' || event.phase === 'failed') {
     cancelClaudeActivityExpiry(event.terminalId);
     cancelAttentionForTerminal(event.terminalId);
+    // 实时完成事件给会话打上「未读」标记（后台快照轮询 notify=false 不打标，避免切会话时误报）；
+    // 若用户正聚焦看着该终端则不标记。打开/切到该标签会自动清除未读。
+    if (notify && event.phase === 'completed') {
+      const viewingActive = store.activeSpecialTab === null
+        && (store.activeSessionId === event.terminalId
+          || (store.splitMode !== 'off' && store.splitSlots.some(slot => slot.sessionId === event.terminalId)));
+      const windowFocused = typeof document === 'undefined'
+        || typeof document.hasFocus !== 'function'
+        || document.hasFocus();
+      if (!(viewingActive && windowFocused)) {
+        store.markTaskUnread(`t:${event.terminalId}`);
+      }
+    }
     if (notify) scheduleCompletion({
       eventId: event.eventId,
       terminalId: event.terminalId,

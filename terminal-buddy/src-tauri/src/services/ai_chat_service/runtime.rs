@@ -61,6 +61,7 @@ fn begin_pending_turn(data: &mut AiSession) -> Option<PendingInput> {
     // 任务清单仅在上一轮已全部完成时清空，未完成时保留以支持续跑 TaskUpdate。
     reset_todos_for_new_turn(&mut data.todos); data.agents.clear();
     data.thinking = None;
+    data.prompt_suggestion = None;
     data.queue_paused = false; data.status = "running".into(); data.error = None; data.approvals.clear(); data.result_revision = 0; touch(data);
     Some(next)
 }
@@ -873,6 +874,12 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
                 "acceptEdits" => {
                     command.args(["--permission-mode", "acceptEdits"]);
                 }
+                "auto" => {
+                    command.args(["--permission-mode", "auto"]);
+                }
+                "dontAsk" => {
+                    command.args(["--permission-mode", "dontAsk"]);
+                }
                 _ => {
                     command.args(["--permission-mode", "default"]);
                 }
@@ -885,6 +892,8 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
         }
         command.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--permission-prompt-tool", "stdio",
+            // 回合结束后 CLI 基于父级缓存输出一条预测下一句提示（prompt_suggestion 消息），接近零额外开销。
+            "--prompt-suggestions", "true",
             // 子代理的文本与思考默认不转发：不加这个开关时，子代理抽屉里只能看到
             // 工具调用与结果，「该子代理干了什么、说了什么」完全缺失。
             "--forward-subagent-text"]);
@@ -1005,6 +1014,8 @@ struct ClaudeOutputState {
     /// 主线程 TodoWrite 的 tool_use_id：对应的 tool_result 也要打 `todo` 标记，
     /// 与工具调用成对跳过渲染。
     todo_tools: HashSet<String>,
+    /// 已通过 `system/permission_denied` 展示过明细的 tool_use_id，避免 result.permission_denials 重复提示。
+    denied_tool_ids: HashSet<String>,
     /// 工具调用 id → TaskCreate/TaskUpdate 的序号：TaskCreate 的结果（`Task #1 created
     /// successfully`）是异步回来的，只能先记住"这个调用会创建任务"，等结果到达再落位。
     pending_tasks: HashMap<String, PendingTaskCall>,

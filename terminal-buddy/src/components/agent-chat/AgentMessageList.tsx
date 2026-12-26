@@ -1,4 +1,4 @@
-import { type ReactNode, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Bot, Check, ChevronDown, ChevronRight, ChevronUp, Copy, GitBranch, Pencil, Reply, RotateCcw, X } from 'lucide-react';
 import { convertFileSrc } from './../../services/remoteWorkspace/core';
 import { AgentIcon } from './AgentIcon';
@@ -12,6 +12,14 @@ import { SessionChangedFilesCard } from './SessionChangedFilesCard';
 import { PairedToolList } from './ToolCallCards';
 import { SubagentCard, type SubagentPreviewStats } from './SubagentCard';
 import { parseToolMessageId, type PairedToolCall } from './toolGrouping';
+import { parseUserMessageContent, resolveSlashOrSkillInfo } from './userMessageRich';
+import {
+  UserMessageFileCards,
+  UserMessageGoalBanner,
+  UserMessageImageGrid,
+  UserMessageReplyStrip,
+  UserRichTextBody,
+} from './UserMessageRichContent';
 
 function normalizeChangedPathKey(raw: string): string {
   const clean = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '');
@@ -65,7 +73,7 @@ function buildTurnChangedFiles(
   }
   return out;
 }
-import type { AiAgent, AiApproval, AiChatImage, AiForkOrigin, AiMessage, AiModelSwitch, AiSystemNotice, AiThinking, AiUsage, AnswerAiApproval, GitChangedFile } from '../../services/tauri';
+import type { AiAgent, AiApproval, AiChatImage, AiForkOrigin, AiMessage, AiModelSwitch, AiSystemNotice, AiThinking, AiUsage, AnswerAiApproval, GitChangedFile, SlashCatalog } from '../../services/tauri';
 
 /**
  * 虚拟化消息列表：长会话（数千条消息、超大工具输出）全量常驻 DOM 是内存暴涨的主因，
@@ -113,6 +121,8 @@ interface Props {
   thinking?: AiThinking | null;
   /** 会话项目根目录：工具组标题里的绝对路径按它缩成相对路径。 */
   projectPath?: string;
+  /** 斜杠命令与 Skill 目录（含 description）：用于渲染用户消息内 Skill / Goal / 命令标签与悬停详情。 */
+  slashCatalog?: SlashCatalog | null;
   /** 当前会话的子代理列表（用于主消息流 SubagentCard 展示状态/耗时/模型/当前动作）。 */
   agents?: readonly AiAgent[];
   /** 当前右侧抽屉打开的子代理 toolUseId，用于高亮对应 SubagentCard。 */
@@ -281,38 +291,9 @@ const SystemNoticeBlock = memo(function SystemNoticeBlock({ at, notice }: { at: 
   );
 });
 
-const USER_HIGHLIGHT_RE = /((?:^|(?<=[\s(\[（【]))\/[a-zA-Z][\w:-]*|\bskill:[a-zA-Z0-9_.:-]+|\$[a-zA-Z][a-zA-Z0-9_.:-]*|[a-zA-Z0-9_\u4e00-\u9fa5][a-zA-Z0-9_.\u4e00-\u9fa5-]{0,28}\s+skill\b)/gi;
-
-function renderHighlightedUserText(text: string): ReactNode {
-  USER_HIGHLIGHT_RE.lastIndex = 0;
-  const parts: ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let key = 0;
-  while ((match = USER_HIGHLIGHT_RE.exec(text)) !== null) {
-    const token = match[0];
-    const start = match.index;
-    if (start > lastIndex) {
-      parts.push(text.slice(lastIndex, start));
-    }
-    const isSlash = token.startsWith('/');
-    parts.push(
-      <span
-        key={key++}
-        className={isSlash ? 'agent-user-cmd-tag' : 'agent-user-skill-tag'}
-      >
-        {token}
-      </span>,
-    );
-    lastIndex = start + token.length;
-  }
-  if (lastIndex === 0) return text;
-  if (lastIndex < text.length) parts.push(text.slice(lastIndex));
-  return parts;
-}
-
 const UserBubble = memo(function UserBubble({
   message,
+  slashCatalog,
   hasResponse,
   collapsed,
   textExpanded,
@@ -322,8 +303,10 @@ const UserBubble = memo(function UserBubble({
   onReply,
   onRewind,
   onPreview,
+  onOpenFileLink,
 }: {
   message: AiMessage;
+  slashCatalog?: SlashCatalog | null;
   hasResponse: boolean;
   collapsed: boolean;
   textExpanded: boolean;
@@ -334,15 +317,23 @@ const UserBubble = memo(function UserBubble({
   onRewind?: (message: AiMessage) => void;
   /** 点击缩略图：交给上层打开预览弹窗（不再新开浏览器标签页）。 */
   onPreview?: (images: AiChatImage[], index: number) => void;
+  /** 点击消息附带的工作区文件卡片或内联 @文件。 */
+  onOpenFileLink?: (filePath: string, line?: number) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const textRef = useRef<HTMLDivElement>(null);
   const { text, images } = message;
 
+  const parsed = useMemo(
+    () => parseUserMessageContent(text || '', slashCatalog),
+    [text, slashCatalog],
+  );
+  const bodyText = parsed.bodyText;
+
   useLayoutEffect(() => {
     const el = textRef.current;
-    if (!el || !text) {
+    if (!el || !bodyText) {
       setOverflows(false);
       return;
     }
@@ -359,9 +350,12 @@ const UserBubble = memo(function UserBubble({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [text, textExpanded]);
+  }, [bodyText, textExpanded]);
 
-  if (message.skillName) return <SkillEntry name={message.skillName} text={message.text} />;
+  if (message.skillName) {
+    const skillDesc = resolveSlashOrSkillInfo(message.skillName, true, slashCatalog).description;
+    return <SkillEntry name={message.skillName} text={message.text} description={skillDesc} />;
+  }
   const hasContent = Boolean(text || (images && images.length > 0));
   const copyText = () => {
     if (!text) return;
@@ -407,28 +401,25 @@ const UserBubble = memo(function UserBubble({
             </button>
           )}
         </div>
-        <div className="agent-bubble user">
+        <div className={`agent-bubble user${parsed.goalInfo ? ' has-goal' : ''}`}>
+          {parsed.replyQuote && <UserMessageReplyStrip quote={parsed.replyQuote} />}
+          {parsed.goalInfo && <UserMessageGoalBanner goalInfo={parsed.goalInfo} />}
           {images && images.length > 0 && (
-            <div className="agent-message-images">
-              {images.map((image, index) => (
-                <button
-                  key={`${image.path}-${index}`}
-                  type="button"
-                  className="agent-message-image"
-                  title={image.name || `图片 ${index + 1}`}
-                  onClick={() => onPreview?.(images, index)}
-                >
-                  <img src={convertFileSrc(image.path)} alt={image.name || `图片 ${index + 1}`} loading="lazy" />
-                </button>
-              ))}
-            </div>
+            <UserMessageImageGrid images={images} onPreview={onPreview} />
           )}
-          {text && (
+          {parsed.files.length > 0 && (
+            <UserMessageFileCards files={parsed.files} onOpenFileLink={onOpenFileLink} />
+          )}
+          {bodyText && (
             <div
               ref={textRef}
               className={textExpanded ? 'agent-bubble-text' : 'agent-bubble-text clamped'}
             >
-              {renderHighlightedUserText(text)}
+              <UserRichTextBody
+                text={bodyText}
+                slashCatalog={slashCatalog}
+                onOpenFileLink={onOpenFileLink}
+              />
             </div>
           )}
           {overflows && (
@@ -632,6 +623,7 @@ export const AgentMessageList = memo(function AgentMessageList({
   thinkingSince,
   thinking,
   projectPath,
+  slashCatalog,
   agents,
   selectedToolUseId,
   subagentStats,
@@ -1182,6 +1174,7 @@ export const AgentMessageList = memo(function AgentMessageList({
                         return (
                           <UserBubble
                             message={message}
+                            slashCatalog={slashCatalog}
                             hasResponse={turnHasResponse.has(message.id)}
                             collapsed={collapsedTurns.has(message.id)}
                             textExpanded={expandedUserMessages.has(message.id)}
@@ -1191,6 +1184,7 @@ export const AgentMessageList = memo(function AgentMessageList({
                             onReply={onReply}
                             onRewind={!busy ? onRewind : undefined}
                             onPreview={openPreview}
+                            onOpenFileLink={onOpenFileLink}
                           />
                         );
                       }

@@ -543,6 +543,7 @@ fn persisted_ai_session_round_trip_preserves_disk_fields_and_drops_ephemeral() {
             blocks: 1,
             total_chars: 9,
         }),
+        prompt_suggestion: None,
         compactions: 2,
         desktop_open: true,
         config_options: Vec::new(),

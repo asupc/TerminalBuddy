@@ -859,13 +859,15 @@ fn switch_model_updates_config_and_writes_divider() {
         assert_eq!(deferred.status, "running");
         assert_eq!(deferred.model.as_deref(), Some("m1"));
         assert_eq!(deferred.messages.iter().filter(|m| m.model_switch.is_some()).count(), 2);
-        assert!(cell.retire_after_turn.load(Ordering::Acquire));
-        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        // 同一供应商内 Claude 模型切换通过 set_model 控制请求热切，不再标记退休常驻进程。
+        assert!(!cell.retire_after_turn.load(Ordering::Acquire));
+        assert!(matches!(rx.try_recv(), Ok(Control::SetConfigOption { config_id, value })
+            if config_id == "model" && value == "m1"));
+        assert!(rx.try_recv().is_err());
         assert!(!retire_for_config_change(&cell, 91).unwrap());
         cell.data.lock().unwrap().status = "idle".into();
-        assert!(retire_for_config_change(&cell, 91).unwrap());
-        assert!(cell.control.lock().unwrap().is_none());
-        assert!(!cell.retire_after_turn.load(Ordering::Acquire));
+        assert!(!retire_for_config_change(&cell, 91).unwrap());
+        assert!(cell.control.lock().unwrap().is_some());
         let disk: AiSession = serde_json::from_slice(&fs::read(&cell.path).unwrap()).unwrap();
         assert_eq!(disk.model.as_deref(), Some("m1"));
         delete(&data.id, "switch-owner").unwrap();
@@ -1158,9 +1160,16 @@ fn claude_bash_progress_streams_output_and_clears_running_on_result() {
     let p2 = json!({"type": "progress", "toolUseID": "toolu_bash1", "data": {"type": "bash_progress", "output": "tick2\n", "fullOutput": "tick1\ntick2\n"}});
     apply_claude_event(&cell, "turn", &mut state, &p1).unwrap();
     apply_claude_event(&cell, "turn", &mut state, &p2).unwrap();
-    // SDK tool_progress 即使进度 id 不同，也回落到仍在执行的 Bash 调用。
-    let sdk_p = json!({"type": "tool_progress", "tool_use_id": "progress-other", "data": {"fullOutput": "tick1\ntick2\ntick3\n"}});
+    // SDK tool_progress 带非 Bash 的 tool_use_id：不能误挂到正在运行的 Bash 上。
+    let sdk_p = json!({"type": "tool_progress", "tool_use_id": "progress-other", "data": {"fullOutput": "wrong\n"}});
     apply_claude_event(&cell, "turn", &mut state, &sdk_p).unwrap();
+    {
+        let data = cell.data.lock().unwrap();
+        let progress = data.messages.iter().find(|m| m.id == "turn-progress-toolu_bash1").unwrap();
+        assert_eq!(progress.text, "tick1\ntick2\n");
+    }
+    let matching = json!({"type": "progress", "toolUseID": "toolu_bash1", "data": {"type": "bash_progress", "fullOutput": "tick1\ntick2\ntick3\n"}});
+    apply_claude_event(&cell, "turn", &mut state, &matching).unwrap();
     {
         let data = cell.data.lock().unwrap();
         assert_eq!(data.messages.len(), 2);
@@ -1203,18 +1212,17 @@ fn codex_command_tool_running_tracks_lifecycle_and_in_progress_snapshot() {
     assert_eq!(messages[0].text, "echo hi\nhi\n");
     assert!(!messages[0].tool_running);
 
-    // turn/completed 快照中仍为 inProgress 的后台命令保持运行标记，下一轮结束未再声明时收束。
+    // Codex 0.178+ turn/completed 的 items 只是 Summary（通常为空数组），后台命令必须继续运行直到自己的 item/completed。
     let cell = cell();
     let mut state = codex_state();
     apply_codex_event(&cell, "turn", &mut state, &codex("item/started", json!({"item": {"id": "bg-1", "type": "commandExecution", "command": "tail -f app.log"}}))).unwrap();
     assert!(cell.data.lock().unwrap().messages[0].tool_running);
     apply_codex_event(&cell, "turn", &mut state, &codex("turn/completed", json!({"turn": {"id": "turn-1", "status": "completed", "items": [
-        {"id": "bg-1", "type": "commandExecution", "command": "tail -f app.log", "status": "inProgress"}
+        {"id": "msg-1", "type": "agentMessage", "text": "已在后台启动"}
     ]}}))).unwrap();
-    assert!(cell.data.lock().unwrap().messages[0].tool_running);
-    state.finished = false;
-    apply_codex_event(&cell, "turn", &mut state, &codex("turn/completed", json!({"turn": {"id": "turn-1", "status": "completed", "items": []}}))).unwrap();
-    assert!(!cell.data.lock().unwrap().messages[0].tool_running);
+    assert!(cell.data.lock().unwrap().messages.iter().any(|m| m.id == "turn-item-bg-1" && m.tool_running));
+    apply_codex_event(&cell, "turn", &mut state, &codex("item/completed", json!({"item": {"id": "bg-1", "type": "commandExecution", "command": "tail -f app.log", "status": "completed", "aggregatedOutput": "log line\n"}}))).unwrap();
+    assert!(!cell.data.lock().unwrap().messages.iter().find(|m| m.id == "turn-item-bg-1").unwrap().tool_running);
 }
 
 #[test]
@@ -1227,4 +1235,88 @@ fn acp_tool_call_format_includes_command_raw_output_and_labeled_paths() {
         "rawOutput": "compiling...\n"
     }));
     assert_eq!(text, "Bash（执行中）\n$ sh build.sh\n路径：src/main.sh\ncompiling...\n");
+}
+
+#[test]
+fn project_slash_catalog_includes_builtin_goal_nested_commands_system_skills_and_descriptions() {
+    let temp = std::env::temp_dir().join(format!("tb-slash-cat-{}", Uuid::new_v4()));
+    let skill_a = temp.join(".agents/skills/my_custom_folder");
+    let skill_sys = temp.join(".codex/skills/.system/sys-helper");
+    let nested_cmd = temp.join(".claude/commands/git");
+    let agy_workflow = temp.join(".agent/workflows");
+    fs::create_dir_all(&skill_a).unwrap();
+    fs::create_dir_all(&skill_sys).unwrap();
+    fs::create_dir_all(&nested_cmd).unwrap();
+    fs::create_dir_all(&agy_workflow).unwrap();
+
+    fs::write(
+        skill_a.join("SKILL.md"),
+        "---\nname: custom-skill\ndescription: >\n  第一行技能说明\n  第二行技能说明\n---\n# Body\n",
+    )
+    .unwrap();
+    fs::write(
+        skill_sys.join("SKILL.md"),
+        "---\nname: sys-helper\ndescription: \"Codex 系统内置辅助技能\"\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        nested_cmd.join("ship.md"),
+        "---\ndescription: 自动检查并提交发布变更\n---\n运行检查并提交",
+    )
+    .unwrap();
+    fs::write(
+        agy_workflow.join("deploy-preview.md"),
+        "# 构建并部署预览环境\n详细步骤...",
+    )
+    .unwrap();
+
+    let project_str = temp.to_string_lossy().to_string();
+
+    // Antigravity: 未启动 CLI 前已包含 /goal 等内置斜杠命令、工作流命令及 frontmatter 描述
+    let agy_cat = initial_project_slash_catalog(&project_str, "antigravity", None).expect("应生成 AGY 初始目录");
+    assert!(agy_cat.slash_commands.contains(&"goal".to_string()), "AGY 目录必须包含 /goal");
+    assert!(agy_cat.slash_commands.contains(&"boost".to_string()));
+    assert!(agy_cat.slash_commands.contains(&"teamwork".to_string()));
+    assert!(agy_cat.slash_commands.contains(&"deploy-preview".to_string()));
+    assert!(agy_cat.skills.contains(&"custom-skill".to_string()), "应采用 frontmatter name 而非目录名");
+    assert_eq!(
+        agy_cat.descriptions.get("custom-skill").map(String::as_str),
+        Some("第一行技能说明 第二行技能说明"),
+    );
+    assert_eq!(
+        agy_cat.descriptions.get("deploy-preview").map(String::as_str),
+        Some("构建并部署预览环境"),
+    );
+    assert!(agy_cat.descriptions.get("goal").is_some_and(|d| !d.is_empty()));
+
+    // Claude: 支持嵌套 commands/git/ship.md -> git:ship 及描述提取
+    let claude_cat = initial_project_slash_catalog(&project_str, "claude", None).expect("应生成 Claude 初始目录");
+    assert!(claude_cat.slash_commands.contains(&"git:ship".to_string()));
+    assert_eq!(
+        claude_cat.descriptions.get("git:ship").map(String::as_str),
+        Some("自动检查并提交发布变更"),
+    );
+
+    // Codex: 支持 .codex/skills/.system/<name>/SKILL.md 扫描与 skills/list 描述解析
+    let mut codex_cat = parse_codex_skills_catalog(&json!({
+        "data": [{
+            "skills": [{
+                "name": "imagegen",
+                "enabled": true,
+                "interface": { "shortDescription": "生成与编辑位图素材" }
+            }]
+        }]
+    }));
+    merge_project_skills(&mut codex_cat, &project_str, "codex");
+    assert!(codex_cat.skills.contains(&"sys-helper".to_string()));
+    assert_eq!(
+        codex_cat.descriptions.get("sys-helper").map(String::as_str),
+        Some("Codex 系统内置辅助技能"),
+    );
+    assert_eq!(
+        codex_cat.descriptions.get("imagegen").map(String::as_str),
+        Some("生成与编辑位图素材"),
+    );
+
+    let _ = fs::remove_dir_all(&temp);
 }

@@ -16,6 +16,7 @@ import {
   Reply,
   Send,
   Shield,
+  Sparkles,
   ShieldAlert,
   ShieldCheck,
   Upload,
@@ -61,8 +62,10 @@ interface ChatComposerProps {
   onHandoffProvider?: (targetAgent: 'claude' | 'codex' | 'antigravity', providerId: string, model: string) => void;
   planMode?: boolean;
   onTogglePlanMode?: () => void;
-  permissionMode?: 'default' | 'acceptEdits' | 'bypassPermissions' | null;
-  onChangePermissionMode?: (mode: 'default' | 'acceptEdits' | 'bypassPermissions' | null) => void;
+  permissionMode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'auto' | null;
+  onChangePermissionMode?: (mode: 'default' | 'acceptEdits' | 'bypassPermissions' | 'auto' | null) => void;
+  /** Claude 回合结束后预测的下一步提示词（prompt_suggestion），点击填入输入框。 */
+  promptSuggestion?: string | null;
   dragOver?: boolean;
   todos: NonNullable<import('../../services/tauri').AiSession['todos']>;
   pending: PendingInput[];
@@ -144,7 +147,7 @@ function ContextRing({ percent }: { percent: number | null }) {
 }
 
 
-type PermissionModeValue = 'default' | 'acceptEdits' | 'bypassPermissions' | null;
+type PermissionModeValue = 'default' | 'acceptEdits' | 'bypassPermissions' | 'auto' | null;
 
 const PERMISSION_OPTIONS: { value: PermissionModeValue; label: string; desc: string }[] = [
   { value: null, label: '默认权限', desc: '沿用 Agent 管理中的全局默认设置' },
@@ -153,17 +156,28 @@ const PERMISSION_OPTIONS: { value: PermissionModeValue; label: string; desc: str
   { value: 'bypassPermissions', label: '完全放行', desc: '跳过所有工具审批确认，全自动执行' },
 ];
 
+const CLAUDE_PERMISSION_OPTIONS: { value: PermissionModeValue; label: string; desc: string }[] = [
+  PERMISSION_OPTIONS[0],
+  PERMISSION_OPTIONS[1],
+  PERMISSION_OPTIONS[2],
+  { value: 'auto', label: '智能审批', desc: 'Claude auto 模式：分类器自动批准低风险操作，高危操作仍询问' },
+  PERMISSION_OPTIONS[3],
+];
+
 function PermissionModeDropdown({
   value,
   disabled,
   planMode,
+  provider,
   onChange,
 }: {
   value: PermissionModeValue;
   disabled: boolean;
   planMode: boolean;
+  provider: 'claude' | 'codex' | 'antigravity';
   onChange: (mode: PermissionModeValue) => void;
 }) {
+  const options = provider === 'claude' ? CLAUDE_PERMISSION_OPTIONS : PERMISSION_OPTIONS;
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
   const [defaultPerm, setDefaultPerm] = useState<PermissionModeValue>(() => getAppSettings().defaultAgentPermissionMode ?? null);
@@ -192,10 +206,10 @@ function PermissionModeDropdown({
     };
   }, [open]);
 
-  const current = PERMISSION_OPTIONS.find(opt => opt.value === value) ?? PERMISSION_OPTIONS[0];
+  const current = options.find(opt => opt.value === value) ?? options[0];
   const Icon = value === 'bypassPermissions'
     ? ShieldAlert
-    : value === 'acceptEdits'
+    : value === 'acceptEdits' || value === 'auto'
       ? ShieldCheck
       : Shield;
 
@@ -233,7 +247,7 @@ function PermissionModeDropdown({
           style={{ left: pos.left, bottom: pos.bottom, width: 240 }}
         >
           <div className="agent-model-group-title">执行权限（与 Plan 模式独立）</div>
-          {PERMISSION_OPTIONS.map(opt => {
+          {options.map(opt => {
             const active = opt.value === value;
             return (
               <button
@@ -262,7 +276,7 @@ function PermissionModeDropdown({
               aria-label="新会话默认权限"
               value={defaultPerm ?? ''}
               onChange={e => {
-                const next = (e.target.value || null) as PermissionModeValue;
+                const next = (e.target.value || null) as 'default' | 'acceptEdits' | 'bypassPermissions' | null;
                 setDefaultPerm(next);
                 saveAppSettings({ ...getAppSettings(), defaultAgentPermissionMode: next });
               }}
@@ -304,6 +318,7 @@ export function ChatComposer({
   onTogglePlanMode,
   permissionMode = null,
   onChangePermissionMode,
+  promptSuggestion = null,
   dragOver = false,
   todos,
   pending,
@@ -334,6 +349,7 @@ export function ChatComposer({
   onAddAttachments,
   draft,
   onDraftChange,
+
   onInputCursorChange,
   onKeyDown,
   onPaste,
@@ -354,6 +370,7 @@ export function ChatComposer({
   inputRef,
   fileInputRef,
 }: ChatComposerProps) {
+  const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
   // 自适应输入高度：单行起步，随草稿自然撑高并在 MAX_TEXTAREA_HEIGHT 后内部滚动；
   // 用户手动拖拽设定 inputHeight 后固定为该高度，仅调整输入框部分。
   const [composerWidth, setComposerWidth] = useState<number | null>(
@@ -656,6 +673,29 @@ export function ChatComposer({
             </div>
           )}
 
+          {promptSuggestion && !draft.trim() && promptSuggestion !== dismissedSuggestion && (
+            <div className="agent-reply-strip">
+              <button
+                type="button"
+                className="agent-reply-jump"
+                onClick={() => { onDraftChange(promptSuggestion, promptSuggestion.length); }}
+                title={`填入输入框（可编辑后发送）：${promptSuggestion}`}
+              >
+                <Sparkles aria-hidden="true" />
+                <span className="agent-reply-preview">建议下一句：{promptSuggestion}</span>
+              </button>
+              <button
+                type="button"
+                className="agent-reply-close"
+                title="忽略此建议"
+                aria-label="忽略提示词建议"
+                onClick={() => setDismissedSuggestion(promptSuggestion)}
+              >
+                <X aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
           {replyTo && (
             <div className="agent-reply-strip">
               <button
@@ -802,6 +842,7 @@ export function ChatComposer({
                   value={permissionMode}
                   disabled={!sessionReady}
                   planMode={planMode}
+                  provider={provider}
                   onChange={onChangePermissionMode}
                 />
               )}

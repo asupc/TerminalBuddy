@@ -450,6 +450,11 @@ export const SessionChangedFilesCard = memo(function SessionChangedFilesCard({
               查看 Git 变更对比
             </AppContextMenuItem>
           )}
+          {!ctxMenu.isBinary && (
+            <AppContextMenuItem icon={<FileCode2 size={14} strokeWidth={1.6} />} onClick={() => useAppStore.getState().openEditorSession(ctxMenu.fullPath)}>
+              内置编辑器打开
+            </AppContextMenuItem>
+          )}
           {ctxMenu.canPreview && (
             <AppContextMenuItem icon={<Eye size={14} strokeWidth={1.6} />} onClick={() => onPreviewFile?.(ctxMenu.fullPath)}>
               内置预览

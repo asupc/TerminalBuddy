@@ -265,38 +265,27 @@ impl ClaudeOutputState {
         if self.pending_shell_tools.iter().any(|(id, _)| id == tool_id) { return; }
         self.pending_shell_tools.push((tool_id.to_string(), parent.map(str::to_string)));
     }
-    /// CLI 的 shell 执行进度（`progress` 的 `bash_progress` 数据或 SDK `tool_progress`）：
-    /// 将累计输出写入独立 progress 消息，前端与调用卡片按 tool_use_id 配对实时展示。
+    /// CLI 的 shell 执行进度（`progress` 的 `bash_progress` 增量/快照）：写入独立 progress 消息。
+    /// SDK `tool_progress` 正式协议只携带耗时/心跳、不携带输出文本，不再挂到无关的 Bash 卡片上。
     fn tool_progress(&mut self, cell: &Cell, turn: &str, value: &Value) {
         if self.pending_shell_tools.is_empty() { return; }
         let data = &value["data"];
-        let explicit_id = ["tool_use_id", "toolUseID", "toolUseId"].iter()
-            .filter_map(|k| value[k].as_str().or_else(|| data[k].as_str()))
-            .find(|id| self.pending_shell_tools.iter().any(|(tid, _)| tid == id));
-        // 非 shell 工具的 tool_progress（如 Read/Grep 心跳）不误挂到最后一条 Bash 上。
-        if explicit_id.is_none() {
-            if let Some(name) = value["tool_name"].as_str().or_else(|| data["tool_name"].as_str()) {
-                if !name.is_empty() && !is_shell_command_tool(name) { return; }
-            }
-        }
-        let Some((tool_id, parent)) = explicit_id
-            .and_then(|id| self.pending_shell_tools.iter().find(|(tid, _)| *tid == id).cloned())
-            .or_else(|| self.pending_shell_tools.last().cloned())
-        else { return; };
+        let requested_id = value["tool_use_id"].as_str()
+            .or_else(|| value["toolUseID"].as_str())
+            .or_else(|| data["tool_use_id"].as_str())
+            .or_else(|| data["toolUseID"].as_str());
+        let matched = requested_id.and_then(|id| self.pending_shell_tools.iter().find(|(tid, _)| tid == id).cloned());
+        let Some((tool_id, parent)) = matched.or_else(|| {
+            // 仅在帧本身未指明 tool_use_id 时，才归入最近一条仍在运行的 Bash。
+            if requested_id.is_some() { None } else { self.pending_shell_tools.last().cloned() }
+        }) else { return; };
 
-        let full = data["fullOutput"].as_str()
-            .or_else(|| data["full_output"].as_str())
-            .or_else(|| value["fullOutput"].as_str());
         let buf = self.progress_buffers.entry(tool_id.clone()).or_default();
-        if let Some(text) = full {
+        if let Some(text) = data["fullOutput"].as_str() {
             buf.clear();
             buf.push_str(text);
         } else if let Some(chunk) = data["output"].as_str() {
-            if value["type"] == "tool_progress" { buf.clear(); }
             buf.push_str(chunk);
-        } else if let Some(text) = value["output"].as_str().or_else(|| value["content"].as_str()) {
-            buf.clear();
-            buf.push_str(text);
         } else {
             return;
         }
@@ -317,6 +306,22 @@ impl ClaudeOutputState {
         }
     }
 }
+fn push_system_notice(cell: &Cell, id: String, title: &str, detail: Option<String>, kind: &str) {
+    update(cell, |data| {
+        let msg = AiMessage {
+            tool_running: false, id, role: "system".into(), text: title.to_string(),
+            created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, subagent: None, subagent_key: None,
+            model_switch: None, images: Vec::new(), todo: false,
+            system_notice: Some(AiSystemNotice {
+                kind: kind.to_string(), title: title.to_string(), detail, decision: None,
+            }),
+        };
+        if let Some(existing) = data.messages.iter_mut().find(|m| m.id == msg.id) { *existing = msg; }
+        else { data.messages.push(msg); }
+        touch(data);
+    });
+}
+
 fn is_shell_command_tool(name: &str) -> bool {
     matches!(name, "Bash" | "Shell" | "PowerShell")
 }
@@ -387,6 +392,30 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
         }
         "system" if value["subtype"] == "tool_progress" => state.tool_progress(cell, turn, value),
         "assistant" => state.assistant(cell, turn, value),
+        "prompt_suggestion" => {
+            if let Some(suggestion) = value["suggestion"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                update(cell, |data| {
+                    data.prompt_suggestion = Some(suggestion.to_string());
+                    touch(data);
+                });
+            }
+        }
+        "conversation_reset" => {
+            let new_id = value["new_conversation_id"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            update(cell, |data| {
+                if let Some(ref new_id) = new_id { data.thread_id = Some(new_id.clone()); }
+                data.todos.clear();
+                data.agents.clear();
+                data.thinking = None;
+                data.prompt_suggestion = None;
+                if let Some(usage) = data.usage.as_mut() { usage.context = AiContextUsage::default(); }
+                seed_context_window(data);
+                touch(data);
+            });
+            push_system_notice(cell, format!("{turn}-reset-{}", value["uuid"].as_str().unwrap_or("clear")),
+                "已清空上下文", Some("底层模型上下文已重置，后续对话不再携带此前的内容".into()), "clear");
+            return Ok(false);
+        }
         "user" => {
             // 子代理的工具结果同样带 parent_tool_use_id：写入子代理分组而不是主线程。
             let subagent = subagent_parent(value).map(|parent| state.subagent_name(parent, value));
@@ -441,12 +470,74 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
                 });
             }
         }
+        "system" if value["subtype"] == "permission_denied" => {
+            let tool_name = text_field(value, "tool_name").unwrap_or_else(|| "工具".into());
+            let tool_use_id = text_field(value, "tool_use_id").unwrap_or_default();
+            if !tool_use_id.is_empty() {
+                if let Some(pos) = state.pending_shell_tools.iter().position(|(id, _)| id == &tool_use_id) {
+                    let (_, parent_id) = state.pending_shell_tools.remove(pos);
+                    let call_key = match parent_id {
+                        Some(parent) => format!("{turn}-sub-tool-{parent}-{tool_use_id}"),
+                        None => format!("{turn}-tool-{tool_use_id}"),
+                    };
+                    set_tool_message_running(cell, &call_key, false);
+                    state.progress_buffers.remove(&tool_use_id);
+                }
+            }
+            state.denied_tool_ids.insert(tool_use_id.clone());
+            let reason = text_field(value, "decision_reason").or_else(|| text_field(value, "message"));
+            let detail = reason.map(|r| truncate_chars(&r, 600))
+                .unwrap_or_else(|| "该工具调用未获自动审批或权限策略放行，模型将据此调整后续动作。".into());
+            push_system_notice(cell, format!("{turn}-denied-{tool_use_id}"),
+                &format!("工具调用被拒绝：{tool_name}"), Some(detail), "permissionDenied");
+        }
+        "system" if value["subtype"] == "informational" => {
+            let level = value["level"].as_str().unwrap_or("info");
+            if matches!(level, "warning" | "notice") {
+                if let Some(content) = text_field(value, "content") {
+                    push_system_notice(cell, format!("info-{}", value["uuid"].as_str().unwrap_or("msg")),
+                        if level == "warning" { "Claude 运行警告" } else { "Claude 运行提示" },
+                        Some(truncate_chars(&content, 1200)), "informational");
+                }
+            }
+        }
+        "system" if value["subtype"] == "local_command_output" => {
+            if let Some(content) = text_field(value, "content") {
+                push_system_notice(cell, format!("cmdout-{}", value["uuid"].as_str().unwrap_or("out")),
+                    "命令输出", Some(truncate_chars(&content, 4000)), "commandOutput");
+            }
+        }
+        "system" if value["subtype"] == "commands_changed" => {
+            if let Some(commands) = value["commands"].as_array() {
+                let mut slash_commands: Vec<String> = Vec::new();
+                let mut descriptions = std::collections::BTreeMap::new();
+                for cmd in commands {
+                    let Some(name) = cmd["name"].as_str().map(str::trim).map(|s| s.trim_start_matches('/')).filter(|s| !s.is_empty()) else { continue; };
+                    let desc = cmd["description"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                    if !slash_commands.iter().any(|item| item == name) { slash_commands.push(name.to_string()); }
+                    if let Some(d) = desc { descriptions.insert(name.to_string(), d.to_string()); }
+                    if let Some(aliases) = cmd["aliases"].as_array() {
+                        for alias in aliases.iter().filter_map(Value::as_str).map(|a| a.trim_start_matches('/')).filter(|a| !a.is_empty()) {
+                            if !slash_commands.iter().any(|item| item == alias) { slash_commands.push(alias.to_string()); }
+                        }
+                    }
+                }
+                update(cell, |data| {
+                    let mut catalog = data.slash_catalog.take().unwrap_or_default();
+                    catalog.slash_commands = slash_commands;
+                    catalog.descriptions = descriptions;
+                    merge_project_skills(&mut catalog, &data.project_path, &data.provider);
+                    data.slash_catalog = Some(catalog);
+                });
+            }
+        }
         // CLI 每次启动（含 --resume）都会发 system/init，随会话缓存命令清单。
         "system" if value["subtype"] == "init" => {
             let mut catalog = SlashCatalog {
                 skills: string_list(&value["skills"]),
                 slash_commands: string_list(&value["slash_commands"]),
                 terminal_slash_commands: string_list(&value["terminal_slash_commands"]),
+                descriptions: Default::default(),
             };
             update(cell, |data| {
                 merge_project_skills(&mut catalog, &data.project_path, &data.provider);
@@ -492,8 +583,17 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
                 if !has_answer { message(cell, &format!("{turn}-result-{}", state.response_number), "assistant", text, false); }
             }
             if let Some(denials) = value["permission_denials"].as_array().filter(|items| !items.is_empty()) {
-                message(cell, &format!("{turn}-permissions"), "tool", "部分工具操作未获服务端权限。请在服务端配置 Claude 的工具权限后重试。", false);
-                let _ = denials;
+                // 逐条的 permission_denied 事件已给出真实原因与卡片，避免 result 再重复发笼统提示。
+                let unreported: Vec<&Value> = denials.iter()
+                    .filter(|item| item["tool_use_id"].as_str().is_none_or(|id| !state.denied_tool_ids.contains(id)))
+                    .collect();
+                if !unreported.is_empty() {
+                    let names: Vec<&str> = unreported.iter().filter_map(|item| item["tool_name"].as_str()).collect();
+                    let detail = if names.is_empty() { "部分工具操作未获权限批准".to_string() }
+                        else { format!("未获权限批准的工具：{}", names.join("、")) };
+                    push_system_notice(cell, format!("{turn}-permissions-{}", state.response_number),
+                        "部分工具操作被拒绝", Some(detail), "permissionDenied");
+                }
             }
             state.response_start = cell.data.lock().map_err(|_| "AI 会话状态不可用")?.messages.len();
             state.response_number += 1;
@@ -592,10 +692,7 @@ impl ClaudeAgents {
         if !self.accept_run(&task_id, value) { return; }
         let tool_use_id = text_field(value, "tool_use_id");
         let description = text_field(value, "description");
-        // CLI 的代理类型字段：新版叫 subagent_type，部分事件用 agent_type / agent；
-        // 都缺时回落 description，再回落通用名。
-        let name = text_field(value, "subagent_type").or_else(|| text_field(value, "agent_type"))
-            .or_else(|| text_field(value, "agent")).or_else(|| description.clone())
+        let name = text_field(value, "subagent_type").or_else(|| description.clone())
             .unwrap_or_else(|| "subagent".into());
         let background = value["is_backgrounded"] == true;
         let parent_task_id = text_field(value, "parent_task_id");
@@ -626,8 +723,9 @@ impl ClaudeAgents {
     fn patch(&mut self, cell: &Cell, value: &Value) {
         let Some(task_id) = visible_task_id(value) else { return; };
         if !self.accept_run(&task_id, value) { return; }
-        // 新版 CLI 把变更放在 `patch` 里，旧版是平铺字段；两种都要认。
-        let patch = if value["patch"].is_object() { &value["patch"] } else { value };
+        // task_updated 的变更字段固定放在 `patch` 对象里（SDKTaskUpdatedMessage）。
+        if !value["patch"].is_object() { return; }
+        let patch = &value["patch"];
         // 状态可缺省（只改 is_backgrounded / description），此时不碰 status。
         let status = normalize_status(patch["status"].as_str());
         let background = patch["is_backgrounded"].as_bool();
@@ -655,7 +753,6 @@ impl ClaudeAgents {
         let Some(task_id) = visible_task_id(value) else { return; };
         if !self.accept_run(&task_id, value) { return; }
         let action = text_field(value, "last_tool_name")
-            .or_else(|| text_field(value, "current_action"))
             .or_else(|| text_field(value, "description"));
         let now = chrono::Utc::now().timestamp_millis();
         update(cell, |data| {
@@ -679,8 +776,8 @@ impl ClaudeAgents {
         };
         let summary = text_field(value, "summary");
         let usage = &value["usage"];
-        let duration_ms = usage["duration_ms"].as_i64().or_else(|| usage["durationMs"].as_i64());
-        let tool_uses = usage["tool_uses"].as_i64().or_else(|| usage["toolUses"].as_i64());
+        let duration_ms = usage["duration_ms"].as_i64().or_else(|| value["duration_ms"].as_i64());
+        let tool_uses = usage["tool_uses"].as_i64();
         let tool_use_id = text_field(value, "tool_use_id").or_else(|| {
             self.tool_ids.iter().find(|(_, id)| **id == task_id).map(|(tool, _)| tool.clone())
         });
@@ -688,9 +785,7 @@ impl ClaudeAgents {
         update(cell, |data| {
             let Some(agent) = data.agents.iter_mut().find(|agent| agent.task_id == task_id) else {
                 // 仅当通知本身携带子代理标识时才补建终态记录，避免无 task_started 的后台 Bash 通知误入子代理列表。
-                let agent_type = text_field(value, "subagent_type")
-                    .or_else(|| text_field(value, "agent_type"))
-                    .or_else(|| text_field(value, "agent"));
+                let agent_type = text_field(value, "subagent_type");
                 let task_type = text_field(value, "task_type");
                 let looks_like_subagent = agent_type.is_some()
                     || task_type.as_deref().is_some_and(|t| {

@@ -90,7 +90,7 @@ fn is_desktop_open(id: &str) -> bool {
 struct RunningTask;
 impl Drop for RunningTask { fn drop(&mut self) { RUNNING.fetch_sub(1, Ordering::Relaxed); } }
 
-enum Control { Stop, ForceStop, Retire, Message { text: String, request_id: String, images: Vec<AiImage> }, Approval(AnswerAiApproval), SetConfigOption { config_id: String, value: String } }
+enum Control { Stop, ForceStop, Retire, Compact, Message { text: String, request_id: String, images: Vec<AiImage> }, Approval(AnswerAiApproval), SetConfigOption { config_id: String, value: String } }
 /// worker 的控制通道及所属代次。强制结束后旧通道会被移出会话，
 /// worker 收尾时据此识别自己已经失效，不能覆盖强制结束状态或重新启动队列。
 type WorkerControl = Arc<mpsc::Sender<Control>>;
@@ -620,11 +620,7 @@ pub fn get_if_changed(id: &str, owner: &str, after_revision: Option<u64>) -> Res
     if after_revision.is_some_and(|revision| data.revision <= revision) { return Ok(None); }
     let mut snapshot = data.clone();
     drop(data);
-    let mut catalog = snapshot.slash_catalog.take().unwrap_or(SlashCatalog {
-        skills: Vec::new(),
-        slash_commands: Vec::new(),
-        terminal_slash_commands: Vec::new(),
-    });
+    let mut catalog = snapshot.slash_catalog.take().unwrap_or_default();
     merge_project_skills(&mut catalog, &snapshot.project_path, &snapshot.provider);
     if !catalog.skills.is_empty() || !catalog.slash_commands.is_empty() || !catalog.terminal_slash_commands.is_empty() {
         snapshot.slash_catalog = Some(catalog);
@@ -831,14 +827,14 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
     } else {
         (input.project_path, None)
     };
-    let slash_catalog = initial_project_slash_catalog(&effective_project_path, &input.provider);
+    let slash_catalog = initial_project_slash_catalog(&effective_project_path, &input.provider, initial_provider_id);
     let data = AiSession { id: id.clone(), title: "新对话".into(), provider: input.provider,
         provider_id: selection.as_ref().map(|(id, _)| id.clone()), provider_name: selection.map(|(_, name)| name),
         project_path: effective_project_path, model: initial_model, reasoning_effort: input.reasoning_effort,
         status: "idle".into(), messages: Vec::new(), approvals: Vec::new(), error: None,
         usage: Some(usage::initial()), usage_checkpoint: None,
         created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), pending_inputs: Vec::new(), queue_paused: false,
-        slash_catalog, todos: Vec::new(), agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: initial_config_options,
+        slash_catalog, todos: Vec::new(), agents: Vec::new(), thinking: None, prompt_suggestion: None, compactions: 0, desktop_open: false, config_options: initial_config_options,
         plan_mode: input.plan_mode, permission_mode, pending_handoff_context: None, forked_from: None, worktree: worktree_info, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
     Ok(data)
 }
@@ -958,3 +954,5 @@ mod interrupt_notice_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod upgrade_protocol_tests;

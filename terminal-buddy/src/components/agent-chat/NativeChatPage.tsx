@@ -60,7 +60,7 @@ import {
   subagentKeyFor,
   type SelectedSubagent,
 } from './subagentDrawer';
-import { filterSlashCommands } from './SlashCompletions';
+import { detectActiveSlash, filterSlashCommands, type ActiveSlashCommand } from './SlashCompletions';
 import { detectActiveMention, type ActiveMention } from './MentionCompletions';
 import { downloadSessionMarkdown } from './ChatExport';
 import { isSessionMuted, playApprovalSound, playTurnCompleteSound, toggleSessionMute } from './ChatSound';
@@ -147,25 +147,86 @@ function mergeSession(previous: AiSession | null, frame: AiSessionUpdateFrame): 
  * 清单含项目级 skill（`.claude/skills`），因此缓存必须按项目隔离：
  * 只按 provider 存会让 B 项目的新会话拿到 A 项目的清单，看起来像没加载项目级 skill。
  */
-const SLASH_CATALOG_CACHE_KEY = 'agent-slash-catalog-v2';
+const SLASH_CATALOG_CACHE_KEY = 'agent-slash-catalog-v3';
 
 const slashCatalogCacheKey = (provider: string, projectPath: string) => `${provider}\u0000${projectPath}`;
 
 const DEFAULT_SLASH_CATALOGS: Record<string, SlashCatalog> = {
   claude: {
     skills: [],
-    slashCommands: ['compact', 'clear', 'model', 'cost', 'status', 'review', 'init', 'memory', 'plan', 'help'],
+    slashCommands: [
+      'compact', 'clear', 'plan', 'review', 'security-review', 'pr-comments',
+      'simplify', 'init', 'memory', 'context', 'cost', 'status', 'model',
+      'effort', 'fast', 'mcp', 'agents', 'permissions', 'diff', 'btw', 'export', 'help',
+    ],
     terminalSlashCommands: ['doctor', 'color', 'focus', 'reload-plugins'],
+    descriptions: {
+      compact: '压缩上下文：总结历史对话以释放上下文窗口空间',
+      clear: '清空当前会话上下文并重新开始',
+      plan: '规划模式：先分析代码并制定可执行方案，确认后再修改',
+      review: '代码审查：检查当前变更或拉取请求中的缺陷与风险',
+      'security-review': '安全审查：分析当前分支改动中的潜在安全漏洞',
+      'pr-comments': '读取并处理当前 GitHub PR 的评审意见',
+      simplify: '精简优化：复查近期修改的代码质量、复用性与简洁度',
+      init: '扫描当前仓库结构并生成或更新 CLAUDE.md 项目指引',
+      memory: '查看或管理项目与用户级持久记忆及指令文件',
+      context: '分析当前上下文窗口各项内容的 Token 占用分布',
+      cost: '查看当前会话累计 Token 用量与费用统计',
+      status: '查看当前会话状态、模型、账号与连接信息',
+      model: '查看或切换当前会话的模型与推理强度',
+      effort: '调整模型思考与推理投入等级',
+      fast: '切换快速响应模式',
+      mcp: '查看和管理已连接的 MCP 服务与工具状态',
+      agents: '查看可用的自定义子代理配置',
+      permissions: '查看或调整工具执行权限规则',
+      diff: '查看当前工作区未提交的 Git 变更差异',
+      btw: '旁路提问：不打断当前主任务流进行简短问答',
+      export: '将当前对话导出为文本或 Markdown 文件',
+      help: '查看可用斜杠命令与帮助说明',
+    },
   },
   codex: {
     skills: [],
-    slashCommands: ['review', 'compact', 'clear', 'plan', 'diff', 'status', 'init', 'model', 'mcp'],
+    slashCommands: ['review', 'plan', 'compact', 'clear', 'diff', 'status', 'init', 'model', 'mcp', 'fork', 'fast', 'help'],
     terminalSlashCommands: [],
+    descriptions: {
+      review: '代码审查：分析当前工作区或分支提交中的问题与改进点',
+      plan: '规划模式：先输出结构化执行计划再开始编码',
+      compact: '压缩上下文：总结历史对话以释放上下文窗口',
+      clear: '清空当前会话上下文并重新开始',
+      diff: '查看当前 Git 工作区与暂存区的改动差异',
+      status: '查看当前会话配置、模型、工作目录与 Token 状态',
+      init: '分析代码库并生成 AGENTS.md 项目协作规范',
+      model: '切换当前会话使用的模型与推理等级',
+      mcp: '查看当前已配置的 MCP 工具服务',
+      fork: '从当前对话节点分叉出独立的新会话',
+      fast: '切换快速输出模式',
+      help: '查看可用斜杠命令与帮助信息',
+    },
   },
   antigravity: {
     skills: [],
-    slashCommands: ['model', 'config', 'permissions', 'mcp', 'plan', 'context', 'btw', 'compact', 'clear', 'help'],
+    slashCommands: [
+      'goal', 'plan', 'boost', 'teamwork', 'swarm', 'grill-me', 'learn',
+      'schedule', 'browser', 'compact', 'usage', 'clear', 'model', 'help',
+    ],
     terminalSlashCommands: [],
+    descriptions: {
+      goal: '长程目标模式：持续深入执行并严格验证，直到指定目标完全达成',
+      plan: '规划模式：在动手执行前先制定分步实施方案',
+      boost: '深度增强编排：调用多视角策略规划与严格验证处理复杂任务',
+      teamwork: '多代理协作：组建自主协作的 Agent 团队处理大型工程任务',
+      swarm: '并行代理集群：启动多工作代理在共享看板上并行推进任务',
+      'grill-me': '方案访谈对齐：通过交互式追问厘清设计决策与边界条件',
+      learn: '经验沉淀：总结近期纠偏或排障经验并固化为可复用规则或技能',
+      schedule: '定时与周期任务：按计划周期或倒计时自动触发指令',
+      browser: '浏览器代理：调用浏览器能力完成网页检索与交互任务',
+      compact: '压缩上下文：总结历史对话以释放上下文窗口空间',
+      usage: '用量与配额：查看当前会话 Token 消耗与账号额度状态',
+      clear: '清空当前会话上下文并重新开始',
+      model: '查看或切换当前会话使用的模型',
+      help: '查看可用斜杠命令与使用帮助',
+    },
   },
 };
 
@@ -176,7 +237,11 @@ function mergeSlashCatalogs(primary: SlashCatalog | null | undefined, fallback: 
   const skills = dedup([...primary.skills, ...fallback.skills]);
   const slashCommands = dedup([...primary.slashCommands, ...fallback.slashCommands, ...skills]);
   const terminalSlashCommands = dedup([...primary.terminalSlashCommands, ...fallback.terminalSlashCommands]);
-  return { skills, slashCommands, terminalSlashCommands };
+  const descriptions: Record<string, string> = {
+    ...(fallback.descriptions ?? {}),
+    ...(primary.descriptions ?? {}),
+  };
+  return { skills, slashCommands, terminalSlashCommands, descriptions };
 }
 
 function readCachedCatalog(provider: string, projectPath: string): SlashCatalog | null {
@@ -420,6 +485,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     replyTo: { id: string; preview: string } | null;
   } | null>(null);
   const [attachedFiles, setAttachedFiles] = useState<DraftFileAttachment[]>([]);
+  const [activeSlash, setActiveSlash] = useState<ActiveSlashCommand | null>(null);
   const [activeMention, setActiveMention] = useState<ActiveMention | null>(null);
   const [mentionItems, setMentionItems] = useState<WorkspaceFileMatch[]>([]);
   const [mentionLoading, setMentionLoading] = useState(false);
@@ -542,6 +608,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       setSelected(null);
       setReplyTo(null);
       setAttachedFiles([]);
+      setActiveSlash(null);
       setActiveMention(null);
       setMentionItems([]);
       historyIndexRef.current = -1;
@@ -830,15 +897,29 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   }, [blocks]);
 
   const slashItems = useMemo(() => {
-    if ((!draft.startsWith('/') && !draft.startsWith('／')) || /\s/.test(draft)) return [];
-    return filterSlashCommands(slashCatalog, draft.slice(1)).slice(0, 12);
-  }, [draft, slashCatalog]);
+    if (!activeSlash) return [];
+    return filterSlashCommands(slashCatalog, activeSlash.query);
+  }, [activeSlash, slashCatalog]);
 
-  useEffect(() => { setSlashIndex(0); }, [draft]);
+  useEffect(() => { setSlashIndex(0); }, [activeSlash?.query, activeSlash?.start]);
 
   const pickSlash = useCallback((command: string) => {
-    setDraft(`/${command} `);
-  }, [setDraft]);
+    const slashToken = `/${command} `;
+    const range = activeSlash ?? detectActiveSlash(draft, draft.length);
+    const nextDraft = range
+      ? `${draft.slice(0, range.start)}${slashToken}${draft.slice(range.end)}`
+      : slashToken;
+    const nextCursor = (range ? range.start : 0) + slashToken.length;
+    setDraft(nextDraft);
+    setActiveSlash(null);
+    window.requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  }, [activeSlash, draft, setDraft]);
 
   /** 粘贴 / 选择图片后先在输入框上方预览，发送时再随消息一起提交。 */
   const addImages = useCallback(async (files: File[]) => {
@@ -999,6 +1080,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     const parsed = parseSentMessageForEdit(message.text || '');
     setDraft(parsed.draftText);
     setAttachedFiles(parsed.files);
+    setActiveSlash(null);
     setActiveMention(null);
     setMentionItems([]);
     setReplyTo(null);
@@ -1192,6 +1274,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     setDraft('');
     setDraftImages([]);
     setAttachedFiles([]);
+    setActiveSlash(null);
     setActiveMention(null);
     setMentionItems([]);
     setReplyTo(null);
@@ -1322,7 +1405,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       }
       if (event.key === 'Escape') {
         event.preventDefault();
-        setDraft('');
+        setActiveSlash(null);
         return;
       }
     }
@@ -1476,10 +1559,12 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const handleDraftChange = useCallback((nextVal: string, cursor: number) => {
     historyIndexRef.current = -1;
     setDraft(nextVal);
+    setActiveSlash(detectActiveSlash(nextVal, cursor));
     setActiveMention(detectActiveMention(nextVal, cursor));
   }, [setDraft]);
 
   const handleInputCursorChange = useCallback((val: string, cursor: number) => {
+    setActiveSlash(detectActiveSlash(val, cursor));
     setActiveMention(detectActiveMention(val, cursor));
   }, []);
 
@@ -1759,7 +1844,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     };
   }, []);
 
-  const changePermissionMode = useCallback(async (mode: 'default' | 'acceptEdits' | 'bypassPermissions' | null) => {
+  const changePermissionMode = useCallback(async (mode: 'default' | 'acceptEdits' | 'bypassPermissions' | 'auto' | null) => {
     if (!session) return;
     setError(null);
     try {
@@ -1980,6 +2065,11 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const handleOpenFileLink = useCallback((relPath: string, line?: number) => {
     const fullPath = resolveSessionFilePath(relPath, effectiveWorkDir || tab.projectPath);
     if (!fullPath || fullPath.includes('..')) return;
+    // 文本类文件交给内置文本编辑器；图片 / PDF 等二进制预览文件保持内置预览。
+    if (!isBinaryFile(fullPath)) {
+      useAppStore.getState().openEditorSession(fullPath);
+      return;
+    }
     if (!line && isPreviewableFilePath(fullPath)) {
       setPreviewTarget({
         kind: 'file',
@@ -2374,6 +2464,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           thinkingSince={thinkingSince}
           thinking={session?.thinking ?? null}
           projectPath={tab.projectPath}
+          slashCatalog={slashCatalog}
           agents={session?.agents ?? EMPTY_AGENTS}
           selectedToolUseId={selected?.agent.toolUseId ?? null}
           subagentStats={subagentStats}
@@ -2433,6 +2524,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         onTogglePlanMode={() => { void togglePlanMode(); }}
         permissionMode={session?.permissionMode ?? null}
         onChangePermissionMode={(mode) => { void changePermissionMode(mode); }}
+        promptSuggestion={session?.promptSuggestion ?? null}
         dragOver={internalDragOver || nativeDragOver}
         todos={session?.todos ?? EMPTY_TODOS}
         pending={pending}

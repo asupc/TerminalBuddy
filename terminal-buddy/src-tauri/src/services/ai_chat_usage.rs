@@ -314,9 +314,12 @@ pub(super) struct CodexUsageTracker {
     started: bool,
     observed: bool,
     missing_turn_base: bool,
+    /// 当前 turn 是否已经记录过压缩：用于去重 `contextCompaction` item 与旧 `thread/compacted` 通知。
+    compaction_recorded: bool,
 }
 impl CodexUsageTracker {
     pub(super) fn start(&mut self, data: &mut AiSession) {
+        self.compaction_recorded = false;
         self.base = Some(ensure(data).session_total.tokens.clone());
         self.raw_base = data.usage_checkpoint.clone();
         // 新线程的累计起点已知是 0；升级前的旧线程则等待恢复快照建立基线。
@@ -325,15 +328,22 @@ impl CodexUsageTracker {
     pub(super) fn submitted(&mut self) { self.started = true; }
     pub(super) fn observe(&mut self, data: &mut AiSession, value: &Value) -> bool {
         let method = value["method"].as_str().unwrap_or("");
-        if method == "thread/compacted" {
-            data.compactions = data.compactions.saturating_add(1);
-            push_compaction_notice(data);
-            invalidate_context(data);
-            return true;
+        if method == "turn/started" {
+            self.compaction_recorded = false;
+            return false;
         }
-        if method == "item/started" && value["params"]["item"]["type"] == "contextCompaction" {
-            // 与 thread/compacted 成对出现，只由后者计数，避免重复。
+        // Codex 0.178+：thread/compacted 在 app-server 已废弃且不再发出，权威信号是 contextCompaction item；
+        // thread/compacted 仅作旧版兜底，两者按 turn 去重只计一次。
+        let compaction_item = matches!(method, "item/started" | "item/completed")
+            && value["params"]["item"]["type"] == "contextCompaction";
+        if method == "thread/compacted" || compaction_item {
             invalidate_context(data);
+            let count_now = (method == "item/completed" || method == "thread/compacted") && !self.compaction_recorded;
+            if count_now {
+                self.compaction_recorded = true;
+                data.compactions = data.compactions.saturating_add(1);
+                push_compaction_notice(data);
+            }
             return true;
         }
         if method != "thread/tokenUsage/updated" { return false; }
@@ -414,7 +424,7 @@ mod tests {
             created_at: 0, updated_at: 0, revision: 1, result_revision: 0, usage: Some(initial()),
             usage_checkpoint: None, owner: "o".into(), thread_id: None, request_ids: Vec::new(),
             pending_inputs: Vec::new(), queue_paused: false, slash_catalog: None, todos: Vec::new(), agents: Vec::new(), thinking: None,
-            compactions: 0, desktop_open: false,
+            prompt_suggestion: None, compactions: 0, desktop_open: false,
             config_options: Vec::new(),
             plan_mode: false, forked_from: None, worktree: None,
             permission_mode: None, pending_handoff_context: None,
@@ -479,20 +489,32 @@ mod tests {
         assert_eq!(data.messages.len(), 1);
     }
 
-    /// Codex 的 thread/compacted 同样计数并写入压缩分隔条消息。
+    /// Codex 0.178+ 通过 contextCompaction item 上报压缩，thread/compacted 迟到兜底不会重复计数。
     #[test]
     fn codex_thread_compacted_pushes_compaction_notice() {
         let mut data = session();
         data.provider = "codex".into();
         let mut tracker = CodexUsageTracker::default();
         assert!(tracker.observe(&mut data, &serde_json::json!({
-            "method": "thread/compacted",
-            "params": {}
+            "method": "turn/started", "params": {}
+        })) == false);
+        assert!(tracker.observe(&mut data, &serde_json::json!({
+            "method": "item/started", "params": {"item": {"id":"c1","type":"contextCompaction"}}
+        })));
+        assert_eq!(data.compactions, 0, "item/started 只标记上下文待刷新，不计数");
+        assert!(tracker.observe(&mut data, &serde_json::json!({
+            "method": "item/completed", "params": {"item": {"id":"c1","type":"contextCompaction"}}
         })));
         assert_eq!(data.compactions, 1);
         assert_eq!(data.messages.len(), 1);
         assert_eq!(data.messages[0].role, "system");
         assert_eq!(data.messages[0].system_notice.as_ref().map(|n| n.kind.as_str()), Some("compaction"));
+        // 旧通知若仍发出或与 item 同时到达，同一 turn 只计一次。
+        tracker.observe(&mut data, &serde_json::json!({"method":"thread/compacted","params":{}}));
+        assert_eq!(data.compactions, 1);
+        tracker.observe(&mut data, &serde_json::json!({"method":"turn/started","params":{}}));
+        tracker.observe(&mut data, &serde_json::json!({"method":"thread/compacted","params":{}}));
+        assert_eq!(data.compactions, 2, "旧版仅发 thread/compacted 时作为兜底计数");
     }
 
     /// 压缩后旧数字不准确，但保留并标记待更新，好过闪成 0。

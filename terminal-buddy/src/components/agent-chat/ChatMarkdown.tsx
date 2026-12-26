@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, ExternalLink, Eye, FolderOpen, Globe } from 'lucide-react';
+import { Copy, ExternalLink, Eye, FileCode2, FolderOpen, Globe } from 'lucide-react';
 import DOMPurify from 'dompurify';
 import hljs from '../../utils/hljs';
 import MarkdownIt from 'markdown-it';
@@ -11,6 +11,7 @@ import {
   resolveSessionFilePath,
 } from '../../services/preview';
 import { openInExplorer, openPath, openUrl } from '../../services/tauri';
+import { isBinaryFile } from '../../utils/fileExtensions';
 import { supportsSystemExplorerOpen } from '../../services/platform';
 import { AppContextMenu, AppContextMenuItem, AppContextMenuSeparator } from '../shared/context-menu';
 import { useAppStore } from '../../stores/appStore';
@@ -249,6 +250,10 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     });
   };
 
+  const openBuiltInEditor = (fullPath: string) => {
+    useAppStore.getState().openEditorSession(fullPath);
+  };
+
   const openSystemPath = (fullPath: string) => {
     void openPath(fullPath).catch(err => {
       useAppStore.getState().showToast(`打开文件失败：${String(err)}`, 'error');
@@ -334,15 +339,25 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     const filePath = anchor.dataset.filePath;
     const lineRaw = anchor.dataset.fileLine;
     if (!filePath) return;
+    const line = lineRaw ? Number(lineRaw) : undefined;
+    const fullPath = resolveSessionFilePath(filePath, projectPath) || filePath;
+    // 文本类文件优先用内置文本编辑器打开；图片 / PDF 等二进制预览文件保留内置预览。
+    if (!isBinaryFile(fullPath)) {
+      if (onOpenFileLink) {
+        onOpenFileLink(filePath, line);
+      } else if (fullPath && !fullPath.includes('..')) {
+        openBuiltInEditor(fullPath);
+      }
+      return;
+    }
     if (onPreviewFile && (anchor.dataset.previewable === '1' || (!lineRaw && isPreviewableFilePath(filePath)))) {
       onPreviewFile(filePath);
       return;
     }
     if (onOpenFileLink) {
-      onOpenFileLink(filePath, lineRaw ? Number(lineRaw) : undefined);
+      onOpenFileLink(filePath, line);
       return;
     }
-    const fullPath = resolveSessionFilePath(filePath, projectPath) || filePath;
     if (fullPath && !fullPath.includes('..')) {
       openSystemPath(fullPath);
     }
@@ -405,6 +420,11 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         <AppContextMenu x={ctxMenu.x} y={ctxMenu.y} onClose={() => setCtxMenu(null)} minWidth={200} ariaLabel="链接菜单">
           {ctxMenu.kind === 'file' ? (
             <>
+              {!isBinaryFile(ctxMenu.fullPath) && (
+                <AppContextMenuItem icon={<FileCode2 size={14} strokeWidth={1.6} />} onClick={() => openBuiltInEditor(ctxMenu.fullPath)}>
+                  内置编辑器打开
+                </AppContextMenuItem>
+              )}
               {ctxMenu.canPreview && (
                 <AppContextMenuItem icon={<Eye size={14} strokeWidth={1.6} />} onClick={() => onPreviewFile?.(ctxMenu.fullPath)}>
                   内置预览

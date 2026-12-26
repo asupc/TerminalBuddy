@@ -15,6 +15,7 @@ fn run_acp(
 ) -> Result<WorkerExit> {
     let mut next_id: u64 = 2;
     let mut load_request: Option<u64> = None;
+    let mut resume_request: Option<u64> = None;
     let mut new_request: Option<u64> = None;
     let mut prompt_request: Option<u64> = None;
     let mut session_id: Option<String> = None;
@@ -24,6 +25,7 @@ fn run_acp(
     };
     let mut turn = Uuid::new_v4().to_string();
     let mut pending_approvals: HashMap<String, AcpPermissionRequest> = HashMap::new();
+    let mut pending_elicitations: HashMap<String, acp::AcpElicitationRequest> = HashMap::new();
     let mut checkpoint = Instant::now();
     let mut last_persisted = session.revision;
     let mut replaying_load = false;
@@ -56,7 +58,14 @@ fn run_acp(
                     return Err("已中断".into());
                 }
                 Control::ForceStop => return Ok(WorkerExit::Forced),
-                Control::Retire => return Ok(WorkerExit::Retired),
+                Control::Retire => {
+                    if let Some(sid) = session_id.as_deref() {
+                        let close_id = alloc_id();
+                        let _ = write_json(stdin, acp::session_close_request(close_id, sid));
+                    }
+                    return Ok(WorkerExit::Retired);
+                }
+                Control::Compact => {}
                 Control::SetConfigOption { config_id, value } => {
                     if let Some(sid) = session_id.as_deref() {
                         if prompt_request.is_none() {
@@ -95,8 +104,16 @@ fn run_acp(
                     }
                 }
                 Control::Approval(answer) => {
+                    let mut handled = false;
                     if let Some(req) = pending_approvals.remove(&answer.approval_id) {
                         write_json(stdin, req.response(&answer))?;
+                        handled = true;
+                    } else if let Some(req) = pending_elicitations.remove(&answer.approval_id) {
+                        let payload = req.response(&answer).unwrap_or_else(|_| req.decline_response());
+                        write_json(stdin, payload)?;
+                        handled = true;
+                    }
+                    if handled {
                         update(cell, |data| {
                             data.approvals.retain(|item| item.id != answer.approval_id);
                             if data.status == "approval" && data.approvals.is_empty() {
@@ -109,7 +126,7 @@ fn run_acp(
             }
         }
 
-        if session_id.is_some() && load_request.is_none() && new_request.is_none() && prompt_request.is_none() {
+        if session_id.is_some() && load_request.is_none() && resume_request.is_none() && new_request.is_none() && prompt_request.is_none() {
             if retire_for_config_change(cell, worker_id)? {
                 return Ok(WorkerExit::Retired);
             }
@@ -156,11 +173,13 @@ fn run_acp(
         let Some(value) = next_output(&output, &errors)? else {
             let idle_ready = session_id.is_some()
                 && load_request.is_none()
+                && resume_request.is_none()
                 && new_request.is_none()
                 && prompt_request.is_none()
                 && queued_prompts.is_empty();
             if !idle_ready
                 && pending_approvals.is_empty()
+                && pending_elicitations.is_empty()
                 && turn_progress.elapsed() > AGENT_STALL_TIMEOUT
             {
                 return Err(format!(
@@ -186,6 +205,14 @@ fn run_acp(
                 }
                 let result = &value["result"];
                 if let Some(existing_tid) = session.thread_id.as_deref().filter(|s| !s.trim().is_empty()) {
+                    // 优先 session/resume：直接续接上下文且不回放历史，避免重放过滤与冗余流量；
+                    // 不支持时回退 session/load，二者失败再回退 session/new + 上下文交接。
+                    if acp::supports_resume_session(result) {
+                        let req_id = alloc_id();
+                        resume_request = Some(req_id);
+                        write_json(stdin, acp::session_resume_request(req_id, existing_tid, &session.project_path))?;
+                        continue;
+                    }
                     if acp::supports_load_session(result) {
                         let req_id = alloc_id();
                         replaying_load = true;
@@ -201,17 +228,29 @@ fn run_acp(
                 continue;
             }
 
-            if Some(id) == load_request {
+            if Some(id) == load_request || Some(id) == resume_request {
+                let was_resume = resume_request.is_some();
                 load_request = None;
+                resume_request = None;
                 replaying_load = false;
                 if value.get("error").is_some() {
+                    if was_resume {
+                        if let Some(existing_tid) = session.thread_id.as_deref().filter(|s| !s.trim().is_empty()) {
+                            let req_id = alloc_id();
+                            replaying_load = true;
+                            load_request = Some(req_id);
+                            write_json(stdin, acp::session_load_request(req_id, existing_tid, &session.project_path))?;
+                            continue;
+                        }
+                    }
                     load_fallback_new = true;
                     let req_id = alloc_id();
                     new_request = Some(req_id);
                     write_json(stdin, acp::session_new_request(req_id, &session.project_path))?;
                     continue;
                 }
-                let sid = session.thread_id.clone().unwrap_or_default();
+                let sid = value["result"]["sessionId"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                    .map(str::to_string).unwrap_or_else(|| session.thread_id.clone().unwrap_or_default());
                 let options = acp::parse_config_options(&value["result"]);
                 apply_acp_session_ready(cell, &sid, &options);
                 session_id = Some(sid.clone());
@@ -219,6 +258,13 @@ fn run_acp(
                     if acp::current_model_from_options(&options).as_deref() != Some(model.as_str()) {
                         let cfg_req = alloc_id();
                         let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, "model", model));
+                    }
+                }
+                if session.plan_mode {
+                    update(cell, |d| { if !d.plan_mode { d.plan_mode = true; touch(d); } });
+                    if let Some((cfg_id, plan_value)) = desired_plan_config(&options) {
+                        let cfg_req = alloc_id();
+                        let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, &cfg_id, &plan_value));
                     }
                 }
                 if let Some(pending) = queued_prompts.pop_front() {
@@ -249,6 +295,13 @@ fn run_acp(
                     if acp::current_model_from_options(&options).as_deref() != Some(model.as_str()) {
                         let cfg_req = alloc_id();
                         let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, "model", model));
+                    }
+                }
+                if session.plan_mode {
+                    update(cell, |d| { if !d.plan_mode { d.plan_mode = true; touch(d); } });
+                    if let Some((cfg_id, plan_value)) = desired_plan_config(&options) {
+                        let cfg_req = alloc_id();
+                        let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, &cfg_id, &plan_value));
                     }
                 }
                 if let Some(pending) = queued_prompts.pop_front() {
@@ -315,6 +368,7 @@ fn run_acp(
                     emit_update_immediate(cell);
                 }
                 pending_approvals.clear();
+                pending_elicitations.clear();
                 persist(cell)?;
                 last_persisted = cell.data.lock().map(|d| d.revision).unwrap_or(last_persisted);
                 idle_since = Some(Instant::now());
@@ -331,6 +385,7 @@ fn run_acp(
                         if let Some(model) = acp::current_model_from_options(&options) {
                             data.model = Some(model);
                         }
+                        sync_plan_mode_from_options(data, &options);
                     });
                 }
             }
@@ -351,6 +406,17 @@ fn run_acp(
                             data.approvals.push(approval);
                         });
                     }
+                } else {
+                    write_json(stdin, acp::method_not_found_response(value["id"].clone(), method))?;
+                }
+            } else if method == "elicitation/create" {
+                if let Some(req) = acp::AcpElicitationRequest::from_request(value["id"].clone(), params) {
+                    let approval = req.approval.clone();
+                    pending_elicitations.insert(approval.id.clone(), req);
+                    update(cell, |data| {
+                        data.status = "approval".into();
+                        data.approvals.push(approval);
+                    });
                 } else {
                     write_json(stdin, acp::method_not_found_response(value["id"].clone(), method))?;
                 }
@@ -400,6 +466,8 @@ fn run_acp(
                 }
                 "available_commands_update" => {
                     if let Some(mut catalog) = acp::parse_available_commands(&update_obj["availableCommands"]) {
+                        let provider_id = cell.data.lock().ok().and_then(|d| d.provider_id.clone());
+                        cache_acp_slash_catalog(provider_id.as_deref(), &catalog);
                         update(cell, |data| {
                             merge_project_skills(&mut catalog, &data.project_path, &data.provider);
                             data.slash_catalog = Some(catalog);
@@ -416,6 +484,7 @@ fn run_acp(
                             if let Some(model) = acp::current_model_from_options(&options) {
                                 data.model = Some(model);
                             }
+                            sync_plan_mode_from_options(data, &options);
                         });
                     }
                 }
@@ -427,11 +496,22 @@ fn run_acp(
                             {
                                 opt.current_value = mode_id.to_string();
                             }
+                            data.plan_mode = mode_id == "plan";
                         });
+                    }
+                }
+                "session_info_update" => {
+                    if !replaying_load {
+                        if let Some(title) = update_obj["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                            update(cell, |data| {
+                                if data.title != title { data.title = title.to_string(); touch(data); }
+                            });
+                        }
                     }
                 }
                 "usage_update" => {
                     let (used, size) = acp::parse_usage_update(update_obj);
+                    let turn_tokens = parse_acp_turn_tokens(&update_obj["_meta"]["antigravity"]["turnUsage"]);
                     update_usage(cell, |data| {
                         let usage_state = data.usage.get_or_insert_with(usage::initial);
                         let mut changed = false;
@@ -450,6 +530,19 @@ fn run_acp(
                                 changed = true;
                             }
                         }
+                        if let Some(tokens) = &turn_tokens {
+                            let last = usage_state.last_turn.get_or_insert_with(|| AiTurnUsage {
+                                tokens: AiTokenUsage::default(), state: "provisional".into(),
+                                started_at: None, ended_at: None,
+                            });
+                            if tokens.input_tokens.is_some() { last.tokens.input_tokens = tokens.input_tokens; }
+                            if tokens.output_tokens.is_some() { last.tokens.output_tokens = tokens.output_tokens; }
+                            if tokens.cache_read_input_tokens.is_some() { last.tokens.cache_read_input_tokens = tokens.cache_read_input_tokens; }
+                            if tokens.cache_creation_input_tokens.is_some() { last.tokens.cache_creation_input_tokens = tokens.cache_creation_input_tokens; }
+                            if tokens.reasoning_output_tokens.is_some() { last.tokens.reasoning_output_tokens = tokens.reasoning_output_tokens; }
+                            last.state = "provisional".into();
+                            changed = true;
+                        }
                         changed
                     });
                 }
@@ -460,15 +553,13 @@ fn run_acp(
 }
 
 fn parse_acp_turn_tokens(usage_val: &Value) -> Option<AiTokenUsage> {
+    // agy messages.Usage 固定 camelCase JSON tag：inputTokens / outputTokens / cachedReadTokens / cachedWriteTokens / thoughtTokens。
     let obj = usage_val.as_object()?;
-    let pick = |keys: &[&str]| -> Option<u64> {
-        keys.iter().find_map(|k| obj.get(*k).and_then(|v| v.as_u64()))
-    };
-    let input_tokens = pick(&["inputTokens", "input_tokens", "promptTokens", "prompt_tokens"]);
-    let output_tokens = pick(&["outputTokens", "output_tokens", "completionTokens", "completion_tokens"]);
-    let cache_read_input_tokens = pick(&["cachedReadTokens", "cacheReadInputTokens", "cached_read_tokens", "cache_read_input_tokens"]);
-    let cache_creation_input_tokens = pick(&["cachedWriteTokens", "cacheCreationInputTokens", "cached_write_tokens", "cache_creation_input_tokens"]);
-    let reasoning_output_tokens = pick(&["thoughtTokens", "reasoningOutputTokens", "thought_tokens", "reasoning_output_tokens"]);
+    let input_tokens = obj.get("inputTokens").and_then(Value::as_u64);
+    let output_tokens = obj.get("outputTokens").and_then(Value::as_u64);
+    let cache_read_input_tokens = obj.get("cachedReadTokens").and_then(Value::as_u64);
+    let cache_creation_input_tokens = obj.get("cachedWriteTokens").and_then(Value::as_u64);
+    let reasoning_output_tokens = obj.get("thoughtTokens").and_then(Value::as_u64);
     if input_tokens.is_none() && output_tokens.is_none() && cache_read_input_tokens.is_none() && cache_creation_input_tokens.is_none() {
         return None;
     }
@@ -489,6 +580,8 @@ const ACP_PROBE_COALESCE_WINDOW_MS: i64 = 5 * 1000;
 #[serde(rename_all = "camelCase")]
 struct AcpConfigCacheEntry {
     options: Vec<AiConfigOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slash_catalog: Option<SlashCatalog>,
     updated_at_ms: i64,
 }
 
@@ -587,6 +680,7 @@ fn cache_acp_config_options(provider_id: Option<&str>, options: &[AiConfigOption
         let Ok(mut guard) = acp_config_cache_state().lock() else {
             return;
         };
+        let existing_catalog = guard.entries.get(&key).and_then(|e| e.slash_catalog.clone());
         let changed = guard
             .entries
             .get(&key)
@@ -596,6 +690,7 @@ fn cache_acp_config_options(provider_id: Option<&str>, options: &[AiConfigOption
             key,
             AcpConfigCacheEntry {
                 options: options.to_vec(),
+                slash_catalog: existing_catalog,
                 updated_at_ms: now_ms,
             },
         );
@@ -611,9 +706,57 @@ fn cache_acp_config_options(provider_id: Option<&str>, options: &[AiConfigOption
     }
 }
 
+fn cache_acp_slash_catalog(provider_id: Option<&str>, catalog: &SlashCatalog) {
+    if catalog.slash_commands.is_empty() && catalog.skills.is_empty() {
+        return;
+    }
+    let key = normalize_acp_cache_key(provider_id);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let snapshot_to_save = {
+        let Ok(mut guard) = acp_config_cache_state().lock() else {
+            return;
+        };
+        let existing = guard.entries.get(&key).cloned().unwrap_or_default();
+        let changed = existing.slash_catalog.as_ref() != Some(catalog);
+        guard.entries.insert(
+            key,
+            AcpConfigCacheEntry {
+                options: existing.options,
+                slash_catalog: Some(catalog.clone()),
+                updated_at_ms: if existing.updated_at_ms > 0 { existing.updated_at_ms } else { now_ms },
+            },
+        );
+        if changed && !guard.entries.values().all(|e| e.options.is_empty()) {
+            guard.last_disk_write_ms = now_ms;
+            Some(guard.entries.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(entries) = snapshot_to_save {
+        save_acp_config_cache_to_disk(&entries);
+    }
+}
+
+fn cached_acp_slash_catalog(provider_id: Option<&str>) -> Option<SlashCatalog> {
+    let key = normalize_acp_cache_key(provider_id);
+    let Ok(guard) = acp_config_cache_state().lock() else {
+        return None;
+    };
+    if let Some(cat) = guard.entries.get(&key).and_then(|e| e.slash_catalog.clone()) {
+        return Some(cat);
+    }
+    guard
+        .entries
+        .values()
+        .filter(|entry| entry.slash_catalog.is_some())
+        .max_by_key(|entry| entry.updated_at_ms)
+        .and_then(|entry| entry.slash_catalog.clone())
+}
+
 /// 返回 `(缓存的配置项, 是否需要后台刷新)`：
-/// - 命中当前账号且在 TTL 内 -> `(options, false)`
-/// - 命中当前账号但已过期，或回退到最近其他账号缓存 -> `(options, true)`（先秒开再静默刷新）
+/// - 命中当前账号且在 TTL 内（且已有 slash_catalog 缓存） -> `(options, false)`
+/// - 命中当前账号但已过期/缺 slash_catalog，或回退到最近其他账号缓存 -> `(options, true)`（先秒开再静默刷新）
 /// - 完全无缓存 -> `(vec![], true)`
 fn cached_acp_config_options_with_status(provider_id: Option<&str>) -> (Vec<AiConfigOption>, bool) {
     let key = normalize_acp_cache_key(provider_id);
@@ -623,7 +766,8 @@ fn cached_acp_config_options_with_status(provider_id: Option<&str>) -> (Vec<AiCo
     };
     if let Some(entry) = guard.entries.get(&key) {
         if !entry.options.is_empty() {
-            let stale = now_ms.saturating_sub(entry.updated_at_ms) >= ACP_CONFIG_CACHE_TTL_MS;
+            let stale = now_ms.saturating_sub(entry.updated_at_ms) >= ACP_CONFIG_CACHE_TTL_MS
+                || entry.slash_catalog.is_none();
             return (entry.options.clone(), stale);
         }
     }
@@ -669,7 +813,7 @@ fn probe_acp_config_options_singleflight(
     let now_ms = chrono::Utc::now().timestamp_millis();
     if let Ok(guard) = acp_config_cache_state().lock() {
         if let Some(entry) = guard.entries.get(&key) {
-            if !entry.options.is_empty() {
+            if !entry.options.is_empty() && entry.slash_catalog.is_some() {
                 let age_ms = now_ms.saturating_sub(entry.updated_at_ms);
                 if (!force && age_ms < ACP_CONFIG_CACHE_TTL_MS)
                     || (force && age_ms < ACP_PROBE_COALESCE_WINDOW_MS)
@@ -718,6 +862,7 @@ fn spawn_acp_config_background_refresh(
                 {
                     false
                 } else {
+                    let mut changed = false;
                     let mut next_opts = options;
                     align_model_config_options(&mut next_opts, data.model.as_deref());
                     if data.config_options != next_opts {
@@ -727,6 +872,16 @@ fn spawn_acp_config_background_refresh(
                                 data.model = Some(model);
                             }
                         }
+                        changed = true;
+                    }
+                    if let Some(mut probed_cat) = cached_acp_slash_catalog(data.provider_id.as_deref()) {
+                        merge_project_skills(&mut probed_cat, &data.project_path, &data.provider);
+                        if data.slash_catalog.as_ref() != Some(&probed_cat) {
+                            data.slash_catalog = Some(probed_cat);
+                            changed = true;
+                        }
+                    }
+                    if changed {
                         touch(&mut data);
                         let _ = persist_data(&cell, &data);
                         true
@@ -775,11 +930,24 @@ fn probe_acp_config_options(project_path: &str, provider_id: Option<&str>) -> Re
     write_json(&mut stdin, acp::initialize_request(1))?;
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut sent_new = false;
+    let mut probed_catalog: Option<SlashCatalog> = None;
+    let extract_cmd_catalog = |val: &Value| -> Option<SlashCatalog> {
+        if val["method"].as_str() == Some("session/update")
+            && val["params"]["update"]["sessionUpdate"].as_str() == Some("available_commands_update")
+        {
+            acp::parse_available_commands(&val["params"]["update"]["availableCommands"])
+        } else {
+            None
+        }
+    };
     while Instant::now() < deadline {
         let remain = deadline.saturating_duration_since(Instant::now());
         let Ok(value) = rx.recv_timeout(remain.min(Duration::from_millis(250))) else {
             continue;
         };
+        if let Some(cat) = extract_cmd_catalog(&value) {
+            probed_catalog = Some(cat);
+        }
         let resp_id = value["id"].as_u64();
         if resp_id == Some(1) && !sent_new {
             if let Some(err) = value.get("error") {
@@ -794,11 +962,41 @@ fn probe_acp_config_options(project_path: &str, provider_id: Option<&str>) -> Re
                 return Err(err["message"].as_str().unwrap_or("ACP session/new 失败").into());
             }
             let options = acp::parse_config_options(&value["result"]);
+            // `agy acp` 在返回 session/new 响应后紧接着推送 available_commands_update（含 /goal 等全部内置命令与描述），
+            // 短窗口顺带读取即可让新会话未发首条消息前也拥有完整斜杠命令清单。
+            if probed_catalog.is_none() {
+                let tail_deadline = Instant::now() + Duration::from_millis(350);
+                while Instant::now() < tail_deadline {
+                    let wait = tail_deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(90));
+                    let Ok(extra) = rx.recv_timeout(wait) else { break; };
+                    if let Some(cat) = extract_cmd_catalog(&extra) {
+                        probed_catalog = Some(cat);
+                        break;
+                    }
+                }
+            }
             cache_acp_config_options(provider_id, &options);
+            if let Some(ref cat) = probed_catalog {
+                cache_acp_slash_catalog(provider_id, cat);
+            }
             return Ok(options);
         }
     }
     Err("探测 Antigravity 模型列表超时".into())
+}
+
+fn sync_plan_mode_from_options(data: &mut AiSession, options: &[AiConfigOption]) {
+    if let Some(opt) = options.iter().find(|o| o.category.as_deref() == Some("mode") || o.id == "mode") {
+        if !opt.current_value.is_empty() { data.plan_mode = opt.current_value == "plan"; }
+    }
+}
+
+fn desired_plan_config(options: &[AiConfigOption]) -> Option<(String, String)> {
+    let opt = options.iter().find(|o| o.category.as_deref() == Some("mode") || o.id == "mode")?;
+    if opt.current_value == "plan" { return None; }
+    let target = opt.options.iter().find(|c| c.value == "plan")
+        .or_else(|| opt.options.iter().find(|c| c.value.to_ascii_lowercase().contains("plan")))?;
+    Some((opt.id.clone(), target.value.clone()))
 }
 
 fn apply_acp_session_ready(cell: &Cell, session_id: &str, options: &[AiConfigOption]) {
@@ -817,6 +1015,8 @@ fn apply_acp_session_ready(cell: &Cell, session_id: &str, options: &[AiConfigOpt
                     data.model = Some(model);
                 }
             }
+            // 新建会话若勾选 Plan 会随后下发 plan 配置；未勾选时以 CLI 当前 mode 校准本地状态。
+            sync_plan_mode_from_options(data, options);
         }
     });
 }
@@ -903,92 +1103,424 @@ fn project_skill_dirs(provider: &str) -> &'static [&'static str] {
     }
 }
 
+fn builtin_slash_commands(provider: &str) -> &'static [(&'static str, &'static str)] {
+    match provider {
+        "antigravity" => &[
+            ("goal", "长程目标模式：持续深入执行并严格验证，直到指定目标完全达成"),
+            ("plan", "规划模式：在动手执行前先制定分步实施方案"),
+            ("boost", "深度增强编排：调用多视角策略规划与严格验证处理复杂任务"),
+            ("teamwork", "多代理协作：组建自主协作的 Agent 团队处理大型工程任务"),
+            ("swarm", "并行代理集群：启动多工作代理在共享看板上并行推进任务"),
+            ("grill-me", "方案访谈对齐：通过交互式追问厘清设计决策与边界条件"),
+            ("learn", "经验沉淀：总结近期纠偏或排障经验并固化为可复用规则或技能"),
+            ("schedule", "定时与周期任务：按计划周期或倒计时自动触发指令"),
+            ("browser", "浏览器代理：调用浏览器能力完成网页检索与交互任务"),
+            ("compact", "压缩上下文：总结历史对话以释放上下文窗口空间"),
+            ("usage", "用量与配额：查看当前会话 Token 消耗与账号额度状态"),
+            ("clear", "清空当前会话上下文并重新开始"),
+            ("model", "查看或切换当前会话使用的模型"),
+            ("help", "查看可用斜杠命令与使用帮助"),
+        ],
+        "claude" => &[
+            ("compact", "压缩上下文：总结历史对话以释放上下文窗口空间"),
+            ("clear", "清空当前会话上下文并重新开始"),
+            ("plan", "规划模式：先分析代码并制定可执行方案，确认后再修改"),
+            ("review", "代码审查：检查当前变更或拉取请求中的缺陷与风险"),
+            ("security-review", "安全审查：分析当前分支改动中的潜在安全漏洞"),
+            ("pr-comments", "读取并处理当前 GitHub PR 的评审意见"),
+            ("simplify", "精简优化：复查近期修改的代码质量、复用性与简洁度"),
+            ("init", "扫描当前仓库结构并生成或更新 CLAUDE.md 项目指引"),
+            ("memory", "查看或管理项目与用户级持久记忆及指令文件"),
+            ("context", "分析当前上下文窗口各项内容的 Token 占用分布"),
+            ("cost", "查看当前会话累计 Token 用量与费用统计"),
+            ("status", "查看当前会话状态、模型、账号与连接信息"),
+            ("model", "查看或切换当前会话的模型与推理强度"),
+            ("effort", "调整模型思考与推理投入等级"),
+            ("fast", "切换快速响应模式"),
+            ("mcp", "查看和管理已连接的 MCP 服务与工具状态"),
+            ("agents", "查看可用的自定义子代理配置"),
+            ("permissions", "查看或调整工具执行权限规则"),
+            ("diff", "查看当前工作区未提交的 Git 变更差异"),
+            ("btw", "旁路提问：不打断当前主任务流进行简短问答"),
+            ("export", "将当前对话导出为文本或 Markdown 文件"),
+            ("help", "查看可用斜杠命令与帮助说明"),
+        ],
+        "codex" => &[
+            ("review", "代码审查：分析当前工作区或分支提交中的问题与改进点"),
+            ("plan", "规划模式：先输出结构化执行计划再开始编码"),
+            ("compact", "压缩上下文：总结历史对话以释放上下文窗口"),
+            ("clear", "清空当前会话上下文并重新开始"),
+            ("diff", "查看当前 Git 工作区与暂存区的改动差异"),
+            ("status", "查看当前会话配置、模型、工作目录与 Token 状态"),
+            ("init", "分析代码库并生成 AGENTS.md 项目协作规范"),
+            ("model", "切换当前会话使用的模型与推理等级"),
+            ("mcp", "查看当前已配置的 MCP 工具服务"),
+            ("fork", "从当前对话节点分叉出独立的新会话"),
+            ("fast", "切换快速输出模式"),
+            ("help", "查看可用斜杠命令与帮助信息"),
+        ],
+        _ => &[],
+    }
+}
+
+pub(super) fn merge_builtin_slash_commands(catalog: &mut SlashCatalog, provider: &str) {
+    for &(cmd, desc) in builtin_slash_commands(provider) {
+        if catalog.terminal_slash_commands.iter().any(|t| t == cmd) {
+            continue;
+        }
+        if !catalog.slash_commands.iter().any(|c| c == cmd) {
+            catalog.slash_commands.push(cmd.to_string());
+        }
+        catalog
+            .descriptions
+            .entry(cmd.to_string())
+            .or_insert_with(|| desc.to_string());
+    }
+}
+
 fn env_dir(key: &str) -> Option<PathBuf> {
     let val = std::env::var_os(key)?;
     let path = PathBuf::from(val);
     if path.as_os_str().is_empty() { None } else { Some(path) }
 }
 
-fn user_skill_dirs(provider: &str) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
+fn normalize_path_cmp(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
+/// 读取 Claude 已安装插件清单（`installed_plugins.json`），返回对当前项目生效的插件根目录。
+fn claude_installed_plugin_roots(project_path: &str) -> Vec<PathBuf> {
+    let mut manifest_files = Vec::new();
+    if let Some(cfg) = env_dir("CLAUDE_CONFIG_DIR") {
+        manifest_files.push(cfg.join("plugins/installed_plugins.json"));
+    }
+    if let Some(home) = dirs::home_dir() {
+        let p = home.join(".claude/plugins/installed_plugins.json");
+        if !manifest_files.contains(&p) {
+            manifest_files.push(p);
+        }
+    }
+    let norm_proj = normalize_path_cmp(project_path);
+    let mut roots = Vec::new();
+    for file in manifest_files {
+        let Ok(bytes) = fs::read(&file) else { continue; };
+        let Ok(val) = serde_json::from_slice::<Value>(&bytes) else { continue; };
+        let Some(plugins_obj) = val["plugins"].as_object() else { continue; };
+        for entries in plugins_obj.values() {
+            let Some(arr) = entries.as_array() else { continue; };
+            for entry in arr {
+                let scope = entry["scope"].as_str().unwrap_or("user");
+                if scope == "project" {
+                    let entry_proj = entry["projectPath"].as_str().unwrap_or("");
+                    if norm_proj.is_empty() || normalize_path_cmp(entry_proj) != norm_proj {
+                        continue;
+                    }
+                }
+                if let Some(install_path) = entry["installPath"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let p = PathBuf::from(install_path);
+                    if p.is_dir() && !roots.contains(&p) {
+                        roots.push(p);
+                    }
+                }
+            }
+        }
+    }
+    roots
+}
+
+/// 返回 `(skill 目录路径, 是否过滤内部系统专用 skill)`。
+fn user_skill_dirs(provider: &str, project_path: &str) -> Vec<(PathBuf, bool)> {
+    let mut dirs: Vec<(PathBuf, bool)> = Vec::new();
     let home = dirs::home_dir();
-    let push_unique = |list: &mut Vec<PathBuf>, candidate: PathBuf| {
-        if !list.contains(&candidate) {
-            list.push(candidate);
+    let push_unique = |list: &mut Vec<(PathBuf, bool)>, candidate: PathBuf, skip_internal: bool| {
+        if !list.iter().any(|(p, _)| p == &candidate) {
+            list.push((candidate, skip_internal));
         }
     };
     match provider {
         "claude" => {
             if let Some(cfg) = env_dir("CLAUDE_CONFIG_DIR") {
-                push_unique(&mut dirs, cfg.join("skills"));
+                push_unique(&mut dirs, cfg.join("skills"), false);
             }
             if let Some(ref h) = home {
-                push_unique(&mut dirs, h.join(".claude/skills"));
-                push_unique(&mut dirs, h.join(".agents/skills"));
+                push_unique(&mut dirs, h.join(".claude/skills"), false);
+                push_unique(&mut dirs, h.join(".agents/skills"), false);
+            }
+            for root in claude_installed_plugin_roots(project_path) {
+                push_unique(&mut dirs, root.join("skills"), false);
             }
         }
         "codex" => {
             if let Some(cfg) = env_dir("CODEX_HOME") {
-                push_unique(&mut dirs, cfg.join("skills"));
+                push_unique(&mut dirs, cfg.join("skills"), false);
             }
             if let Some(ref h) = home {
-                push_unique(&mut dirs, h.join(".codex/skills"));
-                push_unique(&mut dirs, h.join(".agents/skills"));
-                push_unique(&mut dirs, h.join(".claude/skills"));
+                push_unique(&mut dirs, h.join(".codex/skills"), false);
+                push_unique(&mut dirs, h.join(".agents/skills"), false);
+                push_unique(&mut dirs, h.join(".claude/skills"), false);
             }
         }
         "antigravity" => {
+            if let Some(agy_home) = env_dir("ANTIGRAVITY_CLI_HOME") {
+                push_unique(&mut dirs, agy_home.join("builtin/skills"), true);
+            }
             if let Some(ref h) = home {
-                push_unique(&mut dirs, h.join(".agents/skills"));
-                push_unique(&mut dirs, h.join(".agent/skills"));
-                push_unique(&mut dirs, h.join(".gemini/skills"));
-                push_unique(&mut dirs, h.join(".claude/skills"));
+                push_unique(&mut dirs, h.join(".agents/skills"), false);
+                push_unique(&mut dirs, h.join(".agent/skills"), false);
+                push_unique(&mut dirs, h.join(".gemini/skills"), false);
+                push_unique(&mut dirs, h.join(".gemini/antigravity/skills"), false);
+                if let Ok(plugins) = fs::read_dir(h.join(".gemini/config/plugins")) {
+                    for entry in plugins.flatten() {
+                        let skills_dir = entry.path().join("skills");
+                        if skills_dir.is_dir() {
+                            push_unique(&mut dirs, skills_dir, false);
+                        }
+                    }
+                }
+                push_unique(&mut dirs, h.join(".gemini/antigravity-cli/builtin/skills"), true);
+                push_unique(&mut dirs, h.join(".claude/skills"), false);
             }
         }
         _ => {
             if let Some(ref h) = home {
-                push_unique(&mut dirs, h.join(".agents/skills"));
-                push_unique(&mut dirs, h.join(".claude/skills"));
+                push_unique(&mut dirs, h.join(".agents/skills"), false);
+                push_unique(&mut dirs, h.join(".claude/skills"), false);
             }
         }
     }
     dirs
 }
 
-fn scan_skills_in_dir(dir: &Path, found: &mut Vec<String>) {
-    let Ok(entries) = fs::read_dir(dir) else { return; };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().trim().to_string();
-        if name.is_empty() || name.starts_with('.') { continue; }
-        let path = entry.path();
-        if !path.is_dir() { continue; }
-        if path.join("SKILL.md").is_file() || path.join("skill.md").is_file() {
-            found.push(name);
+fn unquote_yaml_scalar(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed[1..trimmed.len() - 1].trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn truncate_desc(text: &str, max_chars: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        collapsed
+    } else {
+        let mut out: String = collapsed.chars().take(max_chars).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// 从 `SKILL.md` 或命令 `.md` 提取 `(frontmatter name, description, is_internal_only)`。
+/// 支持单行及 YAML 多行折叠块（`description: >` / `description: |`），无 frontmatter 时取首行正文。
+fn extract_markdown_metadata(path: &Path) -> (Option<String>, Option<String>, bool) {
+    let Ok(mut file) = fs::File::open(path) else {
+        return (None, None, false);
+    };
+    use std::io::Read;
+    let mut buf = vec![0u8; 16 * 1024];
+    let Ok(n) = file.read(&mut buf) else {
+        return (None, None, false);
+    };
+    buf.truncate(n);
+    let content = String::from_utf8_lossy(&buf);
+    let mut lines = content.lines().peekable();
+
+    let mut fm_name: Option<String> = None;
+    let mut fm_desc: Option<String> = None;
+
+    if lines.peek().map(|l| l.trim()) == Some("---") {
+        lines.next();
+        let mut fm_lines = Vec::new();
+        for line in lines.by_ref() {
+            let trimmed = line.trim();
+            if trimmed == "---" || trimmed == "..." {
+                break;
+            }
+            fm_lines.push(line);
+        }
+        let mut idx = 0;
+        while idx < fm_lines.len() {
+            let line = fm_lines[idx];
+            let trimmed = line.trim();
+            if fm_name.is_none() {
+                if let Some(rest) = trimmed.strip_prefix("name").and_then(|r| r.trim_start().strip_prefix(':')) {
+                    let candidate = unquote_yaml_scalar(rest);
+                    if !candidate.is_empty()
+                        && candidate.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+                    {
+                        fm_name = Some(candidate);
+                    }
+                }
+            }
+            if fm_desc.is_none() {
+                if let Some(rest) = trimmed.strip_prefix("description").and_then(|r| r.trim_start().strip_prefix(':')) {
+                    let inline = rest.trim();
+                    if matches!(inline, "" | ">" | ">-" | ">+" | "|" | "|-" | "|+") {
+                        let mut block_parts = Vec::new();
+                        let mut next_idx = idx + 1;
+                        while next_idx < fm_lines.len() {
+                            let cont = fm_lines[next_idx];
+                            if cont.starts_with(' ') || cont.starts_with('\t') {
+                                let part = cont.trim();
+                                if !part.is_empty() {
+                                    block_parts.push(part);
+                                }
+                                next_idx += 1;
+                            } else if cont.trim().is_empty() {
+                                next_idx += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        if !block_parts.is_empty() {
+                            fm_desc = Some(block_parts.join(" "));
+                        }
+                        idx = next_idx;
+                        continue;
+                    } else {
+                        let mut parts = vec![unquote_yaml_scalar(inline)];
+                        let mut next_idx = idx + 1;
+                        while next_idx < fm_lines.len() {
+                            let cont = fm_lines[next_idx];
+                            if (cont.starts_with("  ") || cont.starts_with('\t')) && !cont.trim().contains(':') {
+                                let part = cont.trim();
+                                if !part.is_empty() {
+                                    parts.push(part.to_string());
+                                }
+                                next_idx += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        let joined = parts.join(" ");
+                        if !joined.trim().is_empty() {
+                            fm_desc = Some(joined);
+                        }
+                    }
+                }
+            }
+            idx += 1;
         }
     }
+
+    let raw_desc = fm_desc.or_else(|| {
+        for line in lines {
+            let trimmed = line.trim().trim_start_matches('#').trim_start_matches('>').trim();
+            if !trimmed.is_empty() && !trimmed.starts_with("```") && !trimmed.starts_with("<!--") {
+                return Some(trimmed.to_string());
+            }
+        }
+        None
+    });
+
+    let internal_only = raw_desc
+        .as_deref()
+        .map(|d| d.trim_start().starts_with("ONLY for "))
+        .unwrap_or(false);
+    let clean_desc = raw_desc
+        .map(|d| truncate_desc(&d, 260))
+        .filter(|d| !d.is_empty());
+
+    (fm_name, clean_desc, internal_only)
 }
 
-fn scan_commands_in_dir(dir: &Path, found: &mut Vec<String>) {
+fn scan_skills_in_dir(dir: &Path, skip_internal: bool, found: &mut Vec<(String, Option<String>)>) {
     let Ok(entries) = fs::read_dir(dir) else { return; };
     for entry in entries.flatten() {
+        let raw_name = entry.file_name().to_string_lossy().trim().to_string();
+        if raw_name.is_empty() {
+            continue;
+        }
         let path = entry.path();
-        if !path.is_file() { continue; }
-        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-        if !ext.eq_ignore_ascii_case("md") { continue; }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::trim) else { continue; };
-        if stem.is_empty() || stem.starts_with('.') { continue; }
-        found.push(stem.to_string());
+        if !path.is_dir() {
+            continue;
+        }
+        // Codex 官方内置技能存放在 `.codex/skills/.system/<skill>/SKILL.md`
+        if raw_name == ".system" {
+            scan_skills_in_dir(&path, skip_internal, found);
+            continue;
+        }
+        if raw_name.starts_with('.') {
+            continue;
+        }
+        let skill_md = if path.join("SKILL.md").is_file() {
+            Some(path.join("SKILL.md"))
+        } else if path.join("skill.md").is_file() {
+            Some(path.join("skill.md"))
+        } else {
+            None
+        };
+        let Some(md_path) = skill_md else { continue; };
+        let (fm_name, desc, internal_only) = extract_markdown_metadata(&md_path);
+        if skip_internal && internal_only {
+            continue;
+        }
+        let effective_name = fm_name.unwrap_or(raw_name);
+        found.push((effective_name, desc));
     }
 }
 
-/// 扫描项目级与用户级 skill 目录（`<dir>/<name>/SKILL.md`）以及 Claude 的 `commands/*.md`，
-/// 并合并进 `SlashCatalog`（不覆盖 CLI 返回的已有条目），解决原生会话在未启动 CLI 或 CLI 未上报
-/// 项目级 / 用户级 skill 时无法通过 `/` 找到的问题。
+fn scan_commands_in_dir(
+    dir: &Path,
+    prefix: Option<&str>,
+    depth: usize,
+    found: &mut Vec<(String, Option<String>)>,
+) {
+    if depth > 2 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let sub = entry.file_name().to_string_lossy().trim().to_string();
+            if sub.is_empty() || sub.starts_with('.') {
+                continue;
+            }
+            let next_prefix = match prefix {
+                Some(p) => format!("{p}:{sub}"),
+                None => sub,
+            };
+            scan_commands_in_dir(&path, Some(&next_prefix), depth + 1, found);
+            continue;
+        }
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+        if !ext.eq_ignore_ascii_case("md") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::trim) else {
+            continue;
+        };
+        if stem.is_empty() || stem.starts_with('.') || stem.eq_ignore_ascii_case("README") {
+            continue;
+        }
+        let (_, desc, _) = extract_markdown_metadata(&path);
+        let cmd_name = match prefix {
+            Some(p) => format!("{p}:{stem}"),
+            None => stem.to_string(),
+        };
+        found.push((cmd_name, desc));
+    }
+}
+
+/// 扫描项目级、用户级与插件级 skill/command 目录以及内置斜杠命令，
+/// 并合并进 `SlashCatalog`（不覆盖 CLI 返回的已有顺序与描述），同时补齐 `descriptions` 映射，
+/// 解决原生会话在未启动 CLI 或 CLI 未上报完整命令时无法唤起列表或缺少悬停描述的问题。
 pub(super) fn merge_project_skills(catalog: &mut SlashCatalog, project_path: &str, provider: &str) {
-    let mut scan_dirs = Vec::new();
-    let push_unique = |list: &mut Vec<PathBuf>, candidate: PathBuf| {
-        if !list.contains(&candidate) {
-            list.push(candidate);
+    let mut scan_dirs: Vec<(PathBuf, bool)> = Vec::new();
+    let push_unique = |list: &mut Vec<(PathBuf, bool)>, candidate: PathBuf, skip_internal: bool| {
+        if !list.iter().any(|(p, _)| p == &candidate) {
+            list.push((candidate, skip_internal));
         }
     };
 
@@ -1002,59 +1534,123 @@ pub(super) fn merge_project_skills(catalog: &mut SlashCatalog, project_path: &st
 
     if let Some(root) = project_root {
         for rel in project_skill_dirs(provider) {
-            push_unique(&mut scan_dirs, root.join(rel));
+            push_unique(&mut scan_dirs, root.join(rel), false);
         }
     }
-    for dir in user_skill_dirs(provider) {
-        push_unique(&mut scan_dirs, dir);
+    for (dir, skip_internal) in user_skill_dirs(provider, trimmed) {
+        push_unique(&mut scan_dirs, dir, skip_internal);
     }
 
-    let mut found_skills: Vec<String> = Vec::new();
-    for dir in &scan_dirs {
-        scan_skills_in_dir(dir, &mut found_skills);
+    let mut found_skills: Vec<(String, Option<String>)> = Vec::new();
+    for (dir, skip_internal) in &scan_dirs {
+        scan_skills_in_dir(dir, *skip_internal, &mut found_skills);
     }
-    found_skills.sort();
-    found_skills.dedup();
-    for name in found_skills {
+    // 保持优先级靠前的目录描述优先（项目级 > 用户级 > 内置级），按名称去重后排序追加。
+    let mut skill_desc_map: HashMap<String, Option<String>> = HashMap::new();
+    for (name, desc) in found_skills {
+        let entry = skill_desc_map.entry(name).or_insert(None);
+        if entry.is_none() && desc.is_some() {
+            *entry = desc;
+        }
+    }
+    let mut skill_names: Vec<String> = skill_desc_map.keys().cloned().collect();
+    skill_names.sort();
+    for name in skill_names {
         if !catalog.skills.contains(&name) {
             catalog.skills.push(name.clone());
         }
         if !catalog.slash_commands.contains(&name) {
-            catalog.slash_commands.push(name);
+            catalog.slash_commands.push(name.clone());
+        }
+        if let Some(Some(desc)) = skill_desc_map.remove(&name) {
+            catalog.descriptions.entry(name).or_insert(desc);
         }
     }
 
-    if provider == "claude" {
-        let mut cmd_dirs = Vec::new();
-        if let Some(root) = project_root {
-            push_unique(&mut cmd_dirs, root.join(".claude/commands"));
+    let mut cmd_dirs: Vec<PathBuf> = Vec::new();
+    let push_cmd_dir = |list: &mut Vec<PathBuf>, candidate: PathBuf| {
+        if !list.contains(&candidate) {
+            list.push(candidate);
         }
-        if let Some(cfg) = env_dir("CLAUDE_CONFIG_DIR") {
-            push_unique(&mut cmd_dirs, cfg.join("commands"));
+    };
+    match provider {
+        "claude" => {
+            if let Some(root) = project_root {
+                push_cmd_dir(&mut cmd_dirs, root.join(".claude/commands"));
+            }
+            if let Some(cfg) = env_dir("CLAUDE_CONFIG_DIR") {
+                push_cmd_dir(&mut cmd_dirs, cfg.join("commands"));
+            }
+            if let Some(home) = dirs::home_dir() {
+                push_cmd_dir(&mut cmd_dirs, home.join(".claude/commands"));
+            }
+            for plugin_root in claude_installed_plugin_roots(trimmed) {
+                push_cmd_dir(&mut cmd_dirs, plugin_root.join("commands"));
+            }
         }
-        if let Some(home) = dirs::home_dir() {
-            push_unique(&mut cmd_dirs, home.join(".claude/commands"));
+        "codex" => {
+            if let Some(cfg) = env_dir("CODEX_HOME") {
+                push_cmd_dir(&mut cmd_dirs, cfg.join("prompts"));
+            }
+            if let Some(home) = dirs::home_dir() {
+                push_cmd_dir(&mut cmd_dirs, home.join(".codex/prompts"));
+            }
         }
-        let mut found_cmds: Vec<String> = Vec::new();
+        "antigravity" => {
+            if let Some(root) = project_root {
+                push_cmd_dir(&mut cmd_dirs, root.join(".agent/workflows"));
+                push_cmd_dir(&mut cmd_dirs, root.join(".agents/workflows"));
+            }
+            if let Some(home) = dirs::home_dir() {
+                push_cmd_dir(&mut cmd_dirs, home.join(".gemini/antigravity/global_workflows"));
+            }
+        }
+        _ => {}
+    }
+
+    if !cmd_dirs.is_empty() {
+        let mut found_cmds: Vec<(String, Option<String>)> = Vec::new();
         for dir in &cmd_dirs {
-            scan_commands_in_dir(dir, &mut found_cmds);
+            scan_commands_in_dir(dir, None, 0, &mut found_cmds);
         }
-        found_cmds.sort();
-        found_cmds.dedup();
-        for cmd in found_cmds {
+        let mut cmd_desc_map: HashMap<String, Option<String>> = HashMap::new();
+        for (name, desc) in found_cmds {
+            let entry = cmd_desc_map.entry(name).or_insert(None);
+            if entry.is_none() && desc.is_some() {
+                *entry = desc;
+            }
+        }
+        let mut cmd_names: Vec<String> = cmd_desc_map.keys().cloned().collect();
+        cmd_names.sort();
+        for cmd in cmd_names {
             if !catalog.slash_commands.contains(&cmd) {
-                catalog.slash_commands.push(cmd);
+                catalog.slash_commands.push(cmd.clone());
+            }
+            if let Some(Some(desc)) = cmd_desc_map.remove(&cmd) {
+                catalog.descriptions.entry(cmd).or_insert(desc);
             }
         }
     }
+
+    merge_builtin_slash_commands(catalog, provider);
 }
 
-fn initial_project_slash_catalog(project_path: &str, provider: &str) -> Option<SlashCatalog> {
-    let mut catalog = SlashCatalog {
-        skills: Vec::new(),
-        slash_commands: Vec::new(),
-        terminal_slash_commands: Vec::new(),
+fn initial_project_slash_catalog(
+    project_path: &str,
+    provider: &str,
+    provider_id: Option<&str>,
+) -> Option<SlashCatalog> {
+    let mut catalog = if provider == "antigravity" {
+        cached_acp_slash_catalog(provider_id).unwrap_or_default()
+    } else {
+        SlashCatalog::default()
     };
+    if provider == "claude" && catalog.terminal_slash_commands.is_empty() {
+        catalog.terminal_slash_commands = ["doctor", "color", "focus", "reload-plugins"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+    }
     merge_project_skills(&mut catalog, project_path, provider);
     if catalog.skills.is_empty() && catalog.slash_commands.is_empty() {
         None

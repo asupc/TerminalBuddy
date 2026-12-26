@@ -237,6 +237,9 @@ export function ApprovalCard({ approval, onAnswer, keyboardActive = true }: {
           )
         )}
       </div>
+      {typeof details.message === 'string' && details.message.trim() !== '' && (
+        <div className="agent-approval-reason">{details.message}</div>
+      )}
       {questions.map((question, questionIndex) => {
         const options = questionOptions(question);
         const values = selectionOf(question);

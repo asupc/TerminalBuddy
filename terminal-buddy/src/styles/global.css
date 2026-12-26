@@ -552,11 +552,6 @@ textarea:focus-visible,
   display: none !important;
 }
 
-/* Split toggle button active state in the title bar */
-.titlebar-split-btn.split-active {
-  color: var(--accent);
-}
-
 @keyframes tb-panel-enter {
   from { opacity: 0; transform: translateX(-4px); }
   to { opacity: 1; transform: translateX(0); }

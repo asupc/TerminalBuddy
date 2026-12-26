@@ -108,6 +108,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         "claude" => vec![claude_reasoning_config_option(input_effort.as_deref(), default_effort.as_deref())],
         _ => Vec::new(),
     };
+    let slash_catalog = initial_project_slash_catalog(&PathService::normalize_child_process_path_str(&first.project_dir), provider, provider_id.as_deref());
     let mut data = AiSession { id: id.clone(), title, provider: provider.to_string(),
         provider_id, provider_name: selection.map(|(_, name)| name),
         project_path: PathService::normalize_child_process_path_str(&first.project_dir), model: effective_model, reasoning_effort: input.reasoning_effort.clone(),
@@ -115,7 +116,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         usage: Some(initial_usage), usage_checkpoint: None,
         created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
         owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), pending_inputs: Vec::new(),
-        slash_catalog: initial_project_slash_catalog(&PathService::normalize_child_process_path_str(&first.project_dir), provider), todos, agents: Vec::new(), thinking: None, compactions: 0, desktop_open: false, config_options: resume_config_options, queue_paused: false,
+        slash_catalog, todos, agents: Vec::new(), thinking: None, prompt_suggestion: None, compactions: 0, desktop_open: false, config_options: resume_config_options, queue_paused: false,
         plan_mode: input.plan_mode, permission_mode: initial_permission, pending_handoff_context: None, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
     seed_context_window(&mut data);
     let cell = Cell::new(data.clone(), path);
@@ -484,6 +485,8 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
     }
     let same_agy_account = data.provider == "antigravity"
         && data.provider_id.as_deref().unwrap_or("default:antigravity") == to_provider.as_str();
+    let same_claude_provider = data.provider == "claude"
+        && data.provider_id.as_deref() == Some(to_provider.as_str());
     let is_idle_now = data.status == "idle" && data.pending_inputs.is_empty();
     let before = data.clone();
     if same_agy_account {
@@ -500,6 +503,21 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
                     config_id: model_config_id,
                     value: m.clone(),
                 });
+            }
+        }
+    } else if same_claude_provider {
+        // 同一 Claude 供应商内换模型：通过 set_model 控制请求热切，不杀掉常驻进程。
+        // 若常驻进程不存在或热切换随后被 CLI 拒绝，由 worker 标记 retire_after_turn 回退重启。
+        let hot_value = model_opt.clone().unwrap_or_else(|| "default".into());
+        let sent = control.as_ref().is_some_and(|worker| worker.tx.send(Control::SetConfigOption {
+            config_id: "model".into(), value: hot_value,
+        }).is_ok());
+        if !sent {
+            if is_idle_now {
+                cell.retire_after_turn.store(false, Ordering::Release);
+                if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
+            } else {
+                cell.retire_after_turn.store(true, Ordering::Release);
             }
         }
     } else if is_idle_now {
@@ -589,11 +607,19 @@ pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) ->
         };
         touch(&mut data);
         if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
-        if data.status == "idle" && data.pending_inputs.is_empty() {
-            cell.retire_after_turn.store(false, Ordering::Release);
-            if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
-        } else {
-            cell.retire_after_turn.store(true, Ordering::Release);
+        let hot_sent = if data.provider == "claude" {
+            control.as_ref().is_some_and(|worker| worker.tx.send(Control::SetConfigOption {
+                config_id: "reasoning_effort".into(),
+                value: next_effort.clone().unwrap_or_else(|| "default".into()),
+            }).is_ok())
+        } else { false };
+        if !hot_sent {
+            if data.status == "idle" && data.pending_inputs.is_empty() {
+                cell.retire_after_turn.store(false, Ordering::Release);
+                if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
+            } else {
+                cell.retire_after_turn.store(true, Ordering::Release);
+            }
         }
         let snapshot = data.clone();
         drop(data);
@@ -606,10 +632,13 @@ pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) ->
     }
     let before = data.clone();
     let mut is_model = config_id == "model";
+    let mut is_mode = config_id == "mode";
     if let Some(opt) = data.config_options.iter_mut().find(|item| item.id == config_id) {
         if opt.category.as_deref() == Some("model") { is_model = true; }
+        if opt.category.as_deref() == Some("mode") { is_mode = true; }
         opt.current_value = value.to_string();
     }
+    if is_mode { data.plan_mode = value == "plan"; }
     if is_model && before.model.as_deref() != Some(value) {
         let provider_name = data.provider_name.clone();
         push_model_switch_divider(&mut data, &before, provider_name, Some(value.to_string()));
@@ -673,6 +702,7 @@ pub fn probe_config_options(id: &str, owner: &str, force: bool) -> Result<AiSess
     }
     let snapshot = {
         let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        let mut changed = false;
         if force || data.config_options.is_empty() || !has_existing {
             let mut next_opts = options;
             align_model_config_options(&mut next_opts, data.model.as_deref());
@@ -683,9 +713,19 @@ pub fn probe_config_options(id: &str, owner: &str, force: bool) -> Result<AiSess
             }
             if data.config_options != next_opts {
                 data.config_options = next_opts;
-                touch(&mut data);
-                let _ = persist_data(&cell, &data);
+                changed = true;
             }
+        }
+        if let Some(mut probed_cat) = cached_acp_slash_catalog(data.provider_id.as_deref()) {
+            merge_project_skills(&mut probed_cat, &data.project_path, &data.provider);
+            if data.slash_catalog.as_ref() != Some(&probed_cat) {
+                data.slash_catalog = Some(probed_cat);
+                changed = true;
+            }
+        }
+        if changed {
+            touch(&mut data);
+            let _ = persist_data(&cell, &data);
         }
         data.clone()
     };
@@ -814,9 +854,14 @@ pub fn answer(id: &str, owner: &str, input: AnswerAiApproval) -> Result<()> {
     };
     let receipt = build_approval_receipt(&pending, &input);
     let mode_override = input.mode_override.clone();
-    if let Some(ref mode) = mode_override {
-        let next_plan = mode == "plan";
-        update(&cell, |data| { data.plan_mode = next_plan; });
+    if input.decision == "accept" {
+        if let Some(mode) = mode_override.as_deref().map(str::trim).filter(|m| approval::is_valid_permission_mode_value(m)) {
+            let mode = mode.to_string();
+            update(&cell, |data| {
+                if mode == "plan" { data.plan_mode = true; }
+                else { data.plan_mode = false; data.permission_mode = Some(mode); }
+            });
+        }
     }
     if pending.method == approval::CLAUDE_HOOK_METHOD {
         if input.decision == "accept" {
@@ -1302,6 +1347,19 @@ pub fn set_plan_mode(id: &str, owner: &str, enabled: bool) -> Result<AiSession> 
                 }
             }
         }
+    } else if data.provider == "claude" {
+        let target_mode = if enabled { "plan".to_string() } else { data.permission_mode.clone().unwrap_or_else(|| "default".into()) };
+        let hot_sent = control.as_ref().is_some_and(|worker| worker.tx.send(Control::SetConfigOption {
+            config_id: "permission_mode".into(), value: target_mode,
+        }).is_ok());
+        if !hot_sent {
+            if matches!(data.status.as_str(), "idle" | "forceStopped") {
+                cell.retire_after_turn.store(false, Ordering::Release);
+                if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
+            } else {
+                cell.retire_after_turn.store(true, Ordering::Release);
+            }
+        }
     } else if matches!(data.status.as_str(), "idle" | "forceStopped") {
         cell.retire_after_turn.store(false, Ordering::Release);
         if let Some(worker) = control.take() {
@@ -1337,12 +1395,45 @@ pub fn set_plan_mode(id: &str, owner: &str, enabled: bool) -> Result<AiSession> 
 pub fn run_command(id: &str, owner: &str, command: &str) -> Result<AiSession> {
     match command.trim().to_ascii_lowercase().as_str() {
         "compact" => {
-            send(id, owner, SendAiMessage {
-                text: "/compact".into(),
-                request_id: Uuid::new_v4().to_string(),
-                steer: false,
-                images: Vec::new(),
-            })
+            let probe = load(id, owner)?;
+            let is_codex = probe.data.lock().map(|d| d.provider == "codex").unwrap_or(false);
+            drop(probe);
+            if !is_codex {
+                return send(id, owner, SendAiMessage {
+                    text: "/compact".into(),
+                    request_id: Uuid::new_v4().to_string(),
+                    steer: false,
+                    images: Vec::new(),
+                });
+            }
+            // Codex 不把 "/compact" 当文本 prompt 解析：必须调用原生 thread/compact/start RPC。
+            let cell = load(id, owner)?;
+            let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+            {
+                let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+                if matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping") || !data.pending_inputs.is_empty() {
+                    return Err("会话正在执行或仍有排队消息，请等待空闲后再压缩上下文".into());
+                }
+                if data.thread_id.is_none() {
+                    return Err("会话尚未开始对话，暂无上下文可压缩".into());
+                }
+            }
+            let mut sent = control.as_ref().is_some_and(|worker| worker.tx.send(Control::Compact).is_ok());
+            if !sent {
+                *control = None;
+                start_prewarm(&cell, &mut control)?;
+                sent = control.as_ref().is_some_and(|worker| worker.tx.send(Control::Compact).is_ok());
+            }
+            if !sent { return Err("Codex 压缩通道不可用，请重试".into()); }
+            let snapshot = {
+                let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+                data.status = "running".into();
+                touch(&mut data);
+                data.clone()
+            };
+            drop(control);
+            emit_update_immediate(&cell);
+            Ok(snapshot)
         }
         "clear" => {
             let cell = load(id, owner)?;
@@ -1502,6 +1593,7 @@ pub fn fork(id: &str, owner: &str, up_to_message_id: &str) -> Result<AiSession> 
         todos,
         agents: Vec::new(),
         thinking: None,
+        prompt_suggestion: None,
         compactions: 0,
         desktop_open: false,
         config_options: parent.config_options.clone(),
@@ -1534,16 +1626,34 @@ pub fn normalize_permission_mode(mode: Option<&str>) -> Result<Option<String>> {
 /// 设置会话级执行权限模式（与 Plan 交互模式解耦）：None 表示沿用全局默认；
 /// 可选值：`default`（每次询问）、`acceptEdits`（自动编辑）、`bypassPermissions`（完全放行）。
 pub fn set_permission_mode(id: &str, owner: &str, mode: Option<String>) -> Result<AiSession> {
-    let normalized = normalize_permission_mode(mode.as_deref())?;
     let cell = load(id, owner)?;
     let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
     let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    // Claude 原生支持 auto（智能审批）与 dontAsk；其中 auto 在会话内显式选择时不能再被归一成「沿用全局」。
+    let normalized = if data.provider == "claude" && mode.as_deref().map(str::trim).is_some_and(|m| matches!(m, "auto" | "dontAsk")) {
+        mode.as_deref().map(str::trim).map(str::to_string)
+    } else {
+        normalize_permission_mode(mode.as_deref())?
+    };
     if data.permission_mode == normalized {
         return Ok(data.clone());
     }
     let before = data.clone();
     data.permission_mode = normalized.clone();
-    if matches!(data.status.as_str(), "idle" | "forceStopped") {
+    if data.provider == "claude" {
+        let hot_value = normalized.clone().unwrap_or_else(|| "default".into());
+        let hot_sent = control.as_ref().is_some_and(|worker| worker.tx.send(Control::SetConfigOption {
+            config_id: "permission_mode".into(), value: hot_value,
+        }).is_ok());
+        if !hot_sent {
+            if matches!(data.status.as_str(), "idle" | "forceStopped") {
+                cell.retire_after_turn.store(false, Ordering::Release);
+                if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
+            } else {
+                cell.retire_after_turn.store(true, Ordering::Release);
+            }
+        }
+    } else if matches!(data.status.as_str(), "idle" | "forceStopped") {
         cell.retire_after_turn.store(false, Ordering::Release);
         if let Some(worker) = control.take() {
             let _ = worker.tx.send(Control::Retire);
@@ -1556,6 +1666,8 @@ pub fn set_permission_mode(id: &str, owner: &str, mode: Option<String>) -> Resul
         Some("default") => "每次询问确认",
         Some("acceptEdits") => "自动允许编辑文件",
         Some("bypassPermissions") => "完全放行（跳过确认）",
+        Some("auto") => "智能审批（Claude auto）",
+        Some("dontAsk") => "不询问自动拒绝（dontAsk）",
         Some(other) => other,
     };
     data.messages.push(AiMessage { tool_running: false,

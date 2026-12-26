@@ -299,22 +299,14 @@
   border-radius: 3px;
   padding: 1px 5px;
 }
-:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-nav-btn,
-:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-btn {
-  border-radius: 4px;
-  color: var(--ins-text-2);
-}
-:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-nav-btn.active,
-:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-btn.active,
-:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-action-btn.active {
-  background: var(--ins-accent-dim) !important;
-  color: var(--ins-accent-text) !important;
-  border-color: var(--ins-accent-line) !important;
-}
-:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-btn:hover,
-:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-nav-btn:hover {
-  background: var(--ins-hover);
-  color: var(--ins-text);
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar {
+  --tb-action-fg: var(--ins-text-2);
+  --tb-action-fg-hover: var(--ins-text);
+  --tb-action-bg-hover: var(--ins-hover);
+  --tb-action-fg-active: var(--ins-accent-text);
+  --tb-action-bg-active: var(--ins-accent-dim);
+  --tb-action-border-active: var(--ins-accent-line);
+  --tb-action-bg-active-hover: color-mix(in srgb, var(--ins-accent) 20%, transparent);
 }
 :is([data-skin="instrument"], [data-skin="instrument-light"]) .titlebar-window-btn {
   width: 34px;
@@ -384,21 +376,14 @@
   border-bottom: 1px solid var(--ins-line);
   padding: 8px 10px;
 }
-:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-search-wrap,
 :is([data-skin="instrument"], [data-skin="instrument-light"]) .tab-nav-search,
-:is([data-skin="instrument"], [data-skin="instrument-light"]) .file-nav-search,
-:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-search-input {
+:is([data-skin="instrument"], [data-skin="instrument-light"]) .file-nav-search {
   border-radius: 4px;
 }
-:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-search-input,
 :is([data-skin="instrument"], [data-skin="instrument-light"]) .file-nav-search input {
   background: var(--ins-inset) !important;
   border: 1px solid var(--ins-line) !important;
   color: var(--ins-text);
-}
-:is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-search-input:focus {
-  border-color: var(--ins-accent-line) !important;
-  box-shadow: 0 0 0 2px var(--ins-accent-dim);
 }
 :is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-icon-btn,
 :is([data-skin="instrument"], [data-skin="instrument-light"]) .wrb-icon-btn {

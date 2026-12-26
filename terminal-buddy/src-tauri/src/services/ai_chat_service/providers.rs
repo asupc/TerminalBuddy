@@ -8,6 +8,8 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
     let mut agents = ClaudeAgents::default();
     let mut input = Some(stdin);
     let mut pending: HashMap<String, ClaudeApproval> = HashMap::new();
+    let mut next_host_control: u64 = 1;
+    let mut host_controls: HashMap<String, &'static str> = HashMap::new();
     // 每条写入 stdin 的用户消息都会产生一个 result；归零才表示当前回合任务全部结束。
     let mut pending_results = initial_pending_results;
     let mut output_closed = false;
@@ -49,6 +51,7 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
                     let new_turn = pending_results == 0;
                     if new_turn { turn = Uuid::new_v4().to_string(); }
                     update(cell, |data| {
+                        data.prompt_suggestion = None;
                         if new_turn { usage::begin_turn(data); }
                         if data.approvals.is_empty() { data.status = "running".into(); }
                     });
@@ -66,7 +69,18 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
                     last_event = now;
                     turn_progress = now;
                 }
-                Control::SetConfigOption { .. } => {}
+                Control::Compact => {}
+                Control::SetConfigOption { config_id, value } => {
+                    // Claude stream-json 支持 host 主动下发 set_model / apply_flag_settings / set_permission_mode
+                    // 控制请求，免退休常驻进程完成热切；CLI 拒绝时再通过 control_response 回退退休。
+                    if let Some(stdin) = input.as_mut() {
+                        let req_id = format!("tb-cfg-{worker_id}-{next_host_control}");
+                        next_host_control += 1;
+                        if let Some((id, frame, kind)) = claude_host_control_request(&config_id, &value, &req_id) {
+                            if write_json(stdin, frame).is_ok() { host_controls.insert(id, kind); }
+                        }
+                    }
+                }
                 Control::Approval(answer) => {
                     if let Some(request) = pending.remove(&answer.approval_id) {
                         let stdin = input.as_mut().ok_or("Claude 输入通道已关闭，请重新发送消息")?;
@@ -210,6 +224,31 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
             }
         }
         for value in batch {
+            if value["type"] == "control_response" {
+                let response = &value["response"];
+                if let Some(kind) = response["request_id"].as_str().and_then(|id| host_controls.remove(id)) {
+                    let failed = response["subtype"] != "success" || response["is_error"] == true;
+                    if failed {
+                        // 热切换被拒（例如会话未允许 bypassPermissions）：标记回合结束退休，
+                        // 下轮按 session_ops 已写入的新配置通过 CLI 参数重新启动。
+                        cell.retire_after_turn.store(true, Ordering::Release);
+                    } else if kind == "set_permission_mode" {
+                        if let Some(mode) = response["response"]["mode"].as_str()
+                            .filter(|m| approval::is_valid_permission_mode_value(m))
+                        {
+                            update(cell, |data| {
+                                if mode == "plan" { data.plan_mode = true; }
+                                else {
+                                    data.plan_mode = false;
+                                    data.permission_mode = Some(mode.to_string());
+                                }
+                                touch(data);
+                            });
+                        }
+                    }
+                }
+                continue;
+            }
             if value["type"] == "control_request" {
                 if let Some(stdin) = input.as_mut() {
                     if let Some(request) = ClaudeApproval::from_request(&value) {
@@ -266,6 +305,7 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
                         }
                     }
                     "user" | "result" => turn_progress = Instant::now(),
+                    "system" if value["subtype"] == "api_retry" => turn_progress = Instant::now(),
                     _ => {}
                 }
             }
@@ -280,6 +320,26 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
         emit_update(cell);
     }
 }
+/// 构造 Claude 热切换控制帧；`permission_mode` 值校验后返回给 set_permission_mode。
+fn claude_host_control_request(config_id: &str, value: &str, request_id: &str) -> Option<(String, Value, &'static str)> {
+    let (kind, request) = match config_id {
+        "model" => {
+            let model = if value.trim().is_empty() || value == "default" { Value::Null } else { json!(value) };
+            ("set_model", json!({"subtype":"set_model","model":model}))
+        }
+        "reasoning_effort" => {
+            let level = if value.trim().is_empty() || value == "default" { Value::Null } else { json!(value) };
+            ("apply_flag_settings", json!({"subtype":"apply_flag_settings","settings":{"effortLevel":level}}))
+        }
+        "permission_mode" if approval::is_valid_permission_mode_value(value) => {
+            ("set_permission_mode", json!({"subtype":"set_permission_mode","mode":value}))
+        }
+        _ => return None,
+    };
+    let id = request_id.to_string();
+    Some((id.clone(), json!({"type":"control_request","request_id":id,"request":request}), kind))
+}
+
 const MAX_CODEX_COMMAND_OUTPUT_BYTES: usize = 512 * 1024;
 
 #[derive(Default)]
@@ -307,6 +367,8 @@ struct CodexOutputState {
     turn_id: Option<String>,
     completed_items: HashSet<String>,
     commands: HashMap<String, CodexCommandOutput>,
+    mcp_tools: HashMap<String, String>,
+    mcp_progress: HashMap<String, String>,
     finished: bool,
     usage: usage::CodexUsageTracker,
 }
@@ -334,10 +396,6 @@ impl CodexOutputState {
                 let command = self.commands.entry(id.into()).or_default();
                 command.running = !final_item;
                 if let Some(text) = item["command"].as_str() { command.command = text.into(); }
-                else if let Some(parts) = item["command"].as_array() {
-                    let joined = parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
-                    if !joined.is_empty() { command.command = joined; }
-                }
                 if let Some(output) = item["aggregatedOutput"].as_str() {
                     if completed || command.output.is_empty() { command.output = output.into(); }
                 }
@@ -345,14 +403,81 @@ impl CodexOutputState {
                 cap_command_output(&mut command.output);
                 message_tool_running(cell, &key, &format!("{name}\n{}", command.output), command.running);
             }
-            "fileChange" => message(cell, &key, "tool", &format!("文件变更\n{}", item["changes"]), false),
-            "collabAgentToolCall" | "collabToolCall" => {
+            "mcpToolCall" => {
+                let server = item["server"].as_str().unwrap_or("MCP");
+                let tool = item["tool"].as_str().unwrap_or("tool");
+                let title = format!("MCP · {server}.{tool}");
+                let mut body = String::new();
+                if !item["arguments"].is_null() { body.push_str(&format!("\n参数：{}", item["arguments"])); }
+                let mut result_text = String::new();
+                if let Some(content) = item["result"]["content"].as_array() {
+                    let texts: Vec<&str> = content.iter().filter_map(|entry| entry["text"].as_str()).collect();
+                    if !texts.is_empty() { result_text = texts.join("\n"); }
+                }
+                if result_text.is_empty() {
+                    if let Some(structured) = item["result"].get("structuredContent").filter(|v| !v.is_null()) {
+                        result_text = structured.to_string();
+                    }
+                }
+                if result_text.is_empty() {
+                    if let Some(err) = item["error"].get("message").and_then(Value::as_str) { result_text = format!("错误：{err}"); }
+                    else if item["error"].is_object() { result_text = format!("错误：{}", item["error"]); }
+                }
+                if !result_text.is_empty() {
+                    body.push('\n');
+                    body.push_str(&truncate_chars(&result_text, 12000));
+                }
+                self.mcp_tools.insert(id.into(), format!("{title}{body}"));
+                if final_item { self.mcp_progress.remove(id); }
+                let text = self.mcp_card_text(id);
+                message_tool_running(cell, &key, &text, !final_item);
+            }
+            "dynamicToolCall" => {
+                let tool = item["tool"].as_str().unwrap_or("动态工具");
+                let running = !final_item || item["status"].as_str() == Some("inProgress");
+                let mut lines = vec![format!("动态工具 · {tool}")];
+                if !item["arguments"].is_null() { lines.push(format!("参数：{}", item["arguments"])); }
+                if let Some(contents) = item["contentItems"].as_array() {
+                    for entry in contents {
+                        if let Some(text) = entry["text"].as_str() { lines.push(truncate_chars(text, 4000)); }
+                    }
+                }
+                message_tool_running(cell, &key, &lines.join("\n"), running);
+            }
+            "fileChange" => {
+                let summary = format_file_change_text(&item["changes"]);
+                message(cell, &key, "tool", &summary, false);
+            }
+            "collabAgentToolCall" => {
                 message(cell, &key, "tool", &format!("协作任务：{}\n{}", item["tool"].as_str().unwrap_or("子任务"),
-                    item.get("agentsStates").or_else(|| item.get("agentStatus")).unwrap_or(&Value::Null)), false);
+                    item.get("agentsStates").unwrap_or(&Value::Null)), false);
             }
             _ => {}
         }
     }
+    fn mcp_card_text(&self, id: &str) -> String {
+        let base = self.mcp_tools.get(id).cloned().unwrap_or_else(|| "MCP 工具调用".into());
+        match self.mcp_progress.get(id).filter(|p| !p.is_empty()) {
+            Some(progress) => format!("{base}\n进度：{progress}"),
+            None => base,
+        }
+    }
+}
+fn format_file_change_text(changes: &Value) -> String {
+    let mut lines = vec!["文件变更".to_string()];
+    if let Some(arr) = changes.as_array() {
+        for change in arr {
+            if let Some(path) = change["path"].as_str() {
+                let diff = change["diff"].as_str().unwrap_or("");
+                let adds = diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).count();
+                let dels = diff.lines().filter(|l| l.starts_with('-') && !l.starts_with("---")).count();
+                if adds > 0 || dels > 0 { lines.push(format!("{path}（+{adds} -{dels}）")); }
+                else { lines.push(path.to_string()); }
+            }
+        }
+    }
+    if lines.len() == 1 { lines.push(changes.to_string()); }
+    lines.join("\n")
 }
 fn apply_codex_event(cell: &Cell, turn: &str, state: &mut CodexOutputState, value: &Value) -> Result<bool> {
     let method = value["method"].as_str().unwrap_or(""); let params = &value["params"];
@@ -378,6 +503,7 @@ fn apply_codex_event(cell: &Cell, turn: &str, state: &mut CodexOutputState, valu
             let text = params["delta"].as_str().unwrap_or("");
             let key = format!("{turn}-item-{id}");
             if method == "item/agentMessage/delta" {
+                thinking_finish(cell);
                 message(cell, &key, "assistant", text, true);
             } else {
                 let command = state.commands.entry(id.into()).or_default();
@@ -389,12 +515,30 @@ fn apply_codex_event(cell: &Cell, turn: &str, state: &mut CodexOutputState, valu
                 message_tool_running(cell, &key, &format!("{name}\n{}", command.output), command.running);
             }
         }
+        "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" => {
+            let delta = params["delta"].as_str().unwrap_or("");
+            if !delta.is_empty() {
+                thinking_append_quiet(cell, delta);
+                emit_update(cell);
+            }
+        }
+        "item/mcpToolCall/progress" => {
+            if let Some(id) = params["itemId"].as_str().filter(|id| !id.is_empty()) {
+                if state.completed_items.contains(id) { return Ok(false); }
+                let progress = params["message"].as_str().unwrap_or("").trim().to_string();
+                let short: String = progress.chars().take(500).collect();
+                state.mcp_progress.insert(id.into(), short);
+                if state.mcp_tools.contains_key(id) {
+                    let text = state.mcp_card_text(id);
+                    message_tool_running(cell, &format!("{turn}-item-{id}"), &text, true);
+                }
+            }
+        }
         "item/started" | "item/completed" => state.item(cell, turn, &params["item"], method == "item/completed"),
         "turn/plan/updated" => {
             if let Some(items) = params["plan"].as_array() {
                 let todos: Vec<AiTodo> = items.iter().filter_map(|item| {
                     let content = item["step"].as_str()
-                        .or_else(|| item["content"].as_str())
                         .map(str::trim)
                         .filter(|s| !s.is_empty())?
                         .to_string();
@@ -407,25 +551,11 @@ fn apply_codex_event(cell: &Cell, turn: &str, state: &mut CodexOutputState, valu
         }
         "turn/completed" => {
             state.finished = true;
-            let mut still_in_progress = HashSet::new();
+            // Codex 0.178+ 的 turn.items 是 Summary 投影（只含末条 agentMessage 或空列表），
+            // 不含仍在后台执行的 commandExecution；后台命令只能由各自的 item/completed 收尾，
+            // 不能在这里一刀切标记完成，否则会把仍在运行的后台命令误判为已完成。
             if let Some(items) = params["turn"]["items"].as_array() {
-                for item in items {
-                    if item["type"] == "commandExecution" && item["status"] == "inProgress" {
-                        if let Some(id) = item["id"].as_str() {
-                            still_in_progress.insert(id.to_string());
-                        }
-                    }
-                    state.item(cell, turn, item, true);
-                }
-            }
-            // 未在 turn/completed 中显式声明为 inProgress 的命令一律视为已结束，
-            // 防止缺少终态 item/completed 时状态永久卡在 background。
-            for (id, cmd) in state.commands.iter_mut() {
-                if !still_in_progress.contains(id) && cmd.running {
-                    cmd.running = false;
-                    let name = if cmd.command.is_empty() { "执行命令" } else { &cmd.command };
-                    message_tool_running(cell, &format!("{turn}-item-{id}"), &format!("{name}\n{}", cmd.output), false);
-                }
+                for item in items { state.item(cell, turn, item, true); }
             }
             return match params["turn"]["status"].as_str().unwrap_or("") {
                 "completed" => Ok(true), "interrupted" => Err("已中断".into()),
@@ -487,21 +617,15 @@ impl CodexBackgroundState {
             if completed { self.completed_items.insert(id.into()); }
         }
         match item["type"].as_str().unwrap_or("") {
-            "collabAgentToolCall" | "collabToolCall" => {
+            "collabAgentToolCall" => {
                 if matches!(item["tool"].as_str(), Some("spawnAgent" | "resumeAgent" | "sendInput" | "followupTask"))
                     && item["status"] != "failed" && item["status"] != "interrupted" {
                     if let Some(ids) = item["receiverThreadIds"].as_array() {
                         for id in ids.iter().filter_map(Value::as_str) { self.agent_status(cell, turn, id, "running", ""); }
                     }
-                    if let Some(id) = item["newThreadId"].as_str().or_else(|| item["receiverThreadId"].as_str()) {
-                        self.agent_status(cell, turn, id, "running", "");
-                    }
                 }
                 if let Some(states) = item["agentsStates"].as_object() {
                     for (id, state) in states { self.agent_status(cell, turn, id, state["status"].as_str().unwrap_or(""), state["message"].as_str().unwrap_or("")); }
-                }
-                if let (Some(id), Some(status)) = (item["receiverThreadId"].as_str().or_else(|| item["newThreadId"].as_str()), item["agentStatus"].as_str().or_else(|| item["agentStatus"]["status"].as_str())) {
-                    self.agent_status(cell, turn, id, status, "");
                 }
             }
             "subAgentActivity" => {
@@ -516,6 +640,23 @@ impl CodexBackgroundState {
     fn running(&self, state: &CodexOutputState) -> bool {
         !self.running_agents.is_empty() || state.commands.values().any(|command| command.running)
     }
+}
+/// 判断 turn/steer 的错误是否属于「回合已结束或 turn 不匹配」，可在不回退用户消息的前提下改走新回合。
+fn finish_codex_compact_status(cell: &Cell, state: &CodexOutputState, background: &CodexBackgroundState) {
+    update(cell, |data| {
+        thinking_clear(data);
+        data.status = if background.running(state) { "background".into() } else { "idle".into() };
+        data.result_revision = data.revision;
+        touch(data);
+    });
+    emit_update_immediate(cell);
+}
+
+fn codex_steer_should_restart_turn(error: &Value) -> bool {
+    let message = error["message"].as_str().unwrap_or("").to_ascii_lowercase();
+    let compact: String = message.chars().filter(|c| !c.is_whitespace() && *c != '_').collect();
+    compact.contains("noactiveturn") || compact.contains("expectedturn") || compact.contains("turnmismatch")
+        || message.contains("no active turn") || message.contains("expected turn") || message.contains("not active")
 }
 fn codex_request(stdin: &mut impl Write, next_id: &mut u64, method: &str, params: Value) -> Result<u64> {
     let id = *next_id;
@@ -544,14 +685,17 @@ fn codex_status(cell: &Cell, state: &CodexOutputState, background: &CodexBackgro
     }
 }
 fn codex_default_slash_catalog() -> SlashCatalog {
-    SlashCatalog {
+    let mut catalog = SlashCatalog {
         skills: Vec::new(),
-        slash_commands: ["review", "compact", "clear", "plan", "diff", "status", "init", "model", "mcp"]
+        slash_commands: ["review", "compact", "clear", "plan", "diff", "status", "init", "model", "mcp", "fork", "fast", "help"]
             .into_iter()
             .map(str::to_string)
             .collect(),
         terminal_slash_commands: Vec::new(),
-    }
+        descriptions: Default::default(),
+    };
+    merge_builtin_slash_commands(&mut catalog, "codex");
+    catalog
 }
 
 fn parse_codex_skills_catalog(result: &Value) -> SlashCatalog {
@@ -571,7 +715,20 @@ fn parse_codex_skills_catalog(result: &Value) -> SlashCatalog {
             catalog.skills.push(normalized.clone());
         }
         if !catalog.slash_commands.contains(&normalized) {
-            catalog.slash_commands.push(normalized);
+            catalog.slash_commands.push(normalized.clone());
+        }
+        let desc = entry["description"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                entry["interface"]["shortDescription"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        if let Some(d) = desc {
+            catalog.descriptions.insert(normalized, d.to_string());
         }
     };
 
@@ -582,11 +739,6 @@ fn parse_codex_skills_catalog(result: &Value) -> SlashCatalog {
                     push_skill(entry);
                 }
             }
-        }
-    }
-    if let Some(skills) = result["skills"].as_array() {
-        for entry in skills {
-            push_skill(entry);
         }
     }
     catalog
@@ -605,6 +757,10 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
     let mut decision_instructions = approval::codex_decision_instructions(None);
     let mut resume_request = None;
     let mut turn_request = None;
+    let mut steer_request: Option<(u64, PendingInput)> = None;
+    let mut compact_pending = false;
+    let mut compact_request: Option<u64> = None;
+    let mut compact_turn_active = false;
     // 预热线程在首轮 turn/start 前只有内存状态，没有可供 thread/resume 的 rollout。
     // 握手就绪与可从磁盘恢复是两个状态，不能仅凭 threadId 判断。
     let mut thread_ready = false;
@@ -640,10 +796,16 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
                     }
                     let id = state.thread_id.as_deref().ok_or("Codex 未返回会话标识")?;
                     if !state.finished && state.turn_id.is_some() {
-                        // 原生插话：turn/start 由 app-server 原子处理活动回合的补充输入，不重置本回合用量。
-                        let mut params = json!({"threadId":id,"input": codex_user_input(&text, &images)});
-                        super::ai_permission_service::for_agent("codex")?.apply_turn(&mut params);
-                        turn_request = Some(codex_request(stdin, &mut next_id, "turn/start", params)?);
+                        // 原生插话走专用 turn/steer，并带 expectedTurnId 前置条件：若回合实际已结束，
+                        // app-server 返回明确错误而非悄悄另起新回合，由响应分支回退新回合。
+                        let expected = state.turn_id.clone().unwrap_or_default();
+                        let params = json!({
+                            "threadId": id, "expectedTurnId": expected,
+                            "clientUserMessageId": accepted_id,
+                            "input": codex_user_input(&text, &images),
+                        });
+                        let rpc_id = codex_request(stdin, &mut next_id, "turn/steer", params)?;
+                        steer_request = Some((rpc_id, PendingInput { text, request_id: accepted_id, images }));
                     } else {
                         turn = Uuid::new_v4().to_string();
                         state.completed_items.clear();
@@ -656,6 +818,7 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
                     }
                     turn_progress = Instant::now();
                 }
+                Control::Compact => { compact_pending = true; }
                 Control::SetConfigOption { .. } => {}
                 Control::Approval(answer) => {
                     if let Some((id, method)) = pending.remove(&answer.approval_id) {
@@ -673,8 +836,25 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
             codex_status(cell, &state, &background, request_id.as_deref(), resume_request.is_some() || turn_request.is_some());
             persist(cell)?;
         }
+        // 原生上下文压缩（thread/compact/start）：不能作为普通文本 "/compact" 发给模型。
+        if thread_ready && compact_pending && state.finished && queued_prompt.is_none()
+            && resume_request.is_none() && turn_request.is_none() && steer_request.is_none()
+            && compact_request.is_none() && !compact_turn_active
+        {
+            let id = state.thread_id.as_deref().ok_or("Codex 未返回会话标识")?;
+            compact_request = Some(codex_request(stdin, &mut next_id, "thread/compact/start", json!({"threadId":id}))?);
+            compact_pending = false;
+            compact_turn_active = true;
+            // turn_id 清空以便捕获压缩内部自动开启的新 turn id。
+            state.turn_id = None;
+            state.finished = false;
+            turn_progress = Instant::now();
+            update(cell, |data| { if data.status == "idle" { data.status = "running".into(); touch(data); } });
+            emit_update(cell);
+        }
         // 主回合与后台任务全部结束后，先检查是否因配置变更需要退休，再按队首先后启动下一回合。
-        if thread_ready && queued_prompt.is_none() && resume_request.is_none() && turn_request.is_none() && settle_at.is_none() {
+        if thread_ready && queued_prompt.is_none() && resume_request.is_none() && turn_request.is_none() && settle_at.is_none()
+            && !compact_pending && compact_request.is_none() && !compact_turn_active {
             if retire_for_config_change(cell, worker_id)? {
                 return Ok(WorkerExit::Retired);
             }
@@ -697,7 +877,8 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
             let permissions = super::ai_permission_service::for_agent("codex")?;
             if thread_has_rollout {
                 // 已落盘会话仍按原有逻辑刷新线程配置和权限，再提交下一轮。
-                let mut params = json!({"threadId":id,"cwd":session.project_path,"developerInstructions":decision_instructions});
+                // excludeTurns: TB 不消费 resume 返回的全量历史 turns，避免每次恢复都水合整段对话。
+                let mut params = json!({"threadId":id,"cwd":session.project_path,"developerInstructions":decision_instructions,"excludeTurns":true});
                 permissions.apply_thread(&mut params);
                 if let Some(model) = &session.model { params["model"] = json!(model); }
                 resume_request = Some(codex_request(stdin, &mut next_id, "thread/resume", params)?);
@@ -748,9 +929,39 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
         };
         idle_since = None;
         if let Some(id) = value["id"].as_u64().filter(|_| value.get("method").is_none()) {
+            if let Some((_, fallback_input)) = steer_request.take_if(|(pending_id, _)| *pending_id == id) {
+                if value.get("error").is_some() {
+                    if codex_steer_should_restart_turn(&value["error"]) {
+                        // 回合在我们收到完成通知前已结束：回退按新回合启动，不能丢掉插话内容。
+                        turn = Uuid::new_v4().to_string();
+                        state.turn_id = None;
+                        state.completed_items.clear();
+                        state.finished = false;
+                        state.usage = usage::CodexUsageTracker::default();
+                        if let Ok(mut data) = cell.data.lock() { usage::begin_turn(&mut data); state.usage.start(&mut data); }
+                        queued_prompt = Some(fallback_input);
+                    } else {
+                        return Err(format!("插话失败：{}", value["error"]["message"].as_str().unwrap_or("Codex 拒绝插话")));
+                    }
+                } else if let Some(tid) = value["result"]["turnId"].as_str().filter(|s| !s.is_empty()) {
+                    state.turn_id = Some(tid.to_string());
+                }
+                continue;
+            }
+            if Some(id) == compact_request {
+                compact_request = None;
+                if value.get("error").is_some() {
+                    compact_turn_active = false;
+                    update(cell, |data| { if data.status == "running" { data.status = "idle".into(); touch(data); } });
+                    let msg = value["error"]["message"].as_str().unwrap_or("未知错误");
+                    message(cell, &format!("compact-error-{id}"), "system", &format!("上下文压缩未启动：{msg}"), false);
+                    emit_update_immediate(cell);
+                }
+                continue;
+            }
             if Some(id) == skills_request {
                 skills_request = None;
-                // 旧版 Codex CLI 可能不支持 skills/list：报错时保留默认斜杠命令清单，不中断会话。
+                // skills/list 报错（如目录扫描异常）不中断会话：保留内置/本地合并的命令清单。
                 if value.get("error").is_none() {
                     let mut catalog = parse_codex_skills_catalog(&value["result"]);
                     update(cell, |data| {
@@ -787,8 +998,9 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
             let mut params = json!({"cwd":session.project_path,"developerInstructions":decision_instructions});
             permissions.apply_thread(&mut params);
             if let Some(model) = &session.model { params["model"] = json!(model); }
-            let method = if let Some(id) = &session.thread_id { params["threadId"] = json!(id); "thread/resume" }
-                else { params["dynamicTools"] = approval::codex_tools(); "thread/start" };
+            let method = if let Some(id) = &session.thread_id {
+                params["threadId"] = json!(id); params["excludeTurns"] = json!(true); "thread/resume"
+            } else { params["dynamicTools"] = approval::codex_tools(); "thread/start" };
             resume_request = Some(codex_request(stdin, &mut next_id, method, params)?);
         } else if value["id"].as_u64().is_some_and(|id| Some(id) == resume_request) && value.get("result").is_some() {
             resume_request = None;
@@ -811,7 +1023,7 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
         }
         if value["id"].as_u64().is_some_and(|id| Some(id) == turn_request) && value.get("result").is_some() {
             turn_request = None;
-            if let Some(id) = value["result"]["turn"]["id"].as_str().or_else(|| value["result"]["turnId"].as_str()) { state.turn_id = Some(id.into()); }
+            if let Some(id) = value["result"]["turn"]["id"].as_str() { state.turn_id = Some(id.into()); }
         }
         let method = value["method"].as_str().unwrap_or(""); let params = &value["params"];
         if value.get("id").is_some() && !method.is_empty() {
@@ -824,13 +1036,20 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
                     }
                 }
             } else if matches!(method, "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
-                | "item/tool/requestUserInput" | "tool/requestUserInput") { Some(params.clone()) } else { None };
+                | "item/tool/requestUserInput") { Some(params.clone()) } else { None };
             if let Some(details) = details {
                 if !pending.values().any(|(id, _)| id == &value["id"]) {
                     let id = Uuid::new_v4().to_string(); pending.insert(id.clone(), (value["id"].clone(), method.into()));
                     update(cell, |data| { data.status = "approval".into(); data.approvals.push(AiApproval { id, method: method.into(), details }); });
                 }
             } else { write_json(stdin, json!({"id":value["id"],"error":{"code":-32601,"message":"客户端暂不支持此交互请求"}}))?; }
+        }
+        if method == "skills/changed" {
+            // 本地技能文件变更：按当前 cwd 重新拉取技能清单（forceReload 让 app-server 绕过缓存重读磁盘）。
+            if skills_request.is_none() {
+                skills_request = codex_request(stdin, &mut next_id, "skills/list", json!({"cwds":[session.project_path],"forceReload":true})).ok();
+            }
+            continue;
         }
         if method == "serverRequest/resolved" {
             let resolved: HashSet<_> = pending.iter().filter(|(_, (id, _))| id == &params["requestId"])
@@ -864,11 +1083,16 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
         if params["threadId"] == main && state.accepts(params) {
             if method == "turn/started" { turn_progress = Instant::now(); }
             else if matches!(method, "item/started" | "item/completed" | "item/agentMessage/delta"
-                | "item/commandExecution/outputDelta" | "item/reasoning/delta" | "turn/plan/updated" | "turn/completed") {
+                | "item/commandExecution/outputDelta" | "item/reasoning/summaryTextDelta"
+                | "item/reasoning/textDelta" | "item/reasoning/summaryPartAdded" | "turn/plan/updated" | "turn/completed") {
                 turn_progress = Instant::now();
             }
         }
+        let compact_finished_now = compact_turn_active && method == "turn/completed" && params["threadId"] == main;
         let completed = apply_codex_event(cell, &turn, &mut state, &value)?;
+        if compact_finished_now {
+            compact_turn_active = false;
+        }
         if state.finished && (completed || method == "thread/tokenUsage/updated" && state.accepts(params)) {
             update(cell, |data| state.usage.completed(data));
         }
@@ -877,6 +1101,11 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
             settle_at = Some(Instant::now() + Duration::from_millis(300));
         }
         codex_status(cell, &state, &background, request_id.as_deref(), resume_request.is_some() || turn_request.is_some() || settle_at.is_some());
+        if compact_finished_now {
+            // 手动压缩可能没有对应的用户消息 request_id，通用 codex_status 会被防串回合检查跳过，
+            // 因此显式落盘并推送 idle/background 终态。
+            finish_codex_compact_status(cell, &state, &background);
+        }
         if completed { refresh_title(cell, true); persist(cell)?; }
         // turn/completed 仅结束主回合；后台任务继续接收输出，完全空闲后按设置回收进程。
     }

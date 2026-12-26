@@ -1,6 +1,36 @@
 import { useEffect } from 'react';
 import { AI_SESSION_UPDATE_EVENT, listenTauri, type AiSessionUpdateFrame } from '../services/tauri';
-import { useAppStore } from '../stores/appStore';
+import { useAppStore, type NativeAgentTab } from '../stores/appStore';
+
+const ACTIVE_STATUSES = new Set(['running', 'background', 'stopping']);
+
+/** 原生 AI 会话完成任务时打「未读」标记并刷新任务排序时间；打开标签自动清除未读。 */
+export function applyNativeAgentStatusToTab(
+  tab: NativeAgentTab,
+  nextStatus: string,
+  sessionUpdatedAt?: number,
+): void {
+  const prevStatus = tab.status ?? '';
+  const store = useAppStore.getState();
+  const enteringRun = nextStatus === 'running' && !ACTIVE_STATUSES.has(prevStatus);
+  const finishingRun = nextStatus === 'idle' && (ACTIVE_STATUSES.has(prevStatus) || prevStatus === 'approval');
+  const patch: { status: string; lastActiveAt?: number } = { status: nextStatus };
+  if (enteringRun || finishingRun) {
+    patch.lastActiveAt = typeof sessionUpdatedAt === 'number' && sessionUpdatedAt > 0 ? sessionUpdatedAt : Date.now();
+  }
+  store.updateAgentTab(tab.key, patch);
+
+  const unreadKey = `a:${tab.key}`;
+  if (finishingRun) {
+    const viewingActive = store.activeSpecialTab === 'agent-chat' && store.activeAgentTabKey === tab.key;
+    const windowFocused = typeof document === 'undefined'
+      || typeof document.hasFocus !== 'function'
+      || document.hasFocus();
+    if (!(viewingActive && windowFocused)) store.markTaskUnread(unreadKey);
+  } else if (enteringRun) {
+    store.markTaskRead(unreadKey);
+  }
+}
 
 /**
  * 原生会话状态全局同步。
@@ -19,11 +49,8 @@ export function useAgentTabStatusSync() {
       if (!session?.id || !session.status) return;
       const store = useAppStore.getState();
       const tab = store.agentTabs.find(item => item.shape === 'native' && item.sessionId === session.id);
-      // 值没变就不写 store：每帧都换数组引用会让标签栏整体重渲染。
-      // 仅在状态切换时刷新 lastActiveAt（开始执行/等待审批/结束等），供项目按最近任务排序。
       if (!tab || tab.shape !== 'native' || tab.status === session.status) return;
-      const lastActiveAt = typeof session.updatedAt === 'number' && session.updatedAt > 0 ? session.updatedAt : Date.now();
-      store.updateAgentTab(tab.key, { status: session.status, lastActiveAt });
+      applyNativeAgentStatusToTab(tab, session.status, session.updatedAt);
     });
     return () => {
       disposed = true;

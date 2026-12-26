@@ -210,6 +210,14 @@
   background: var(--bg-secondary);
 }
 
+/* 装饰皮肤顶栏按钮沿用统一几何令牌，悬停色与各皮肤列表悬停色一致 */
+[data-skin="cartoon"] .titlebar,
+[data-skin="starry"] .titlebar,
+[data-skin="cyber"] .titlebar,
+[data-skin="sakura"] .titlebar {
+  --tb-action-bg-hover: var(--list-hover-bg);
+}
+
 [data-skin] .file-nav {
   --file-nav-surface: var(--bg-secondary);
   --file-nav-toolbar: transparent;

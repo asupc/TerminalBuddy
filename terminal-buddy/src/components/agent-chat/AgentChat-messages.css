@@ -576,10 +576,24 @@
 }
 
 .agent-skill-name {
+  flex-shrink: 0;
   font-family: var(--font-mono, ui-monospace, monospace);
+  cursor: help;
+  border-bottom: 1px dotted color-mix(in srgb, currentColor 45%, transparent);
+}
+
+.agent-skill-desc-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
 }
 
 .agent-skill-size {
+  flex-shrink: 0;
   margin-left: auto;
   color: var(--text-tertiary);
   font-size: 11px;
@@ -1190,17 +1204,207 @@
   flex-shrink: 0;
 }
 
-/* 用户消息内斜杠命令（如 /goal）与 Skill 提及（如 xxx skill）的彩色高亮标签 */
-.agent-user-cmd-tag,
-.agent-user-skill-tag {
-  display: inline-block;
-  padding: 0 5px;
-  margin: 0 1px;
+/* 用户消息内斜杠命令、Goal 目标模式、Skill 提及与文件附件的结构化展示及悬浮说明卡 */
+.agent-bubble.user.has-goal {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #f59e0b 26%, transparent);
+}
+
+.agent-user-reply-quote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  margin-bottom: 6px;
+  border-left: 2px solid var(--accent);
   border-radius: 4px;
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  color: var(--text-secondary);
+  font-size: 0.9em;
+  line-height: 1.4;
+}
+
+.agent-user-reply-quote svg {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.agent-user-reply-quote span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-user-goal-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  margin-bottom: 6px;
+  border-radius: 999px;
+  font-size: 11px;
   font-weight: 600;
-  font-size: 0.94em;
+  line-height: 1.45;
+  color: #fbbf24;
+  background: color-mix(in srgb, #f59e0b 16%, transparent);
+  border: 1px solid color-mix(in srgb, #fbbf24 38%, transparent);
+  cursor: help;
+}
+
+.agent-user-files-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.agent-user-file-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.agent-user-file-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(320px, 100%);
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+  background: color-mix(in srgb, var(--bg-primary) 46%, var(--bg-secondary));
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: default;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.agent-user-file-card.clickable {
+  cursor: pointer;
+}
+
+.agent-user-file-card.clickable:hover,
+.agent-user-file-card.expanded {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-secondary));
+}
+
+.agent-user-file-icon {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.agent-user-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.agent-user-file-ext {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-tertiary);
+  font-size: 10px;
+  font-weight: 600;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.agent-user-file-size {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+.agent-user-file-chevron {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+}
+
+.agent-user-inline-file-drawer {
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+  background: color-mix(in srgb, #000 22%, var(--bg-secondary));
+}
+
+.agent-user-inline-file-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+}
+
+.agent-user-inline-file-title {
+  font-weight: 600;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  color: var(--text-primary);
+}
+
+.agent-user-inline-file-stats {
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+.agent-user-inline-file-copy {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.agent-user-inline-file-copy:hover {
+  color: var(--text-primary);
+  border-color: var(--border);
+}
+
+.agent-user-inline-file-pre {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 210px;
+  overflow: auto;
+  font-size: 11.5px;
+  line-height: 1.48;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  color: var(--text-secondary);
+  white-space: pre;
+}
+
+.agent-user-cmd-tag,
+.agent-user-skill-tag,
+.agent-user-goal-tag,
+.agent-user-inline-file-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  margin: 0 1px;
+  border-radius: 5px;
+  font-weight: 600;
+  font-size: 0.93em;
   line-height: 1.45;
   vertical-align: baseline;
+  cursor: help;
+  transition: filter 0.12s ease, border-color 0.12s ease;
+}
+
+.agent-user-tag-icon {
+  flex-shrink: 0;
+  opacity: 0.9;
 }
 
 .agent-user-cmd-tag {
@@ -1216,6 +1420,134 @@
   border: 1px solid color-mix(in srgb, #c084fc 38%, transparent);
 }
 
+.agent-user-goal-tag {
+  color: #fbbf24;
+  background: color-mix(in srgb, #f59e0b 18%, transparent);
+  border: 1px solid color-mix(in srgb, #fbbf24 42%, transparent);
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.agent-user-inline-file-tag {
+  padding: 0 6px;
+  color: #2dd4bf;
+  background: color-mix(in srgb, #14b8a6 15%, transparent);
+  border: 1px solid color-mix(in srgb, #2dd4bf 34%, transparent);
+  font-weight: 500;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.agent-user-inline-file-tag.clickable {
+  cursor: pointer;
+}
+
+.agent-user-cmd-tag:hover,
+.agent-user-skill-tag:hover,
+.agent-user-goal-tag:hover,
+.agent-user-inline-file-tag:hover {
+  filter: brightness(1.1);
+}
+
+/* Portal 悬浮说明卡（展示 Skill / Goal / 命令 description 与文件完整路径） */
+.agent-rich-hover-card {
+  position: fixed;
+  z-index: 10020;
+  width: max-content;
+  max-width: 340px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-secondary) 96%, #0c0f16);
+  color: var(--text-primary);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.36);
+  pointer-events: none;
+  animation: agent-rich-hover-fade 0.1s ease-out;
+}
+
+.agent-rich-hover-card.place-above {
+  transform: translate(-50%, -100%);
+}
+
+.agent-rich-hover-card.place-below {
+  transform: translate(-50%, 0);
+}
+
+@keyframes agent-rich-hover-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.agent-rich-hover-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 5px;
+}
+
+.agent-rich-hover-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.agent-rich-hover-badge.kind-skill {
+  color: #d8b4fe;
+  background: color-mix(in srgb, #a855f7 24%, transparent);
+}
+
+.agent-rich-hover-badge.kind-goal {
+  color: #fcd34d;
+  background: color-mix(in srgb, #f59e0b 24%, transparent);
+}
+
+.agent-rich-hover-badge.kind-command {
+  color: #7dd3fc;
+  background: color-mix(in srgb, #0ea5e9 22%, transparent);
+}
+
+.agent-rich-hover-badge.kind-file {
+  color: #5eead4;
+  background: color-mix(in srgb, #14b8a6 22%, transparent);
+}
+
+.agent-rich-hover-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  color: var(--text-primary);
+}
+
+.agent-rich-hover-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-line;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 8;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.agent-rich-hover-meta {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-tertiary);
+  word-break: break-all;
+}
+
 :root[data-theme="light"] .agent-user-cmd-tag,
 [data-theme-mode="light"] .agent-user-cmd-tag {
   color: #0369a1;
@@ -1228,4 +1560,51 @@
   color: #7e22ce;
   background: color-mix(in srgb, #9333ea 13%, transparent);
   border-color: color-mix(in srgb, #9333ea 28%, transparent);
+}
+
+:root[data-theme="light"] .agent-user-goal-tag,
+[data-theme-mode="light"] .agent-user-goal-tag,
+:root[data-theme="light"] .agent-user-goal-banner,
+[data-theme-mode="light"] .agent-user-goal-banner {
+  color: #b45309;
+  background: color-mix(in srgb, #d97706 14%, transparent);
+  border-color: color-mix(in srgb, #d97706 32%, transparent);
+}
+
+:root[data-theme="light"] .agent-user-inline-file-tag,
+[data-theme-mode="light"] .agent-user-inline-file-tag {
+  color: #0f766e;
+  background: color-mix(in srgb, #0d9488 13%, transparent);
+  border-color: color-mix(in srgb, #0d9488 28%, transparent);
+}
+
+:root[data-theme="light"] .agent-user-inline-file-drawer,
+[data-theme-mode="light"] .agent-user-inline-file-drawer {
+  background: color-mix(in srgb, var(--text-primary) 4%, var(--bg-secondary));
+}
+
+:root[data-theme="light"] .agent-rich-hover-card,
+[data-theme-mode="light"] .agent-rich-hover-card {
+  background: var(--bg-secondary);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.16);
+}
+
+:root[data-theme="light"] .agent-rich-hover-badge.kind-skill,
+[data-theme-mode="light"] .agent-rich-hover-badge.kind-skill {
+  color: #6b21a8;
+}
+
+:root[data-theme="light"] .agent-rich-hover-badge.kind-goal,
+[data-theme-mode="light"] .agent-rich-hover-badge.kind-goal {
+  color: #92400e;
+}
+
+:root[data-theme="light"] .agent-rich-hover-badge.kind-command,
+[data-theme-mode="light"] .agent-rich-hover-badge.kind-command {
+  color: #075985;
+}
+
+:root[data-theme="light"] .agent-rich-hover-badge.kind-file,
+[data-theme-mode="light"] .agent-rich-hover-badge.kind-file {
+  color: #115e59;
 }

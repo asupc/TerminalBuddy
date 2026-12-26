@@ -23,15 +23,188 @@ pub(super) fn validate(approval: &AiApproval, answer: &AnswerAiApproval) -> Resu
     Ok(())
 }
 
+pub(super) fn is_valid_permission_mode_value(mode: &str) -> bool {
+    matches!(mode, "default" | "acceptEdits" | "bypassPermissions" | "plan" | "auto" | "dontAsk")
+}
+
+/// 非必填 Elicitation 字段在选项里提供的「跳过」标签：映射为不写入 `content`。
+const SKIP_FIELD_LABEL: &str = "（留空跳过）";
+
+enum ElicitationFieldKind {
+    Text { numeric: bool },
+    Choice { multi: bool, values: Vec<(String, Value)> },
+}
+
+pub(super) struct ElicitationField {
+    pub key: String,
+    question_id: String,
+    kind: ElicitationFieldKind,
+}
+
+fn const_choices(items: &Value) -> Vec<(String, Value)> {
+    items.as_array().map(|arr| {
+        arr.iter().filter_map(|entry| {
+            if let Some(val) = entry.get("const") {
+                let label = entry["title"].as_str().map(str::to_string)
+                    .unwrap_or_else(|| val.as_str().map(str::to_string).unwrap_or_else(|| val.to_string()));
+                return Some((label, val.clone()));
+            }
+            if entry.is_string() || entry.is_number() || entry.is_boolean() {
+                let label = entry.as_str().map(str::to_string).unwrap_or_else(|| entry.to_string());
+                return Some((label, entry.clone()));
+            }
+            None
+        }).collect()
+    }).unwrap_or_default()
+}
+
+/// 把 MCP Elicitation JSON Schema 的 `properties` 映射为现有问题卡片结构。
+/// 同时返回字段元数据，用于把用户选择的显示文案还原成协议要求的 `const` / 数值 / 布尔值。
+pub(super) fn build_elicitation_questions(schema: &Value) -> (Vec<Value>, Vec<ElicitationField>) {
+    let Some(props) = schema["properties"].as_object() else { return (Vec::new(), Vec::new()); };
+    let required: Vec<&str> = schema["required"].as_array()
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let mut keys: Vec<&str> = Vec::new();
+    if let Some(order) = schema["property_order"].as_array() {
+        for key in order.iter().filter_map(Value::as_str) {
+            if props.contains_key(key) && !keys.contains(&key) { keys.push(key); }
+        }
+    }
+    for key in props.keys() { if !keys.contains(&key.as_str()) { keys.push(key.as_str()); } }
+
+    let mut questions = Vec::new();
+    let mut fields = Vec::new();
+    for (index, key) in keys.iter().enumerate() {
+        let prop = &props[*key];
+        let prop_type = prop["type"].as_str().unwrap_or("string");
+        let is_required = required.contains(key);
+        let header = prop["title"].as_str().map(str::to_string).unwrap_or_else(|| key.to_string());
+        let description = prop["description"].as_str().unwrap_or("").to_string();
+        let multi = prop_type == "array";
+        let mut values = if multi {
+            let items = &prop["items"];
+            let mut c = const_choices(&items["anyOf"]);
+            if c.is_empty() { c = const_choices(&items["oneOf"]); }
+            if c.is_empty() { c = const_choices(&items["enum"]); }
+            c
+        } else {
+            let mut c = const_choices(&prop["oneOf"]);
+            if c.is_empty() { c = const_choices(&prop["enum"]); }
+            c
+        };
+        let options: Vec<Value>;
+        let kind = if !values.is_empty() {
+            if !is_required { values.insert(0, (SKIP_FIELD_LABEL.into(), Value::Null)); }
+            options = values.iter().map(|(label, _)| json!({"label": label})).collect();
+            ElicitationFieldKind::Choice { multi, values }
+        } else if prop_type == "boolean" {
+            values = vec![("是".into(), Value::Bool(true)), ("否".into(), Value::Bool(false))];
+            if !is_required { values.insert(0, (SKIP_FIELD_LABEL.into(), Value::Null)); }
+            options = values.iter().map(|(label, _)| json!({"label": label})).collect();
+            ElicitationFieldKind::Choice { multi: false, values }
+        } else {
+            if !is_required {
+                options = vec![json!({"label": SKIP_FIELD_LABEL})];
+            } else { options = Vec::new(); }
+            ElicitationFieldKind::Text { numeric: prop_type == "number" || prop_type == "integer" }
+        };
+        let question_id = format!("field-{index}");
+        let question_text = if is_required { header.clone() } else { format!("{header}（可选）") };
+        questions.push(json!({
+            "id": question_id,
+            "question": question_text,
+            "header": header,
+            "description": description,
+            "options": options,
+            "multiSelect": multi,
+        }));
+        fields.push(ElicitationField { key: key.to_string(), question_id, kind });
+    }
+    (questions, fields)
+}
+
+pub(super) fn elicitation_content(fields: &[ElicitationField], answer: &AnswerAiApproval) -> Result<Value> {
+    let mut content = serde_json::Map::new();
+    for field in fields {
+        let values: Vec<&str> = answer.answers[&field.question_id]["answers"]
+            .as_array().map(|arr| arr.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        if values.is_empty() { continue; }
+        match &field.kind {
+            ElicitationFieldKind::Text { numeric } => {
+                let raw = values[0].trim();
+                if raw == SKIP_FIELD_LABEL || raw.is_empty() { continue; }
+                if *numeric {
+                    if let Ok(n) = raw.parse::<i64>() { content.insert(field.key.clone(), json!(n)); continue; }
+                    if let Ok(n) = raw.parse::<f64>() { content.insert(field.key.clone(), json!(n)); continue; }
+                    return Err(format!("字段需要数字，收到：{raw}"));
+                }
+                content.insert(field.key.clone(), json!(raw));
+            }
+            ElicitationFieldKind::Choice { multi, values: choices } => {
+                let mut mapped = Vec::new();
+                for raw in &values {
+                    if *raw == SKIP_FIELD_LABEL { continue; }
+                    let val = choices.iter().find(|(label, _)| label == raw).map(|(_, v)| v.clone())
+                        .unwrap_or_else(|| json!(raw));
+                    mapped.push(val);
+                }
+                if *multi { content.insert(field.key.clone(), Value::Array(mapped)); }
+                else if let Some(first) = mapped.into_iter().next() { content.insert(field.key.clone(), first); }
+            }
+        }
+    }
+    Ok(Value::Object(content))
+}
+
+enum ClaudeRequestKind {
+    CanUseTool,
+    ElicitationForm(Vec<ElicitationField>),
+    ElicitationConfirm,
+}
+
 pub(super) struct ClaudeApproval {
     pub approval: AiApproval,
     pub request_id: Value,
     input: Value,
+    kind: ClaudeRequestKind,
 }
 impl ClaudeApproval {
     pub fn from_request(value: &Value) -> Option<Self> {
         let request = &value["request"];
-        if request["subtype"] != "can_use_tool" || value["request_id"].as_str()?.is_empty() { return None; }
+        value["request_id"].as_str().filter(|id| !id.is_empty())?;
+        if request["subtype"] == "elicitation" {
+            let mode = request["mode"].as_str().unwrap_or("form");
+            let server = request["mcp_server_name"].as_str().unwrap_or("MCP");
+            let message = request["message"].as_str().unwrap_or("MCP 服务请求输入");
+            let label = request["title"].as_str().or_else(|| request["display_name"].as_str())
+                .filter(|s| !s.trim().is_empty()).unwrap_or("MCP 输入请求");
+            if mode == "form" {
+                let (questions, fields) = build_elicitation_questions(&request["requested_schema"]);
+                if !questions.is_empty() {
+                    let details = json!({
+                        "toolName": label, "title": message, "message": format!("{server}：{message}"),
+                        "serverName": server, "input": {}, "questions": questions,
+                    });
+                    return Some(Self {
+                        approval: AiApproval { id: Uuid::new_v4().to_string(), method: "claude/elicitationForm".into(), details },
+                        request_id: value["request_id"].clone(), input: Value::Null,
+                        kind: ClaudeRequestKind::ElicitationForm(fields),
+                    });
+                }
+            }
+            let url = request["url"].as_str().unwrap_or("");
+            let reason = if url.is_empty() { message.to_string() } else { format!("{message}\n\n请打开链接完成授权：{url}") };
+            let details = json!({
+                "toolName": format!("{label}（{server}）"), "title": message, "reason": reason,
+                "input": { "mode": mode, "url": url },
+            });
+            return Some(Self {
+                approval: AiApproval { id: Uuid::new_v4().to_string(), method: "claude/elicitation".into(), details },
+                request_id: value["request_id"].clone(), input: Value::Null,
+                kind: ClaudeRequestKind::ElicitationConfirm,
+            });
+        }
+        if request["subtype"] != "can_use_tool" { return None; }
         let tool = request["tool_name"].as_str()?;
         // 用户提问统一由 PreToolUse HTTP Hook 接管，stdio 只保留普通工具授权。
         if tool == "AskUserQuestion" { return None; }
@@ -39,26 +212,47 @@ impl ClaudeApproval {
         let details = json!({
             "toolName": tool, "input": input, "title": request["title"],
             "reason": request["decision_reason"], "command": input.get("command"),
+            "blockedPath": request["blocked_path"], "toolUseId": request["tool_use_id"],
         });
         Some(Self {
             approval: AiApproval { id: Uuid::new_v4().to_string(), method: "claude/canUseTool".into(), details },
             request_id: value["request_id"].clone(), input: Value::Object(input.clone()),
+            kind: ClaudeRequestKind::CanUseTool,
         })
     }
 
     pub fn response(&self, answer: &AnswerAiApproval) -> Result<Value> {
         validate(&self.approval, answer)?;
-        let response = if answer.decision == "decline" {
-            let msg = match answer.feedback.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(fb) => format!("用户拒绝了本次请求并给出了修改意见：{fb}"),
-                None => "用户拒绝了本次请求，请根据用户的决定继续。".to_string(),
-            };
-            json!({"behavior":"deny","message":msg})
-        } else {
-            json!({"behavior":"allow","updatedInput":self.input})
+        let payload = match &self.kind {
+            ClaudeRequestKind::ElicitationConfirm => {
+                if answer.decision == "accept" { json!({"action":"accept"}) } else { json!({"action":"decline"}) }
+            }
+            ClaudeRequestKind::ElicitationForm(fields) => {
+                if answer.decision == "accept" {
+                    match elicitation_content(fields, answer) {
+                        Ok(content) => json!({"action":"accept","content":content}),
+                        Err(_) => json!({"action":"decline"}),
+                    }
+                } else { json!({"action":"decline"}) }
+            }
+            ClaudeRequestKind::CanUseTool => {
+                if answer.decision == "decline" {
+                    let msg = match answer.feedback.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(fb) => format!("用户拒绝了本次请求并给出了修改意见：{fb}"),
+                        None => "用户拒绝了本次请求，请根据用户的决定继续。".to_string(),
+                    };
+                    json!({"behavior":"deny","message":msg})
+                } else {
+                    let mut payload = json!({"behavior":"allow","updatedInput":self.input});
+                    if let Some(mode) = answer.mode_override.as_deref().map(str::trim).filter(|m| is_valid_permission_mode_value(m)) {
+                        payload["updatedPermissions"] = json!([{"type":"setMode","mode":mode,"destination":"session"}]);
+                    }
+                    payload
+                }
+            }
         };
         Ok(json!({"type":"control_response","response":{
-            "subtype":"success","request_id":self.request_id,"response":response,
+            "subtype":"success","request_id":self.request_id,"response":payload,
         }}))
     }
 }
@@ -176,7 +370,7 @@ pub(super) fn codex_response(method: &str, answer: &AnswerAiApproval) -> Value {
             if let Some(fb) = feedback { payload["feedback"] = json!(fb); }
             codex_tool_result(payload, true)
         }
-        "item/tool/requestUserInput" | "tool/requestUserInput" => json!({"answers":answers}),
+        "item/tool/requestUserInput" => json!({"answers":answers}),
         _ => {
             let mut payload = json!({"decision": answer.decision});
             if let Some(fb) = feedback { payload["feedback"] = json!(fb); }

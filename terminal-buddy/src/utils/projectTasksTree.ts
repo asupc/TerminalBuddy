@@ -100,15 +100,15 @@ function sessionLeafMatchesQuery(
 }
 
 /**
- * 会话叶子最近一次任务活动时间：终端优先取终端活动（AI hook / 命令输入）时间，原生 AI 取最近状态变更时间；
- * 均无记录时回退到会话创建／打开时间；Git 视图不参与任务时间排序。
+ * 会话叶子最近一次任务活动时间：终端取任务开始/结束时间 `lastTaskAt`（忽略 PreToolUse 心跳，避免一直重排），
+ * 原生 AI 取最近任务开始/结束时间 `lastActiveAt`；均无记录时回退到会话创建／打开时间；Git 视图不参与任务时间排序。
  */
 export function sessionLeafTaskTimestamp(
   leaf: SessionLeaf,
   terminalActivities: Record<string, TerminalActivityState | undefined>,
 ): number {
   if (leaf.kind === 'terminal') {
-    return terminalActivities[leaf.session.id]?.updatedAt || leaf.session.createdAt || 0;
+    return terminalActivities[leaf.session.id]?.lastTaskAt || leaf.session.createdAt || 0;
   }
   if (leaf.kind === 'agent') {
     return leaf.tab.lastActiveAt || leaf.tab.openedAt || 0;

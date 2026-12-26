@@ -125,6 +125,8 @@ export interface TerminalActivityState {
 	source: "legacy" | "hook";
 	phase: TerminalActivityPhase;
 	updatedAt: number;
+	/** 最近一次任务开始/结束时间（毫秒）：忽略 PreToolUse 心跳，用于项目按最近任务稳定排序。 */
+	lastTaskAt?: number;
 	lastHookAt?: number;
 	/** 最近一次 hook 事件的任务摘要（总览面板 / 指示灯 tooltip 用） */
 	taskTitle?: string;
@@ -502,6 +504,10 @@ export interface AppState {
 
 	// Unified terminal activity. Claude Hook becomes authoritative after first valid event.
 	terminalActivities: Record<string, TerminalActivityState>;
+	/** 任务完成后尚未查看的会话集合：key 为 `t:<sessionId>`（终端）或 `a:<tabKey>`（原生 AI 标签），仅驻留内存。 */
+	unreadTasks: Record<string, true>;
+	markTaskUnread: (key: string) => void;
+	markTaskRead: (key: string) => void;
 	terminalWebTakeovers: Record<string, boolean>;
 	setTerminalWebTakeover: (sessionId: string, active: boolean) => void;
 	setTerminalFallbackWorking: (sessionId: string, working: boolean) => void;

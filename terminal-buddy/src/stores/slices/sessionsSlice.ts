@@ -14,6 +14,14 @@ import {
 	sessionTabKey,
 } from "../../utils/tabActivation";
 
+/** 从内存未读集合移除单个 key；不存在时返回原引用，避免多余渲染。 */
+export function omitUnreadTask(unreadTasks: Record<string, true>, key: string): Record<string, true> {
+	if (!unreadTasks[key]) return unreadTasks;
+	const next = { ...unreadTasks };
+	delete next[key];
+	return next;
+}
+
 let _saveTabsTimer: ReturnType<typeof setTimeout> | null = null;
 /** 进行中的写入 promise：flush 时 await 它，保证退出前最后一次保存真正落盘。 */
 let _saveTabsInFlight: Promise<void> = Promise.resolve();
@@ -274,6 +282,7 @@ export const createSessionsSlice = (
 				activeSessionId,
 				activeSpecialTab: null,
 				terminalActivities: {},
+				unreadTasks: {},
 				terminalWebTakeovers: {},
 				tabActivationHistory,
 			};
@@ -289,7 +298,13 @@ export const createSessionsSlice = (
 			if (!state._skipSaveTabs) {
 				debouncedSaveTabs();
 			}
-			return { activeSessionId: id, currentDirectory, activeSpecialTab: null, tabActivationHistory };
+			return {
+				activeSessionId: id,
+				currentDirectory,
+				activeSpecialTab: null,
+				tabActivationHistory,
+				unreadTasks: id ? omitUnreadTask(state.unreadTasks, `t:${id}`) : state.unreadTasks,
+			};
 		}),
 	renameSession: (id, name) => {
 		const session = get().sessions.find((item) => item.id === id);
@@ -464,6 +479,14 @@ export const createSessionsSlice = (
 			};
 		}),
 	terminalActivities: {},
+	unreadTasks: {} as Record<string, true>,
+	markTaskUnread: (key) =>
+		set((state) => state.unreadTasks[key] ? state : { unreadTasks: { ...state.unreadTasks, [key]: true } }),
+	markTaskRead: (key) =>
+		set((state) => {
+			const unreadTasks = omitUnreadTask(state.unreadTasks, key);
+			return unreadTasks === state.unreadTasks ? state : { unreadTasks };
+		}),
 	terminalWebTakeovers: {},
 	setTerminalWebTakeover: (sessionId, active) =>
 		set((state) => {
@@ -490,7 +513,7 @@ export const createSessionsSlice = (
 			return {
 				terminalActivities: {
 					...state.terminalActivities,
-					[sessionId]: { runtimeKind: "shell", source: "legacy", phase, updatedAt: Date.now(), lastHookAt: current?.lastHookAt },
+					[sessionId]: { runtimeKind: "shell", source: "legacy", phase, updatedAt: Date.now(), lastHookAt: current?.lastHookAt, lastTaskAt: current?.lastTaskAt },
 				},
 			};
 		}),
@@ -502,6 +525,10 @@ export const createSessionsSlice = (
 			const provider = details?.provider ?? current?.provider ?? "claude";
 			const previous = current?.provider === provider ? current : undefined;
 			applied = true;
+			// PreToolUse 的 running→running 只是心跳：只有新任务开始或任务结束才刷新 lastTaskAt，避免项目/会话排序一直跳动。
+			const isNewTaskStart = phase === "running" && current?.phase !== "running";
+			const isTaskEnd = phase === "completed" || phase === "failed";
+			const lastTaskAt = isNewTaskStart || isTaskEnd ? updatedAt : (current?.lastTaskAt ?? updatedAt);
 			return {
 				terminalActivities: {
 					...state.terminalActivities,
@@ -511,11 +538,13 @@ export const createSessionsSlice = (
 						source: "hook",
 						phase,
 						updatedAt,
+						lastTaskAt,
 						lastHookAt: updatedAt,
 						taskTitle: details?.taskTitle ?? previous?.taskTitle,
 						summary: details?.summary ?? previous?.summary,
 					},
 				},
+				unreadTasks: isNewTaskStart ? omitUnreadTask(state.unreadTasks, `t:${sessionId}`) : state.unreadTasks,
 			};
 		});
 		return applied;
@@ -529,7 +558,7 @@ export const createSessionsSlice = (
 			return {
 				terminalActivities: {
 					...state.terminalActivities,
-					[sessionId]: { runtimeKind: "shell", source: "legacy", phase: "idle", updatedAt, lastHookAt: updatedAt },
+					[sessionId]: { runtimeKind: "shell", source: "legacy", phase: "idle", updatedAt, lastHookAt: updatedAt, lastTaskAt: current?.lastTaskAt },
 				},
 			};
 		});
@@ -582,6 +611,7 @@ export const createSessionsSlice = (
 						phase: "running",
 						updatedAt: Date.now(),
 						lastHookAt: current?.lastHookAt,
+						lastTaskAt: current?.lastTaskAt,
 					},
 				},
 			};
@@ -681,6 +711,7 @@ export const createSessionsSlice = (
 				currentDirectory: resolveSessionDirectory(state, sessionId),
 				tabActivationHistory: recordTabActivation(state.tabActivationHistory, sessionTabKey(sessionId)),
 				terminalLayoutVersion: state.terminalLayoutVersion + 1,
+				unreadTasks: omitUnreadTask(state.unreadTasks, `t:${sessionId}`),
 			};
 		}),
 });

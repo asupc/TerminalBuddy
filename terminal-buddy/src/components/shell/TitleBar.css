@@ -1,4 +1,14 @@
 .titlebar {
+  --tb-action-height: 28px;
+  --tb-action-width: 32px;
+  --tb-action-radius: var(--radius-sm);
+  --tb-action-fg: var(--text-secondary);
+  --tb-action-fg-hover: var(--text-primary);
+  --tb-action-bg-hover: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  --tb-action-fg-active: var(--accent);
+  --tb-action-bg-active: color-mix(in srgb, var(--accent) 14%, transparent);
+  --tb-action-border-active: transparent;
+  --tb-action-bg-active-hover: color-mix(in srgb, var(--accent) 22%, transparent);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -54,6 +64,10 @@
   height: 100%;
 }
 
+.titlebar-action-group {
+  gap: 2px;
+}
+
 .titlebar-window-controls {
   margin-left: 4px;
   border-left: 1px solid var(--border-subtle);
@@ -69,9 +83,10 @@
   padding: 0;
   background: none;
   border: none;
+  border-radius: 0;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+  transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard);
 }
 
 .titlebar-btn svg {
@@ -82,8 +97,8 @@
 }
 
 .titlebar-btn:hover {
-  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
-  color: var(--text-primary);
+  background: var(--tb-action-bg-hover);
+  color: var(--tb-action-fg-hover);
 }
 
 .titlebar-btn:active:not(:disabled) {
@@ -107,14 +122,15 @@
   color: var(--text-secondary);
 }
 
+/* 顶栏操作 / 导航图标按钮统一尺寸、圆角与状态，各皮肤仅覆盖 --tb-action-* 令牌 */
 .titlebar-action-btn {
-  width: 36px;
-  flex-basis: 36px;
-}
-
-.titlebar-action-btn.active {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
+  width: var(--tb-action-width);
+  flex: 0 0 var(--tb-action-width);
+  height: var(--tb-action-height);
+  border: 1px solid transparent;
+  border-radius: var(--tb-action-radius);
+  background: none;
+  color: var(--tb-action-fg);
 }
 
 .titlebar-window-btn svg {
@@ -125,7 +141,7 @@
 .titlebar-nav-btns {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   margin-left: 14px;
 }
 
@@ -135,40 +151,60 @@
   align-items: center;
   justify-content: center;
   width: 28px;
-  height: 26px;
+  height: var(--tb-action-height);
+  padding: 0;
   background: none;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--text-tertiary);
+  border-radius: var(--tb-action-radius);
+  color: var(--tb-action-fg);
   cursor: pointer;
-  transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+  transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard);
 }
 
 .titlebar-nav-btn svg {
   width: 15px;
   height: 15px;
+  flex: none;
   stroke-width: 1.7;
 }
 
-.titlebar-nav-btn:hover {
-  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
-  color: var(--text-primary);
+.titlebar-action-btn:hover:not(:disabled),
+.titlebar-nav-btn:hover:not(:disabled) {
+  background: var(--tb-action-bg-hover);
+  color: var(--tb-action-fg-hover);
 }
 
-.titlebar-nav-btn.active {
-  color: var(--accent);
-  border-color: transparent;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+.titlebar-action-btn.active,
+.titlebar-nav-btn.active,
+.titlebar-split-btn.split-active {
+  background: var(--tb-action-bg-active);
+  color: var(--tb-action-fg-active);
+  border-color: var(--tb-action-border-active);
 }
 
-.titlebar-nav-btn.active:hover {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
+.titlebar-action-btn.active:hover:not(:disabled),
+.titlebar-nav-btn.active:hover:not(:disabled),
+.titlebar-split-btn.split-active:hover:not(:disabled) {
+  background: var(--tb-action-bg-active-hover);
+  color: var(--tb-action-fg-active);
+  border-color: var(--tb-action-border-active);
+}
+
+.titlebar-action-btn:active:not(:disabled),
+.titlebar-nav-btn:active:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
+}
+
+.titlebar-action-btn:disabled:hover,
+.titlebar-nav-btn:disabled:hover {
+  background: none;
+  color: var(--tb-action-fg);
 }
 
 .titlebar-status-dot {
   position: absolute;
-  right: 4px;
-  bottom: 4px;
+  right: 3px;
+  bottom: 3px;
   width: 5px;
   height: 5px;
   border: 1px solid var(--bg-secondary);
@@ -193,11 +229,6 @@
   background: #a4262c;
 }
 
-.titlebar-split-btn.split-active {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-}
-
 @media (max-width: 760px) {
   .titlebar-version,
   .titlebar-about-btn {
@@ -205,13 +236,9 @@
   }
 }
 
-.titlebar-split-btn.split-active:hover {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-  color: var(--accent);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .titlebar-btn {
+  .titlebar-btn,
+  .titlebar-nav-btn {
     transition: none;
   }
 }
@@ -220,6 +247,7 @@
   position: relative;
   display: flex;
   align-items: center;
+  height: 100%;
 }
 
 .titlebar-action-group .ai-usage-tooltip,

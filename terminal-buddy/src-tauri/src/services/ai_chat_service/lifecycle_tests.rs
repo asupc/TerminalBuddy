@@ -237,6 +237,10 @@ fn every_agent_plan_mode_is_idempotent_and_clear_preserves_visible_history() {
         if provider == "antigravity" {
             assert!(matches!(f.controls.try_recv().unwrap(), Control::SetConfigOption { config_id, value }
                 if config_id == "mode" && value == "plan"));
+        } else if provider == "claude" {
+            assert!(matches!(f.controls.try_recv(), Ok(Control::SetConfigOption { config_id, value })
+                if config_id == "permission_mode" && value == "plan"));
+            assert!(!f.cell.retire_after_turn.load(Ordering::Acquire));
         } else {
             assert!(f.cell.retire_after_turn.load(Ordering::Acquire));
             assert!(matches!(f.controls.try_recv(), Err(mpsc::TryRecvError::Empty)));
@@ -244,9 +248,17 @@ fn every_agent_plan_mode_is_idempotent_and_clear_preserves_visible_history() {
         assert!(run_command(&f.id(), OWNER, "clear").is_err());
         assert!(run_command(&f.id(), OWNER, "unknown").is_err());
         assert!(rewind(&f.id(), OWNER, &request, false).is_err());
-        let compacted = run_command(&f.id(), OWNER, "compact").unwrap();
-        assert_eq!(compacted.pending_inputs.last().unwrap().text, "/compact");
-        f.cell.data.lock().unwrap().status = "idle".into();
+        if provider == "codex" {
+            f.cell.data.lock().unwrap().status = "idle".into();
+            let compacted = run_command(&f.id(), OWNER, "compact").unwrap();
+            assert_eq!(compacted.status, "running");
+            assert!(matches!(f.controls.try_recv(), Ok(Control::Compact)));
+            f.cell.data.lock().unwrap().status = "idle".into();
+        } else {
+            let compacted = run_command(&f.id(), OWNER, "compact").unwrap();
+            assert_eq!(compacted.pending_inputs.last().unwrap().text, "/compact");
+            f.cell.data.lock().unwrap().status = "idle".into();
+        }
         let cleared = run_command(&f.id(), OWNER, "clear").unwrap();
         assert!(matches!(f.controls.try_recv().unwrap(), Control::Retire));
         assert!(cleared.thread_id.is_none());

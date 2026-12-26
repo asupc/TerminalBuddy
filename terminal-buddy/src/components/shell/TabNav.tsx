@@ -12,7 +12,7 @@ import { onPageVisible } from '../../utils/visibility';
 import type { TreeItem } from '../file-explorer/TreeView';
 import { ConfirmDialog, Dialog } from '../shared/Dialog';
 import { buildGroupTree, type GroupNode } from '../../utils/groupTree';
-import { projectForDirectory } from '../../utils/projectPath';
+import { resolveSessionLeafGroup } from '../../utils/projectTasksTree';
 import { isGroupHidden } from '../../utils/projectVisibility';
 import { useHiddenProjectNames } from '../../hooks/useHiddenProjectNames';
 import type { ExtraParamMode, Profile, TerminalSession } from '../../types';
@@ -200,43 +200,21 @@ export const TabNav: FC<TabSidebarProps> = ({ isActive, isSidebarMode, profiles,
     return () => window.removeEventListener('navigation-width-changed', syncWidth);
   }, [isSidebarMode, setWidth]);
 
-  // 会话显式标签分组优先；普通终端继续沿用 Profile 分组。
-  // 原生会话标签与终端一样挂到所属项目分组下（终端接力标签仍单独放「AI 会话」组，
-  // 因为它承载的终端本身已经在项目分组里，重复列出反而冗余）。
+  // 会话显式标签分组优先；原生会话与文件编辑器按目录归入所属项目分组，
+  // 与「项目与任务」视图保持一致（不再单独设「文本编辑」顶层分组）。
   const sessionTree = useMemo(() => {
-    const editorSessions = sessions.filter(s => s.sessionType === 'editor');
-    const terminalSessions = sessions.filter(s => s.sessionType !== 'editor');
     const nativeTabs = agentTabs.filter(tab => tab.shape === 'native');
     const leaves: SessionLeaf[] = [
       // 未提交变更 / Git 历史记录都属于某个项目，跟着项目分组一起展示，而不是固定在分组外。
       ...(gitChangesTab ? [{ kind: 'git-changes' as const, tab: gitChangesTab }] : []),
       ...(gitHistoryTab ? [{ kind: 'git-history' as const, tab: gitHistoryTab }] : []),
-      ...terminalSessions.map(session => ({ kind: 'terminal' as const, session })),
+      ...sessions.map(session => ({ kind: 'terminal' as const, session })),
       ...nativeTabs.map(tab => ({ kind: 'agent' as const, tab })),
     ];
 
-    const tree = buildGroupTree(leaves, leaf => {
-      if (leaf.kind === 'git-changes' || leaf.kind === 'git-history') {
-        return projectForDirectory(projects, leaf.tab.repoRoot)?.name || '默认';
-      }
-      if (leaf.kind === 'agent') {
-        // 原生会话记录的是项目目录；与终端一致，用已登记项目名作为分组。
-        return projectForDirectory(projects, leaf.tab.projectPath)?.name || '默认';
-      }
-      const s = leaf.session;
-      const explicitGroup = s.groupId && s.groupId !== 'default'
-        ? tabGroups.find(group => group.id === s.groupId)
-        : undefined;
-      if (explicitGroup) return explicitGroup.name;
-      if (s.groupName) return s.groupName;
-      const profile = profiles.find(p => p.id === s.profileId);
-      return profile?.group || '默认';
-    });
-
-    // Recursive helper: collect all terminal sessions under a node (including children)
-    const collectAllSessions = (node: GroupNode<SessionLeaf>): typeof terminalSessions =>
-      node.items.flatMap(item => item.kind === 'terminal' ? [item.session] : [])
-        .concat(node.children.flatMap(collectAllSessions));
+    const tree = buildGroupTree(leaves, leaf =>
+      resolveSessionLeafGroup(leaf, projects, profiles, tabGroups, sessions),
+    );
 
     // Convert GroupNode[] to TreeItem[] with recursive nesting
     const toTreeItems = (nodes: GroupNode<SessionLeaf>[]): TreeItem[] =>
@@ -244,7 +222,7 @@ export const TabNav: FC<TabSidebarProps> = ({ isActive, isSidebarMode, profiles,
         id: node.path,
         label: node.name,
         isGroup: true,
-        data: { type: 'group' as const, allSessions: collectAllSessions(node) },
+        data: { type: 'group' as const },
         children: [
           ...toTreeItems(node.children),
           ...node.items.map(leaf => {
@@ -335,26 +313,6 @@ export const TabNav: FC<TabSidebarProps> = ({ isActive, isSidebarMode, profiles,
       }));
 
     const items = toTreeItems(tree.filter(node => !isGroupHidden(hiddenProjects, node.path)));
-
-    // Editor sessions as a flat top-level group
-    if (editorSessions.length > 0) {
-      items.unshift({
-        id: '文本编辑',
-        label: '文本编辑',
-        isGroup: true,
-        children: editorSessions.map(session => ({
-          id: session.id,
-          label: session.profileName,
-          icon: (
-            <span className="tab-nav-file-icon">
-              {session.isDirty && <span className="tab-nav-dirty-dot" />}
-              <FileText aria-hidden="true" />
-            </span>
-          ),
-          data: session,
-        })),
-      });
-    }
 
     return items;
   }, [sessions, agentTabs, projects, profiles, tabGroups, terminalActivities, settingsVersion, taskSummaries, gitChangesTab, gitHistoryTab, hiddenProjects]);

@@ -676,9 +676,9 @@ const idleTerminalLeaf = { kind: 'terminal', session: { ...sessions[0], id: 'tas
 const agentLeaf = { kind: 'agent', tab: { ...agentTabs[0], key: 'task-a', openedAt: 200, lastActiveAt: 800 } };
 const legacyAgentLeaf = { kind: 'agent', tab: { ...agentTabs[0], key: 'task-legacy', openedAt: 300 } };
 const gitLeaf = { kind: 'git-changes', tab: gitChangesTab };
-const activityMap = { 'task-t': { updatedAt: 600 } };
+const activityMap = { 'task-t': { lastTaskAt: 600, updatedAt: 999 } };
 
-assert.equal(sessionLeafTaskTimestamp(terminalLeaf, activityMap), 600);
+assert.equal(sessionLeafTaskTimestamp(terminalLeaf, activityMap), 600, '忽略 updatedAt 心跳，只按 lastTaskAt 排序');
 assert.equal(sessionLeafTaskTimestamp(terminalLeaf, {}), 100);
 assert.equal(sessionLeafTaskTimestamp(idleTerminalLeaf, activityMap), 500);
 assert.equal(sessionLeafTaskTimestamp(agentLeaf, activityMap), 800);
