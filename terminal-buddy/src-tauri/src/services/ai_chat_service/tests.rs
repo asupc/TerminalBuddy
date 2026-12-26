@@ -182,7 +182,7 @@ fn reused_prefill_refresh_skips_running_sessions() {
 
 #[test]
 fn prefill_differs_detects_append_and_rewrite() {
-    let message = |id: &str, text: &str, at: i64| AiMessage {
+    let message = |id: &str, text: &str, at: i64| AiMessage { tool_running: false,
         id: id.into(), role: "user".into(), text: text.into(), created_at: at, skill_name: None, model_switch: None, subagent: None, subagent_key: None,
         images: Vec::new(), todo: false, system_notice: None,
     };
@@ -549,7 +549,7 @@ fn claude_equal_text_in_different_messages_is_not_deduplicated() {
 }
 
 fn push_user(cell: &Cell, text: &str) {
-    cell.data.lock().unwrap().messages.push(AiMessage {
+    cell.data.lock().unwrap().messages.push(AiMessage { tool_running: false,
         id: "user-input".into(), role: "user".into(), text: text.into(), created_at: 0, skill_name: None, model_switch: None, subagent: None, subagent_key: None,
         images: Vec::new(), todo: false, system_notice: None,
     });
@@ -1132,4 +1132,99 @@ fn codex_existing_ready_thread_refreshes_configuration_before_next_turn() {
     }
     assert_eq!(saved.read().thread_id.as_deref(), Some("thread-1"));
     assert!(!requests.iter().any(|request| request["method"] == "thread/start"));
+}
+
+#[test]
+fn claude_bash_progress_streams_output_and_clears_running_on_result() {
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+    let tool_use = json!({
+        "type": "assistant",
+        "message": { "id": "msg-1", "content": [{
+            "type": "tool_use", "id": "toolu_bash1", "name": "Bash",
+            "input": { "command": "for i in 1 2; do echo tick$i; sleep 1; done" }
+        }]}
+    });
+    apply_claude_event(&cell, "turn", &mut state, &tool_use).unwrap();
+    {
+        let data = cell.data.lock().unwrap();
+        assert_eq!(data.messages.len(), 1);
+        assert_eq!(data.messages[0].id, "turn-tool-toolu_bash1");
+        assert!(data.messages[0].tool_running);
+    }
+
+    // CLI progress 帧：data.output 为增量、fullOutput 为累计快照；同 tool_use_id 更新同一条进度消息。
+    let p1 = json!({"type": "progress", "toolUseID": "toolu_bash1", "data": {"type": "bash_progress", "output": "tick1\n", "fullOutput": "tick1\n"}});
+    let p2 = json!({"type": "progress", "toolUseID": "toolu_bash1", "data": {"type": "bash_progress", "output": "tick2\n", "fullOutput": "tick1\ntick2\n"}});
+    apply_claude_event(&cell, "turn", &mut state, &p1).unwrap();
+    apply_claude_event(&cell, "turn", &mut state, &p2).unwrap();
+    // SDK tool_progress 即使进度 id 不同，也回落到仍在执行的 Bash 调用。
+    let sdk_p = json!({"type": "tool_progress", "tool_use_id": "progress-other", "data": {"fullOutput": "tick1\ntick2\ntick3\n"}});
+    apply_claude_event(&cell, "turn", &mut state, &sdk_p).unwrap();
+    {
+        let data = cell.data.lock().unwrap();
+        assert_eq!(data.messages.len(), 2);
+        let progress = data.messages.iter().find(|m| m.id == "turn-progress-toolu_bash1").unwrap();
+        assert_eq!(progress.text, "tick1\ntick2\ntick3\n");
+        assert!(progress.tool_running);
+        assert!(data.messages[0].tool_running);
+    }
+
+    let result = json!({
+        "type": "user",
+        "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_bash1", "content": "tick1\ntick2\n" }] }
+    });
+    apply_claude_event(&cell, "turn", &mut state, &result).unwrap();
+    let data = cell.data.lock().unwrap();
+    let call = data.messages.iter().find(|m| m.id == "turn-tool-toolu_bash1").unwrap();
+    assert!(!call.tool_running);
+    assert!(state.pending_shell_tools.is_empty());
+}
+
+#[test]
+fn non_shell_tool_call_is_not_marked_running_by_claude_bash_tracker() {
+    let cell = cell();
+    let mut state = ClaudeOutputState::default();
+    let read_call = json!({
+        "type": "assistant",
+        "message": { "id": "msg-r", "content": [{ "type": "tool_use", "id": "toolu_read", "name": "Read", "input": {"file_path": "a.rs"} }] }
+    });
+    apply_claude_event(&cell, "turn", &mut state, &read_call).unwrap();
+    assert!(!cell.data.lock().unwrap().messages[0].tool_running);
+}
+
+#[test]
+fn codex_command_tool_running_tracks_lifecycle_and_in_progress_snapshot() {
+    let started = codex("item/started", json!({"item": {"id": "cmd-r1", "type": "commandExecution", "command": "echo hi", "aggregatedOutput": ""}}));
+    let delta = codex("item/commandExecution/outputDelta", json!({"itemId": "cmd-r1", "delta": "hi\n"}));
+    let completed = codex("item/completed", json!({"item": {"id": "cmd-r1", "type": "commandExecution", "command": "echo hi", "aggregatedOutput": "hi\n"}}));
+    let messages = replay_codex(&[started, delta, completed]);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text, "echo hi\nhi\n");
+    assert!(!messages[0].tool_running);
+
+    // turn/completed 快照中仍为 inProgress 的后台命令保持运行标记，下一轮结束未再声明时收束。
+    let cell = cell();
+    let mut state = codex_state();
+    apply_codex_event(&cell, "turn", &mut state, &codex("item/started", json!({"item": {"id": "bg-1", "type": "commandExecution", "command": "tail -f app.log"}}))).unwrap();
+    assert!(cell.data.lock().unwrap().messages[0].tool_running);
+    apply_codex_event(&cell, "turn", &mut state, &codex("turn/completed", json!({"turn": {"id": "turn-1", "status": "completed", "items": [
+        {"id": "bg-1", "type": "commandExecution", "command": "tail -f app.log", "status": "inProgress"}
+    ]}}))).unwrap();
+    assert!(cell.data.lock().unwrap().messages[0].tool_running);
+    state.finished = false;
+    apply_codex_event(&cell, "turn", &mut state, &codex("turn/completed", json!({"turn": {"id": "turn-1", "status": "completed", "items": []}}))).unwrap();
+    assert!(!cell.data.lock().unwrap().messages[0].tool_running);
+}
+
+#[test]
+fn acp_tool_call_format_includes_command_raw_output_and_labeled_paths() {
+    let text = acp::format_tool_call_text(&json!({
+        "title": "Bash",
+        "status": "in_progress",
+        "rawInput": { "command": "sh build.sh" },
+        "locations": [{ "path": "src/main.sh" }],
+        "rawOutput": "compiling...\n"
+    }));
+    assert_eq!(text, "Bash（执行中）\n$ sh build.sh\n路径：src/main.sh\ncompiling...\n");
 }

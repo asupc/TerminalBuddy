@@ -702,3 +702,27 @@
 .uwn-resize-handle.active {
   background: var(--accent);
 }
+
+.uwn-quick-cmd-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: var(--radius-xs, 5px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.uwn-quick-cmd-toggle:hover {
+  background: var(--list-hover-bg);
+  color: var(--text-primary);
+}
+
+.uwn-quick-cmd-toggle.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}

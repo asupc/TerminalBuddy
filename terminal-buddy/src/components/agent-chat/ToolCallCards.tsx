@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   Check,
@@ -39,12 +39,31 @@ function StatusGlyph({ status }: { status: PairedToolCall['status'] }) {
   return <Check className="agent-tool-status done" aria-hidden="true" />;
 }
 
-const OutputPre = memo(function OutputPre({ id, text, className }: { id: string; text: string; className?: string }) {
+const OutputPre = memo(function OutputPre({ id, text, className, autoScroll = false }: {
+  id: string;
+  text: string;
+  className?: string;
+  autoScroll?: boolean;
+}) {
   const [full, setFull] = useState(() => cardFullState.get(id) ?? false);
+  const preRef = useRef<HTMLPreElement | null>(null);
+  const followBottomRef = useRef(true);
   const truncated = !full && text.length > BODY_LIMIT;
+  useEffect(() => {
+    if (!autoScroll) return;
+    const el = preRef.current;
+    if (el && followBottomRef.current) el.scrollTop = el.scrollHeight;
+  }, [text, autoScroll, full, truncated]);
   return (
     <div className="agent-tool-body-wrap">
-      <pre className={className ?? 'agent-tool-output'}>
+      <pre
+        ref={preRef}
+        className={className ?? 'agent-tool-output'}
+        onScroll={autoScroll ? (event) => {
+          const el = event.currentTarget;
+          followBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+        } : undefined}
+      >
         {truncated ? text.slice(0, BODY_LIMIT) : text}
       </pre>
       {truncated && (
@@ -132,15 +151,31 @@ const ExploreActivityGroup = memo(function ExploreActivityGroup({ id, items }: {
 });
 
 const CommandToolCard = memo(function CommandToolCard({ item }: { item: PairedToolCall }) {
-  const [open, setOpen] = useState(() => cardOpenState.get(`cmd-${item.id}`) ?? item.isError);
+  const storageKey = `cmd-${item.id}`;
+  const [open, setOpen] = useState(() => cardOpenState.get(storageKey) ?? (item.isError || item.status === 'running'));
+  const userToggledRef = useRef(cardOpenState.has(storageKey));
+  const wasRunningRef = useRef(item.status === 'running');
   const [copied, setCopied] = useState(false);
-  const commandText = typeof item.inputObj?.command === 'string'
-    ? item.inputObj.command
-    : (item.summary || item.toolName);
+  const isRunning = item.status === 'running';
+  const commandText = item.commandText || item.summary || item.toolName;
+  // 执行期间优先展示实时进度输出；结束后展示最终结果（最终结果为空时回退到最后一次进度快照）。
+  const displayOutput = (item.resultText != null && item.resultText.trim().length > 0)
+    ? item.resultText
+    : (item.liveOutput != null && item.liveOutput.trim().length > 0 ? item.liveOutput : item.resultText);
+
+  // 命令从非执行态进入执行态时自动展开（用户手动折叠过则尊重用户选择）；结束后保持展开以便回看。
+  useEffect(() => {
+    if (isRunning && !wasRunningRef.current && !userToggledRef.current) {
+      setOpen(true);
+    }
+    wasRunningRef.current = isRunning;
+  }, [isRunning]);
+
   const toggle = () => {
     const next = !open;
+    userToggledRef.current = true;
     setOpen(next);
-    rememberState(cardOpenState, `cmd-${item.id}`, next);
+    rememberState(cardOpenState, storageKey, next);
   };
   const copyCommand = (event: React.MouseEvent) => {
     event.stopPropagation();
@@ -150,15 +185,16 @@ const CommandToolCard = memo(function CommandToolCard({ item }: { item: PairedTo
     }).catch(() => {});
   };
   return (
-    <div className={`agent-tcard command${open ? ' open' : ''}${item.isError ? ' error' : ''}${item.status === 'running' ? ' running' : ''}`}>
+    <div className={`agent-tcard command${open ? ' open' : ''}${item.isError ? ' error' : ''}${isRunning ? ' running' : ''}`}>
       <div className="agent-tcard-head-row">
         <button type="button" className="agent-tcard-head" aria-expanded={open} onClick={toggle} title={commandText}>
           <span className="agent-tcard-chev" aria-hidden="true">
             {open ? <ChevronDown /> : <ChevronRight />}
           </span>
           <Terminal className="agent-tcard-icon" aria-hidden="true" />
-          <code className="agent-tcard-cmd">$ {item.summary || item.toolName}</code>
+          <code className="agent-tcard-cmd">$ {item.summary || commandText}</code>
           {item.description && <span className="agent-tcard-sub">— {item.description}</span>}
+          {isRunning && <span className="agent-tcard-running-label">执行中</span>}
           <StatusGlyph status={item.status} />
         </button>
         <button
@@ -173,13 +209,15 @@ const CommandToolCard = memo(function CommandToolCard({ item }: { item: PairedTo
       </div>
       {open && (
         <div className="agent-tcard-body">
-          {commandText.includes('\n') && (
+          {(commandText.includes('\n') || commandText.length > 80) && (
             <pre className="agent-tool-cmd-full">{commandText}</pre>
           )}
-          {item.resultText != null && item.resultText.trim().length > 0 ? (
-            <OutputPre id={`cmd-out-${item.id}`} text={item.resultText} />
+          {displayOutput != null && displayOutput.trim().length > 0 ? (
+            <OutputPre id={`cmd-out-${item.id}`} text={displayOutput} autoScroll={isRunning} />
+          ) : isRunning ? (
+            <div className="agent-tcard-empty">正在执行命令，等待输出…</div>
           ) : (
-            <div className="agent-tcard-empty">{item.status === 'running' ? '命令执行中…' : '无输出'}</div>
+            <div className="agent-tcard-empty">无输出</div>
           )}
         </div>
       )}

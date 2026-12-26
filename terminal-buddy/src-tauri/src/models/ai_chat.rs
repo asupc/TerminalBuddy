@@ -31,6 +31,10 @@ pub struct AiMessage {
     /// 前端分组时连同其 tool_result 一起跳过渲染（清单由底部清单卡呈现）。
     #[serde(default, skip_serializing_if = "is_false")]
     pub todo: bool,
+    /// 命令 / 工具仍在执行中：原生会话据此展开命令卡片并展示实时输出与运行态。
+    /// 非执行中不序列化；收到 tool_result 或进程退出收尾时清零。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tool_running: bool,
     /// 系统事件通知（上下文压缩分隔条、已回答审批回执卡等）；普通消息为 None。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_notice: Option<AiSystemNotice>,

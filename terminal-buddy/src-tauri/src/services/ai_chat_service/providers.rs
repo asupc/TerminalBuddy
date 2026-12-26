@@ -287,7 +287,6 @@ struct CodexCommandOutput {
     command: String,
     output: String,
     running: bool,
-    header_emitted: bool,
 }
 
 fn cap_command_output(output: &mut String) -> bool {
@@ -335,13 +334,16 @@ impl CodexOutputState {
                 let command = self.commands.entry(id.into()).or_default();
                 command.running = !final_item;
                 if let Some(text) = item["command"].as_str() { command.command = text.into(); }
+                else if let Some(parts) = item["command"].as_array() {
+                    let joined = parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
+                    if !joined.is_empty() { command.command = joined; }
+                }
                 if let Some(output) = item["aggregatedOutput"].as_str() {
                     if completed || command.output.is_empty() { command.output = output.into(); }
                 }
                 let name = if command.command.is_empty() { "执行命令" } else { &command.command };
                 cap_command_output(&mut command.output);
-                message(cell, &key, "tool", &format!("{name}\n{}", command.output), false);
-                command.header_emitted = true;
+                message_tool_running(cell, &key, &format!("{name}\n{}", command.output), command.running);
             }
             "fileChange" => message(cell, &key, "tool", &format!("文件变更\n{}", item["changes"]), false),
             "collabAgentToolCall" | "collabToolCall" => {
@@ -379,15 +381,12 @@ fn apply_codex_event(cell: &Cell, turn: &str, state: &mut CodexOutputState, valu
                 message(cell, &key, "assistant", text, true);
             } else {
                 let command = state.commands.entry(id.into()).or_default();
+                command.running = true;
                 command.output.push_str(text);
-                let capped = cap_command_output(&mut command.output);
-                if command.header_emitted && !capped && !text.is_empty() {
-                    message(cell, &key, "tool", text, true);
-                } else {
-                    let name = if command.command.is_empty() { "执行命令" } else { &command.command };
-                    message(cell, &key, "tool", &format!("{name}\n{}", command.output), false);
-                    command.header_emitted = true;
-                }
+                cap_command_output(&mut command.output);
+                let name = if command.command.is_empty() { "执行命令" } else { &command.command };
+                // 统一按累计快照写入并维护 tool_running：避免截断或乱序增量导致前端输出错位。
+                message_tool_running(cell, &key, &format!("{name}\n{}", command.output), command.running);
             }
         }
         "item/started" | "item/completed" => state.item(cell, turn, &params["item"], method == "item/completed"),
@@ -422,8 +421,10 @@ fn apply_codex_event(cell: &Cell, turn: &str, state: &mut CodexOutputState, valu
             // 未在 turn/completed 中显式声明为 inProgress 的命令一律视为已结束，
             // 防止缺少终态 item/completed 时状态永久卡在 background。
             for (id, cmd) in state.commands.iter_mut() {
-                if !still_in_progress.contains(id) {
+                if !still_in_progress.contains(id) && cmd.running {
                     cmd.running = false;
+                    let name = if cmd.command.is_empty() { "执行命令" } else { &cmd.command };
+                    message_tool_running(cell, &format!("{turn}-item-{id}"), &format!("{name}\n{}", cmd.output), false);
                 }
             }
             return match params["turn"]["status"].as_str().unwrap_or("") {

@@ -74,6 +74,8 @@ export interface NativeAgentTab {
 	model?: string | null;
 	status?: string;
 	openedAt: number;
+	/** 最近一次任务状态变更时间（毫秒），用于项目按最近任务排序；旧数据缺省回退到 openedAt。 */
+	lastActiveAt?: number;
 }
 
 export interface RelayAgentTab {
@@ -97,6 +99,7 @@ export interface SavedNativeAgentTab {
 	projectPath: string;
 	model?: string | null;
 	openedAt: number;
+	lastActiveAt?: number;
 }
 
 export const nativeAgentTabKey = (sessionId: string) => `agent:${sessionId}`;
@@ -167,8 +170,8 @@ export function saveTabsToStorage(sessions: TerminalSession[], activeSessionId: 
 		const state = useAppStore.getState();
 		const agentTabs: SavedNativeAgentTab[] = state.agentTabs
 			.filter((tab): tab is NativeAgentTab => tab.shape === "native")
-			.map(({ key, sessionId, title, provider, projectPath, model, openedAt, pinned }) => ({
-				key, sessionId, title, provider, projectPath, model, openedAt, pinned,
+			.map(({ key, sessionId, title, provider, projectPath, model, openedAt, lastActiveAt, pinned }) => ({
+				key, sessionId, title, provider, projectPath, model, openedAt, lastActiveAt, pinned,
 			}));
 		const agentViewActive = state.activeSpecialTab === "agent-chat" && state.activeAgentTabKey != null;
 		const activeAgentTabKey = state.activeAgentTabKey && agentTabs.some(tab => tab.key === state.activeAgentTabKey)
@@ -319,6 +322,7 @@ function normalizeSavedAgentTab(raw: unknown): SavedNativeAgentTab | null {
 		projectPath: typeof tab.projectPath === "string" ? tab.projectPath : "",
 		model: typeof tab.model === "string" ? tab.model : null,
 		openedAt: typeof tab.openedAt === "number" && Number.isFinite(tab.openedAt) ? tab.openedAt : Date.now(),
+		lastActiveAt: typeof tab.lastActiveAt === "number" && Number.isFinite(tab.lastActiveAt) ? tab.lastActiveAt : undefined,
 		pinned: tab.pinned === true ? true : undefined,
 	};
 }
@@ -387,10 +391,6 @@ export interface AppState {
 	closeRightHistory: () => void;
 	/** 打开右侧上下文检查器并切到「历史」Tab，可指定要展示的 Agent 来源；所有皮肤通用。 */
 	openHistoryPanel: (provider?: SessionHistoryProvider) => void;
-
-	// Config panel search
-	configSearchQuery: string;
-	setConfigSearchQuery: (query: string) => void;
 
 	// Settings dialog and workspace special tabs
 	settingsDialogOpen: boolean;

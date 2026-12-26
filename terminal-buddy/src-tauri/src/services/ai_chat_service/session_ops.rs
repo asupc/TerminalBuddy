@@ -196,13 +196,13 @@ fn prefill_history_messages(provider: &str, session_id: &str, total: usize) -> R
             if !item.text.trim().is_empty() {
                 // Skill 展开在历史里已被解析成 `skill_name`：沿用该标记，恢复后渲染成
                 // 可折叠的 skill 卡片，而不是把整段技能原文当成用户发送的消息。
-                messages.push(AiMessage { id: format!("history-{}", item.seq), role: item.role.clone(), text: item.text.clone(), created_at: item.timestamp.unwrap_or(0), skill_name: item.skill_name.clone(), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
+                messages.push(AiMessage { tool_running: false, id: format!("history-{}", item.seq), role: item.role.clone(), text: item.text.clone(), created_at: item.timestamp.unwrap_or(0), skill_name: item.skill_name.clone(), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
             }
             // 任务类工具的入参在历史里以工具摘要形式保留：单独成条并打标记供回填清单。
             for (index, tool) in item.tools.iter().enumerate() {
                 if !is_task_tool(&tool.name) { continue; }
                 let text = if tool.summary.is_empty() { tool.name.clone() } else { format!("{}\n{}", tool.name, tool.summary) };
-                messages.push(AiMessage { id: format!("history-{}-{index}", item.seq), role: "tool".into(), text, created_at: item.timestamp.unwrap_or(0), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: true, system_notice: None });
+                messages.push(AiMessage { tool_running: false, id: format!("history-{}-{index}", item.seq), role: "tool".into(), text, created_at: item.timestamp.unwrap_or(0), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: true, system_notice: None });
             }
         }
         if !advanced { break; }
@@ -218,7 +218,7 @@ fn history_messages(session_id: &str, history: &crate::models::session_history::
     let mut result = Vec::new();
     for message in &history.messages {
         if !message.text.trim().is_empty() {
-            result.push(AiMessage { id: format!("history-{session_id}-{}", message.seq), role: message.role.clone(),
+            result.push(AiMessage { tool_running: false, id: format!("history-{session_id}-{}", message.seq), role: message.role.clone(),
                 text: message.text.clone(), created_at: message.timestamp.unwrap_or(history.updated_at),
                 skill_name: message.skill_name.clone(), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
         }
@@ -226,7 +226,7 @@ fn history_messages(session_id: &str, history: &crate::models::session_history::
         // 与实时链路的正文格式完全一致（此前 join 进同一条消息会让回填无从识别）。
         for (index, tool) in message.tools.iter().enumerate() {
             let text = if tool.summary.is_empty() { tool.name.clone() } else { format!("{}\n{}", tool.name, tool.summary) };
-            result.push(AiMessage { id: format!("history-{session_id}-{}-{}", message.seq, index), role: "tool".into(),
+            result.push(AiMessage { tool_running: false, id: format!("history-{session_id}-{}-{}", message.seq, index), role: "tool".into(),
                 text, created_at: message.timestamp.unwrap_or(history.updated_at),
                 skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(),
                 todo: is_task_tool(&tool.name), system_notice: None });
@@ -441,7 +441,7 @@ fn push_model_switch_divider(data: &mut AiSession, before: &AiSession, to_provid
         to_provider: to_provider_name,
         to_model,
     };
-    data.messages.push(AiMessage {
+    data.messages.push(AiMessage { tool_running: false,
         id: format!("switch-{}", Uuid::new_v4()),
         role: "system".into(),
         text: switch_text,
@@ -780,7 +780,7 @@ fn build_approval_receipt(pending: &AiApproval, input: &AnswerAiApproval) -> AiM
         None => detail,
     };
     let text = if detail.is_empty() { title.clone() } else { format!("{title}：{detail}") };
-    AiMessage {
+    AiMessage { tool_running: false,
         id: format!("sys-approval-{}", pending.id),
         role: "system".into(),
         text,
@@ -1126,7 +1126,7 @@ fn accept_input(data: &mut AiSession, request_id: &str, text: &str, images: &[Ai
     // forceStopped 只是给客户端看的终止结果，下一条消息仍开启新的续接回合。
     let new_turn = matches!(data.status.as_str(), "idle" | "forceStopped");
     if !data.request_ids.iter().any(|id| id == request_id) { data.request_ids.push(request_id.to_string()); }
-    data.messages.push(AiMessage { id: request_id.to_string(), role: "user".into(), text: text.into(),
+    data.messages.push(AiMessage { tool_running: false, id: request_id.to_string(), role: "user".into(), text: text.into(),
         created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None,
         images: images.to_vec(), todo: false, system_notice: None });
     if new_turn { reset_todos_for_new_turn(&mut data.todos); data.agents.clear(); }
@@ -1310,7 +1310,7 @@ pub fn set_plan_mode(id: &str, owner: &str, enabled: bool) -> Result<AiSession> 
     } else {
         cell.retire_after_turn.store(true, Ordering::Release);
     }
-    data.messages.push(AiMessage {
+    data.messages.push(AiMessage { tool_running: false,
         id: format!("sys-plan-{}", Uuid::new_v4()),
         role: "system".into(),
         text: if enabled { "已开启 Plan 规划模式（只读分析，不直接改文件）".into() } else { "已关闭 Plan 规划模式（恢复常规执行）".into() },
@@ -1367,7 +1367,7 @@ pub fn run_command(id: &str, owner: &str, command: &str) -> Result<AiSession> {
                 usage.context = AiContextUsage::default();
             }
             seed_context_window(&mut data);
-            data.messages.push(AiMessage {
+            data.messages.push(AiMessage { tool_running: false,
                 id: format!("sys-clear-{}", Uuid::new_v4()),
                 role: "system".into(),
                 text: "已清空上下文（下一条消息将开启全新的模型上下文）".into(),
@@ -1435,7 +1435,7 @@ pub fn rewind(id: &str, owner: &str, message_id: &str, revert_files: bool) -> Re
     // 回溯后 CLI 底层会话已落后于裁剪点，清空 thread_id 以防继续携带被裁剪的上下文。
     data.thread_id = None;
     data.fork_from_thread_id = None;
-    data.messages.push(AiMessage {
+    data.messages.push(AiMessage { tool_running: false,
         id: format!("sys-rewind-{}", Uuid::new_v4()),
         role: "system".into(),
         text: if files_reverted { "已回溯会话并恢复该轮前的文件快照".into() } else { "已回溯到此轮之前，原提示词已回填输入框".into() },
@@ -1558,7 +1558,7 @@ pub fn set_permission_mode(id: &str, owner: &str, mode: Option<String>) -> Resul
         Some("bypassPermissions") => "完全放行（跳过确认）",
         Some(other) => other,
     };
-    data.messages.push(AiMessage {
+    data.messages.push(AiMessage { tool_running: false,
         id: format!("sys-perm-{}", Uuid::new_v4()),
         role: "system".into(),
         text: format!("执行权限已切换为：{label}"),
@@ -1685,7 +1685,7 @@ pub fn handoff_provider(
         before.provider_name.as_deref().map(|n| format!(" · {n}")).unwrap_or_default()
     );
     let to_label = format!("{} · {}", agent_display_name(&target), to_name);
-    data.messages.push(AiMessage {
+    data.messages.push(AiMessage { tool_running: false,
         id: format!("sys-handoff-{}", Uuid::new_v4()),
         role: "system".into(),
         text: format!("跨引擎交接：{from_label} → {to_label}"),

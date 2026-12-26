@@ -386,13 +386,11 @@
 }
 :is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-search-wrap,
 :is([data-skin="instrument"], [data-skin="instrument-light"]) .tab-nav-search,
-:is([data-skin="instrument"], [data-skin="instrument-light"]) .config-nav-search,
 :is([data-skin="instrument"], [data-skin="instrument-light"]) .file-nav-search,
 :is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-search-input {
   border-radius: 4px;
 }
 :is([data-skin="instrument"], [data-skin="instrument-light"]) .uwn-search-input,
-:is([data-skin="instrument"], [data-skin="instrument-light"]) .config-nav-search input,
 :is([data-skin="instrument"], [data-skin="instrument-light"]) .file-nav-search input {
   background: var(--ins-inset) !important;
   border: 1px solid var(--ins-line) !important;

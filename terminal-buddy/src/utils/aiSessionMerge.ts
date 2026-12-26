@@ -44,6 +44,6 @@ export function mergeAiSessionUpdate(previous: AiSession | null, frame: AiSessio
 export function countAiToolCalls(messages: AiMessage[]): number {
   return messages.filter(m => {
     if (m.role === 'tool_use' || m.role === 'tool_result') return m.role === 'tool_use';
-    return m.role === 'tool' && parseToolMessageId(m.id).role !== 'result';
+    return m.role === 'tool' && parseToolMessageId(m.id).role !== 'result' && parseToolMessageId(m.id).role !== 'progress';
   }).length;
 }

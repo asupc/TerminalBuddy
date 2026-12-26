@@ -560,37 +560,40 @@ pub(super) fn format_tool_call_text(update: &Value) -> String {
             .filter_map(|loc| loc["path"].as_str().filter(|p| !p.trim().is_empty()))
             .collect();
         if !paths.is_empty() {
-            lines.push(paths.join(", "));
+            lines.push(format!("路径：{}", paths.join(", ")));
         }
     }
+    let mut body_texts: Vec<String> = Vec::new();
     if let Some(contents) = update["content"].as_array() {
         for item in contents {
             match item["type"].as_str().unwrap_or_default() {
                 "content" => {
                     let text = extract_content_text(&item["content"]);
                     if !text.trim().is_empty() {
-                        lines.push(text);
+                        body_texts.push(text);
                     }
                 }
                 "diff" => {
                     if let Some(path) = item["path"].as_str() {
-                        lines.push(format!("修改文件：{path}"));
+                        body_texts.push(format!("修改文件：{path}"));
                     }
                 }
                 _ => {
                     let text = extract_content_text(item);
                     if !text.trim().is_empty() {
-                        lines.push(text);
+                        body_texts.push(text);
                     }
                 }
             }
         }
     }
     if let Some(output) = update["rawOutput"].as_str().filter(|s| !s.trim().is_empty()) {
-        if lines.len() == 1 {
-            lines.push(output.to_string());
+        // 同时包含结构化 content 与 rawOutput 时，rawOutput 若未覆盖则一并输出（旧逻辑只在无正文时展示）。
+        if !body_texts.iter().any(|t| t.contains(output)) {
+            body_texts.push(output.to_string());
         }
     }
+    lines.extend(body_texts);
     lines.join("\n")
 }
 

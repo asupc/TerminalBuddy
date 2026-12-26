@@ -102,36 +102,6 @@
   color: var(--danger);
 }
 
-/* Config search & sort */
-.config-nav-search-bar {
-  display: flex;
-  gap: 6px;
-  padding: 7px 8px;
-  border-bottom: 1px solid var(--border-subtle);
-  width: 100%;
-  box-sizing: border-box;
-}
-
-.config-nav-search-input {
-  flex: 1;
-  min-width: 0;
-  height: var(--control-height-sm);
-  padding: 0 32px 0 9px;
-  padding-right: 32px;
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--text-primary);
-  font-size: 13px;
-  outline: none;
-}
-
-.config-nav-search-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
-}
-
-
 .config-nav-add-project { margin-left: auto; background: none; border: 0; color: var(--text-secondary); cursor: pointer; font-size: 12px; }
 
 /* 项目表单与配置编辑器使用相同的输入框和按钮视觉规范。 */

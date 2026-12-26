@@ -34,7 +34,7 @@ function load(file, mocks = {}) {
 }
 
 const projectPath = load('src/utils/projectPath.ts');
-const { buildProjectTasksTree, projectConfigGroupId } = load('src/utils/projectTasksTree.ts', {
+const { buildProjectTasksTree, projectConfigGroupId, sessionLeafTaskTimestamp, groupLastTaskTimestamp } = load('src/utils/projectTasksTree.ts', {
   './projectPath': projectPath,
 });
 
@@ -669,3 +669,40 @@ view = renderView();
 assert.equal(isProjectExpanded(view, 'Beta'), true);
 unmountView();
 console.log('PASS: 置顶、项目、最近及项目节点保留展开和收起动画结构，快速切换时隔离折叠内容交互');
+
+// 项目按最近执行任务时间倒序：终端活动优先于创建时间，原生 AI 取 lastActiveAt，回退 openedAt，Git 视图不计任务时间。
+const terminalLeaf = { kind: 'terminal', session: { ...sessions[0], id: 'task-t', createdAt: 100 } };
+const idleTerminalLeaf = { kind: 'terminal', session: { ...sessions[0], id: 'task-new', createdAt: 500 } };
+const agentLeaf = { kind: 'agent', tab: { ...agentTabs[0], key: 'task-a', openedAt: 200, lastActiveAt: 800 } };
+const legacyAgentLeaf = { kind: 'agent', tab: { ...agentTabs[0], key: 'task-legacy', openedAt: 300 } };
+const gitLeaf = { kind: 'git-changes', tab: gitChangesTab };
+const activityMap = { 'task-t': { updatedAt: 600 } };
+
+assert.equal(sessionLeafTaskTimestamp(terminalLeaf, activityMap), 600);
+assert.equal(sessionLeafTaskTimestamp(terminalLeaf, {}), 100);
+assert.equal(sessionLeafTaskTimestamp(idleTerminalLeaf, activityMap), 500);
+assert.equal(sessionLeafTaskTimestamp(agentLeaf, activityMap), 800);
+assert.equal(sessionLeafTaskTimestamp(legacyAgentLeaf, activityMap), 300);
+assert.equal(sessionLeafTaskTimestamp(gitLeaf, activityMap), 0);
+
+const groupA = { sessions: [terminalLeaf, gitLeaf] };
+const groupB = { sessions: [legacyAgentLeaf] };
+const groupC = { sessions: [agentLeaf, idleTerminalLeaf] };
+const groupEmpty = { sessions: [gitLeaf] };
+assert.equal(groupLastTaskTimestamp(groupA, activityMap), 600);
+assert.equal(groupLastTaskTimestamp(groupEmpty, activityMap), 0);
+
+const sortByRecentTask = groups => [...groups].sort((a, b) => {
+  if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
+  if (a.lastTaskAt !== b.lastTaskAt) return b.lastTaskAt - a.lastTaskAt;
+  return a.label.localeCompare(b.label, 'zh-CN', { numeric: true, sensitivity: 'base' });
+});
+const ranked = sortByRecentTask([
+  { id: 'C', label: 'C', lastTaskAt: groupLastTaskTimestamp(groupC, activityMap) },
+  { id: 'Empty', label: 'Empty', lastTaskAt: groupLastTaskTimestamp(groupEmpty, activityMap) },
+  { id: 'B', label: 'B', lastTaskAt: groupLastTaskTimestamp(groupB, activityMap) },
+  { id: 'Pinned', label: 'Pinned', isPinned: true, lastTaskAt: 10 },
+  { id: 'A', label: 'A', lastTaskAt: groupLastTaskTimestamp(groupA, activityMap) },
+]).map(group => group.id);
+assert.deepEqual(ranked, ['Pinned', 'C', 'A', 'B', 'Empty']);
+console.log('PASS: 项目最近任务时间计算与倒序排序优先级正确');

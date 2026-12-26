@@ -34,6 +34,7 @@ import { useResizablePanel } from '../../hooks/useResizablePanel';
 import { useSessionCloseActions } from '../../hooks/useSessionCloseActions';
 import {
   buildProjectTasksTree,
+  groupLastTaskTimestamp,
   type ProjectTasksGroup,
   type SessionLeaf,
 } from '../../utils/projectTasksTree';
@@ -83,6 +84,7 @@ interface UnifiedWorkspaceNavProps {
 interface UnifiedViewState {
   collapsedProjects: string[];
   expandedCmdGroups: string[];
+  showQuickCommands?: boolean;
 }
 
 function getLeafLight(
@@ -169,6 +171,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set());
   const [expandedCmdGroups, setExpandedCmdGroups] = useState<Set<string>>(() => new Set());
+  const [showQuickCommands, setShowQuickCommands] = useState(true);
   const [viewStateLoaded, setViewStateLoaded] = useState(false);
 
   // Popovers & menus
@@ -216,6 +219,9 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
       if (Array.isArray(saved.expandedCmdGroups)) {
         setExpandedCmdGroups(new Set(saved.expandedCmdGroups.filter(v => typeof v === 'string')));
       }
+      if (typeof saved.showQuickCommands === 'boolean') {
+        setShowQuickCommands(saved.showQuickCommands);
+      }
     }).catch(() => {}).finally(() => {
       if (!cancelled) setViewStateLoaded(true);
     });
@@ -227,12 +233,13 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     const state: UnifiedViewState = {
       collapsedProjects: [...collapsedProjects],
       expandedCmdGroups: [...expandedCmdGroups],
+      showQuickCommands,
     };
     const timer = window.setTimeout(() => {
       void writeClientData('unified_workspace_view', JSON.stringify(state)).catch(() => {});
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [viewStateLoaded, collapsedProjects, expandedCmdGroups]);
+  }, [viewStateLoaded, collapsedProjects, expandedCmdGroups, showQuickCommands]);
 
   // Resizable panel width synced with configNavWidth
   const { width, setWidth, isResizing, resizeHandleProps } = useResizablePanel({
@@ -352,21 +359,20 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
         ...group,
         sessions: sortedSessions,
         isPinned: pinnedNames.has(group.id),
+        lastTaskAt: groupLastTaskTimestamp(group, terminalActivities),
       };
     });
     const visible = statusFilter === 'all'
       ? list
       : list.filter(g => g.sessions.length > 0);
-    // Pinned projects first, then projects with active sessions, then alphabetical
+    // 置顶项目优先，其余按最近执行任务时间倒序；无任务记录或时间相同时回退到名称自然排序
     visible.sort((a, b) => {
       if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-      const aHas = a.sessions.length > 0 ? 1 : 0;
-      const bHas = b.sessions.length > 0 ? 1 : 0;
-      if (aHas !== bHas) return bHas - aHas;
       if (isDockerClient()) {
-        if (a.id === '服务器工作区') return -1;
-        if (b.id === '服务器工作区') return 1;
+        if (a.id === '服务器工作区' && b.id !== '服务器工作区') return -1;
+        if (b.id === '服务器工作区' && a.id !== '服务器工作区') return 1;
       }
+      if (a.lastTaskAt !== b.lastTaskAt) return b.lastTaskAt - a.lastTaskAt;
       return a.label.localeCompare(b.label, 'zh-CN', { numeric: true, sensitivity: 'base' });
     });
     return visible;
@@ -535,7 +541,11 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
             role="tab"
             aria-selected={statusFilter === 'active'}
             className={`uwn-pill${statusFilter === 'active' ? ' active' : ''}`}
-            onClick={() => setStatusFilter('active')}
+            onClick={() => {
+              setStatusFilter('active');
+              // 切到「进行中」时清空折叠记录，无论之前折叠状态如何都全部展开
+              setCollapsedProjects(new Set());
+            }}
           >
             <span className="uwn-pill-dot running" />
             进行中{statusCounts.active > 0 ? ` ${statusCounts.active}` : ''}
@@ -549,6 +559,16 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
           >
             <span className="uwn-pill-dot approval" />
             待处理{statusCounts.approval > 0 ? ` ${statusCounts.approval}` : ''}
+          </button>
+          <button
+            type="button"
+            className={`uwn-quick-cmd-toggle${showQuickCommands ? ' active' : ''}`}
+            title={showQuickCommands ? '隐藏项目下的快捷命令' : '显示项目下的快捷命令'}
+            aria-label={showQuickCommands ? '隐藏项目下的快捷命令' : '显示项目下的快捷命令'}
+            aria-pressed={showQuickCommands}
+            onClick={() => setShowQuickCommands(v => !v)}
+          >
+            <Play size={11} fill={showQuickCommands ? 'currentColor' : 'none'} />
           </button>
         </div>
       </div>
@@ -836,7 +856,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                     })}
 
                     {/* Collapsible Quick Commands sub-section */}
-                    {statusFilter === 'all' && group.profiles.length > 0 && (
+                    {(showQuickCommands || isSearching) && statusFilter === 'all' && group.profiles.length > 0 && (
                       <div className="uwn-cmd-section">
                         <div
                           className="uwn-cmd-header"

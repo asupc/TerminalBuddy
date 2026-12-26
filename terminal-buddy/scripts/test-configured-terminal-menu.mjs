@@ -56,7 +56,7 @@ const state = {
   projects: [{ name: 'Beta', path: 'D:\\beta' }, { name: 'Alpha', path: 'D:\\alpha' }],
   profiles: [profile, pinnedProfile], sessions: [], agentTabs: [],
   gitChangesTab: null, gitHistoryTab: null, claudeReplayTabs: [], scheduledTasksTabOpen: false,
-  selectedProfileId: null, configPanelVisible: true, configSearchQuery: '不匹配的旧搜索',
+  selectedProfileId: null, configPanelVisible: true,
   lastClickRegion: 'config',
   setLastClickRegion(value) { state.lastClickRegion = value; },
 };

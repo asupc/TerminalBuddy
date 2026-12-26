@@ -467,8 +467,23 @@ const SubagentGroup = memo(function SubagentGroup({ name, messages, projectPath 
   projectPath?: string;
 }) {
   const [open, setOpen] = useState(() => toolOpenState.get(`sub-${messages[0]?.id}`) ?? false);
-  const toolCount = messages.filter(message => message.role === 'tool').length;
-  const textCount = messages.length - toolCount;
+  const toolCount = messages.filter(message => message.role === 'tool'
+    && parseToolMessageId(message.id).role !== 'progress').length;
+  const textCount = messages.length - messages.filter(message => message.role === 'tool').length;
+  // 连续工具消息（含实时输出 progress）合并后统一配对，避免 progress 单独成卡或丢失配对。
+  const segments = useMemo(() => {
+    const out: Array<{ kind: 'tools'; messages: AiMessage[] } | { kind: 'text'; message: AiMessage }> = [];
+    for (const message of messages) {
+      if (message.role === 'tool') {
+        const last = out[out.length - 1];
+        if (last?.kind === 'tools') last.messages.push(message);
+        else out.push({ kind: 'tools', messages: [message] });
+      } else {
+        out.push({ kind: 'text', message });
+      }
+    }
+    return out;
+  }, [messages]);
   const toggle = (next: boolean) => {
     setOpen(next);
     if (messages[0]) rememberToggle(toolOpenState, `sub-${messages[0].id}`, next);
@@ -484,11 +499,11 @@ const SubagentGroup = memo(function SubagentGroup({ name, messages, projectPath 
       </button>
       {open && (
         <div className="agent-subagent-body">
-          {messages.map(message => message.role === 'tool'
-            ? <PairedToolList key={message.id} messages={[message]} projectPath={projectPath} />
+          {segments.map(segment => segment.kind === 'tools'
+            ? <PairedToolList key={segment.messages[0].id} messages={segment.messages} projectPath={projectPath} />
             : (
-              <div key={message.id} className="agent-bubble-row assistant agent-subagent-row">
-                <div className="agent-bubble assistant agent-subagent-bubble"><ChatMarkdown text={message.text} projectPath={projectPath} /></div>
+              <div key={segment.message.id} className="agent-bubble-row assistant agent-subagent-row">
+                <div className="agent-bubble assistant agent-subagent-bubble"><ChatMarkdown text={segment.message.text} projectPath={projectPath} /></div>
               </div>
             ))}
         </div>
@@ -1149,7 +1164,7 @@ export const AgentMessageList = memo(function AgentMessageList({
                       <PairedToolList
                         messages={block.messages}
                         projectPath={projectPath}
-                        isTailRunning={busy && index === renderBlocks.length - 1}
+                        isTailRunning={busy}
                         renderSubagent={renderSubagentCard}
                       />
                     )

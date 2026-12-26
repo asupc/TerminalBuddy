@@ -761,7 +761,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           }
           if (message.role === 'tool') {
             const parsed = parseToolMessageId(message.id);
-            if (parsed.role !== 'result') stats.toolCount += 1;
+            if (parsed.role !== 'result' && parsed.role !== 'progress') stats.toolCount += 1;
             let list = subToolsMap.get(parentToolId);
             if (!list) {
               list = [];

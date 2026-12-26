@@ -27,6 +27,8 @@ export interface AiMessage {
   /** TodoWrite 的工具调用/结果：正文保留原始 input 供历史回填，
    * 前端分组时连同其结果一起跳过渲染（清单由底部清单卡呈现）。 */
   todo?: boolean;
+  /** 命令 / 工具仍在执行中：原生会话据此展开命令卡片并实时展示命令输出过程。 */
+  toolRunning?: boolean;
   /** 结构化系统事件通知（上下文压缩分隔条、已回答审批/提问回执卡）。 */
   systemNotice?: AiSystemNotice | null;
 }

@@ -393,7 +393,9 @@ fn run_acp(
                         .unwrap_or("tool");
                     let text = acp::format_tool_call_text(update_obj);
                     if !text.is_empty() {
-                        message(cell, &format!("{turn}:tool:{tool_id}"), "tool", &text, false);
+                        let tool_status = update_obj["status"].as_str().unwrap_or("");
+                        let running = tool_status == "in_progress";
+                        message_tool_running(cell, &format!("{turn}:tool:{tool_id}"), &text, running);
                     }
                 }
                 "available_commands_update" => {

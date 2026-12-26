@@ -974,6 +974,16 @@
   color: var(--text-tertiary);
 }
 
+.agent-tcard-running-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.agent-tcard.running .agent-tcard-body {
+  border-top-color: color-mix(in srgb, var(--accent) 30%, var(--border-subtle));
+}
+
 .agent-tool-cmd-full,
 .agent-tool-output {
   margin: 0;

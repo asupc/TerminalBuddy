@@ -20,8 +20,10 @@ export function useAgentTabStatusSync() {
       const store = useAppStore.getState();
       const tab = store.agentTabs.find(item => item.shape === 'native' && item.sessionId === session.id);
       // 值没变就不写 store：每帧都换数组引用会让标签栏整体重渲染。
+      // 仅在状态切换时刷新 lastActiveAt（开始执行/等待审批/结束等），供项目按最近任务排序。
       if (!tab || tab.shape !== 'native' || tab.status === session.status) return;
-      store.updateAgentTab(tab.key, { status: session.status });
+      const lastActiveAt = typeof session.updatedAt === 'number' && session.updatedAt > 0 ? session.updatedAt : Date.now();
+      store.updateAgentTab(tab.key, { status: session.status, lastActiveAt });
     });
     return () => {
       disposed = true;

@@ -112,4 +112,72 @@ assert.equal(
   assert.equal(paired[0].status, 'running');
 }
 
+// 6. 命令实时进度消息配对到对应 Bash 调用，结果到达后优先展示最终结果
+{
+  assert.deepEqual(parseToolMessageId('t1-progress-b1'), { role: 'progress', toolUseId: 'b1' });
+  assert.deepEqual(parseToolMessageId('t1-sub-progress-p1-b2'), { role: 'progress', toolUseId: 'b2' });
+
+  const runningMsgs = [
+    { id: 't1-tool-b1', role: 'tool', text: 'Bash\n{"command":"sh scripts/build.sh","description":"构建"}', toolRunning: true, createdAt: 1 },
+    { id: 't1-progress-b1', role: 'tool', text: 'compiling...\n', toolRunning: true, createdAt: 2 },
+    { id: 't1-progress-b1', role: 'tool', text: 'compiling...\nlinked ok\n', toolRunning: true, createdAt: 3 },
+  ];
+  const running = pairToolMessages(runningMsgs, { isTailRunning: false });
+  assert.equal(running.length, 1);
+  assert.equal(running[0].status, 'running');
+  assert.equal(running[0].commandText, 'sh scripts/build.sh');
+  assert.equal(running[0].liveOutput, 'compiling...\nlinked ok\n');
+  assert.equal(running[0].resultText, null);
+
+  const done = pairToolMessages([
+    ...runningMsgs,
+    { id: 't1-result-b1', role: 'tool', text: 'done output', createdAt: 4 },
+  ], { isTailRunning: false });
+  assert.equal(done.length, 1);
+  assert.equal(done[0].status, 'done');
+  assert.equal(done[0].resultText, 'done output');
+  assert.equal(done[0].liveOutput, 'compiling...\nlinked ok\n');
+}
+
+// 7. Codex commandExecution 单消息聚合：按 toolRunning 驱动执行态，即使没有输出也算 running
+{
+  const running = pairToolMessages([
+    { id: 'turn-item-cmd1', role: 'tool', text: 'ls -la\npartial', toolRunning: true, createdAt: 1 },
+  ], { isTailRunning: false });
+  assert.equal(running[0].category, 'command');
+  assert.equal(running[0].status, 'running');
+  assert.equal(running[0].resultText, 'partial');
+  assert.equal(running[0].summary, 'ls -la');
+
+  const done = pairToolMessages([
+    { id: 'turn-item-cmd1', role: 'tool', text: 'ls -la\npartial\nfull', toolRunning: false, createdAt: 1 },
+  ], { isTailRunning: true });
+  assert.equal(done[0].status, 'done');
+}
+
+// 8. ACP :tool: 消息解析状态后缀、$ 命令行与输出；完成后不被 isTailRunning 误标为执行中
+{
+  const running = pairToolMessages([
+    { id: 't1:tool:tc1', role: 'tool', text: 'Bash（执行中）\n$ sh check.sh\nok line1\n路径略\n', toolRunning: true, createdAt: 1 },
+  ], { isTailRunning: true });
+  assert.equal(running.length, 1);
+  assert.equal(running[0].category, 'command');
+  assert.equal(running[0].toolName, 'Bash');
+  assert.equal(running[0].commandText, 'sh check.sh');
+  assert.equal(running[0].status, 'running');
+  assert.equal(running[0].liveOutput, 'ok line1\n路径略');
+
+  const done = pairToolMessages([
+    { id: 't1:tool:tc1', role: 'tool', text: 'Bash（已完成）\n$ sh check.sh\nok line1', toolRunning: false, createdAt: 1 },
+  ], { isTailRunning: true });
+  assert.equal(done[0].status, 'done');
+  assert.equal(done[0].resultText, 'ok line1');
+
+  const failed = pairToolMessages([
+    { id: 't1:tool:tc2', role: 'tool', text: 'Bash（失败）\n$ sh fail.sh\nboom', toolRunning: false, createdAt: 1 },
+  ], { isTailRunning: false });
+  assert.equal(failed[0].isError, true);
+  assert.equal(failed[0].status, 'error');
+}
+
 console.log('test-tool-grouping: ok');

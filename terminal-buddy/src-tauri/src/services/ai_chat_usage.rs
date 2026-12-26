@@ -134,7 +134,7 @@ fn store_turn(data: &mut AiSession, base: &AiTokenUsage, tokens: AiTokenUsage, s
 pub(super) fn push_compaction_notice(data: &mut AiSession) {
     let id = format!("sys-compact-{}", data.compactions);
     if data.messages.iter().any(|m| m.id == id) { return; }
-    data.messages.push(crate::models::ai_chat::AiMessage {
+    data.messages.push(crate::models::ai_chat::AiMessage { tool_running: false,
         id,
         role: "system".into(),
         text: format!("上下文已压缩（第 {} 次）", data.compactions),

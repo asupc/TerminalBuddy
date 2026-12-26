@@ -389,7 +389,6 @@
 }
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-search-wrap,
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .tab-nav-search,
-:is([data-skin="aurora"], [data-skin="aurora-light"]) .config-nav-search,
 :is([data-skin="aurora"], [data-skin="aurora-light"]) .file-nav-search {
   border-radius: 11px;
 }

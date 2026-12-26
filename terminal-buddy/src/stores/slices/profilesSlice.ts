@@ -86,9 +86,6 @@ export const createProfilesSlice = (
 			saveAppSettings({ ...s, historyPanelAutoExpand: next });
 			return { historyPanelVisible: next, terminalLayoutVersion: state.terminalLayoutVersion + 1 };
 		}),
-	configSearchQuery: "",
-	setConfigSearchQuery: (query) => set({ configSearchQuery: query }),
-
 	settingsDialogOpen: false,
 	usageCenterOpen: false,
 	settingsDialogSection: null,

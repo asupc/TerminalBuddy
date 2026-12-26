@@ -236,20 +236,89 @@ impl ClaudeOutputState {
                     self.apply_task_tool(cell, name, tool_id, &item["input"]);
                 }
                 let body = format!("{}\n{}", item["name"].as_str().unwrap_or("工具调用"), item["input"]);
+                let shell_tool = is_shell_command_tool(name) && !tool_id.is_empty();
                 match &subagent {
                     Some(sub_name) => {
-                        message_with_subagent(cell, &format!("{turn}-sub-tool-{}-{tool_id}", parent.unwrap_or("")), &format!("{turn}:{}", parent.unwrap_or("")), "tool", &body, sub_name);
+                        let key = format!("{turn}-sub-tool-{}-{tool_id}", parent.unwrap_or(""));
+                        if shell_tool {
+                            message_tool_subagent_running(cell, &key, &format!("{turn}:{}", parent.unwrap_or("")), &body, sub_name, true);
+                            self.track_shell_tool(tool_id, parent);
+                        } else {
+                            message_with_subagent(cell, &key, &format!("{turn}:{}", parent.unwrap_or("")), "tool", &body, sub_name);
+                        }
                         if let Some(parent_id) = parent {
                             let action = format_subagent_action(name, &item["input"]);
                             touch_subagent_activity(cell, parent_id, Some(action));
                         }
                     }
                     None if is_todo => message_todo(cell, &format!("{turn}-tool-{tool_id}"), "tool", &body),
+                    None if shell_tool => {
+                        message_tool_running(cell, &format!("{turn}-tool-{tool_id}"), &body, true);
+                        self.track_shell_tool(tool_id, None);
+                    }
                     None => message(cell, &format!("{turn}-tool-{tool_id}"), "tool", &body, false),
                 }
             }
         }
     }
+    fn track_shell_tool(&mut self, tool_id: &str, parent: Option<&str>) {
+        if self.pending_shell_tools.iter().any(|(id, _)| id == tool_id) { return; }
+        self.pending_shell_tools.push((tool_id.to_string(), parent.map(str::to_string)));
+    }
+    /// CLI 的 shell 执行进度（`progress` 的 `bash_progress` 数据或 SDK `tool_progress`）：
+    /// 将累计输出写入独立 progress 消息，前端与调用卡片按 tool_use_id 配对实时展示。
+    fn tool_progress(&mut self, cell: &Cell, turn: &str, value: &Value) {
+        if self.pending_shell_tools.is_empty() { return; }
+        let data = &value["data"];
+        let explicit_id = ["tool_use_id", "toolUseID", "toolUseId"].iter()
+            .filter_map(|k| value[k].as_str().or_else(|| data[k].as_str()))
+            .find(|id| self.pending_shell_tools.iter().any(|(tid, _)| tid == id));
+        // 非 shell 工具的 tool_progress（如 Read/Grep 心跳）不误挂到最后一条 Bash 上。
+        if explicit_id.is_none() {
+            if let Some(name) = value["tool_name"].as_str().or_else(|| data["tool_name"].as_str()) {
+                if !name.is_empty() && !is_shell_command_tool(name) { return; }
+            }
+        }
+        let Some((tool_id, parent)) = explicit_id
+            .and_then(|id| self.pending_shell_tools.iter().find(|(tid, _)| *tid == id).cloned())
+            .or_else(|| self.pending_shell_tools.last().cloned())
+        else { return; };
+
+        let full = data["fullOutput"].as_str()
+            .or_else(|| data["full_output"].as_str())
+            .or_else(|| value["fullOutput"].as_str());
+        let buf = self.progress_buffers.entry(tool_id.clone()).or_default();
+        if let Some(text) = full {
+            buf.clear();
+            buf.push_str(text);
+        } else if let Some(chunk) = data["output"].as_str() {
+            if value["type"] == "tool_progress" { buf.clear(); }
+            buf.push_str(chunk);
+        } else if let Some(text) = value["output"].as_str().or_else(|| value["content"].as_str()) {
+            buf.clear();
+            buf.push_str(text);
+        } else {
+            return;
+        }
+        cap_command_output(buf);
+        let text = buf.clone();
+        if text.is_empty() { return; }
+        match parent {
+            Some(parent_id) => {
+                let key = format!("{turn}-sub-progress-{parent_id}-{tool_id}");
+                let group = format!("{turn}:{parent_id}");
+                let agent = self.subagent_name(&parent_id, value);
+                message_tool_subagent_running(cell, &key, &group, &text, &agent, true);
+                touch_subagent_activity(cell, &parent_id, None);
+            }
+            None => {
+                message_tool_running(cell, &format!("{turn}-progress-{tool_id}"), &text, true);
+            }
+        }
+    }
+}
+fn is_shell_command_tool(name: &str) -> bool {
+    matches!(name, "Bash" | "Shell" | "PowerShell")
 }
 /// 消息内容里的第一段文本（`content` 可能是字符串或内容块数组）。
 fn first_text_block(content: &Value) -> Option<String> {
@@ -312,6 +381,11 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
     }
     match value["type"].as_str().unwrap_or("") {
         "stream_event" => state.stream(cell, turn, value),
+        "tool_progress" => state.tool_progress(cell, turn, value),
+        "progress" if value["data"]["type"] == "bash_progress" || value["data"].get("fullOutput").is_some() => {
+            state.tool_progress(cell, turn, value);
+        }
+        "system" if value["subtype"] == "tool_progress" => state.tool_progress(cell, turn, value),
         "assistant" => state.assistant(cell, turn, value),
         "user" => {
             // 子代理的工具结果同样带 parent_tool_use_id：写入子代理分组而不是主线程。
@@ -320,6 +394,17 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
                 for item in blocks { if item["type"] == "tool_result" {
                     let body = item["content"].as_str().map(str::to_string).unwrap_or_else(|| item["content"].to_string());
                     let tool_id = item["tool_use_id"].as_str().unwrap_or_default();
+                    // 命令执行结束：关闭对应调用卡片的运行态并释放进度缓冲。
+                    let finished_shell = state.pending_shell_tools.iter().position(|(id, _)| id == tool_id);
+                    if let Some(pos) = finished_shell {
+                        let (_, parent_id) = state.pending_shell_tools.remove(pos);
+                        let call_key = match parent_id {
+                            Some(parent) => format!("{turn}-sub-tool-{parent}-{tool_id}"),
+                            None => format!("{turn}-tool-{tool_id}"),
+                        };
+                        set_tool_message_running(cell, &call_key, false);
+                        state.progress_buffers.remove(tool_id);
+                    }
                     // TodoWrite / Task* 的工具结果与调用成对跳过渲染；历史恢复时也不会误当正文。
                     let is_todo = state.todo_tools.contains(tool_id) && subagent.is_none();
                     if is_todo { state.apply_task_result(cell, tool_id, &body); }

@@ -18,6 +18,10 @@ export interface PairedToolCall {
   rawInput: string;
   /** 配对到的 tool_result 文本（或 Codex 命令聚合输出）。 */
   resultText: string | null;
+  /** 命令执行期间由 progress 事件实时推送的累计输出（结果到达后优先展示 resultText）。 */
+  liveOutput: string | null;
+  /** 完整命令文本（优先取入参 command，未被单行摘要截断）。 */
+  commandText: string | null;
   /** 对应的原始调用消息（供提取行内 Diff 或回退展示）。 */
   callMessage: AiMessage;
   /** 是否出现明显执行错误。 */
@@ -45,8 +49,16 @@ const EXPLORE_TOOLS = new Set([
 const COMMAND_TOOLS = new Set([
   'Bash',
   'Shell',
+  'shell',
+  'bash',
+  'PowerShell',
   'Terminal',
   'RunCommand',
+  'run_command',
+  'execute_command',
+  'run_shell_command',
+  'exec_command',
+  'BashOutput',
   '执行命令',
 ]);
 
@@ -80,10 +92,17 @@ export function shortenProjectPath(text: string, projectPath?: string): string {
   return text;
 }
 
-/** 从消息 id 解析 tool_use_id 与调用/结果角色。 */
-export function parseToolMessageId(id: string): { role: 'call' | 'result' | 'other'; toolUseId: string | null } {
-  // 主线程：`{turn}-tool-{toolId}` / `{turn}-result-{toolId}`
-  // 子代理：`{turn}-sub-tool-{parent}-{toolId}` / `{turn}-sub-result-{parent}-{toolId}`
+/** 从消息 id 解析 tool_use_id 与调用/结果/实时进度角色。 */
+export function parseToolMessageId(id: string): { role: 'call' | 'result' | 'progress' | 'other'; toolUseId: string | null } {
+  // 主线程：`{turn}-tool-{toolId}` / `{turn}-result-{toolId}` / `{turn}-progress-{toolId}`
+  // 子代理：`{turn}-sub-tool-{parent}-{toolId}` / `{turn}-sub-result-{parent}-{toolId}` / `{turn}-sub-progress-{parent}-{toolId}`
+  const subProgIdx = id.lastIndexOf('-sub-progress-');
+  if (subProgIdx >= 0) {
+    const rest = id.slice(subProgIdx + '-sub-progress-'.length);
+    const sep = rest.indexOf('-');
+    const toolUseId = sep >= 0 ? rest.slice(sep + 1) : rest;
+    return { role: 'progress', toolUseId: toolUseId || null };
+  }
   const subToolIdx = id.lastIndexOf('-sub-tool-');
   if (subToolIdx >= 0) {
     const rest = id.slice(subToolIdx + '-sub-tool-'.length);
@@ -98,6 +117,11 @@ export function parseToolMessageId(id: string): { role: 'call' | 'result' | 'oth
     const toolUseId = sep >= 0 ? rest.slice(sep + 1) : rest;
     return { role: 'result', toolUseId: toolUseId || null };
   }
+  const progIdx = id.lastIndexOf('-progress-');
+  if (progIdx >= 0) {
+    const toolUseId = id.slice(progIdx + '-progress-'.length);
+    return { role: 'progress', toolUseId: toolUseId || null };
+  }
   const toolIdx = id.lastIndexOf('-tool-');
   if (toolIdx >= 0) {
     const toolUseId = id.slice(toolIdx + '-tool-'.length);
@@ -107,6 +131,12 @@ export function parseToolMessageId(id: string): { role: 'call' | 'result' | 'oth
   if (resIdx >= 0) {
     const toolUseId = id.slice(resIdx + '-result-'.length);
     return { role: 'result', toolUseId: toolUseId || null };
+  }
+  // ACP 工具消息 id 形如 `{turn}:tool:{toolCallId}`，更新覆盖同一条消息。
+  const acpIdx = id.lastIndexOf(':tool:');
+  if (acpIdx > 0) {
+    const toolUseId = id.slice(acpIdx + ':tool:'.length);
+    return { role: 'call', toolUseId: toolUseId || null };
   }
   return { role: 'other', toolUseId: null };
 }
@@ -208,9 +238,53 @@ function buildSummary(
   };
 }
 
+function fullCommandFromInput(inputObj: Record<string, unknown> | null): string {
+  if (!inputObj) return '';
+  for (const key of ['command', 'cmd', 'commandLine']) {
+    const val = inputObj[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+    if (Array.isArray(val)) {
+      const joined = val.filter((part): part is string => typeof part === 'string').join(' ');
+      if (joined.trim()) return joined.trim();
+    }
+  }
+  return '';
+}
+
+/** 解析 ACP `format_tool_call_text` 正文：`{title}（状态）\n$ 命令\n输出…`（含历史消息兼容）。 */
+function parseAcpToolText(rawToolName: string, rawInput: string): {
+  title: string;
+  failed: boolean;
+  command: string;
+  output: string;
+} {
+  const match = rawToolName.match(/（(等待中|执行中|已完成|失败)）$/);
+  const statusLabel = match?.[1] ?? '';
+  const title = (match ? rawToolName.slice(0, match.index) : rawToolName).trim() || '工具调用';
+  const lines = rawInput ? rawInput.split('\n') : [];
+  let command = '';
+  const outputLines: string[] = [];
+  for (const line of lines) {
+    if (!command && line.startsWith('$ ')) {
+      command = line.slice(2).trim();
+    } else if (line.startsWith('路径：')) {
+      continue;
+    } else {
+      outputLines.push(line);
+    }
+  }
+  return {
+    title,
+    failed: statusLabel === '失败',
+    command,
+    output: outputLines.join('\n').trim(),
+  };
+}
+
 /**
- * 将一组工具消息中的 call 与 result 按 toolUseId 配对为结构化生命周期条目。
- * - `isTailRunning`：当该工具组位于正在执行的会话末尾时，尚无 result 的调用标记为 `running`。
+ * 将一组工具消息中的 call、result 与实时 progress 按 toolUseId 配对为结构化生命周期条目。
+ * - `isTailRunning`：当会话仍在执行时，尚无 result 的尾部调用标记为 `running`；
+ * - 后端显式携带 `toolRunning` 的调用（Codex 命令、Claude shell、ACP in_progress）不依赖 `isTailRunning`。
  */
 export function pairToolMessages(
   messages: readonly AiMessage[],
@@ -219,9 +293,14 @@ export function pairToolMessages(
   const { projectPath, isTailRunning = false } = options;
   const result: PairedToolCall[] = [];
   const byToolId = new Map<string, PairedToolCall>();
+  const progressByToolId = new Map<string, string>();
 
   for (const msg of messages) {
     const parsedId = parseToolMessageId(msg.id);
+    if (parsedId.role === 'progress') {
+      if (parsedId.toolUseId) progressByToolId.set(parsedId.toolUseId, msg.text);
+      continue;
+    }
     if (parsedId.role === 'result' && parsedId.toolUseId) {
       const existing = byToolId.get(parsedId.toolUseId);
       if (existing) {
@@ -243,6 +322,8 @@ export function pairToolMessages(
         inputObj: null,
         rawInput: '',
         resultText: msg.text,
+        liveOutput: null,
+        commandText: null,
         callMessage: msg,
         isError: isErr,
         status: isErr ? 'error' : 'done',
@@ -251,14 +332,58 @@ export function pairToolMessages(
     }
 
     const newline = msg.text.indexOf('\n');
-    const toolName = (newline >= 0 ? msg.text.slice(0, newline) : msg.text).trim() || '工具调用';
+    const rawToolName = (newline >= 0 ? msg.text.slice(0, newline) : msg.text).trim() || '工具调用';
     const rawInput = newline >= 0 ? msg.text.slice(newline + 1) : '';
     const inputObj = tryParseJsonObject(rawInput);
+    const isAcpTool = msg.id.includes(':tool:') || /（(?:等待中|执行中|已完成|失败)）$/.test(rawToolName);
+
+    if (isAcpTool) {
+      const acp = parseAcpToolText(rawToolName, rawInput);
+      let category = classifyToolName(acp.title, msg.id);
+      if (acp.command && category === 'generic') category = 'command';
+      const effectiveInput: Record<string, unknown> | null = acp.command
+        ? { ...(inputObj ?? {}), command: acp.command }
+        : inputObj;
+      const { summary, description } = buildSummary(
+        acp.title,
+        category,
+        effectiveInput,
+        acp.command ? '' : rawInput,
+        projectPath,
+      );
+      const running = Boolean(msg.toolRunning);
+      const isErr = acp.failed || (!running && detectResultError(acp.output || null));
+      const entry: PairedToolCall = {
+        id: msg.id,
+        toolUseId: parsedId.toolUseId,
+        toolName: acp.title,
+        category,
+        summary,
+        description,
+        inputObj: effectiveInput,
+        rawInput: acp.command ? '' : rawInput,
+        // 已完成但无输出的 ACP 调用保留空串：非 null 可避免被尾部 isTailRunning 误判为执行中。
+        resultText: running ? null : acp.output,
+        liveOutput: running ? acp.output || null : null,
+        commandText: category === 'command' ? (acp.command || summary) : null,
+        callMessage: msg,
+        isError: isErr,
+        status: isErr ? 'error' : (running ? 'running' : 'done'),
+      };
+      if (parsedId.toolUseId) byToolId.set(parsedId.toolUseId, entry);
+      result.push(entry);
+      continue;
+    }
+
+    const toolName = rawToolName;
     const category = classifyToolName(toolName, msg.id);
     const { summary, description } = buildSummary(toolName, category, inputObj, rawInput, projectPath);
     const isCodexInlineOutput = parsedId.role === 'other' && category === 'command' && !inputObj && rawInput.length > 0;
     const initialResult = isCodexInlineOutput ? rawInput : null;
-    const isErr = detectResultError(initialResult);
+    const isErr = !msg.toolRunning && detectResultError(initialResult);
+    const fullCommand = category === 'command'
+      ? (fullCommandFromInput(inputObj) || summary)
+      : null;
 
     const entry: PairedToolCall = {
       id: msg.id,
@@ -270,9 +395,11 @@ export function pairToolMessages(
       inputObj,
       rawInput: isCodexInlineOutput ? '' : rawInput,
       resultText: initialResult,
+      liveOutput: null,
+      commandText: fullCommand,
       callMessage: msg,
       isError: isErr,
-      status: isErr ? 'error' : 'done',
+      status: isErr ? 'error' : (msg.toolRunning ? 'running' : 'done'),
     };
     if (parsedId.toolUseId) {
       byToolId.set(parsedId.toolUseId, entry);
@@ -280,7 +407,13 @@ export function pairToolMessages(
     result.push(entry);
   }
 
-  // 会话仍在执行时，尾部尚未收到 result 的非子代理/非内联输出调用标为 running
+  // 回填实时进度输出（progress 消息独立存储，不与调用入参 JSON 冲突）
+  for (const [toolUseId, entry] of byToolId) {
+    const live = progressByToolId.get(toolUseId);
+    if (live !== undefined) entry.liveOutput = live;
+  }
+
+  // 会话仍在执行时，尾部尚未收到 result 的非子代理调用标为 running
   if (isTailRunning && result.length > 0) {
     for (let i = result.length - 1; i >= 0; i--) {
       const item = result[i];

@@ -1,4 +1,4 @@
-import type { AgentTab, GitChangesTab, GitHistoryTab, NativeAgentTab } from '../stores/appStore';
+import type { AgentTab, GitChangesTab, GitHistoryTab, NativeAgentTab, TerminalActivityState } from '../stores/appStore';
 import type { TerminalTaskSummary } from '../stores/taskSummaryStore';
 import type { Profile, Project, TabGroup, TerminalSession } from '../types';
 import { projectForDirectory } from './projectPath';
@@ -97,6 +97,36 @@ function sessionLeafMatchesQuery(
     case 'git-history':
       return 'git 历史记录'.includes(query);
   }
+}
+
+/**
+ * 会话叶子最近一次任务活动时间：终端优先取终端活动（AI hook / 命令输入）时间，原生 AI 取最近状态变更时间；
+ * 均无记录时回退到会话创建／打开时间；Git 视图不参与任务时间排序。
+ */
+export function sessionLeafTaskTimestamp(
+  leaf: SessionLeaf,
+  terminalActivities: Record<string, TerminalActivityState | undefined>,
+): number {
+  if (leaf.kind === 'terminal') {
+    return terminalActivities[leaf.session.id]?.updatedAt || leaf.session.createdAt || 0;
+  }
+  if (leaf.kind === 'agent') {
+    return leaf.tab.lastActiveAt || leaf.tab.openedAt || 0;
+  }
+  return 0;
+}
+
+/** 项目分组下最近一次执行任务的时间（毫秒）；组内无任务记录时返回 0。 */
+export function groupLastTaskTimestamp(
+  group: Pick<ProjectTasksGroup, 'sessions'>,
+  terminalActivities: Record<string, TerminalActivityState | undefined>,
+): number {
+  let latest = 0;
+  for (const leaf of group.sessions) {
+    const timestamp = sessionLeafTaskTimestamp(leaf, terminalActivities);
+    if (timestamp > latest) latest = timestamp;
+  }
+  return latest;
 }
 
 /**

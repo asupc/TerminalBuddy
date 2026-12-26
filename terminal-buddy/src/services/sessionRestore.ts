@@ -568,6 +568,7 @@ async function restoreNativeAgentTabs(saved: SavedNativeAgentTab[], activeKey: s
       projectPath: fresh?.projectPath || tab.projectPath,
       model: fresh?.model ?? tab.model,
       status: fresh?.status,
+      lastActiveAt: fresh?.updatedAt || tab.lastActiveAt || tab.openedAt,
     };
   });
   if (restored.length === 0) return;

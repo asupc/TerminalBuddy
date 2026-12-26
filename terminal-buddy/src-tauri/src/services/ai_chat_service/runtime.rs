@@ -52,7 +52,7 @@ fn begin_pending_turn(data: &mut AiSession) -> Option<PendingInput> {
         }
         data.turn_checkpoints.insert(next.request_id.clone(), tree_hash);
     }
-    data.messages.push(AiMessage { id: next.request_id.clone(), role: "user".into(), text: next.text.clone(),
+    data.messages.push(AiMessage { tool_running: false, id: next.request_id.clone(), role: "user".into(), text: next.text.clone(),
         created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None,
         images: next.images.clone(), todo: false, system_notice: None });
     if data.title == "新对话" { data.title = input_title(&next.text, &next.images); }
@@ -168,6 +168,8 @@ fn finish(cell: &Arc<Cell>, worker_id: u64, result: Result<()>) {
     settle_agents(&mut data, "stopped");
     // 思考实时状态随回合结束清空（它是过程量，不是聊天记录）。
     thinking_clear(&mut data);
+    // 进程退出后不再会有工具输出或结果事件，所有仍在执行标记一律收束，避免卡片永久转圈。
+    for item in data.messages.iter_mut() { item.tool_running = false; }
     match result {
         Ok(()) => { data.status = "idle".into(); data.error = None; }
         Err(error) => {
@@ -233,8 +235,49 @@ fn message(cell: &Cell, key: &str, role: &str, text: &str, append: bool) {
         if let Some(item) = data.messages.iter_mut().rev().find(|m| m.id == key) {
             if append { item.text.push_str(text); } else { item.text = text.into(); }
         } else {
-            data.messages.push(AiMessage { id: key.into(), role: role.into(), text: text.into(),
+            data.messages.push(AiMessage { tool_running: false, id: key.into(), role: role.into(), text: text.into(),
                 created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
+        }
+    });
+}
+/// 工具消息写入：除正文外同步维护 `tool_running` 执行态（Codex 单条命令聚合消息、ACP 状态更新）。
+fn message_tool_running(cell: &Cell, key: &str, text: &str, running: bool) {
+    if text.is_empty() { return; }
+    update(cell, |data| {
+        if let Some(item) = data.messages.iter_mut().rev().find(|m| m.id == key) {
+            item.text = text.into();
+            item.tool_running = running;
+        } else {
+            data.messages.push(AiMessage { tool_running: running, id: key.into(), role: "tool".into(), text: text.into(),
+                created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
+        }
+    });
+}
+/// 只翻转已有工具调用消息的运行态（如 Claude 收到 tool_result 后关闭对应 Bash 的转圈），有变化才推送。
+fn set_tool_message_running(cell: &Cell, key: &str, running: bool) {
+    let changed = if let Ok(mut data) = cell.data.lock() {
+        if let Some(item) = data.messages.iter_mut().rev().find(|m| m.id == key) {
+            if item.tool_running != running {
+                item.tool_running = running;
+                touch(&mut data);
+                true
+            } else { false }
+        } else { false }
+    } else { false };
+    if changed { emit_update(cell); }
+}
+fn message_tool_subagent_running(cell: &Cell, key: &str, group: &str, text: &str, agent: &str, running: bool) {
+    if text.is_empty() { return; }
+    update(cell, |data| {
+        if let Some(item) = data.messages.iter_mut().rev().find(|m| m.id == key) {
+            item.text = text.into();
+            item.tool_running = running;
+            item.subagent = Some(agent.into());
+            item.subagent_key = Some(group.into());
+        } else {
+            data.messages.push(AiMessage { tool_running: running, id: key.into(), role: "tool".into(), text: text.into(),
+                created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None,
+                subagent: Some(agent.into()), subagent_key: Some(group.into()), images: Vec::new(), todo: false, system_notice: None });
         }
     });
 }
@@ -247,7 +290,7 @@ fn message_todo(cell: &Cell, key: &str, role: &str, text: &str) {
             item.text = text.into();
             item.todo = true;
         } else {
-            data.messages.push(AiMessage { id: key.into(), role: role.into(), text: text.into(),
+            data.messages.push(AiMessage { tool_running: false, id: key.into(), role: role.into(), text: text.into(),
                 created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None,
                 subagent_key: None, subagent: None, images: Vec::new(), todo: true, system_notice: None });
         }
@@ -499,7 +542,7 @@ fn message_with_skill(cell: &Cell, key: &str, name: &str, text: &str) {
             item.text = text.into();
             item.skill_name = Some(name.into());
         } else {
-            data.messages.push(AiMessage { id: key.into(), role: "user".into(), text: text.into(),
+            data.messages.push(AiMessage { tool_running: false, id: key.into(), role: "user".into(), text: text.into(),
                 created_at: chrono::Utc::now().timestamp_millis(), skill_name: Some(name.into()), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
         }
     });
@@ -513,7 +556,7 @@ fn message_append_quiet(cell: &Cell, key: &str, text: &str) {
         if let Some(item) = data.messages.iter_mut().rev().find(|m| m.id == key) {
             item.text.push_str(text);
         } else {
-            data.messages.push(AiMessage { id: key.into(), role: "assistant".into(), text: text.into(),
+            data.messages.push(AiMessage { tool_running: false, id: key.into(), role: "assistant".into(), text: text.into(),
                 created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
         }
         touch(&mut data);
@@ -530,7 +573,7 @@ fn message_with_subagent(cell: &Cell, key: &str, group: &str, role: &str, text: 
             item.subagent = Some(agent.into());
             item.subagent_key = Some(group.into());
         } else {
-            data.messages.push(AiMessage { id: key.into(), role: role.into(), text: text.into(),
+            data.messages.push(AiMessage { tool_running: false, id: key.into(), role: role.into(), text: text.into(),
                 created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None,
                 subagent: Some(agent.into()), subagent_key: Some(group.into()), images: Vec::new(), todo: false, system_notice: None });
         }
@@ -546,7 +589,7 @@ fn message_sub_quiet(cell: &Cell, key: &str, group: &str, text: &str, agent: &st
             item.text.push_str(text);
             if item.subagent_key.is_none() { item.subagent_key = Some(group.into()); }
         } else {
-            data.messages.push(AiMessage { id: key.into(), role: "assistant".into(), text: text.into(),
+            data.messages.push(AiMessage { tool_running: false, id: key.into(), role: "assistant".into(), text: text.into(),
                 created_at: now, skill_name: None, model_switch: None,
                 subagent: Some(agent.into()), subagent_key: Some(group.into()), images: Vec::new(), todo: false, system_notice: None });
         }
@@ -968,6 +1011,11 @@ struct ClaudeOutputState {
     /// 子代理当前流式消息的 id（parent_tool_use_id → message id）：
     /// content_block 事件不带 message id，只能从 message_start 记住。
     current_sub_messages: HashMap<String, String>,
+    /// 仍在等待 tool_result 的 shell 命令（tool_use_id, subagent parent）：驱动调用卡片运行态，
+    /// 并把 progress / tool_progress 实时输出归属到对应命令。
+    pending_shell_tools: Vec<(String, Option<String>)>,
+    /// tool_use_id → 已累计的命令输出缓冲：CLI 增量 progress 先累积再按全量快照下发，前端无需去重。
+    progress_buffers: HashMap<String, String>,
     response_start: usize,
     response_number: u64,
     response_completed: bool,

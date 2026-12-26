@@ -87,7 +87,7 @@ fn todowrite_result_is_also_marked() {
 
 #[test]
 fn todos_backfill_from_tool_message() {
-    let message = |id: &str, text: &str, todo: bool| AiMessage {
+    let message = |id: &str, text: &str, todo: bool| AiMessage { tool_running: false,
         id: id.into(), role: "tool".into(), text: text.into(), created_at: 0,
         skill_name: None, model_switch: None, subagent_key: None, subagent: None,
         images: Vec::new(), todo, system_notice: None,
@@ -371,7 +371,7 @@ fn task_list_result_realigns_rows() {
 
 #[test]
 fn task_calls_backfill_from_history() {
-    let message = |id: &str, text: &str, todo: bool| AiMessage {
+    let message = |id: &str, text: &str, todo: bool| AiMessage { tool_running: false,
         id: id.into(), role: "tool".into(), text: text.into(), created_at: 0,
         skill_name: None, model_switch: None, subagent_key: None, subagent: None,
         images: Vec::new(), todo, system_notice: None,
@@ -405,7 +405,7 @@ fn task_calls_backfill_from_history() {
 fn task_calls_backfill_from_real_history_shape() {
     // 历史回放里调用与结果是各自独立的条目（`TaskCreate\n{json}` 与 `Task #1 created…`），
     // 且 id 为 `history-{seq}`：这是恢复会话时真正会遇到的形状。
-    let entry = |id: &str, role: &str, text: &str, todo: bool| AiMessage {
+    let entry = |id: &str, role: &str, text: &str, todo: bool| AiMessage { tool_running: false,
         id: id.into(), role: role.into(), text: text.into(), created_at: 0,
         skill_name: None, model_switch: None, subagent_key: None, subagent: None,
         images: Vec::new(), todo, system_notice: None,
@@ -499,7 +499,7 @@ fn persisted_ai_session_round_trip_preserves_disk_fields_and_drops_ephemeral() {
         model: Some("test-model".into()),
         reasoning_effort: Some("xhigh".into()),
         status: "idle".into(),
-        messages: vec![AiMessage {
+        messages: vec![AiMessage { tool_running: false,
             id: "m1".into(),
             role: "user".into(),
             text: "hello".into(),
@@ -966,7 +966,7 @@ fn task_update_matches_real_id_across_turns_and_supports_delete() {
 
 #[test]
 fn task_calls_backfill_multi_turn_with_offset_ids() {
-    let entry = |id: &str, role: &str, text: &str, todo: bool| AiMessage {
+    let entry = |id: &str, role: &str, text: &str, todo: bool| AiMessage { tool_running: false,
         id: id.into(), role: role.into(), text: text.into(), created_at: 0,
         skill_name: None, model_switch: None, subagent_key: None, subagent: None,
         images: Vec::new(), todo, system_notice: None,

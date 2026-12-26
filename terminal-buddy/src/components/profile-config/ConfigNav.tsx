@@ -72,8 +72,6 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
   const removeProfile = useAppStore(s => s.removeProfile);
   const setProfiles = useAppStore(s => s.setProfiles);
   const configPanelVisible = useAppStore(s => s.configPanelVisible);
-  const configSearchQuery = useAppStore(s => s.configSearchQuery);
-  const setConfigSearchQuery = useAppStore(s => s.setConfigSearchQuery);
   const setDragProfileId = useAppStore(s => s.setDragProfileId);
   const openSettingsDialog = useAppStore(s => s.openSettingsDialog);
   const refreshCodexLaunchTargets = useAppStore(s => s.refreshCodexLaunchTargets);
@@ -162,12 +160,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
 
   // Build project nodes and their profiles
   const treeItems = useMemo(() => {
-    let filtered = profiles;
-
-    if (!experimentalProjectTasks && configSearchQuery.trim()) {
-      const query = configSearchQuery.toLowerCase();
-      filtered = profiles.filter(p => p.name.toLowerCase().includes(query));
-    }
+    const filtered = profiles;
 
     // 置顶项单独抽出，聚合到永远位于最顶部的虚拟【置顶】分组（隐藏项目下的置顶配置同样不展示）
     const pinnedItems = filtered.filter(p => p.pinned && !isGroupHidden(hiddenProjects, p.group));
@@ -183,7 +176,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
 
     // Projects are flat entities; unlike legacy groups their names are not slash-separated paths.
     const result: TreeItem[] = projects
-      .filter(project => !isGroupHidden(hiddenProjects, project.name) && (experimentalProjectTasks || !configSearchQuery.trim() || normalItems.some(p => p.group === project.name)))
+      .filter(project => !isGroupHidden(hiddenProjects, project.name))
       .map(project => ({
         id: project.name, label: project.name, isGroup: true,
         children: normalItems.filter(p => p.group === project.name).map(toLeaf),
@@ -210,7 +203,7 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
     }
 
     return result;
-  }, [profiles, projects, configSearchQuery, experimentalProjectTasks, hiddenProjects]);
+  }, [profiles, projects, hiddenProjects]);
 
   const handleToggle = (groupId: string) => {
     setExpandedGroups(prev => {
@@ -539,17 +532,6 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
           {experimentalProjectTasks ? <><Plus aria-hidden="true" /><span>项目</span></> : '+ 项目'}
         </button>
       </div>
-      {!experimentalProjectTasks && (
-        <div className="config-nav-search-bar">
-          <input
-            type="text"
-            className="config-nav-search-input"
-            placeholder="搜索配置..."
-            value={configSearchQuery}
-            onChange={(e) => setConfigSearchQuery(e.target.value)}
-          />
-        </div>
-      )}
       <div className="config-nav-list" onContextMenu={(e) => {
         if ((e.target as HTMLElement).closest('.tree-item, .tab-nav-settings-btn')) return;
         e.preventDefault();

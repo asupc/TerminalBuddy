@@ -79,7 +79,7 @@ function desktopWithProject(project, availability = { claude: true, codex: true,
   const state = {
     profiles: [profile], projects: [project], sessions: [], agentTabs: [],
     gitChangesTab: null, gitHistoryTab: null, scheduledTasksTabOpen: false, claudeReplayTabs: [],
-    selectedProfileId: null, configPanelVisible: true, configSearchQuery: '',
+    selectedProfileId: null, configPanelVisible: true,
     refreshClaudeLaunchTargets: async () => {}, refreshCodexLaunchTargets: async () => {},
     selectProfile() {}, removeProfile() {}, setProfiles() {}, setConfigSearchQuery() {},
     setDragProfileId() {}, setProviderSettingsTab: source => settings.push(source),
