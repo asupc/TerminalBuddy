@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, ChevronDown, ChevronUp, GitBranch, Timer, Wrench } from 'lucide-react';
-import type { AiAgent, AiTodo } from '../../services/tauri';
+import { aiSessionWorktreeDiff, aiSessionWorktreeMerge, type AiAgent, type AiTodo, type AiWorktreeDiffResult } from '../../services/tauri';
 import { AgentIcon } from './AgentIcon';
 import { durationText } from './AgentChips';
 import './AgentChat-mission.css';
@@ -86,6 +86,10 @@ export function MissionHud({
   );
   const [expanded, setExpanded] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [diffPanel, setDiffPanel] = useState<{ title: string; loading: boolean; data?: AiWorktreeDiffResult; error?: string } | null>(null);
+  const [confirmMergeTaskId, setConfirmMergeTaskId] = useState<string | null>(null);
+  const [mergingTaskId, setMergingTaskId] = useState<string | null>(null);
+  const [mergeNotice, setMergeNotice] = useState<string | null>(null);
 
   const anyActive = delegated.some(a => delegatedVisualStatus(a) === 'running' || delegatedVisualStatus(a) === 'approval')
     || sessionStatus === 'running' || sessionStatus === 'approval';
@@ -217,18 +221,83 @@ export function MissionHud({
                         <span title="工具调用次数"><Wrench size={11} aria-hidden="true" /> {agent.toolUses}</span>
                       )}
                     </span>
-                    <button
-                      type="button"
-                      className={`agent-mission-card-btn${st === 'approval' ? ' warn' : ''}`}
-                      onClick={() => onOpenAgent(agent)}
-                    >
-                      {st === 'approval' ? '去审批' : '查看'}
-                    </button>
+                    <span className="agent-mission-card-btns">
+                      {agent.worktreeIsolated && agent.childSessionId && (
+                        <>
+                          <button
+                            type="button"
+                            className="agent-mission-card-btn"
+                            onClick={() => {
+                              const cid = agent.childSessionId!;
+                              setDiffPanel({ title: `${agent.name}`, loading: true });
+                              aiSessionWorktreeDiff(cid)
+                                .then(data => setDiffPanel({ title: `${data.branch} → ${data.baseBranch ?? ''}`, loading: false, data }))
+                                .catch(err => setDiffPanel({ title: agent.name, loading: false, error: String(err) }));
+                            }}
+                          >
+                            分支 Diff
+                          </button>
+                          <button
+                            type="button"
+                            className={`agent-mission-card-btn${confirmMergeTaskId === agent.taskId ? ' warn' : ''}`}
+                            disabled={mergingTaskId === agent.taskId || st === 'running' || st === 'approval'}
+                            title="将该 Worktree 分支合并回基线分支（需无未提交修改且主仓库在基线分支）"
+                            onClick={() => {
+                              const cid = agent.childSessionId!;
+                              if (confirmMergeTaskId !== agent.taskId) {
+                                setConfirmMergeTaskId(agent.taskId);
+                                window.setTimeout(() => setConfirmMergeTaskId(cur => cur === agent.taskId ? null : cur), 5_000);
+                                return;
+                              }
+                              setConfirmMergeTaskId(null);
+                              setMergingTaskId(agent.taskId);
+                              setMergeNotice(null);
+                              aiSessionWorktreeMerge(cid)
+                                .then(msg => setMergeNotice(`合并成功：${msg}`))
+                                .catch(err => setMergeNotice(`合并失败：${String(err)}`))
+                                .finally(() => setMergingTaskId(null));
+                            }}
+                          >
+                            {mergingTaskId === agent.taskId ? '合并中…' : confirmMergeTaskId === agent.taskId ? '确认合并' : '合并分支'}
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className={`agent-mission-card-btn${st === 'approval' ? ' warn' : ''}`}
+                        onClick={() => onOpenAgent(agent)}
+                      >
+                        {st === 'approval' ? '去审批' : '查看'}
+                      </button>
+                    </span>
                   </div>
                 </div>
               );
             })}
           </div>
+
+          {(diffPanel || mergeNotice) && (
+            <div className="agent-mission-wt-panel">
+              <div className="agent-mission-wt-panel-head">
+                <span>{mergeNotice || `分支 Diff：${diffPanel?.title ?? ''}`}</span>
+                {diffPanel && (
+                  <button type="button" className="agent-mission-card-btn" onClick={() => setDiffPanel(null)}>关闭</button>
+                )}
+              </div>
+              {mergeNotice && (
+                <div className="agent-mission-wt-merge-note">{mergeNotice}</div>
+              )}
+              {diffPanel?.loading && <div className="agent-mission-wt-diff">正在读取分支差异…</div>}
+              {diffPanel?.error && <div className="agent-mission-wt-diff error">{diffPanel.error}</div>}
+              {diffPanel?.data && (
+                <pre className="agent-mission-wt-diff">
+                  {diffPanel.data.stat ? `${diffPanel.data.stat}
+
+` : ''}{diffPanel.data.diff || '（相对基线分支暂无文件差异）'}
+                </pre>
+              )}
+            </div>
+          )}
 
           {(todos.length > 0 || delegated.length > 0) && (
             <div className="agent-mission-todos">

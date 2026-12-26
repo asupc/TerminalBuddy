@@ -109,6 +109,18 @@ pub async fn ai_session_handoff(
     claude_task(move || service::handoff_provider(&id, &desktop_owner(), &target_agent, &provider_id, &model)).await
 }
 
+/// 读取会话独立 Worktree 相对基线分支的 Diff 摘要与全文。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_session_worktree_diff(id: String) -> Result<serde_json::Value, String> {
+    claude_task(move || service::worktree_diff_detail(&id, &desktop_owner())).await
+}
+
+/// 将会话独立 Worktree 分支一键合并回基线分支并清理临时工作副本。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_session_worktree_merge(id: String) -> Result<String, String> {
+    claude_task(move || service::merge_worktree_into_origin(&id, &desktop_owner())).await
+}
+
 /// 执行会话级快捷指令（compact / clear）。
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ai_session_command(id: String, command: String) -> Result<AiSession, String> {

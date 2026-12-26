@@ -37,6 +37,7 @@ import { SlashCompletions, type SlashCommandItem } from './SlashCompletions';
 import { MentionCompletions, type ActiveMention, type MentionCandidate } from './MentionCompletions';
 import { AgentIcon } from './AgentIcon';
 import { AGENT_DISPLAY_NAMES, type DraftAgentMode } from './agentDispatchDraft';
+import type { DispatchTemplate } from './dispatchTemplates';
 import { compact, contextPercent, contextSummary } from './UsagePanel';
 import { getAppSettings, saveAppSettings } from '../../utils/settings';
 
@@ -107,6 +108,9 @@ interface ChatComposerProps {
   onCompositionStart: () => void;
   onCompositionEnd: () => void;
   onTriggerAtMention: () => void;
+  dispatchTemplates?: DispatchTemplate[];
+  onPickDispatchTemplate?: (prompt: string) => void;
+  onSaveDispatchTemplate?: (name: string) => Promise<void> | void;
   onSend: (steer?: boolean) => void;
   onSteerFirstPending: () => void;
   onStop: () => void;
@@ -364,6 +368,9 @@ export function ChatComposer({
   onCompositionStart,
   onCompositionEnd,
   onTriggerAtMention,
+  dispatchTemplates = [],
+  onPickDispatchTemplate,
+  onSaveDispatchTemplate,
   onSend,
   onSteerFirstPending,
   onStop,
@@ -379,6 +386,8 @@ export function ChatComposer({
   fileInputRef,
 }: ChatComposerProps) {
   const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const [templateSaveName, setTemplateSaveName] = useState('');
   // 自适应输入高度：单行起步，随草稿自然撑高并在 MAX_TEXTAREA_HEIGHT 后内部滚动；
   // 用户手动拖拽设定 inputHeight 后固定为该高度，仅调整输入框部分。
   const [composerWidth, setComposerWidth] = useState<number | null>(
@@ -912,6 +921,63 @@ export function ChatComposer({
               >
                 <AtSign aria-hidden="true" />
               </button>
+              <span className="agent-dispatch-template-anchor">
+                <button
+                  type="button"
+                  className={`agent-composer-icon-btn${templateMenuOpen ? ' active' : ''}`}
+                  title="多 Agent 编排模板（一键填入规划 / 实施 / 审核标准流程）"
+                  aria-label="多 Agent 编排模板"
+                  aria-expanded={templateMenuOpen}
+                  onClick={() => setTemplateMenuOpen(open => !open)}
+                >
+                  <Layers aria-hidden="true" />
+                </button>
+                {templateMenuOpen && (
+                  <div className="agent-dispatch-template-menu" role="menu" aria-label="编排模板列表">
+                    <div className="agent-dispatch-template-head">快捷编排模板</div>
+                    {dispatchTemplates.map(tpl => (
+                      <button
+                        key={tpl.name}
+                        type="button"
+                        role="menuitem"
+                        className="agent-dispatch-template-item"
+                        onClick={() => {
+                          onPickDispatchTemplate?.(tpl.prompt);
+                          setTemplateMenuOpen(false);
+                        }}
+                      >
+                        <span className="agent-dispatch-template-name">/{tpl.name} · {tpl.label}</span>
+                        <span className="agent-dispatch-template-desc">{tpl.description}</span>
+                      </button>
+                    ))}
+                    {onSaveDispatchTemplate && draft.trim() && (
+                      <div className="agent-dispatch-template-save" onClick={event => event.stopPropagation()}>
+                        <input
+                          type="text"
+                          value={templateSaveName}
+                          placeholder="自定义模板名（英文/数字）"
+                          aria-label="自定义模板名称"
+                          onChange={event => setTemplateSaveName(event.target.value)}
+                        />
+                        <button
+                          type="button"
+                          disabled={!templateSaveName.trim()}
+                          onClick={() => {
+                            const name = templateSaveName.trim();
+                            if (!name) return;
+                            void Promise.resolve(onSaveDispatchTemplate(name)).then(() => {
+                              setTemplateSaveName('');
+                              setTemplateMenuOpen(false);
+                            });
+                          }}
+                        >
+                          存草稿为模板
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </span>
               <button
                 type="button"
                 className="agent-composer-icon-btn"

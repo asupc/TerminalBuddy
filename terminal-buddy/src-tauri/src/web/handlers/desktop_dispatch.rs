@@ -98,6 +98,22 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
             let model = argument::<String>(&args, "model")?;
             run(move || crate::services::ai_chat_service::handoff_provider(&id, &owner, &target_agent, &provider_id, &model)).await
         }
+        "ai_session_worktree_diff" => {
+            let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                crate::web::handlers::ensure_project_scope(&session.project_path)?;
+                crate::services::ai_chat_service::worktree_diff_detail(&id, &owner).map_err(ApiError::BadRequest)
+            }).await
+        }
+        "ai_session_worktree_merge" => {
+            let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                crate::web::handlers::ensure_project_scope(&session.project_path)?;
+                crate::services::ai_chat_service::merge_worktree_into_origin(&id, &owner).map_err(ApiError::BadRequest)
+            }).await
+        }
         "ai_session_command" => {
             let (owner, id, command) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<String>(&args, "command")?);
             run_api(move || {

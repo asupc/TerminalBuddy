@@ -21,6 +21,8 @@ import {
   aiSessionWarmup,
   aiSessionHandoff,
   aiCatalog,
+  readClientData,
+  writeClientData,
   aiSessionSetPermissionMode,
   aiSessionSetPlanMode,
   aiSessionCommand,
@@ -49,6 +51,15 @@ import { handoffNativeSessionToTerminal } from '../../utils/agentTerminalHandoff
 import { AgentMessageList, type AgentMessageListHandle, type ChatBlock } from './AgentMessageList';
 import { AgentDrawer } from './AgentDrawer';
 import { MissionHud } from './MissionHud';
+import {
+  BUILTIN_DISPATCH_TEMPLATES,
+  DISPATCH_TEMPLATES_STORAGE_KEY,
+  extractCustomTemplates,
+  matchDispatchTemplateSlash,
+  mergeCustomTemplates,
+  sanitizeTemplateName,
+  type DispatchTemplate,
+} from './dispatchTemplates';
 import { ArtifactPreviewPanel } from '../preview/ArtifactPreviewPanel';
 import { detectPreviewFileKind, isPreviewableFilePath, resolveSessionFilePath, type PreviewTarget } from '../../services/preview';
 import { resolveChatFileTarget } from './chatFileOpen';
@@ -503,6 +514,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const [mentionLoading, setMentionLoading] = useState(false);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionCatalog, setMentionCatalog] = useState<AiCatalog | null>(() => mentionCatalogCache);
+  const [dispatchTemplates, setDispatchTemplates] = useState<DispatchTemplate[]>(() => [...BUILTIN_DISPATCH_TEMPLATES]);
   const [textMentionOnly, setTextMentionOnly] = useState(false);
   const [forceInlineMention, setForceInlineMention] = useState(false);
   const [pickedHandoffMeta, setPickedHandoffMeta] = useState<{ agent: 'claude' | 'codex' | 'antigravity'; providerId?: string; model?: string } | null>(null);
@@ -917,12 +929,32 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
 
   const slashItems = useMemo(() => {
     if (!activeSlash) return [];
-    return filterSlashCommands(slashCatalog, activeSlash.query);
-  }, [activeSlash, slashCatalog]);
+    const base = filterSlashCommands(slashCatalog, activeSlash.query);
+    const q = activeSlash.query.trim().toLowerCase();
+    const templateItems = dispatchTemplates
+      .filter(tpl => !q || tpl.name.toLowerCase().includes(q) || tpl.label.toLowerCase().includes(q))
+      .filter(tpl => !base.some(item => item.name.toLowerCase() === tpl.name.toLowerCase()))
+      .map(tpl => ({ name: tpl.name, group: 'template' as const, description: `【编排模板】${tpl.label}` }));
+    return [...templateItems, ...base];
+  }, [activeSlash, slashCatalog, dispatchTemplates]);
 
   useEffect(() => { setSlashIndex(0); }, [activeSlash?.query, activeSlash?.start]);
 
   const pickSlash = useCallback((command: string) => {
+    const tpl = dispatchTemplates.find(item => item.name.toLowerCase() === command.toLowerCase());
+    if (tpl) {
+      setDraft(tpl.prompt);
+      setActiveSlash(null);
+      setActiveMention(null);
+      window.requestAnimationFrame(() => {
+        const el = inputRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(tpl.prompt.length, tpl.prompt.length);
+        }
+      });
+      return;
+    }
     const slashToken = `/${command} `;
     const range = activeSlash ?? detectActiveSlash(draft, draft.length);
     const nextDraft = range
@@ -938,7 +970,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         el.setSelectionRange(nextCursor, nextCursor);
       }
     });
-  }, [activeSlash, draft, setDraft]);
+  }, [activeSlash, draft, setDraft, dispatchTemplates]);
 
   /** 粘贴 / 选择图片后先在输入框上方预览，发送时再随消息一起提交。 */
   const addImages = useCallback(async (files: File[]) => {
@@ -1173,6 +1205,15 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     })
   ), [tab.key, addFilePathAttachments]);
 
+  // 加载自定义编排模板（与内置模板合并，持久化走 ClientData 而非 localStorage）。
+  useEffect(() => {
+    let cancelled = false;
+    readClientData(DISPATCH_TEMPLATES_STORAGE_KEY)
+      .then(raw => { if (!cancelled) setDispatchTemplates(mergeCustomTemplates(raw)); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
   // 加载供应商/模型目录用于 `@` Agent/模型补全（模块级缓存，多标签共享一次请求）。
   useEffect(() => {
     if (mentionCatalogCache) {
@@ -1304,7 +1345,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   }, [tab.provider, tab.sessionId, session?.id, session?.configOptions?.length, probeConfigOptions]);
 
   const send = useCallback(async (steer = false) => {
-    const rawText = draft.trim();
+    const rawText = (matchDispatchTemplateSlash(draft, dispatchTemplates) ?? draft).trim();
     const images = draftImages;
     const files = attachedFiles;
     if ((!rawText && images.length === 0 && files.length === 0) || sending) return;
@@ -1391,7 +1432,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     } finally {
       setSending(false);
     }
-  }, [draft, draftImages, attachedFiles, replyTo, editingMessage, sending, session, tab.sessionId, tab.key, forceInlineMention, textMentionOnly, pickedHandoffMeta, setDraft, setDraftImages, stripAnswered]);
+  }, [draft, draftImages, attachedFiles, replyTo, editingMessage, sending, session, tab.sessionId, tab.key, forceInlineMention, textMentionOnly, pickedHandoffMeta, dispatchTemplates, setDraft, setDraftImages, stripAnswered]);
 
   const flushAll = useCallback(() => {
     void aiSessionFlushAll(tab.sessionId)
@@ -1650,6 +1691,36 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       }
     });
   }, [draft, setDraft]);
+
+  const pickDispatchTemplate = useCallback((promptText: string) => {
+    setDraft(promptText);
+    setActiveSlash(null);
+    setActiveMention(null);
+    setTextMentionOnly(false);
+    window.requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(promptText.length, promptText.length);
+      }
+    });
+  }, [setDraft]);
+
+  const saveDispatchTemplate = useCallback(async (rawName: string) => {
+    const name = sanitizeTemplateName(rawName);
+    if (!name) return;
+    const promptText = draft.trim();
+    if (!promptText) return;
+    let prevCustomRaw: string | null = null;
+    try { prevCustomRaw = await readClientData(DISPATCH_TEMPLATES_STORAGE_KEY); } catch { prevCustomRaw = null; }
+    const all = mergeCustomTemplates(prevCustomRaw);
+    const custom = extractCustomTemplates(all).filter(t => t.name !== name);
+    custom.push({ name, label: rawName.trim(), description: '自定义多 Agent 编排模板', prompt: promptText });
+    const payload = JSON.stringify(custom);
+    await writeClientData(DISPATCH_TEMPLATES_STORAGE_KEY, payload);
+    setDispatchTemplates(mergeCustomTemplates(payload));
+    useAppStore.getState().showToast(`已保存编排模板 /${name}`, 'success');
+  }, [draft]);
 
   const handleDraftChange = useCallback((nextVal: string, cursor: number) => {
     historyIndexRef.current = -1;
@@ -2686,6 +2757,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         onCompositionStart={() => { composing.current = true; }}
         onCompositionEnd={() => { composing.current = false; }}
         onTriggerAtMention={triggerAtMention}
+        dispatchTemplates={dispatchTemplates}
+        onPickDispatchTemplate={pickDispatchTemplate}
+        onSaveDispatchTemplate={saveDispatchTemplate}
         onSend={steer => { void send(steer); }}
         onSteerFirstPending={handleSteerFirstPending}
         onStop={stop}

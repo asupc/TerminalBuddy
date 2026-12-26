@@ -442,6 +442,22 @@ fn sync_stamps() -> &'static Mutex<HashMap<String, String>> {
 
 /// 子会话状态同步钩子：由 `emit_update` 统一调用（不要求 AppHandle，单测同样生效）。
 /// 内部严格无嵌套锁：先取子快照释放子锁，再更新父 agents 并释放父锁，最后处理唤醒。
+struct DelegatedEventSnapshot {
+    origin: AiDelegationOrigin,
+    child_id: String,
+    owner: String,
+    child_title: String,
+    provider: String,
+    child_status: String,
+    approval_count: usize,
+    summary: Option<String>,
+    error_text: Option<String>,
+    business_question: Option<String>,
+    action: Option<String>,
+    tool_count: i64,
+    result_acked: bool,
+}
+
 fn on_delegated_session_event(cell: &Cell) {
     let snapshot = {
         let Ok(data) = cell.data.lock() else { return };
@@ -450,41 +466,52 @@ fn on_delegated_session_event(cell: &Cell) {
         let summary = if terminal { last_assistant_text(&data).or_else(|| data.error.clone()) } else { None };
         let action = if terminal { None } else { current_tool_action(&data) };
         let tool_count = data.messages.iter().filter(|m| m.role == "tool" && !m.todo).count() as i64;
-        (
-            origin.clone(), data.id.clone(), data.owner.clone(), data.title.clone(), data.provider.clone(),
-            data.status.clone(), data.approvals.len(), summary, action, tool_count, origin.result_acked,
-        )
+        let business_question = business_question_summary(&data.approvals);
+        DelegatedEventSnapshot {
+            origin: origin.clone(),
+            child_id: data.id.clone(),
+            owner: data.owner.clone(),
+            child_title: data.title.clone(),
+            provider: data.provider.clone(),
+            child_status: data.status.clone(),
+            approval_count: data.approvals.len(),
+            summary,
+            error_text: data.error.clone(),
+            business_question,
+            action,
+            tool_count,
+            result_acked: origin.result_acked,
+        }
     };
-    let (origin, child_id, owner, child_title, provider, child_status, approval_count, summary, action, tool_count, result_acked) = snapshot;
-    let has_approval = child_status == "approval" || approval_count > 0;
-    let mapped_status = mapped_child_agent_status(&child_status).to_string();
+    let has_approval = snapshot.child_status == "approval" || snapshot.approval_count > 0;
+    let mapped_status = mapped_child_agent_status(&snapshot.child_status).to_string();
 
-    let stamp = format!("{mapped_status}|{has_approval}|{action:?}|{}|{result_acked}", summary.as_deref().map(|s| s.len()).unwrap_or(0));
+    let stamp = format!("{mapped_status}|{has_approval}|{:?}|{}|{}", snapshot.action, snapshot.summary.as_deref().map(|s| s.len()).unwrap_or(0), snapshot.result_acked);
     let prev_stamp = sync_stamps().lock().ok().and_then(|mut map| {
-        let prev = map.get(&child_id).cloned();
-        map.insert(child_id.clone(), stamp.clone());
+        let prev = map.get(&snapshot.child_id).cloned();
+        map.insert(snapshot.child_id.clone(), stamp.clone());
         prev
     });
     if prev_stamp.as_deref() == Some(stamp.as_str()) { return; }
 
     let now = chrono::Utc::now().timestamp_millis();
     let mut parent_available = false;
-    if let Ok(parent_cell) = load(&origin.parent_session_id, &owner) {
+    if let Ok(parent_cell) = load(&snapshot.origin.parent_session_id, &snapshot.owner) {
         parent_available = true;
         if let Ok(mut pd) = parent_cell.data.lock() {
-            if let Some(agent) = pd.agents.iter_mut().find(|a| a.task_id == origin.task_id || a.child_session_id.as_deref() == Some(child_id.as_str())) {
+            if let Some(agent) = pd.agents.iter_mut().find(|a| a.task_id == snapshot.origin.task_id || a.child_session_id.as_deref() == Some(snapshot.child_id.as_str())) {
                 agent.status = mapped_status.clone();
-                agent.current_action = action;
-                agent.tool_uses = Some(tool_count.max(agent.tool_uses.unwrap_or(0)));
+                agent.current_action = snapshot.action.clone();
+                agent.tool_uses = Some(snapshot.tool_count.max(agent.tool_uses.unwrap_or(0)));
                 agent.has_pending_approval = has_approval;
                 agent.last_activity_at = Some(now);
                 if mapped_status != "running" {
                     agent.ended_at.get_or_insert(now);
                     agent.duration_ms = Some(now - agent.started_at);
-                    if let Some(s) = summary.as_deref() { agent.summary = Some(truncate_handoff_preview(s, 4_000)); }
+                    if let Some(s) = snapshot.summary.as_deref() { agent.summary = Some(truncate_handoff_preview(s, 4_000)); }
                 }
                 if has_approval {
-                    agent.current_action = Some("等待用户审批工具调用".into());
+                    agent.current_action = Some(if snapshot.business_question.is_some() { "等待业务澄清回复" } else { "等待用户审批工具调用" }.into());
                 }
                 touch(&mut pd);
                 let _ = persist_data(&parent_cell, &pd);
@@ -495,17 +522,270 @@ fn on_delegated_session_event(cell: &Cell) {
 
     if has_approval && !prev_stamp.as_deref().unwrap_or("").contains("|true|") {
         crate::services::app_notification_service::AppNotificationService::publish_delegation_approval(
-            &child_id, &provider, &child_title,
+            &snapshot.child_id, &snapshot.provider, &snapshot.child_title,
         );
     }
 
-    if parent_available
-        && DELEGATION_TERMINAL_CHILD_STATUSES.contains(&child_status.as_str())
-        && origin.wake_mode == "async"
-        && !result_acked
-    {
-        if let Err(error) = wake_parent_once(cell, &owner, &origin) {
-            eprintln!("[Delegation] 唤醒父会话 {} 失败: {}", origin.parent_session_id, error);
+    // Phase 3：子会话业务澄清提问优先上浮给主控代答（不消费结果 ack，保留人工兜底与最终唤醒）。
+    if snapshot.origin.wake_mode == "async" {
+        match (&snapshot.business_question, has_approval) {
+            (Some(question), true) => forward_business_question_once(cell, &snapshot, question),
+            _ => clear_question_forward_key(&snapshot.child_id),
         }
     }
+
+    // Phase 3：429 / overloaded 自动退避重试，重试期间暂不唤醒主控报瞬时错误；预算耗尽后才回流。
+    if snapshot.child_status == "error"
+        && snapshot.error_text.as_deref().is_some_and(is_rate_limit_error)
+        && snapshot.origin.wake_mode == "async"
+    {
+        if schedule_rate_limit_retry(&snapshot.child_id, &snapshot.owner) {
+            return;
+        }
+    }
+
+    if parent_available
+        && DELEGATION_TERMINAL_CHILD_STATUSES.contains(&snapshot.child_status.as_str())
+        && snapshot.origin.wake_mode == "async"
+        && !snapshot.result_acked
+    {
+        if let Err(error) = wake_parent_once(cell, &snapshot.owner, &snapshot.origin) {
+            eprintln!("[Delegation] 唤醒父会话 {} 失败: {}", snapshot.origin.parent_session_id, error);
+        }
+    }
+}
+
+/// 业务澄清类审批：有非空 `questions` 且不是 ExitPlanMode 或 URL 授权链接。
+pub(crate) fn business_question_summary(approvals: &[AiApproval]) -> Option<String> {
+    let mut lines = Vec::new();
+    for approval in approvals {
+        if approval.details["toolName"].as_str() == Some("ExitPlanMode") { continue; }
+        if approval.details["input"]["url"].as_str().is_some_and(|u| !u.trim().is_empty()) { continue; }
+        let Some(questions) = approval.details["questions"].as_array() else { continue };
+        for q in questions {
+            let text = q["question"].as_str().or_else(|| q["title"].as_str()).unwrap_or("").trim();
+            if !text.is_empty() { lines.push(text.to_string()); }
+        }
+    }
+    if lines.is_empty() { None } else { Some(lines.join("\n")) }
+}
+
+fn question_forward_keys() -> &'static Mutex<HashMap<String, String>> {
+    static KEYS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    KEYS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn clear_question_forward_key(child_id: &str) {
+    if let Ok(mut map) = question_forward_keys().lock() { map.remove(child_id); }
+}
+
+fn forward_business_question_once(_child_cell: &Cell, snapshot: &DelegatedEventSnapshot, question: &str) {
+    let key = question.to_string();
+    let is_new = question_forward_keys().lock().map(|mut map| {
+        if map.get(&snapshot.child_id).map(String::as_str) == Some(key.as_str()) { false }
+        else { map.insert(snapshot.child_id.clone(), key); true }
+    }).unwrap_or(false);
+    if !is_new { return; }
+
+    let preview = truncate_handoff_preview(question, 240);
+    if let Ok(parent_cell) = load(&snapshot.origin.parent_session_id, &snapshot.owner) {
+        if let Ok(mut pdata) = parent_cell.data.lock() {
+            pdata.messages.push(AiMessage { tool_running: false,
+                id: format!("sys-question-{}", Uuid::new_v4().simple()),
+                role: "system".into(),
+                text: format!("子任务「{}」请求业务澄清", snapshot.child_title),
+                created_at: chrono::Utc::now().timestamp_millis(),
+                skill_name: None, subagent: None, subagent_key: None, model_switch: None,
+                images: Vec::new(), todo: false,
+                system_notice: Some(AiSystemNotice {
+                    kind: "delegationQuestion".into(),
+                    title: format!("子任务「{}」提出业务问题（已同步主控尝试代答）", snapshot.child_title),
+                    detail: Some(preview.clone()),
+                    decision: None,
+                    child_session_id: Some(snapshot.child_id.clone()),
+                }),
+                agent_provider: None,
+            });
+            touch(&mut pdata);
+            let _ = persist_data(&parent_cell, &pdata);
+        }
+        emit_update(&parent_cell);
+    }
+
+    let prompt = format!(
+        "<delegation_question task_id=\"{}\" child_session_id=\"{}\">\n你派发的委托子任务「{}」正在等待非权限类的业务澄清（不涉及工具权限审批）。子会话提出的问题：\n\n{}\n</delegation_question>\n\n请结合用户最初需求与项目约定判断：\n1. 若答案明确，可调用 tb_session_send({{\"sessionId\":\"{}\",\"text\":\"答案：...\"}}) 向子会话补充指引；\n2. 若问题需要用户拍板或存在多个合理选项，请勿擅自替用户决定，直接结束本回合并在回复中说明问题，提醒用户在顶部任务看板或抽屉内点击「去审批」作答（提问卡片会一直保留供人工处理）。",
+        snapshot.origin.task_id, snapshot.child_id, snapshot.child_title, question, snapshot.child_id,
+    );
+    let _ = send(&snapshot.origin.parent_session_id, &snapshot.owner, SendAiMessage {
+        text: prompt,
+        request_id: Uuid::new_v4().to_string(),
+        steer: false,
+        images: Vec::new(),
+        target_handoff: None,
+    });
+}
+
+fn rate_retry_counts() -> &'static Mutex<HashMap<String, u32>> {
+    static MAP: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn is_rate_limit_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    ["429", "overloaded", "rate limit", "rate_limit", "too many requests", "负载过高", "限流"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+/// 尝试为遇到限流的子会话安排一次后台退避重试；返回 true 表示已安排（本轮暂缓唤醒父会话）。
+fn schedule_rate_limit_retry(child_id: &str, owner: &str) -> bool {
+    let attempt = {
+        let Ok(mut map) = rate_retry_counts().lock() else { return false };
+        let next = map.get(child_id).copied().unwrap_or(0) + 1;
+        if next > 2 { return false; }
+        map.insert(child_id.to_string(), next);
+        next
+    };
+    let child_id = child_id.to_string();
+    let owner = owner.to_string();
+    RUNNING.fetch_add(1, Ordering::Relaxed);
+    let spawn_res = thread::Builder::new().name("delegation-rate-retry".into()).spawn(move || {
+        let _task = RunningTask;
+        thread::sleep(Duration::from_secs(15 * u64::from(attempt)));
+        let Ok(cell) = load(&child_id, &owner) else { return };
+        {
+            let Ok(mut data) = cell.data.lock() else { return };
+            // 用户已停止、重启或手动发消息时不插手重试。
+            if data.status != "error" || data.delegated_from.is_none() { return; }
+            if data.error.as_deref().is_some_and(|e| !is_rate_limit_error(e)) { return; }
+            if let Some(origin) = data.delegated_from.as_mut() {
+                origin.result_acked = false;
+                origin.wake_mode = "async".into();
+            }
+            touch(&mut data);
+            let _ = persist_data(&cell, &data);
+        }
+        emit_update(&cell);
+        let _ = send(&child_id, &owner, SendAiMessage {
+            text: "上一次执行遇到模型服务限流（429/overloaded），系统已自动退避重试。请继续完成当前子任务并给出最终报告。".into(),
+            request_id: Uuid::new_v4().to_string(),
+            steer: false,
+            images: Vec::new(),
+            target_handoff: None,
+        });
+    });
+    if spawn_res.is_err() {
+        RUNNING.fetch_sub(1, Ordering::Relaxed);
+        return false;
+    }
+    true
+}
+
+/// 读取 Worktree 子会话相对基线分支的完整 Diff（含已提交与未提交改动）及 `--stat` 摘要。
+pub fn worktree_diff_detail(id: &str, owner: &str) -> Result<Value> {
+    let cell = load(id, owner)?;
+    let wt = {
+        let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        data.worktree.clone().ok_or("该会话未启用 Worktree 隔离")?
+    };
+    let base = wt.base_branch.as_deref().filter(|s| !s.is_empty()).unwrap_or("HEAD");
+    let run_git = |args: &[&str]| -> Result<String> {
+        let out = git_command().args(args).output().map_err(|e| format!("执行 git 失败：{e}"))?;
+        if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).to_string()) }
+        else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+    };
+    let wt_path = PathService::normalize_child_process_path_str(&wt.path);
+    let stat = run_git(&["-C", &wt_path, "diff", "--stat", base]).unwrap_or_default();
+    let full_diff = run_git(&["-C", &wt_path, "diff", base])?;
+    let status_short = run_git(&["-C", &wt_path, "status", "--short"]).unwrap_or_default();
+    let total_chars = full_diff.chars().count();
+    let truncated = total_chars > 40_000;
+    let diff = if truncated { format!("{}…(Diff 过长已截断，共 {total_chars} 字符)", full_diff.chars().take(40_000).collect::<String>()) } else { full_diff };
+    Ok(json!({
+        "branch": wt.branch,
+        "baseBranch": wt.base_branch,
+        "path": wt_path,
+        "stat": stat.trim(),
+        "diff": diff,
+        "uncommittedLines": status_short.lines().filter(|l| !l.trim().is_empty()).count(),
+        "truncated": truncated,
+    }))
+}
+
+/// 将 Worktree 子会话分支一键合并回基线分支（前置校验干净与主仓库分支一致，冲突自动回滚），随后移除工作副本。
+pub fn merge_worktree_into_origin(id: &str, owner: &str) -> Result<String> {
+    let cell = load(id, owner)?;
+    let wt = {
+        let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+        let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping") {
+            return Err("子会话仍在执行中，请等待完成或停止后再合并分支".into());
+        }
+        // 退休常驻空闲 worker，释放其对 Worktree 目录的工作目录占用（Windows 目录占用保护）。
+        if let Some(worker) = control.take() {
+            worker.signal.stop();
+            let _ = worker.tx.send(Control::Retire);
+        }
+        data.worktree.clone().ok_or("该会话未启用 Worktree 隔离（或已合并移除）")?
+    };
+    let wt_path = PathService::normalize_child_process_path_str(&wt.path);
+    let git_out = |args: &[&str]| -> Result<std::process::Output> {
+        git_command().args(args).output().map_err(|e| format!("执行 git 失败：{e}"))
+    };
+    let porcelain = git_out(&["-C", &wt_path, "status", "--porcelain"])?;
+    if !porcelain.status.success() {
+        return Err("无法读取 Worktree Git 状态，目录可能已被移动或清理".into());
+    }
+    if !String::from_utf8_lossy(&porcelain.stdout).trim().is_empty() {
+        return Err("Worktree 仍有未提交修改，请先让子会话提交或清理后再合并".into());
+    }
+    let current_out = git_out(&["-C", &wt.origin_repo, "rev-parse", "--abbrev-ref", "HEAD"])?;
+    let current_branch = String::from_utf8_lossy(&current_out.stdout).trim().to_string();
+    let base = wt.base_branch.clone().unwrap_or(current_branch.clone());
+    if current_branch != base {
+        return Err(format!("主仓库当前分支为「{current_branch}」，与隔离基线分支「{base}」不一致，请先切回 {base} 后再合并"));
+    }
+    // 检查是否有相对基线分支的新提交，没有提交也允许合并（可能是仅未提交被用户手动提交后无差异）。
+    let merge_msg = format!("Merge delegated branch {} into {}", wt.branch, base);
+    let merged = git_out(&["-C", &wt.origin_repo, "merge", "--no-ff", "-m", &merge_msg, &wt.branch])?;
+    if !merged.status.success() {
+        let detail = format!("{}{}", String::from_utf8_lossy(&merged.stdout), String::from_utf8_lossy(&merged.stderr));
+        let _ = git_out(&["-C", &wt.origin_repo, "merge", "--abort"]);
+        return Err(format!("合并分支 {} 出现冲突或失败，已自动回滚 merge，未污染主仓库。详情：{}", wt.branch, detail.trim().chars().take(500).collect::<String>()));
+    }
+    let head_out = git_out(&["-C", &wt.origin_repo, "rev-parse", "--short", "HEAD"])?;
+    let head_sha = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
+    let removed = git_out(&["-C", &wt.origin_repo, "worktree", "remove", &wt_path])?;
+    let removed_note = if removed.status.success() { "，已清理临时工作副本" } else { "（分支已合并保留，临时工作副本清理未完成可手动 git worktree prune）" };
+    {
+        let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        data.worktree = None;
+        data.messages.push(AiMessage { tool_running: false,
+            id: format!("sys-wt-merge-{}", Uuid::new_v4().simple()),
+            role: "system".into(),
+            text: format!("已将隔离分支 {} 合并至 {base}（提交 {head_sha}）{removed_note}", wt.branch),
+            created_at: chrono::Utc::now().timestamp_millis(),
+            skill_name: None, subagent: None, subagent_key: None, model_switch: None,
+            images: Vec::new(), todo: false, system_notice: None, agent_provider: None,
+        });
+        touch(&mut data);
+        persist_data(&cell, &data)?;
+    }
+    emit_update(&cell);
+    // 同步父会话 agents 中的 Worktree 标记，避免卡片继续显示已合并的分支入口。
+    let parent_id = cell.data.lock().ok().and_then(|d| d.delegated_from.as_ref().map(|o| o.parent_session_id.clone()));
+    if let Some(pid) = parent_id {
+        if let Ok(pcell) = load(&pid, owner) {
+            if let Ok(mut pd) = pcell.data.lock() {
+                let cid = cell.data.lock().ok().map(|d| d.id.clone()).unwrap_or_default();
+                if let Some(agent) = pd.agents.iter_mut().find(|a| a.child_session_id.as_deref() == Some(cid.as_str())) {
+                    agent.worktree_isolated = false;
+                    touch(&mut pd);
+                    let _ = persist_data(&pcell, &pd);
+                }
+            }
+            emit_update(&pcell);
+        }
+    }
+    Ok(format!("已合并 {} → {base}（{head_sha}）{removed_note}", wt.branch))
 }

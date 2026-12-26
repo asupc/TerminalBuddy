@@ -176,6 +176,23 @@ pub async fn handoff(claims: ClaimsFromRequest, Path(id): Path<String>, Json(tar
             .map(Json).map_err(service_error)
     }).await.map_err(|e| ApiError::Internal(e.to_string()))?
 }
+/// Worktree 子会话相对基线分支的 Diff。
+pub async fn worktree_diff(claims: ClaimsFromRequest, Path(id): Path<String>) -> Result<Json<serde_json::Value>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
+        super::ensure_project_scope(&session.project_path)?;
+        service::worktree_diff_detail(&id, &claims.0.sub).map(Json).map_err(service_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
+}
+/// 将 Worktree 子会话分支一键合并回主仓库基线分支。
+pub async fn worktree_merge(claims: ClaimsFromRequest, Path(id): Path<String>) -> Result<Json<serde_json::Value>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
+        super::ensure_project_scope(&session.project_path)?;
+        service::merge_worktree_into_origin(&id, &claims.0.sub)
+            .map(|message| json!({ "message": message })).map(Json).map_err(service_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
+}
 /// ACP 会话动态配置热切换（模型、模式、推理强度等）。
 pub async fn set_config_option(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<SetAiConfigOption>) -> Result<Json<AiSession>, ApiError> {
     blocking(move || service::set_config_option(&id, &claims.0.sub, &input.config_id, &input.value)).await

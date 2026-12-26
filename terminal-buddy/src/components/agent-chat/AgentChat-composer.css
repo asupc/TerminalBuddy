@@ -1048,3 +1048,90 @@
   font-size: 11px;
   color: #d97706;
 }
+
+.agent-dispatch-template-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.agent-composer-icon-btn.active {
+  color: var(--accent, #4f8cff);
+  background: color-mix(in srgb, var(--accent, #4f8cff) 14%, transparent);
+}
+
+.agent-dispatch-template-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: 320px;
+  max-height: 340px;
+  overflow-y: auto;
+  background: var(--bg-2, #171b22);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.agent-dispatch-template-head {
+  font-size: 11px;
+  color: var(--fg-3, #8b949e);
+  padding: 4px 8px;
+  font-weight: 600;
+}
+
+.agent-dispatch-template-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-1, inherit);
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-dispatch-template-item:hover {
+  background: color-mix(in srgb, var(--accent, #4f8cff) 12%, transparent);
+}
+
+.agent-dispatch-template-name { font-size: 12px; font-weight: 600; }
+.agent-dispatch-template-desc { font-size: 11px; color: var(--fg-3, #8b949e); }
+
+.agent-dispatch-template-save {
+  display: flex;
+  gap: 5px;
+  padding: 6px 4px 2px;
+  border-top: 1px solid var(--border-2, rgba(255, 255, 255, 0.08));
+  margin-top: 4px;
+}
+
+.agent-dispatch-template-save input {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: var(--bg-1, #101318);
+  color: inherit;
+}
+
+.agent-dispatch-template-save button {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--accent, #4f8cff);
+  background: transparent;
+  color: var(--accent, #4f8cff);
+  cursor: pointer;
+}
+
+.agent-dispatch-template-save button:disabled { opacity: 0.45; cursor: default; }
