@@ -38,13 +38,16 @@ pub struct AiMessage {
     /// 系统事件通知（上下文压缩分隔条、已回答审批回执卡等）；普通消息为 None。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_notice: Option<AiSystemNotice>,
+    /// 产生该助手消息的引擎（"claude" | "codex" | "antigravity"）：多引擎会话渲染引擎徽章。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_provider: Option<String>,
 }
 
-/// 原生会话内的结构化系统通知（压缩分隔条、审批/提问回执卡）。
+/// 原生会话内的结构化系统通知（压缩分隔条、审批/提问回执卡、委托唤醒分隔条）。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSystemNotice {
-    /// "compaction" | "approvalReceipt"
+    /// "compaction" | "approvalReceipt" | "delegationWake" | ...
     pub kind: String,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,6 +55,9 @@ pub struct AiSystemNotice {
     /// 审批回执决定："accept" | "decline"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<String>,
+    /// 关联的委托子会话 ID（delegationWake 等通知点击跳转）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_session_id: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool { !*value }
@@ -97,6 +103,9 @@ pub struct AiTodo {
     /// 进行中文案，如「正在修复登录跳转」；只用于折叠态摘要。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_form: Option<String>,
+    /// Mission HUD 跨 Agent 统一清单中的负责 Agent 标识（可选）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_agent: Option<String>,
 }
 
 /// 本轮派发过的子代理：运行态由 `task_*` 系列事件维护，结束后保留供回看。
@@ -145,6 +154,22 @@ pub struct AiAgent {
     /// 子代理最近一次输出或工具活动的时间戳（毫秒），用于区分活跃与停滞。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_at: Option<i64>,
+    /// "native"（CLI 原生子代理）| "delegated"（MCP 跨引擎委托子会话）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// 委托子会话的引擎："claude" | "codex" | "antigravity"。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// 委托子会话的 AiSession ID（抽屉/安卓据此拉取与交互）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_session_id: Option<String>,
+    /// 委托角色："implementation" | "research" | "review" | "design" | "test" | "general"。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_pending_approval: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub worktree_isolated: bool,
 }
 
 /// 已落盘的图片附件。消息与排队项只保存元数据，不内嵌 base64，
@@ -337,6 +362,63 @@ pub struct AiSession {
     /// 每轮用户消息发送前记录的 Git tree 哈希（message_id -> tree_hash），供 Rewind 可选恢复文件。
     #[serde(default, skip_serializing)]
     pub turn_checkpoints: std::collections::HashMap<String, String>,
+    /// 各引擎在当前逻辑会话中的原生线程留存（仅服务端持久化，不下发客户端）。
+    #[serde(default, skip_serializing)]
+    pub provider_threads: std::collections::HashMap<String, ProviderThreadState>,
+    /// 本 session 是由哪个父会话通过 MCP 委托创建的子会话。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegated_from: Option<AiDelegationOrigin>,
+    /// 委托子会话默认不在顶层会话列表铺开，归组在父会话下方。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden_in_list: bool,
+}
+
+/// 各引擎在当前逻辑会话中的原生线程留存状态。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderThreadState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 该引擎最后一次看到的主线程 messages 长度游标，用于切回时计算增量上下文。
+    #[serde(default)]
+    pub last_seen_msg_count: usize,
+}
+
+/// 模式 A：随发送消息原子附带的跨引擎接力目标。
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnHandoffTarget {
+    /// "claude" | "codex" | "antigravity"
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// 委托子会话的父子谱系信息。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiDelegationOrigin {
+    pub parent_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_title: Option<String>,
+    /// 对应父会话 `AiAgent.task_id`
+    pub task_id: String,
+    /// "implementation" | "research" | "review" | "design" | "test" | "general"
+    pub role: String,
+    /// "async" | "wait"（wait 超时或遇审批时升级为 "async"）
+    pub wake_mode: String,
+    /// 防重复唤醒确认位
+    #[serde(default)]
+    pub result_acked: bool,
+    /// 幂等派发去重键
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
 }
 
 /// 分叉来源元数据：前端据此在顶部展示可点击的「分叉自：…」跳转链接。
@@ -356,6 +438,9 @@ pub struct AiWorktreeInfo {
     pub branch: String,
     pub path: String,
     pub origin_repo: String,
+    /// 创建 Worktree 时主仓库所在基线分支，供一键合并前校验主仓库未切错分支。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
 }
 
 fn is_zero_u32(value: &u32) -> bool { *value == 0 }
@@ -417,6 +502,9 @@ impl AiSession {
             worktree: self.worktree.clone(),
             fork_from_thread_id: None,
             turn_checkpoints: std::collections::HashMap::new(),
+            provider_threads: std::collections::HashMap::new(),
+            delegated_from: self.delegated_from.clone(),
+            hidden_in_list: self.hidden_in_list,
         }
     }
 }
@@ -461,6 +549,9 @@ pub struct SendAiMessage {
     /// 随消息发送的图片（base64）：服务端落盘后转为 [AiImage]。
     #[serde(default)]
     pub images: Vec<SendAiImage>,
+    /// 模式 A：行首 `@agent` 触发时随消息原子附带的跨引擎接力目标。
+    #[serde(default)]
+    pub target_handoff: Option<TurnHandoffTarget>,
 }
 
 /// 发送确认：精简模式仅携带会话元数据与请求标识，正文通过 WS 与 GET 同步。

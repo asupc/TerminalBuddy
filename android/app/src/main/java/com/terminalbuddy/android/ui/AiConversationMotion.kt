@@ -45,6 +45,8 @@ internal class AiAnimatedMessage(message: AiMessage, animate: Boolean) {
         private set
     var systemNotice by mutableStateOf(message.systemNotice)
         private set
+    var agentProvider by mutableStateOf(message.agentProvider)
+        private set
 
     fun update(message: AiMessage, animate: Boolean) {
         // 服务端替换整段文本或缩短回复时必须立即对齐，不能装作还在增长。
@@ -57,6 +59,7 @@ internal class AiAnimatedMessage(message: AiMessage, animate: Boolean) {
         modelSwitch = message.modelSwitch
         todo = message.todo
         systemNotice = message.systemNotice
+        agentProvider = message.agentProvider
     }
 
     fun revealNext() {

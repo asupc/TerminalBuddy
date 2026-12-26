@@ -31,6 +31,8 @@ data class AiUiState(
     val projectPath: String = "", val providerId: String = "", val modelId: String = "",
     val modelEffort: String? = null,
     val selected: AiSession? = null, val draft: String = "", val sending: Boolean = false,
+    /** 当前行首 `@agent` 草稿被用户设为「仅作为文本提及」，本次草稿不再自动接力。 */
+    val handoffTextOnly: Boolean = false,
     val slashCatalogFallback: AiSlashCatalog? = null,
     /** 输入框上方待发送的图片：与草稿一起在发送成功后清空。 */
     val attachments: List<AiDraftImage> = emptyList(),

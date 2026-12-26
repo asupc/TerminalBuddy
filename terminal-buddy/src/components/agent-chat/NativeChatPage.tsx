@@ -20,6 +20,7 @@ import {
   aiSessionProbeConfigOptions,
   aiSessionWarmup,
   aiSessionHandoff,
+  aiCatalog,
   aiSessionSetPermissionMode,
   aiSessionSetPlanMode,
   aiSessionCommand,
@@ -38,6 +39,7 @@ import {
   type AiMessage,
   type AiSession,
   type AiSessionUpdateFrame,
+  type AiCatalog,
   type AnswerAiApproval,
   type SlashCatalog,
 } from '../../services/tauri';
@@ -62,7 +64,15 @@ import {
   type SelectedSubagent,
 } from './subagentDrawer';
 import { detectActiveSlash, filterSlashCommands, type ActiveSlashCommand } from './SlashCompletions';
-import { detectActiveMention, type ActiveMention } from './MentionCompletions';
+import { detectActiveMention, type ActiveMention, type MentionCandidate } from './MentionCompletions';
+import {
+  buildMentionAgentCandidates,
+  convertLeadingHandoffToInline,
+  parseDraftAgentMode,
+  parseLeadingHandoff,
+} from './agentDispatchDraft';
+
+let mentionCatalogCache: AiCatalog | null = null;
 import { downloadSessionMarkdown } from './ChatExport';
 import { isSessionMuted, playApprovalSound, playTurnCompleteSound, toggleSessionMute } from './ChatSound';
 import { QuotaBadge } from './QuotaBadge';
@@ -491,6 +501,10 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const [mentionItems, setMentionItems] = useState<WorkspaceFileMatch[]>([]);
   const [mentionLoading, setMentionLoading] = useState(false);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionCatalog, setMentionCatalog] = useState<AiCatalog | null>(() => mentionCatalogCache);
+  const [textMentionOnly, setTextMentionOnly] = useState(false);
+  const [forceInlineMention, setForceInlineMention] = useState(false);
+  const [pickedHandoffMeta, setPickedHandoffMeta] = useState<{ agent: 'claude' | 'codex' | 'antigravity'; providerId?: string; model?: string } | null>(null);
   const [probingModels, setProbingModels] = useState(false);
   const probedSessionRef = useRef<string | null>(null);
   const warmedSessionRef = useRef<string | null>(null);
@@ -612,6 +626,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       setActiveSlash(null);
       setActiveMention(null);
       setMentionItems([]);
+      setTextMentionOnly(false);
+      setForceInlineMention(false);
+      setPickedHandoffMeta(null);
       historyIndexRef.current = -1;
     }
     setError(null);
@@ -1155,6 +1172,22 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     })
   ), [tab.key, addFilePathAttachments]);
 
+  // 加载供应商/模型目录用于 `@` Agent/模型补全（模块级缓存，多标签共享一次请求）。
+  useEffect(() => {
+    if (mentionCatalogCache) {
+      setMentionCatalog(mentionCatalogCache);
+      return;
+    }
+    let cancelled = false;
+    aiCatalog()
+      .then(catalog => {
+        mentionCatalogCache = catalog;
+        if (!cancelled) setMentionCatalog(catalog);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
   // @ 文件引用防抖检索
   useEffect(() => {
     if (!activeMention || !tab.projectPath) {
@@ -1185,9 +1218,26 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     };
   }, [activeMention?.query, tab.projectPath]);
 
-  const pickMention = useCallback((item: WorkspaceFileMatch) => {
+  const mentionCandidates = useMemo<MentionCandidate[]>(() => {
+    if (!activeMention) return [];
+    const agents: MentionCandidate[] = buildMentionAgentCandidates(activeMention.query, mentionCatalog);
+    const files: MentionCandidate[] = mentionItems.map(file => ({ kind: 'file', file }));
+    return [...agents, ...files];
+  }, [activeMention, mentionCatalog, mentionItems]);
+
+  const pickMention = useCallback((item: MentionCandidate) => {
     if (!activeMention) return;
-    const mentionToken = `@${item.path} `;
+    const isAtStart = draft.slice(0, activeMention.start).trim() === '';
+    let mentionToken: string;
+    if (item.kind === 'file') {
+      mentionToken = `@${item.file.path} `;
+    } else if (isAtStart && !forceInlineMention) {
+      mentionToken = `@${item.agent}${item.model ? `:${item.model}` : ''} `;
+      setPickedHandoffMeta({ agent: item.agent, providerId: item.providerId, model: item.model });
+      setTextMentionOnly(false);
+    } else {
+      mentionToken = `agent:${item.agent}${item.model ? `/${item.model}` : ''} `;
+    }
     const nextDraft = `${draft.slice(0, activeMention.start)}${mentionToken}${draft.slice(activeMention.end)}`;
     const nextCursor = activeMention.start + mentionToken.length;
     setDraft(nextDraft);
@@ -1200,7 +1250,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         el.setSelectionRange(nextCursor, nextCursor);
       }
     });
-  }, [activeMention, draft, setDraft]);
+  }, [activeMention, draft, forceInlineMention, setDraft]);
 
   const triggerAtMention = useCallback(() => {
     const el = inputRef.current;
@@ -1260,6 +1310,17 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     const activeReply = replyTo;
     const activeEditing = editingMessage;
     const savedPrevComposer = previousComposerRef.current;
+    const activeDraftMode = parseDraftAgentMode(draft, forceInlineMention, textMentionOnly);
+    const handoffTarget = activeDraftMode?.mode === 'handoff' ? activeDraftMode.target : null;
+    const handoffLeading = handoffTarget ? parseLeadingHandoff(draft) : null;
+    const bodyDraft = handoffLeading && handoffLeading.body ? handoffLeading.body : rawText;
+    const targetHandoff = handoffTarget
+      ? {
+          agent: handoffTarget.agent,
+          providerId: pickedHandoffMeta?.agent === handoffTarget.agent ? pickedHandoffMeta.providerId : undefined,
+          model: handoffTarget.model,
+        }
+      : undefined;
     const parts: string[] = [];
     if (activeReply) parts.push(`> ${activeReply.preview}`);
     const refPaths = files.filter(f => !f.inlineText).map(f => `@${f.path}`);
@@ -1268,7 +1329,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     for (const file of inlineFiles) {
       parts.push(`[附件: ${file.name}]\n\`\`\`\n${file.inlineText}\n\`\`\``);
     }
-    if (rawText) parts.push(rawText);
+    if (bodyDraft) parts.push(bodyDraft);
     const text = parts.join('\n\n');
     setSending(true);
     setError(null);
@@ -1282,7 +1343,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     historyIndexRef.current = -1;
     stickToBottom.current = true;
     const requestId = crypto.randomUUID();
-    const canOptimistic = !steer && images.length === 0 && session != null && session.status === 'idle' && (session.pendingInputs?.length ?? 0) === 0;
+    const canOptimistic = !targetHandoff && !steer && images.length === 0 && session != null && session.status === 'idle' && (session.pendingInputs?.length ?? 0) === 0;
     const optimisticSnapshot = canOptimistic ? session : null;
     if (canOptimistic) {
       setSession(previous => {
@@ -1304,8 +1365,17 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         requestId,
         steer: steer || undefined,
         images: images.map(image => ({ data: image.data, mediaType: image.mediaType, name: image.name })),
+        targetHandoff,
       });
       setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
+      if (targetHandoff) {
+        useAppStore.getState().updateAgentTab(tab.key, {
+          provider: snapshot.provider,
+          model: snapshot.model ?? undefined,
+        });
+      }
+      setTextMentionOnly(false);
+      setForceInlineMention(false);
     } catch (reason) {
       if (optimisticSnapshot) {
         setSession(previous => adoptSessionSnapshot(previous, optimisticSnapshot));
@@ -1320,7 +1390,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     } finally {
       setSending(false);
     }
-  }, [draft, draftImages, attachedFiles, replyTo, editingMessage, sending, session, tab.sessionId, setDraft, setDraftImages, stripAnswered]);
+  }, [draft, draftImages, attachedFiles, replyTo, editingMessage, sending, session, tab.sessionId, tab.key, forceInlineMention, textMentionOnly, pickedHandoffMeta, setDraft, setDraftImages, stripAnswered]);
 
   const flushAll = useCallback(() => {
     void aiSessionFlushAll(tab.sessionId)
@@ -1410,20 +1480,20 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         return;
       }
     }
-    if (activeMention && mentionItems.length > 0) {
+    if (activeMention && mentionCandidates.length > 0) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
-        setMentionIndex(index => (index + 1) % mentionItems.length);
+        setMentionIndex(index => (index + 1) % mentionCandidates.length);
         return;
       }
       if (event.key === 'ArrowUp') {
         event.preventDefault();
-        setMentionIndex(index => (index - 1 + mentionItems.length) % mentionItems.length);
+        setMentionIndex(index => (index - 1 + mentionCandidates.length) % mentionCandidates.length);
         return;
       }
       if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
         event.preventDefault();
-        pickMention(mentionItems[mentionIndex] ?? mentionItems[0]);
+        pickMention(mentionCandidates[mentionIndex] ?? mentionCandidates[0]);
         return;
       }
       if (event.key === 'Escape') {
@@ -1475,7 +1545,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       event.preventDefault();
       void send(false);
     }
-  }, [activeMention, attachedFiles.length, cancelEditMessage, draft, draftImages.length, editingMessage, mentionIndex, mentionItems, pickMention, pickSlash, replyTo, send, setDraft, slashIndex, slashItems, tab.sessionId, userPrompts]);
+  }, [activeMention, attachedFiles.length, cancelEditMessage, draft, draftImages.length, editingMessage, mentionIndex, mentionCandidates, pickMention, pickSlash, replyTo, send, setDraft, slashIndex, slashItems, tab.sessionId, userPrompts]);
 
   const pending = session?.pendingInputs ?? [];
   // 发送中或 Agent 正在执行且不在等用户确认：显示「AI 正在思考中」，长时间无正文时也能看出进程仍在跑。
@@ -1556,6 +1626,29 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     const target = drawerSiblings.find(item => item.status === 'running') ?? drawerSiblings[drawerSiblings.length - 1];
     if (target) openAgent(target);
   }, [selected, closeDrawer, drawerSiblings, openAgent]);
+
+  const draftAgentMode = useMemo(
+    () => parseDraftAgentMode(draft, forceInlineMention, textMentionOnly),
+    [draft, forceInlineMention, textMentionOnly],
+  );
+  const dismissHandoffMention = useCallback(() => {
+    setTextMentionOnly(true);
+    window.requestAnimationFrame(() => inputRef.current?.focus());
+  }, []);
+  const convertHandoffToInline = useCallback(() => {
+    const next = convertLeadingHandoffToInline(draft);
+    if (next == null) return;
+    setDraft(next);
+    setForceInlineMention(true);
+    setTextMentionOnly(false);
+    window.requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(next.length, next.length);
+      }
+    });
+  }, [draft, setDraft]);
 
   const handleDraftChange = useCallback((nextVal: string, cursor: number) => {
     historyIndexRef.current = -1;
@@ -2526,7 +2619,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
 
       <ChatComposer
         sessionId={tab.sessionId}
-        provider={tab.provider}
+        provider={session?.provider ?? tab.provider}
         sessionReady={session != null}
         providerId={session?.providerId}
         providerName={session?.providerName}
@@ -2561,10 +2654,13 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         slashIndex={slashIndex}
         onPickSlash={pickSlash}
         activeMention={activeMention}
-        mentionItems={mentionItems}
+        mentionItems={mentionCandidates}
         mentionLoading={mentionLoading}
         mentionIndex={mentionIndex}
         onPickMention={pickMention}
+        draftAgentMode={draftAgentMode}
+        onDismissHandoffMention={dismissHandoffMention}
+        onConvertHandoffToInline={convertHandoffToInline}
         attachedFiles={attachedFiles}
         onRemoveAttachedFile={removeAttachedFile}
         draftImages={draftImages}

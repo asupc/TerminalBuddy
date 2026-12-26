@@ -32,7 +32,7 @@ impl Fixture {
     }
     fn id(&self) -> String { self.cell.data.lock().unwrap().id.clone() }
     fn input(text: &str, request_id: &str, steer: bool) -> SendAiMessage {
-        SendAiMessage { text: text.into(), request_id: request_id.into(), steer, images: Vec::new() }
+        SendAiMessage { text: text.into(), request_id: request_id.into(), steer, images: Vec::new(), target_handoff: None, }
     }
     fn send(&self, text: &str, request_id: &str, steer: bool) -> AiSession {
         send(&self.id(), OWNER, Self::input(text, request_id, steer)).unwrap()

@@ -47,6 +47,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -260,6 +262,7 @@ private fun AiConversation(
         }
     }
     val latestMessage = session.conversationMessages.lastOrNull()
+    val showAgentProviderBadge = remember(session.messages) { shouldShowAgentProviderBadge(session.messages) }
     val assistantOutput = latestMessage?.let { it.role == "assistant" && it.text.isNotBlank() } == true
     val showReplyIndicator = !ui.loadingSession && session.running &&
         (session.status == "approval" || session.status == "background" || session.status == "stopping" || (!assistantOutput && !renderedAssistantOutput && !revealing))
@@ -279,7 +282,7 @@ private fun AiConversation(
                         val isUser = entry is AiConversationEntry.Message && entry.message.role == "user"
                         isUser || entry.turnId !in collapsedTurns
                     }
-                    if (session.worktree != null || session.planMode || session.forkedFrom != null) {
+                    if (session.worktree != null || session.planMode || session.forkedFrom != null || session.delegatedFrom != null) {
                         item(key = "ai-session-banners") {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (session.worktree != null || session.planMode) {
@@ -303,6 +306,9 @@ private fun AiConversation(
                                 }
                                 session.forkedFrom?.let { origin ->
                                     AiForkOriginBanner(origin) { vm.open(origin.sessionId) }
+                                }
+                                session.delegatedFrom?.takeIf { it.parentSessionId.isNotBlank() }?.let { origin ->
+                                    AiDelegatedOriginBanner(origin) { vm.open(origin.parentSessionId) }
                                 }
                             }
                         }
@@ -345,6 +351,7 @@ private fun AiConversation(
                                                     { speaker.toggle(msg.id, msg.text) }
                                                 } else null,
                                                 speaking = speaker.speakingMessageId == msg.id,
+                                                showAgentProviderBadge = showAgentProviderBadge,
                                             )
                                             if (isUser && turnCollapsed && hiddenCount > 0) {
                                                 Surface(
@@ -481,7 +488,14 @@ private fun AiConversation(
                             agents = session.agents,
                             selectedTaskId = selectedAgentTaskId,
                             parentWaitingApproval = activeApproval != null,
-                            onSelect = { selectedAgentTaskId = it.taskId },
+                            onSelect = { agent ->
+                                val childId = agent.childSessionId
+                                if (agent.origin == "delegated" && !childId.isNullOrBlank()) {
+                                    vm.open(childId)
+                                } else {
+                                    selectedAgentTaskId = agent.taskId
+                                }
+                            },
                         )
                     }
                 }
@@ -499,13 +513,22 @@ private fun AiConversation(
         }
     }
     val drawerAgent = selectedAgentTaskId?.let { tid -> session.agents.find { it.taskId == tid } }
+        ?.takeUnless { it.origin == "delegated" && !it.childSessionId.isNullOrBlank() }
     if (drawerAgent != null) {
         AiAgentDrawerSheet(
             agent = drawerAgent,
-            siblings = topLevelSubagents(session.agents),
+            siblings = topLevelSubagents(session.agents).filterNot { it.origin == "delegated" && !it.childSessionId.isNullOrBlank() },
             messages = session.messages,
             parentNeedsApproval = activeApproval != null,
-            onSwitchAgent = { selectedAgentTaskId = it.taskId },
+            onSwitchAgent = { next ->
+                val childId = next.childSessionId
+                if (next.origin == "delegated" && !childId.isNullOrBlank()) {
+                    selectedAgentTaskId = null
+                    vm.open(childId)
+                } else {
+                    selectedAgentTaskId = next.taskId
+                }
+            },
             onJumpToApproval = {
                 selectedAgentTaskId = null
                 scroll.following = true
@@ -683,7 +706,126 @@ private fun AiComposer(
         onRemoveImage = vm::removeAttachment,
         replyTo = ui.replyTo,
         onClearReply = vm::clearReplyTo,
+        agentMentionsEnabled = true,
+        topContent = {
+            val handoff = remember(ui.draft) { parseLineStartHandoff(ui.draft) }
+            if (handoff != null && !ui.handoffTextOnly) {
+                AiHandoffBanner(
+                    handoff = handoff,
+                    onTextOnly = { vm.setHandoffTextOnly(true) },
+                )
+            }
+        },
     )
+}
+
+/** 行首 `@agent` 接力提示横幅：可一键切换为仅作为文本提及。 */
+@Composable
+private fun AiHandoffBanner(handoff: AiLineStartHandoff, onTextOnly: () -> Unit) {
+    Surface(
+        Modifier.fillMaxWidth(),
+        color = TbColors.Accent.copy(alpha = 0.10f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, TbColors.Accent.copy(alpha = 0.30f)),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(Icons.Outlined.SwapHoriz, null, Modifier.size(16.dp), tint = TbColors.Accent)
+            Text(
+                "发送时将自动交接至 ${handoff.displayLabel}（保留当前引擎线程）",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.labelSmall,
+                color = TbColors.Text,
+            )
+            TextButton(
+                onClick = onTextOnly,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.heightIn(min = 32.dp),
+            ) {
+                Text("仅作为文本提及", style = MaterialTheme.typography.labelSmall, color = TbColors.Accent)
+            }
+        }
+    }
+}
+
+/** 子会话顶部来源提示条：点击返回父会话。 */
+@Composable
+private fun AiDelegatedOriginBanner(origin: AiDelegationOrigin, onOpenParent: () -> Unit) {
+    Surface(
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpenParent),
+        color = TbColors.Accent.copy(alpha = 0.08f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, TbColors.Accent.copy(alpha = 0.24f)),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Outlined.AccountTree, null, Modifier.size(15.dp), tint = TbColors.Accent)
+            Text(
+                "委托子任务（${delegatedRoleLabel(origin.role)}）· 点击查看父会话：${origin.parentSessionTitle?.takeIf(String::isNotBlank) ?: "返回主会话"}",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.labelSmall,
+                color = TbColors.TextSoft,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(15.dp), tint = TbColors.TextMuted)
+        }
+    }
+}
+
+/** `@` 触发的三项引擎快捷补全：行首插入 `@claude `，句中插入 `agent:claude `。 */
+@Composable
+private fun AiAgentMentionSuggestions(
+    agents: List<String>,
+    isLineStart: Boolean,
+    onPick: (String) -> Unit,
+) {
+    if (agents.isEmpty()) return
+    Surface(
+        Modifier.fillMaxWidth(),
+        color = TbColors.CanvasSoft,
+        border = BorderStroke(1.dp, TbColors.Border),
+        shape = RoundedCornerShape(12.dp),
+    ) {
+        androidx.compose.foundation.lazy.LazyRow(
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.semantics { contentDescription = "Agent 提及候选" },
+        ) {
+            items(agents, key = { it }) { agent ->
+                Surface(
+                    color = TbColors.SurfaceHover,
+                    shape = RoundedCornerShape(9.dp),
+                    modifier = Modifier.clickable(role = Role.Button) { onPick(agent) }.heightIn(min = 36.dp),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AiAgentLogo(agent, Modifier.size(14.dp), tint = TbColors.Accent)
+                        Text(
+                            agentProviderLabel(agent),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TbColors.Accent,
+                            maxLines = 1,
+                        )
+                        Text(
+                            if (isLineStart) "行首接力" else "句中提及",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TbColors.TextMuted,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -746,8 +888,20 @@ internal fun AiMessageComposer(
     attachments: List<AiDraftImage> = emptyList(),
     onPickImages: (() -> Unit)? = null, onRemoveImage: (String) -> Unit = {},
     replyTo: AiReplyTarget? = null, onClearReply: () -> Unit = {},
+    agentMentionsEnabled: Boolean = false,
+    topContent: (@Composable () -> Unit)? = null,
 ) {
     val tabletLandscape = isTabletLandscape()
+    var textFieldValue by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    LaunchedEffect(value) {
+        if (textFieldValue.text != value) {
+            textFieldValue = TextFieldValue(value, TextRange(value.length))
+        }
+    }
+    val activeMention = if (agentMentionsEnabled && enabled) {
+        findActiveMentionToken(textFieldValue.text, textFieldValue.selection.min)
+    } else null
+    val mentionAgents = filterAgentMentionCandidates(activeMention)
     Surface(color = TbColors.Surface) {
         Box(
             Modifier.fillMaxWidth().padding(horizontal = if (tabletLandscape) 24.dp else 10.dp, vertical = 6.dp),
@@ -757,6 +911,7 @@ internal fun AiMessageComposer(
                 (if (tabletLandscape) Modifier else Modifier.widthIn(max = 760.dp)).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                topContent?.invoke()
                 if (replyTo != null) {
                     Surface(
                         Modifier.fillMaxWidth(),
@@ -785,6 +940,17 @@ internal fun AiMessageComposer(
                     }
                 }
                 AiSlashSuggestions(slashItems, onPickSlash)
+                AiAgentMentionSuggestions(
+                    agents = mentionAgents,
+                    isLineStart = activeMention?.isLineStart == true,
+                    onPick = { agent ->
+                        val (nextText, nextCursor) = insertAgentMention(
+                            textFieldValue.text, textFieldValue.selection.min, agent,
+                        )
+                        textFieldValue = TextFieldValue(nextText, TextRange(nextCursor))
+                        onValueChange(nextText)
+                    },
+                )
                 // 与 ZCode 一致的附件区：选择后的图片缩略图排在输入框上方，可逐张移除。
                 if (attachments.isNotEmpty()) {
                     androidx.compose.foundation.lazy.LazyRow(
@@ -813,7 +979,11 @@ internal fun AiMessageComposer(
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                         BasicTextField(
-                            value = value, onValueChange = onValueChange,
+                            value = textFieldValue,
+                            onValueChange = { next ->
+                                textFieldValue = next
+                                if (next.text != value) onValueChange(next.text)
+                            },
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                 .padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp)
                                 .semantics { contentDescription = "消息输入框" },
@@ -880,6 +1050,7 @@ internal fun AiMessageBubble(
     onFork: (() -> Unit)? = null,
     onSpeak: (() -> Unit)? = null,
     speaking: Boolean = false,
+    showAgentProviderBadge: Boolean = false,
 ) {
     val mine = message.role == "user"
     val entrance by animateFloatAsState(
@@ -946,6 +1117,19 @@ internal fun AiMessageBubble(
             // 横屏满宽时只放宽消息区，正文仍限制单条宽度，避免一行铺满整块屏幕。
             val body = if (tabletLandscape) Modifier.weight(1f, fill = false).widthIn(max = 680.dp) else Modifier.weight(1f)
             Column(body.alignBy(AiMessageFirstLineCenter), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (message.role == "assistant" && showAgentProviderBadge && !message.agentProvider.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AiAgentLogo(message.agentProvider!!, Modifier.size(13.dp), tint = TbColors.TextMuted)
+                        Text(
+                            agentProviderLabel(message.agentProvider),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TbColors.TextMuted,
+                        )
+                    }
+                }
                 if (message.role == "assistant") {
                     AiMarkdownContent(message, textStyle, Modifier.fillMaxWidth())
                 } else {

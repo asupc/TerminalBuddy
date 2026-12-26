@@ -91,6 +91,14 @@ export type UserBodySegment =
       extBadge: string;
       isCode: boolean;
       line?: number;
+    }
+  | {
+      kind: 'agent';
+      raw: string;
+      agent: 'claude' | 'codex' | 'antigravity';
+      model?: string;
+      label: string;
+      description: string;
     };
 
 export function formatByteSize(bytes: number): string {
@@ -361,13 +369,31 @@ function looksLikeInlineFilePath(candidate: string): boolean {
  * 将用户消息正文切分为普通文本与可交互富标签（Skill / Goal / 斜杠命令 / 内联 `@文件`）。
  * 严格按已注册清单或显式前缀匹配，杜绝把「有 skill」「如发送 skill」「send skill」「$count」「/login」等普通文字误标上颜色。
  */
+/** 剥离 Antigravity 首轮编排信封（仅在结构完整且带 `[TB <16位hex>]` 签名标记时剥离）。 */
+export function stripTbPromptEnvelope(text: string): string {
+  const open = '<user_request>\n';
+  const close = '\n</user_request>\n\n<tb_orchestration_instructions>\n';
+  if (!text.startsWith(open)) return text;
+  const closeIdx = text.indexOf(close);
+  if (closeIdx < 0) return text;
+  const trailer = text.slice(closeIdx + close.length);
+  const endTag = '\n\n[TB ';
+  const tagIdx = trailer.lastIndexOf(endTag);
+  if (tagIdx < 0 || !trailer.endsWith(']\n</tb_orchestration_instructions>')) return text;
+  const hexTag = trailer.slice(tagIdx + endTag.length, trailer.length - ']\n</tb_orchestration_instructions>'.length);
+  if (!/^[0-9a-f]{16}$/.test(hexTag)) return text;
+  return text.slice(open.length, closeIdx);
+}
+
 export function tokenizeUserBodyText(
   bodyText: string,
   catalog?: SlashCatalog | null,
 ): UserBodySegment[] {
   if (!bodyText) return [];
+  bodyText = stripTbPromptEnvelope(bodyText);
 
-  const tokenRe = /((?:^|(?<=[\s([（【]))[\/／]([a-zA-Z][\w:.-]*)(?![\w:./\\-]))|(\bskill:([a-zA-Z0-9_.:-]+))|((?:^|(?<=[\s([（【]))\$([a-zA-Z][a-zA-Z0-9_.:-]*)(?![\w:./\\{-]))|((?<![a-zA-Z0-9_.:-])([a-zA-Z][a-zA-Z0-9_.:-]{0,48})\s+skill\b)|((?:^|(?<=[\s([（【]))@([^\s,;，；)）\]】"'`]+))/gi;
+  // 命名捕获组：避免新增分支改变索引；Agent 分支放在文件 `@path` 之前，文件分支最后兜底。
+  const tokenRe = /(?<slashWhole>(?:^|(?<=[\s([（【]))[\/／](?<slashName>[a-zA-Z][\w:.-]*)(?![\w:./\\-]))|(?:\bskill:(?<skillPrefixName>[a-zA-Z0-9_.:-]+))|(?<dollarWhole>(?:^|(?<=[\s([（【]))\$[a-zA-Z][a-zA-Z0-9_.:-]*(?![\w:./\\{-]))|(?<wordSkillWhole>(?<![a-zA-Z0-9_.:-])(?<wordBefore>[a-zA-Z][a-zA-Z0-9_.:-]{0,48})\s+skill\b)|(?<inlineAgentWhole>(?:^|(?<=[\s([（【]))agent:(?<inlineAgent>claude|antigravity|codex)(?:\/(?<inlineModel>[^\s,;，；)）\]】"'`]+))?)|(?<headAgentWhole>^@(?<headAgent>claude|antigravity|codex)(?::(?<headModel>[^\s:,\/]+))?)(?![\w:-])|(?<fileWhole>(?:^|(?<=[\s([（【]))@(?<filePath>[^\s,;，；)）\]】"'`]+))/gi;
 
   const segments: UserBodySegment[] = [];
   let lastIndex = 0;
@@ -382,6 +408,20 @@ export function tokenizeUserBodyText(
     }
   };
 
+  const buildAgentSegment = (raw: string, agent: string, model?: string): UserBodySegment => {
+    const canonical = agent.toLowerCase() as 'claude' | 'codex' | 'antigravity';
+    const label = canonical === 'antigravity' ? 'Antigravity' : canonical === 'claude' ? 'Claude' : 'Codex';
+    const modelLabel = model?.trim() || '';
+    return {
+      kind: 'agent',
+      raw,
+      agent: canonical,
+      model: modelLabel || undefined,
+      label: modelLabel ? `${label} · ${modelLabel}` : label,
+      description: `指定由 ${label}${modelLabel ? `（模型 ${modelLabel}）` : ''} 处理的跨引擎任务标记`,
+    };
+  };
+
   let match: RegExpExecArray | null;
   while ((match = tokenRe.exec(bodyText)) !== null) {
     const full = match[0];
@@ -389,61 +429,41 @@ export function tokenizeUserBodyText(
     if (start > lastIndex) {
       pushPlainText(bodyText.slice(lastIndex, start));
     }
+    const g = match.groups ?? {};
+    const dollarName = g.dollarWhole ? (g.dollarWhole.match(/\$([a-zA-Z][a-zA-Z0-9_.:-]*)/)?.[1] ?? '') : '';
 
-    if (match[1]) {
-      const slashName = match[2];
+    if (g.slashWhole) {
+      const slashName = g.slashName;
       const info = resolveSlashOrSkillInfo(slashName, false, catalog);
-      // 句中 `/xxx` 仅在命中已知命令/Skill 时高亮；句首 `/xxx` 允许自定义命令但排除常见目录或路由前缀（如 /tmp、/api）
       const allowAtMessageStart = start === 0 && !UNIX_ROOT_OR_API_PREFIXES.has(slashName.toLowerCase());
       if (!info.isKnownCommand && !allowAtMessageStart) {
         pushPlainText(full);
       } else {
-        segments.push({
-          kind: info.kind,
-          raw: full,
-          name: info.name,
-          description: info.description,
-        });
+        segments.push({ kind: info.kind, raw: full, name: info.name, description: info.description });
       }
-    } else if (match[3]) {
-      const skillName = match[4];
-      const info = resolveSlashOrSkillInfo(skillName, true, catalog);
-      segments.push({
-        kind: 'skill',
-        raw: full,
-        name: info.name,
-        description: info.description,
-      });
-    } else if (match[5]) {
-      const dollarName = match[6];
+    } else if (g.skillPrefixName) {
+      const info = resolveSlashOrSkillInfo(g.skillPrefixName, true, catalog);
+      segments.push({ kind: 'skill', raw: full, name: info.name, description: info.description });
+    } else if (g.dollarWhole) {
       const info = resolveSlashOrSkillInfo(dollarName, true, catalog);
-      // `$name` 仅在确实命中已安装 Skill 时高亮，避免把 $count、$PATH、$result 等代码变量误染成紫色
       if (!info.isKnownSkill) {
         pushPlainText(full);
       } else {
-        segments.push({
-          kind: 'skill',
-          raw: full,
-          name: info.name,
-          description: info.description,
-        });
+        segments.push({ kind: 'skill', raw: full, name: info.name, description: info.description });
       }
-    } else if (match[7]) {
-      const wordBeforeSkill = match[8];
-      const info = resolveSlashOrSkillInfo(wordBeforeSkill, true, catalog);
-      // `<name> skill` 仅在 `<name>` 确实是已安装 Skill 时才高亮，彻底杜绝「有 skill」「如发送 skill」「send skill」等自然语言误标
+    } else if (g.wordSkillWhole) {
+      const info = resolveSlashOrSkillInfo(g.wordBefore, true, catalog);
       if (!info.isKnownSkill) {
         pushPlainText(full);
       } else {
-        segments.push({
-          kind: 'skill',
-          raw: full,
-          name: info.name,
-          description: info.description,
-        });
+        segments.push({ kind: 'skill', raw: full, name: info.name, description: info.description });
       }
-    } else if (match[9]) {
-      const candidatePath = match[10];
+    } else if (g.inlineAgentWhole) {
+      segments.push(buildAgentSegment(full, g.inlineAgent, g.inlineModel));
+    } else if (g.headAgentWhole) {
+      segments.push(buildAgentSegment(full, g.headAgent, g.headModel));
+    } else if (g.fileWhole) {
+      const candidatePath = g.filePath;
       if (!looksLikeInlineFilePath(candidatePath)) {
         pushPlainText(full);
       } else {

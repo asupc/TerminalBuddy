@@ -31,14 +31,17 @@ export interface AiMessage {
   toolRunning?: boolean;
   /** 结构化系统事件通知（上下文压缩分隔条、已回答审批/提问回执卡）。 */
   systemNotice?: AiSystemNotice | null;
+  /** 产生该助手消息的引擎：多引擎会话中渲染引擎徽章。 */
+  agentProvider?: 'claude' | 'codex' | 'antigravity' | string | null;
 }
 
 /** 原生会话内的结构化系统通知。 */
 export interface AiSystemNotice {
-  kind: 'compaction' | 'approvalReceipt' | string;
+  kind: 'compaction' | 'approvalReceipt' | 'delegationWake' | string;
   title: string;
   detail?: string | null;
   decision?: 'accept' | 'decline' | string | null;
+  childSessionId?: string | null;
 }
 
 /** 会话当前任务清单：TodoWrite 全量快照或 TaskCreate/TaskUpdate 增量投影。 */
@@ -50,6 +53,8 @@ export interface AiTodo {
   status: 'pending' | 'in_progress' | 'completed' | string;
   /** 进行中文案；只用于折叠态摘要，展开列表一律显示 content。 */
   activeForm?: string | null;
+  /** Mission HUD 跨 Agent 统一清单中的负责 Agent 标识。 */
+  ownerAgent?: string | null;
 }
 
 /** 本轮派发过的子代理：运行态由 task_* 事件维护，结束后保留供回看。 */
@@ -79,6 +84,13 @@ export interface AiAgent {
   currentAction?: string | null;
   /** 子代理最近一次输出或工具活动时间戳（毫秒）。 */
   lastActivityAt?: number | null;
+  /** "native"（原生子代理）| "delegated"（MCP 跨引擎委托子会话）。 */
+  origin?: 'native' | 'delegated' | string | null;
+  provider?: 'claude' | 'codex' | 'antigravity' | string | null;
+  childSessionId?: string | null;
+  role?: string | null;
+  hasPendingApproval?: boolean;
+  worktreeIsolated?: boolean;
 }
 
 /** 主线程当前思考的实时快照（Claude thinking 块）。不落盘、不进聊天记录：
@@ -212,6 +224,20 @@ export interface AiSession {
   forkedFrom?: AiForkOrigin | null;
   /** 单会话独立 Git Worktree 信息。 */
   worktree?: AiWorktreeInfo | null;
+  /** MCP 委托子会话的父会话谱系。 */
+  delegatedFrom?: AiDelegationOrigin | null;
+  /** 委托子会话默认折叠归入父会话下方，不独立铺开。 */
+  hiddenInList?: boolean;
+}
+
+export interface AiDelegationOrigin {
+  parentSessionId: string;
+  parentSessionTitle?: string | null;
+  taskId: string;
+  role: string;
+  wakeMode: string;
+  resultAcked?: boolean;
+  clientRequestId?: string | null;
 }
 
 export interface AiForkOrigin {
@@ -224,6 +250,17 @@ export interface AiWorktreeInfo {
   branch: string;
   path: string;
   originRepo: string;
+  baseBranch?: string | null;
+}
+
+export interface AiWorktreeDiffResult {
+  branch: string;
+  baseBranch?: string | null;
+  path: string;
+  stat: string;
+  diff: string;
+  uncommittedLines: number;
+  truncated: boolean;
 }
 
 export interface AiProviderOption {
@@ -254,6 +291,12 @@ export interface CreateAiSession {
   worktreeBranch?: string | null;
 }
 
+export interface TurnHandoffTarget {
+  agent: 'claude' | 'codex' | 'antigravity';
+  providerId?: string;
+  model?: string;
+}
+
 export interface SendAiMessage {
   text: string;
   requestId: string;
@@ -261,6 +304,8 @@ export interface SendAiMessage {
   steer?: boolean;
   /** 随消息发送的图片（base64）：服务端落盘后转为消息里的 AiChatImage。 */
   images?: SendAiChatImage[];
+  /** 模式 A：行首 `@agent` 触发时随消息原子附带的跨引擎接力目标。 */
+  targetHandoff?: TurnHandoffTarget | null;
 }
 
 /** 发送时的图片：只传 base64 正文，服务端负责校验、落盘与格式转换。 */
@@ -348,6 +393,10 @@ export const aiSessionSetPermissionMode = (
   id: string,
   mode: 'default' | 'acceptEdits' | 'bypassPermissions' | 'auto' | null,
 ) => invoke<AiSession>('ai_session_set_permission_mode', { id, mode });
+export const aiSessionWorktreeDiff = (id: string) =>
+  invoke<AiWorktreeDiffResult>('ai_session_worktree_diff', { id });
+export const aiSessionWorktreeMerge = (id: string) =>
+  invoke<string>('ai_session_worktree_merge', { id });
 export const aiSessionHandoff = (
   id: string,
   targetAgent: 'claude' | 'codex' | 'antigravity',

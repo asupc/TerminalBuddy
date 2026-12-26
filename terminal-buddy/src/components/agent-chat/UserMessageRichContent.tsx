@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { convertFileSrc } from '../../services/remoteWorkspace/core';
 import type { AiChatImage, SlashCatalog } from '../../services/tauri';
+import { AgentIcon } from './AgentIcon';
 import {
   formatImageFormatBadge,
   type ParsedUserFileAttachment,
@@ -31,7 +32,7 @@ import {
   tokenizeUserBodyText,
 } from './userMessageRich';
 
-export type RichBadgeKind = 'skill' | 'goal' | 'command' | 'file';
+export type RichBadgeKind = 'skill' | 'goal' | 'command' | 'file' | 'agent';
 
 interface HoverCardPosition {
   left: number;
@@ -128,7 +129,9 @@ export const RichHoverTrigger = memo(function RichHoverTrigger({
       ? <Target size={11} aria-hidden="true" />
       : kind === 'file'
         ? <FileCode2 size={11} aria-hidden="true" />
-        : <Terminal size={11} aria-hidden="true" />;
+        : kind === 'agent'
+          ? null
+          : <Terminal size={11} aria-hidden="true" />;
 
   const popoverNode = pos && hasTooltipContent && typeof document !== 'undefined'
     ? createPortal(
@@ -139,7 +142,7 @@ export const RichHoverTrigger = memo(function RichHoverTrigger({
         >
           <div className="agent-rich-hover-head">
             <span className={`agent-rich-hover-badge kind-${kind}`}>
-              {badgeIcon}
+              {kind === 'agent' ? <AgentIcon provider={title.toLowerCase().includes('antigravity') ? 'antigravity' : title.toLowerCase().includes('codex') ? 'codex' : 'claude'} /> : badgeIcon}
               <span>{badgeLabel}</span>
             </span>
             <span className="agent-rich-hover-title">{title}</span>
@@ -459,6 +462,21 @@ export const UserRichTextBody = memo(function UserRichTextBody({
             >
               <Target size={11} className="agent-user-tag-icon" aria-hidden="true" />
               <span>{seg.raw}</span>
+            </RichHoverTrigger>
+          );
+        }
+        if (seg.kind === 'agent') {
+          return (
+            <RichHoverTrigger
+              key={idx}
+              kind="agent"
+              badgeLabel="指定 AGENT"
+              title={seg.label}
+              description={seg.description}
+              className={`agent-user-agent-tag agent-${seg.agent}`}
+            >
+              <AgentIcon provider={seg.agent} className="agent-user-tag-logo" />
+              <span>{seg.label}</span>
             </RichHoverTrigger>
           );
         }

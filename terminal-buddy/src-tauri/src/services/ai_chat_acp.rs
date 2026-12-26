@@ -69,6 +69,7 @@ pub(super) fn session_close_request(id: u64, session_id: &str) -> Value {
     })
 }
 
+#[cfg(test)]
 pub(super) fn session_load_request(id: u64, session_id: &str, cwd: &str) -> Value {
     json!({
         "jsonrpc": "2.0",
@@ -502,7 +503,7 @@ pub(super) fn parse_plan_entries(entries: &Value) -> Vec<AiTodo> {
                         id: None,
                         content: content.to_string(),
                         status: status.to_string(),
-                        active_form: None,
+                        active_form: None, owner_agent: None,
                     })
                 })
                 .collect()

@@ -117,7 +117,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
         owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), pending_inputs: Vec::new(),
         slash_catalog, todos, agents: Vec::new(), thinking: None, prompt_suggestion: None, compactions: 0, desktop_open: false, config_options: resume_config_options, queue_paused: false,
-        plan_mode: input.plan_mode, permission_mode: initial_permission, pending_handoff_context: None, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
+        plan_mode: input.plan_mode, permission_mode: initial_permission, pending_handoff_context: None, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false, };
     seed_context_window(&mut data);
     let cell = Cell::new(data.clone(), path);
     persist(&cell)?;
@@ -197,13 +197,13 @@ fn prefill_history_messages(provider: &str, session_id: &str, total: usize) -> R
             if !item.text.trim().is_empty() {
                 // Skill 展开在历史里已被解析成 `skill_name`：沿用该标记，恢复后渲染成
                 // 可折叠的 skill 卡片，而不是把整段技能原文当成用户发送的消息。
-                messages.push(AiMessage { tool_running: false, id: format!("history-{}", item.seq), role: item.role.clone(), text: item.text.clone(), created_at: item.timestamp.unwrap_or(0), skill_name: item.skill_name.clone(), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
+                messages.push(AiMessage { tool_running: false, id: format!("history-{}", item.seq), role: item.role.clone(), text: item.text.clone(), created_at: item.timestamp.unwrap_or(0), skill_name: item.skill_name.clone(), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None, agent_provider: None, });
             }
             // 任务类工具的入参在历史里以工具摘要形式保留：单独成条并打标记供回填清单。
             for (index, tool) in item.tools.iter().enumerate() {
                 if !is_task_tool(&tool.name) { continue; }
                 let text = if tool.summary.is_empty() { tool.name.clone() } else { format!("{}\n{}", tool.name, tool.summary) };
-                messages.push(AiMessage { tool_running: false, id: format!("history-{}-{index}", item.seq), role: "tool".into(), text, created_at: item.timestamp.unwrap_or(0), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: true, system_notice: None });
+                messages.push(AiMessage { tool_running: false, id: format!("history-{}-{index}", item.seq), role: "tool".into(), text, created_at: item.timestamp.unwrap_or(0), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: true, system_notice: None, agent_provider: None, });
             }
         }
         if !advanced { break; }
@@ -221,7 +221,7 @@ fn history_messages(session_id: &str, history: &crate::models::session_history::
         if !message.text.trim().is_empty() {
             result.push(AiMessage { tool_running: false, id: format!("history-{session_id}-{}", message.seq), role: message.role.clone(),
                 text: message.text.clone(), created_at: message.timestamp.unwrap_or(history.updated_at),
-                skill_name: message.skill_name.clone(), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
+                skill_name: message.skill_name.clone(), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None, agent_provider: None, });
         }
         // 每个工具单独成一条 `工具名\n入参摘要`：任务类工具据此打标记并回填清单，
         // 与实时链路的正文格式完全一致（此前 join 进同一条消息会让回填无从识别）。
@@ -230,7 +230,7 @@ fn history_messages(session_id: &str, history: &crate::models::session_history::
             result.push(AiMessage { tool_running: false, id: format!("history-{session_id}-{}-{}", message.seq, index), role: "tool".into(),
                 text, created_at: message.timestamp.unwrap_or(history.updated_at),
                 skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(),
-                todo: is_task_tool(&tool.name), system_notice: None });
+                todo: is_task_tool(&tool.name), system_notice: None, agent_provider: None, });
         }
     }
     result
@@ -413,7 +413,7 @@ fn prune_non_subagent_agents(data: &mut AiSession) {
 /// 只处理仍在运行中的条目，已结束的保留原状态与耗时。
 fn settle_agents(data: &mut AiSession, status: &str) {
     let now = chrono::Utc::now().timestamp_millis();
-    for agent in data.agents.iter_mut().filter(|agent| agent.status == "running") {
+    for agent in data.agents.iter_mut().filter(|agent| agent.status == "running" && agent.origin.as_deref() != Some("delegated")) {
         agent.status = status.into();
         agent.current_action = None;
         agent.ended_at.get_or_insert(now);
@@ -453,7 +453,7 @@ fn push_model_switch_divider(data: &mut AiSession, before: &AiSession, to_provid
         model_switch: Some(switch),
         images: Vec::new(),
         todo: false,
-        system_notice: None,
+        system_notice: None, agent_provider: None,
     });
 }
 
@@ -835,8 +835,8 @@ fn build_approval_receipt(pending: &AiApproval, input: &AnswerAiApproval) -> AiM
             kind: "approvalReceipt".into(),
             title,
             detail: (!detail.is_empty()).then_some(detail),
-            decision: Some(decision),
-        }),
+            decision: Some(decision), child_session_id: None,
+        }), agent_provider: None,
     }
 }
 fn append_approval_receipt(data: &mut AiSession, receipt: AiMessage) {
@@ -963,7 +963,10 @@ fn codex_user_input(text: &str, images: &[AiImage]) -> Value {
 }
 
 /// 安卓显式请求精简确认；旧客户端继续接收完整会话。
-pub fn send_result(id: &str, owner: &str, input: SendAiMessage, compact: bool) -> Result<SendAiMessageResult> {
+pub fn send_result(id: &str, owner: &str, mut input: SendAiMessage, compact: bool) -> Result<SendAiMessageResult> {
+    if let Some(target) = input.target_handoff.take() {
+        apply_turn_handoff(id, owner, &target)?;
+    }
     let cell = load(id, owner)?;
     let request_id = input.request_id.clone();
     let outcome = send_locked(&cell, input, compact);
@@ -989,14 +992,33 @@ pub fn warmup(id: &str, owner: &str) -> Result<()> {
 }
 
 /// 兼容桌面 Tauri 命令与旧调用方：返回完整快照的既有语义不变。
-pub fn send(id: &str, owner: &str, input: SendAiMessage) -> Result<AiSession> {
+fn apply_turn_handoff(id: &str, owner: &str, target: &TurnHandoffTarget) -> Result<()> {
+    let cell = load(id, owner)?;
+    {
+        let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if !matches!(data.status.as_str(), "idle" | "forceStopped" | "interrupted" | "error") {
+            return Err("当前回合仍在运行，请等待结束或停止后再使用 @ 切换引擎".into());
+        }
+    }
+    drop(cell);
+    let provider_id = target.provider_id.as_deref().unwrap_or("");
+    let model = target.model.as_deref().unwrap_or("");
+    handoff_provider(id, owner, &target.agent, provider_id, model)?;
+    Ok(())
+}
+
+/// 兼容桌面 Tauri 命令与旧调用方：返回完整快照的既有语义不变。
+pub fn send(id: &str, owner: &str, mut input: SendAiMessage) -> Result<AiSession> {
+    if let Some(target) = input.target_handoff.take() {
+        apply_turn_handoff(id, owner, &target)?;
+    }
     let cell = load(id, owner)?;
     let outcome = send_locked(&cell, input, false);
     emit_update(&cell);
     outcome
 }
 fn send_locked(cell: &Arc<Cell>, input: SendAiMessage, compact: bool) -> Result<AiSession> {
-    let SendAiMessage { text, request_id, steer, images: draft_images } = input;
+    let SendAiMessage { text, request_id, steer, images: draft_images, .. } = input;
     if text.trim().is_empty() && draft_images.is_empty() { return Err("消息不能为空".into()); }
     Uuid::parse_str(&request_id).map_err(|_| "消息请求标识无效")?;
     let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
@@ -1173,8 +1195,8 @@ fn accept_input(data: &mut AiSession, request_id: &str, text: &str, images: &[Ai
     if !data.request_ids.iter().any(|id| id == request_id) { data.request_ids.push(request_id.to_string()); }
     data.messages.push(AiMessage { tool_running: false, id: request_id.to_string(), role: "user".into(), text: text.into(),
         created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None,
-        images: images.to_vec(), todo: false, system_notice: None });
-    if new_turn { reset_todos_for_new_turn(&mut data.todos); data.agents.clear(); }
+        images: images.to_vec(), todo: false, system_notice: None, agent_provider: None, });
+    if new_turn { reset_todos_for_new_turn(&mut data.todos); data.agents.retain(|a| a.origin.as_deref() == Some("delegated")); }
     if data.title == "新对话" { data.title = input_title(text, images); }
     // 等待确认时保留 approval 状态，让决策卡片继续显示；其余情况视为执行中。
     if data.approvals.is_empty() { data.status = "running".into(); }
@@ -1266,6 +1288,13 @@ fn create_session_worktree(project_path: &str, session_id: &str, requested_branc
         return Err("当前目录不是 Git 仓库，无法启用独立 Worktree".into());
     }
     let origin_repo = String::from_utf8_lossy(&top.stdout).trim().to_string();
+    let base_branch = git_command()
+        .args(["-C", project_path, "rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty() && s != "HEAD");
     let short_id: String = session_id.chars().take(8).collect();
     let branch = requested_branch
         .map(str::trim)
@@ -1292,6 +1321,7 @@ fn create_session_worktree(project_path: &str, session_id: &str, requested_branc
         branch,
         path: wt_path_str,
         origin_repo: PathService::normalize_child_process_path_str(&origin_repo),
+        base_branch,
     })
 }
 
@@ -1379,8 +1409,8 @@ pub fn set_plan_mode(id: &str, owner: &str, enabled: bool) -> Result<AiSession> 
             kind: "planMode".into(),
             title: if enabled { "已开启 Plan 模式".into() } else { "已退出 Plan 模式".into() },
             detail: None,
-            decision: None,
-        }),
+            decision: None, child_session_id: None,
+        }), agent_provider: None,
     });
     touch(&mut data);
     if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
@@ -1403,7 +1433,7 @@ pub fn run_command(id: &str, owner: &str, command: &str) -> Result<AiSession> {
                     text: "/compact".into(),
                     request_id: Uuid::new_v4().to_string(),
                     steer: false,
-                    images: Vec::new(),
+                    images: Vec::new(), target_handoff: None,
                 });
             }
             // Codex 不把 "/compact" 当文本 prompt 解析：必须调用原生 thread/compact/start RPC。
@@ -1448,6 +1478,7 @@ pub fn run_command(id: &str, owner: &str, command: &str) -> Result<AiSession> {
             }
             data.thread_id = None;
             data.fork_from_thread_id = None;
+            data.provider_threads.clear();
             data.todos.clear();
             data.agents.clear();
             data.thinking = None;
@@ -1469,8 +1500,8 @@ pub fn run_command(id: &str, owner: &str, command: &str) -> Result<AiSession> {
                     kind: "clear".into(),
                     title: "已清空上下文".into(),
                     detail: Some("历史记录仍保留在屏幕，底层模型上下文已重置".into()),
-                    decision: None,
-                }),
+                    decision: None, child_session_id: None,
+                }), agent_provider: None,
             });
             touch(&mut data);
             if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
@@ -1526,6 +1557,7 @@ pub fn rewind(id: &str, owner: &str, message_id: &str, revert_files: bool) -> Re
     // 回溯后 CLI 底层会话已落后于裁剪点，清空 thread_id 以防继续携带被裁剪的上下文。
     data.thread_id = None;
     data.fork_from_thread_id = None;
+    data.provider_threads.clear();
     data.messages.push(AiMessage { tool_running: false,
         id: format!("sys-rewind-{}", Uuid::new_v4()),
         role: "system".into(),
@@ -1537,8 +1569,8 @@ pub fn rewind(id: &str, owner: &str, message_id: &str, revert_files: bool) -> Re
             kind: "rewind".into(),
             title: if files_reverted { "已回溯并恢复文件".into() } else { "已回溯会话".into() },
             detail: None,
-            decision: None,
-        }),
+            decision: None, child_session_id: None,
+        }), agent_provider: None,
     });
     touch(&mut data);
     if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
@@ -1607,7 +1639,7 @@ pub fn fork(id: &str, owner: &str, up_to_message_id: &str) -> Result<AiSession> 
         }),
         worktree: None,
         fork_from_thread_id,
-        turn_checkpoints: HashMap::new(),
+        turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false,
     };
     save_new_session(forked)
 }
@@ -1681,8 +1713,8 @@ pub fn set_permission_mode(id: &str, owner: &str, mode: Option<String>) -> Resul
             kind: "permissionMode".into(),
             title: format!("执行权限：{label}"),
             detail: None,
-            decision: None,
-        }),
+            decision: None, child_session_id: None,
+        }), agent_provider: None,
     });
     touch(&mut data);
     if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
@@ -1710,42 +1742,154 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     format!("{cut}…(已截断)")
 }
 
-/// 打包当前会话上下文供跨引擎交接使用：保留原始需求与最近若干轮对话摘要。
+/// 提取一段消息里的去重工具动作摘要（如 `Edit path/to/file.rs`、`Bash cargo test`），最多 12 条。
+fn collect_tool_action_lines(messages: &[&AiMessage]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for msg in messages {
+        if msg.role != "tool" || msg.todo || result.len() >= 12 { continue; }
+        let mut lines = msg.text.lines().map(str::trim).filter(|l| !l.is_empty());
+        let Some(first) = lines.next() else { continue; };
+        let action = match lines.next() {
+            Some(second) if first.chars().count() <= 40 => format!("{first} {second}"),
+            _ => first.to_string(),
+        };
+        let action = truncate_chars(&action, 160);
+        if seen.insert(action.clone()) { result.push(action); }
+    }
+    result
+}
+
+/// Antigravity 斜杠命令消毒：行首或空白后的 `/<token>` 插入零宽连字（`/a/b` 路径不受影响），
+/// 防止 `agy acp` 把历史交接里的 `/compact`、`/plan` 当成当前指令执行。
+fn sanitize_slash_commands_for_acp(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '/' && (i == 0 || chars[i - 1].is_whitespace()) {
+            let mut j = i + 1;
+            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || matches!(chars[j], '_' | '-')) {
+                j += 1;
+            }
+            if j > i + 1 && (j == chars.len() || chars[j] != '/') {
+                out.push('/');
+                out.push('\u{2060}');
+                for ch in &chars[i + 1..j] { out.push(*ch); }
+                i = j;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn finish_handoff_text(lines: Vec<String>, target_agent: &str) -> Option<String> {
+    if lines.len() <= 1 { return None; }
+    let body = lines.join("\n\n");
+    Some(if target_agent == "antigravity" { sanitize_slash_commands_for_acp(&body) } else { body })
+}
+
+/// 打包全量跨引擎交接上下文：原始需求 + 近期工具操作摘要 + 最近对话。
 fn build_handoff_context(data: &AiSession, target_agent: &str) -> Option<String> {
-    let dialogue: Vec<&AiMessage> = data.messages.iter()
+    let all: Vec<&AiMessage> = data.messages.iter().collect();
+    build_handoff_slice(data, target_agent, &all, true)
+}
+
+/// 切回某引擎时仅打包自其上次所见游标之后的增量上下文。
+fn build_delta_handoff_context(data: &AiSession, target_agent: &str, since: usize) -> Option<String> {
+    let slice: Vec<&AiMessage> = data.messages.get(since..).unwrap_or(&[]).iter().collect();
+    build_handoff_slice(data, target_agent, &slice, false)
+}
+
+fn build_handoff_slice(data: &AiSession, target_agent: &str, scope: &[&AiMessage], is_full: bool) -> Option<String> {
+    const MAX_TOTAL_CHARS: usize = 14_000;
+    let dialogue: Vec<&AiMessage> = scope.iter().copied()
         .filter(|m| matches!(m.role.as_str(), "user" | "assistant") && m.subagent.is_none() && !m.text.trim().is_empty())
         .collect();
-    if dialogue.is_empty() {
+    let tool_lines = collect_tool_action_lines(scope);
+    if dialogue.is_empty() && tool_lines.is_empty() {
         return None;
     }
     let mut lines = Vec::new();
-    lines.push(format!(
-        "[跨引擎会话交接上下文] 本会话此前由 {} 进行，现已交接给 {} 继续处理。请基于以下历史上下文直接衔接用户的下一条指令，无需重复自我介绍。",
-        agent_display_name(&data.provider),
-        agent_display_name(target_agent),
-    ));
-    if let Some(first_user) = dialogue.iter().find(|m| m.role == "user") {
-        lines.push(format!("### 原始需求
-{}", truncate_chars(first_user.text.trim(), 1000)));
+    if is_full {
+        lines.push(format!(
+            "[跨引擎会话交接上下文] 本会话此前由 {} 进行，现已交接给 {} 继续处理。请基于以下历史上下文直接衔接用户的下一条指令，无需重复自我介绍。",
+            agent_display_name(&data.provider), agent_display_name(target_agent),
+        ));
+        if let Some(first_user) = dialogue.iter().find(|m| m.role == "user") {
+            lines.push(format!("### 原始需求\n{}", truncate_chars(first_user.text.trim(), 1000)));
+        }
+    } else {
+        lines.push(format!(
+            "[跨引擎增量交接上下文] 本会话在你上次回复后曾交接给其他引擎推进，现在交回给 {}。以下是自你上次看到之后的增量进展，请直接衔接处理用户的下一条指令。",
+            agent_display_name(target_agent),
+        ));
     }
-    let recent_start = dialogue.len().saturating_sub(8);
-    lines.push("### 最近对话记录".into());
+    let recent_start = if is_full { dialogue.len().saturating_sub(10) } else { 0 };
+    lines.push(if is_full { "### 最近对话记录".into() } else { "### 增量对话记录".into() });
     let mut total_chars = 0usize;
-    const MAX_TOTAL_CHARS: usize = 6500;
     for msg in &dialogue[recent_start..] {
         let role = if msg.role == "user" { "用户" } else { "助手" };
         let snippet = truncate_chars(msg.text.trim(), 1200);
-        if total_chars + snippet.len() > MAX_TOTAL_CHARS {
-            break;
-        }
+        if total_chars + snippet.len() > MAX_TOTAL_CHARS { break; }
         total_chars += snippet.len();
         lines.push(format!("- **{role}**：{snippet}"));
     }
-    Some(lines.join("\n\n"))
+    if !tool_lines.is_empty() {
+        let mut section = String::from("### 近期工具操作摘要");
+        for action in &tool_lines {
+            if total_chars + action.len() > MAX_TOTAL_CHARS { break; }
+            total_chars += action.len();
+            section.push_str(&format!("\n- {action}"));
+        }
+        lines.push(section);
+    }
+    finish_handoff_text(lines, target_agent)
+}
+
+/// 未显式指定供应商/模型时解析默认目标（优先恢复该引擎上次使用的供应商与模型）。
+pub fn resolve_handoff_selection(
+    target: &str,
+    provider_id: &str,
+    model: &str,
+    saved: Option<&ProviderThreadState>,
+) -> Result<(String, Option<String>, String)> {
+    let mut pid = provider_id.trim().to_string();
+    if pid.is_empty() {
+        if let Some(saved_pid) = saved.and_then(|s| s.provider_id.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
+            pid = saved_pid.to_string();
+        }
+    }
+    if pid.is_empty() {
+        if let Ok(cat) = super::ai_catalog_service::catalog() {
+            if let Some(p) = cat.providers.iter().find(|p| p.agent == target) {
+                pid = p.id.clone();
+            }
+        }
+        if pid.is_empty() { pid = format!("default:{target}"); }
+    }
+    let mut model_str = model.trim().to_string();
+    if model_str.is_empty() {
+        if let Some(saved_m) = saved.and_then(|s| s.model.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
+            model_str = saved_m.to_string();
+        }
+    }
+    if model_str.is_empty() && target != "antigravity" {
+        if let Ok(cat) = super::ai_catalog_service::catalog() {
+            if let Some(p) = cat.providers.iter().find(|p| p.id == pid) {
+                if let Some(m) = p.models.first() { model_str = m.id.clone(); }
+            }
+        }
+    }
+    let model_opt = if model_str.is_empty() { None } else { Some(model_str.clone()) };
+    Ok((pid, model_opt, model_str))
 }
 
 /// 会话中途跨引擎交接（Mid-thread Handoff）：支持 Claude / Codex / Antigravity 之间无损切换。
-/// 若目标引擎与当前一致，直接复用 `switch_model`。
+/// 切离时存档当前引擎的原生 `thread_id` 与消息游标；切回已有线程时恢复并只注入增量上下文。
 pub fn handoff_provider(
     id: &str,
     owner: &str,
@@ -1757,39 +1901,65 @@ pub fn handoff_provider(
     if !matches!(target.as_str(), "claude" | "codex" | "antigravity") {
         return Err(format!("不支持的目标引擎：{target_agent}"));
     }
+    let saved_target;
     {
         let cell = load(id, owner)?;
         let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if !matches!(data.status.as_str(), "idle" | "forceStopped" | "interrupted" | "error") {
+            return Err("请等待当前回合结束或停止任务后再进行跨引擎交接".into());
+        }
         if data.provider == target {
             drop(data);
             return switch_model(id, owner, provider_id, model);
         }
+        saved_target = data.provider_threads.get(&target).cloned();
     }
+    let (effective_provider_id, model_opt, normalized_model) =
+        resolve_handoff_selection(&target, provider_id, model, saved_target.as_ref())?;
+    let selection = super::ai_catalog_service::selection(&target, Some(effective_provider_id.as_str()), Some(normalized_model.as_str()))?;
+    let (to_provider, to_name) = selection.ok_or("所选目标引擎供应商无效，请刷新后重试")?;
+
     let cell = load(id, owner)?;
     let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
     let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
     if !matches!(data.status.as_str(), "idle" | "forceStopped" | "interrupted" | "error") {
         return Err("请等待当前回合结束或停止任务后再进行跨引擎交接".into());
     }
-    let normalized_model = model.trim().to_string();
-    let model_opt = if normalized_model.is_empty() { None } else { Some(normalized_model.clone()) };
-    let effective_provider_id = if provider_id.trim().is_empty() {
-        if target == "antigravity" { "default:antigravity" } else { "" }
-    } else {
-        provider_id.trim()
-    };
-    let selection = super::ai_catalog_service::selection(&target, Some(effective_provider_id), Some(&normalized_model))?;
-    let (to_provider, to_name) = selection.ok_or("所选目标引擎供应商无效，请刷新后重试")?;
     let before = data.clone();
+
+    // 1) 切离旧引擎前存档原生线程与游标。
+    if !before.provider.is_empty() {
+        data.provider_threads.insert(
+            before.provider.clone(),
+            ProviderThreadState {
+                thread_id: before.thread_id.clone(),
+                provider_id: before.provider_id.clone(),
+                model: before.model.clone(),
+                last_seen_msg_count: before.messages.len(),
+            },
+        );
+    }
 
     cell.retire_after_turn.store(false, Ordering::Release);
     if let Some(worker) = control.take() {
         let _ = worker.tx.send(Control::Retire);
     }
-    let handoff_ctx = build_handoff_context(&data, &target);
-    data.thread_id = None;
-    data.fork_from_thread_id = None;
-    data.pending_handoff_context = handoff_ctx;
+
+    // 2) 若目标引擎已有可复用原生线程，恢复 thread_id 并仅打包增量上下文。
+    let restored_thread_id = saved_target.as_ref()
+        .and_then(|s| s.thread_id.as_ref())
+        .filter(|tid| !tid.trim().is_empty())
+        .filter(|_| saved_target.as_ref().is_some_and(|s| s.last_seen_msg_count <= data.messages.len()))
+        .cloned();
+    if let Some(tid) = restored_thread_id {
+        data.thread_id = Some(tid);
+        data.fork_from_thread_id = None;
+        data.pending_handoff_context = build_delta_handoff_context(&data, &target, saved_target.as_ref().map(|s| s.last_seen_msg_count).unwrap_or(0));
+    } else {
+        data.thread_id = None;
+        data.fork_from_thread_id = None;
+        data.pending_handoff_context = build_handoff_context(&data, &target);
+    }
 
     let from_label = format!(
         "{}{}",
@@ -1811,6 +1981,7 @@ pub fn handoff_provider(
         }),
         images: Vec::new(), todo: false,
         system_notice: None,
+        agent_provider: None,
     });
 
     data.provider = target.clone();

@@ -14,6 +14,8 @@ data class AiSystemNotice(
     val title: String,
     val detail: String? = null,
     val decision: String? = null,
+    /** kind 为 delegationWake 时可能携带的子会话 ID（旧服务端缺省为 null）。 */
+    val childSessionId: String? = null,
 )
 
 /** 会话中途切换模型/供应商时写入的结构化分隔记录。 */
@@ -32,6 +34,7 @@ data class AiTodo(
     val status: String = "pending",
     val activeForm: String? = null,
     val id: String? = null,
+    val ownerAgent: String? = null,
 )
 
 /** 子代理（Subagent）运行状态快照。 */
@@ -55,6 +58,14 @@ data class AiAgent(
     val prompt: String? = null,
     val currentAction: String? = null,
     val lastActivityAt: Long? = null,
+    /** "native" | "delegated"；旧服务端缺省为 null。 */
+    val origin: String? = null,
+    val provider: String? = null,
+    val childSessionId: String? = null,
+    /** implementation | research | review | design | test | general */
+    val role: String? = null,
+    val hasPendingApproval: Boolean = false,
+    val worktreeIsolated: Boolean = false,
 )
 
 @Serializable
@@ -68,6 +79,28 @@ data class AiMessage(
     val modelSwitch: AiModelSwitch? = null,
     val todo: Boolean = false,
     val systemNotice: AiSystemNotice? = null,
+    /** 助手消息产生时的引擎标识：claude | codex | antigravity。 */
+    val agentProvider: String? = null,
+)
+
+/** 委托子会话的父子谱系信息。 */
+@Serializable
+data class AiDelegationOrigin(
+    val parentSessionId: String = "",
+    val parentSessionTitle: String? = null,
+    val taskId: String = "",
+    val role: String = "general",
+    val wakeMode: String = "async",
+    val resultAcked: Boolean = false,
+    val clientRequestId: String? = null,
+)
+
+/** 模式 A：随发送消息原子附带的跨引擎接力目标。 */
+@Serializable
+data class AiTurnHandoffTarget(
+    val agent: String,
+    val providerId: String? = null,
+    val model: String? = null,
 )
 
 /** 服务端已落盘的聊天图片；本地待发送预览用 `data:` URL 装在 path 里。 */
@@ -291,6 +324,10 @@ data class AiSession(
     val reasoningEffort: String? = null,
     /** Claude 回合后预测的下一步提示词（服务端可选下发，客户端不缓存丢失）。 */
     val promptSuggestion: String? = null,
+    /** 委托子会话的父会话谱系；非委托会话为 null。 */
+    val delegatedFrom: AiDelegationOrigin? = null,
+    /** 委托子会话默认不在顶层列表独立展示，而归组到父会话下。 */
+    val hiddenInList: Boolean = false,
 ) {
     /** 服务端仍在该会话执行任务（含等待用户确认）。 */
     val running get() = status == "running" || status == "approval" || status == "background" || status == "stopping"

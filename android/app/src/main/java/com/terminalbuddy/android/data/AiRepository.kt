@@ -427,12 +427,18 @@ class AiRepository(context: Context) {
     suspend fun send(
         id: String, text: String, requestId: String, steer: Boolean = false,
         images: List<AiSendImage> = emptyList(),
+        targetHandoff: AiTurnHandoffTarget? = null,
     ): AiSendResult =
         decodeSendResult(
             request("POST", listOf("ai", "sessions", id, "messages"), jsonBody {
                 put("text", text)
                 put("requestId", requestId)
                 if (steer) put("steer", true)
+                if (targetHandoff != null) put("targetHandoff", buildJsonObject {
+                    put("agent", targetHandoff.agent)
+                    targetHandoff.providerId?.takeIf(String::isNotBlank)?.let { put("providerId", it) }
+                    targetHandoff.model?.takeIf(String::isNotBlank)?.let { put("model", it) }
+                })
                 if (images.isNotEmpty()) put("images", buildJsonArray {
                     images.forEach { image ->
                         addJsonObject {

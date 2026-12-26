@@ -147,7 +147,7 @@ impl ClaudeOutputState {
                 let mut merged: Vec<AiTodo> = list.into_iter().map(|(id, status, content)| {
                     let active_form = task_position(&data.todos, &id)
                         .and_then(|index| data.todos.get(index)).and_then(|todo| todo.active_form.clone());
-                    AiTodo { id: Some(id), content, status, active_form }
+                    AiTodo { id: Some(id), content, status, active_form, owner_agent: None, }
                 }).collect();
                 // 结果里没有的条目（并发创建尚未返回）保留在末尾，避免短暂丢行。
                 for todo in &data.todos {
@@ -313,8 +313,8 @@ fn push_system_notice(cell: &Cell, id: String, title: &str, detail: Option<Strin
             created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, subagent: None, subagent_key: None,
             model_switch: None, images: Vec::new(), todo: false,
             system_notice: Some(AiSystemNotice {
-                kind: kind.to_string(), title: title.to_string(), detail, decision: None,
-            }),
+                kind: kind.to_string(), title: title.to_string(), detail, decision: None, child_session_id: None,
+            }), agent_provider: None,
         };
         if let Some(existing) = data.messages.iter_mut().find(|m| m.id == msg.id) { *existing = msg; }
         else { data.messages.push(msg); }
@@ -405,7 +405,7 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
             update(cell, |data| {
                 if let Some(ref new_id) = new_id { data.thread_id = Some(new_id.clone()); }
                 data.todos.clear();
-                data.agents.clear();
+                data.agents.retain(|a| a.origin.as_deref() == Some("delegated"));
                 data.thinking = None;
                 data.prompt_suggestion = None;
                 if let Some(usage) = data.usage.as_mut() { usage.context = AiContextUsage::default(); }
@@ -716,7 +716,7 @@ impl ClaudeAgents {
                 started_at: now, ended_at: None, summary: None, duration_ms: None, tool_uses: None,
                 prompt: text_field(value, "prompt"),
                 current_action: None,
-                last_activity_at: Some(now),
+                last_activity_at: Some(now), origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false,
             });
         });
     }
@@ -805,7 +805,7 @@ impl ClaudeAgents {
                     summary, duration_ms, tool_uses,
                     prompt: text_field(value, "prompt"),
                     current_action: None,
-                    last_activity_at: Some(now),
+                    last_activity_at: Some(now), origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false,
                 });
                 return;
             };
@@ -849,7 +849,7 @@ impl ClaudeAgents {
                 started_at: now, ended_at: None, summary: None, duration_ms: None, tool_uses: None,
                 prompt: text_field(task, "prompt"),
                 current_action: None,
-                last_activity_at: Some(now),
+                last_activity_at: Some(now), origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false,
             })
         }).collect();
         update(cell, |data| {

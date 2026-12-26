@@ -1608,3 +1608,60 @@
 [data-theme-mode="light"] .agent-rich-hover-badge.kind-file {
   color: #115e59;
 }
+
+/* ── 多引擎消息徽章与用户消息 Agent 提及标签 ── */
+.agent-provider-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 6px;
+  padding: 1px 8px 1px 4px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  border: 1px solid var(--border, rgba(255,255,255,0.12));
+  background: color-mix(in srgb, var(--bg-3, rgba(255,255,255,0.06)) 70%, transparent);
+  color: var(--fg-2, inherit);
+}
+
+.agent-provider-badge .agent-logo {
+  width: 13px;
+  height: 13px;
+}
+
+.agent-provider-badge.provider-claude { color: #d97757; border-color: color-mix(in srgb, #d97757 35%, transparent); }
+.agent-provider-badge.provider-codex { color: #4ade80; border-color: color-mix(in srgb, #4ade80 35%, transparent); }
+.agent-provider-badge.provider-antigravity { color: #60a5fa; border-color: color-mix(in srgb, #60a5fa 35%, transparent); }
+
+.agent-user-agent-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px 0 3px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 20px;
+  vertical-align: baseline;
+  cursor: default;
+  border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.agent-user-agent-tag .agent-user-tag-logo,
+.agent-user-agent-tag .agent-logo {
+  width: 12px;
+  height: 12px;
+}
+
+.agent-user-agent-tag.agent-claude { color: #d97757; }
+.agent-user-agent-tag.agent-codex { color: #4ade80; }
+.agent-user-agent-tag.agent-antigravity { color: #60a5fa; }
+
+.agent-rich-hover-badge.kind-agent .agent-logo {
+  width: 12px;
+  height: 12px;
+}
+
+.agent-model-divider.delegation-wake .agent-model-divider-text {
+  color: var(--accent, #4f8cff);
+}

@@ -944,3 +944,107 @@
   background: color-mix(in srgb, var(--text-primary) 10%, transparent);
   color: var(--text-primary);
 }
+
+/* ── @ 补全分组与双模式提示横幅 ── */
+.agent-mention-group-label {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  color: var(--fg-3, #8b949e);
+  font-weight: 500;
+  user-select: none;
+}
+
+.agent-mention-row-group .agent-mention-item {
+  width: 100%;
+}
+
+.agent-mention-agent-logo {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.agent-mode-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent, #4f8cff) 35%, transparent);
+  background: color-mix(in srgb, var(--accent, #4f8cff) 10%, transparent);
+  font-size: 12px;
+  color: var(--fg-1, inherit);
+}
+
+.agent-mode-banner.delegate {
+  border-color: color-mix(in srgb, #8b5cf6 38%, transparent);
+  background: color-mix(in srgb, #8b5cf6 10%, transparent);
+}
+
+.agent-mode-banner-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agent-mode-banner-main.wrap {
+  flex-wrap: wrap;
+}
+
+.agent-mode-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-mode-banner-btn {
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.agent-mode-banner-btn:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.agent-mode-banner-btn.subtle {
+  opacity: 0.8;
+}
+
+.agent-mode-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px 1px 4px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.agent-mode-chip .agent-logo {
+  width: 12px;
+  height: 12px;
+}
+
+.agent-mode-chip.agent-claude { color: #d97757; }
+.agent-mode-chip.agent-codex { color: #4ade80; }
+.agent-mode-chip.agent-antigravity { color: #60a5fa; }
+
+.agent-mode-banner-hint {
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+.agent-mode-banner-warn {
+  font-size: 11px;
+  color: #d97706;
+}

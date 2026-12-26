@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowLeftRight,
   AtSign,
   ChevronDown,
   CircleStop,
@@ -26,7 +27,6 @@ import type {
   AiConfigOption,
   AiContextUsage,
   PendingInput,
-  WorkspaceFileMatch,
 } from '../../services/tauri';
 import type { AgentDraftImage } from '../../stores/appStore';
 import { TodoCard } from './TodoCard';
@@ -34,7 +34,9 @@ import { PendingItem } from './PendingItem';
 import { ModelSwitcher } from './ModelSwitcher';
 import { AcpConfigDropdown } from './AcpConfigDropdown';
 import { SlashCompletions, type SlashCommandItem } from './SlashCompletions';
-import { MentionCompletions, type ActiveMention } from './MentionCompletions';
+import { MentionCompletions, type ActiveMention, type MentionCandidate } from './MentionCompletions';
+import { AgentIcon } from './AgentIcon';
+import { AGENT_DISPLAY_NAMES, type DraftAgentMode } from './agentDispatchDraft';
 import { compact, contextPercent, contextSummary } from './UsagePanel';
 import { getAppSettings, saveAppSettings } from '../../utils/settings';
 
@@ -85,10 +87,13 @@ interface ChatComposerProps {
   slashIndex: number;
   onPickSlash: (command: string) => void;
   activeMention: ActiveMention | null;
-  mentionItems: WorkspaceFileMatch[];
+  mentionItems: MentionCandidate[];
   mentionLoading: boolean;
   mentionIndex: number;
-  onPickMention: (item: WorkspaceFileMatch) => void;
+  onPickMention: (item: MentionCandidate) => void;
+  draftAgentMode?: DraftAgentMode;
+  onDismissHandoffMention?: () => void;
+  onConvertHandoffToInline?: () => void;
   attachedFiles: DraftFileAttachment[];
   onRemoveAttachedFile: (id: string) => void;
   draftImages: AgentDraftImage[];
@@ -342,6 +347,9 @@ export function ChatComposer({
   mentionLoading,
   mentionIndex,
   onPickMention,
+  draftAgentMode,
+  onDismissHandoffMention,
+  onConvertHandoffToInline,
   attachedFiles,
   onRemoveAttachedFile,
   draftImages,
@@ -646,6 +654,40 @@ export function ChatComposer({
               activeIndex={mentionIndex}
               onPick={onPickMention}
             />
+          )}
+
+          {draftAgentMode?.mode === 'handoff' && (
+            <div className="agent-mode-banner handoff" role="status">
+              <span className="agent-mode-banner-main">
+                <ArrowLeftRight size={13} aria-hidden="true" />
+                <span>
+                  发送时将自动交接至 <b>{AGENT_DISPLAY_NAMES[draftAgentMode.target.agent]}{draftAgentMode.target.model ? ` · ${draftAgentMode.target.model}` : ''}</b>
+                  （保留当前引擎原线程）
+                </span>
+              </span>
+              <span className="agent-mode-banner-actions">
+                <button type="button" className="agent-mode-banner-btn" onClick={onConvertHandoffToInline}>改为句中派发</button>
+                <button type="button" className="agent-mode-banner-btn subtle" onClick={onDismissHandoffMention}>仅作为文本提及</button>
+              </span>
+            </div>
+          )}
+          {draftAgentMode?.mode === 'delegate' && (
+            <div className="agent-mode-banner delegate" role="status">
+              <span className="agent-mode-banner-main wrap">
+                <Sparkles size={13} aria-hidden="true" />
+                <span>主控自主派发：</span>
+                {draftAgentMode.targets.map(target => (
+                  <span key={target} className={`agent-mode-chip agent-${target}`}>
+                    <AgentIcon provider={target} />
+                    <span>{AGENT_DISPLAY_NAMES[target]}</span>
+                  </span>
+                ))}
+                <span className="agent-mode-banner-hint">完成后自动唤醒主会话</span>
+                {planMode && (
+                  <span className="agent-mode-banner-warn">当前为 Plan 只读规划模式，实施类写入任务需退出 Plan 后再派发</span>
+                )}
+              </span>
+            </div>
           )}
 
           {editingMessage && (

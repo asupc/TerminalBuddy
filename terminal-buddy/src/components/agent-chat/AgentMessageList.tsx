@@ -269,13 +269,13 @@ const ModelSwitchDivider = memo(function ModelSwitchDivider({ at, info }: { at: 
 
 /** 系统事件通知：上下文压缩分隔条 / 已回答审批与提问回执卡。 */
 const SystemNoticeBlock = memo(function SystemNoticeBlock({ at, notice }: { at: number; notice: AiSystemNotice }) {
-  if (notice.kind === 'compaction') {
+  if (notice.kind === 'compaction' || notice.kind === 'delegationWake') {
     const label = notice.detail ? `${notice.title} · ${notice.detail}` : notice.title;
     return (
-      <div className="agent-model-divider compaction" role="separator">
+      <div className={`agent-model-divider${notice.kind === 'compaction' ? ' compaction' : ' delegation-wake'}`} role="separator" title={label}>
         {at > 0 && <span className="agent-model-divider-time">{formatClock(at)}</span>}
         <span className="agent-model-divider-rule" />
-        <span className="agent-model-divider-text" title={label}>{label}</span>
+        <span className="agent-model-divider-text">{notice.kind === 'delegationWake' ? `⚡ ${label}` : label}</span>
         <span className="agent-model-divider-rule" />
       </div>
     );
@@ -522,6 +522,7 @@ const AssistantBubble = memo(function AssistantBubble({
   onPreviewFile,
   onPreviewCode,
   onPreviewPort,
+  showProviderBadge = false,
 }: {
   message: AiMessage;
   streaming?: boolean;
@@ -533,6 +534,7 @@ const AssistantBubble = memo(function AssistantBubble({
   onPreviewFile?: (filePath: string) => void;
   onPreviewCode?: (format: 'html' | 'svg', code: string) => void;
   onPreviewPort?: (port: number, path?: string) => void;
+  showProviderBadge?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   const copyText = () => {
@@ -542,9 +544,20 @@ const AssistantBubble = memo(function AssistantBubble({
       window.setTimeout(() => setCopied(false), 1500);
     }).catch(() => {});
   };
+  const providerBadgeLabel = message.agentProvider === 'antigravity'
+    ? 'Antigravity'
+    : message.agentProvider === 'codex'
+      ? 'Codex'
+      : 'Claude';
   return (
     <div className="agent-bubble-row assistant">
       <div className="agent-bubble assistant">
+        {showProviderBadge && message.agentProvider && (
+          <div className={`agent-provider-badge provider-${message.agentProvider}`}>
+            <AgentIcon provider={message.agentProvider} />
+            <span>{providerBadgeLabel}</span>
+          </div>
+        )}
         <ChatMarkdown
           text={message.text}
           streaming={streaming}
@@ -1067,6 +1080,17 @@ export const AgentMessageList = memo(function AgentMessageList({
     return null;
   }, [blocks, busy]);
 
+  const showAgentBadges = useMemo(() => {
+    const providers = new Set<string>();
+    let hasSwitch = false;
+    for (const block of blocks) {
+      if (block.kind !== 'message') continue;
+      if (block.message.modelSwitch) hasSwitch = true;
+      if (block.message.role === 'assistant' && block.message.agentProvider) providers.add(block.message.agentProvider);
+    }
+    return hasSwitch || providers.size > 1;
+  }, [blocks]);
+
   return (
     <div
       className={`agent-chat-messages align-${messageAlignment}`}
@@ -1209,6 +1233,7 @@ export const AgentMessageList = memo(function AgentMessageList({
                             onPreviewFile={onPreviewFile}
                             onPreviewCode={onPreviewCode}
                             onPreviewPort={onPreviewPort}
+                            showProviderBadge={showAgentBadges}
                           />
                         );
                       }

@@ -34,7 +34,6 @@ fn run_acp(
     let mut deferred_config_options: Vec<(String, String)> = Vec::new();
     let mut idle_since: Option<Instant> = None;
     let mut turn_progress = Instant::now();
-
     let mut alloc_id = || {
         let id = next_id;
         next_id += 1;

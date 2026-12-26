@@ -90,7 +90,7 @@ fn run_acp_streams_updates_permissions_and_config_options() {
         forked_from: None,
         worktree: None,
         fork_from_thread_id: None,
-        turn_checkpoints: HashMap::new(),
+        turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false,
     };
     let cell = Cell::new(session.clone(), path);
     persist(&cell).unwrap();

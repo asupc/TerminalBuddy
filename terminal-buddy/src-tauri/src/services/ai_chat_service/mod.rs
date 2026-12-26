@@ -467,6 +467,12 @@ struct PersistedAiSession<'a> {
     fork_from_thread_id: &'a Option<String>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     turn_checkpoints: &'a HashMap<String, String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    provider_threads: &'a HashMap<String, ProviderThreadState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delegated_from: &'a Option<AiDelegationOrigin>,
+    #[serde(skip_serializing_if = "is_false_ref")]
+    hidden_in_list: bool,
 }
 impl<'a> From<&'a AiSession> for PersistedAiSession<'a> {
     fn from(data: &'a AiSession) -> Self {
@@ -506,6 +512,9 @@ impl<'a> From<&'a AiSession> for PersistedAiSession<'a> {
             worktree: &data.worktree,
             fork_from_thread_id: &data.fork_from_thread_id,
             turn_checkpoints: &data.turn_checkpoints,
+            provider_threads: &data.provider_threads,
+            delegated_from: &data.delegated_from,
+            hidden_in_list: data.hidden_in_list,
         }
     }
 }
@@ -835,7 +844,7 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
         usage: Some(usage::initial()), usage_checkpoint: None,
         created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), pending_inputs: Vec::new(), queue_paused: false,
         slash_catalog, todos: Vec::new(), agents: Vec::new(), thinking: None, prompt_suggestion: None, compactions: 0, desktop_open: false, config_options: initial_config_options,
-        plan_mode: input.plan_mode, permission_mode, pending_handoff_context: None, forked_from: None, worktree: worktree_info, fork_from_thread_id: None, turn_checkpoints: HashMap::new() };
+        plan_mode: input.plan_mode, permission_mode, pending_handoff_context: None, forked_from: None, worktree: worktree_info, fork_from_thread_id: None, turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false, };
     Ok(data)
 }
 fn claude_reasoning_config_option(current: Option<&str>, provider_default: Option<&str>) -> AiConfigOption {

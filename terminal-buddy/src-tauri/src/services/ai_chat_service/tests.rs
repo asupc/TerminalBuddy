@@ -184,7 +184,7 @@ fn reused_prefill_refresh_skips_running_sessions() {
 fn prefill_differs_detects_append_and_rewrite() {
     let message = |id: &str, text: &str, at: i64| AiMessage { tool_running: false,
         id: id.into(), role: "user".into(), text: text.into(), created_at: at, skill_name: None, model_switch: None, subagent: None, subagent_key: None,
-        images: Vec::new(), todo: false, system_notice: None,
+        images: Vec::new(), todo: false, system_notice: None, agent_provider: None,
     };
     let old = vec![message("history-0", "第一问", 1)];
     // 条数相同、内容相同 → 不替换，避免无意义的落盘。
@@ -438,7 +438,7 @@ fn realtime_payload_truncates_long_agent_summary() {
             description: None, status: "completed".into(), task_type: None, background: false,
             parent_task_id: None, depth: 1, started_at: 0, ended_at: None,
             summary: Some(long.clone()), duration_ms: None, tool_uses: None,
-            prompt: None, current_action: None, last_activity_at: None,
+            prompt: None, current_action: None, last_activity_at: None, origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false,
         });
     }
     let mut meta = cell.data.lock().unwrap().metadata();
@@ -551,7 +551,7 @@ fn claude_equal_text_in_different_messages_is_not_deduplicated() {
 fn push_user(cell: &Cell, text: &str) {
     cell.data.lock().unwrap().messages.push(AiMessage { tool_running: false,
         id: "user-input".into(), role: "user".into(), text: text.into(), created_at: 0, skill_name: None, model_switch: None, subagent: None, subagent_key: None,
-        images: Vec::new(), todo: false, system_notice: None,
+        images: Vec::new(), todo: false, system_notice: None, agent_provider: None,
     });
 }
 
@@ -1319,4 +1319,193 @@ fn project_slash_catalog_includes_builtin_goal_nested_commands_system_skills_and
     );
 
     let _ = fs::remove_dir_all(&temp);
+}
+
+fn handoff_test_guard(name: &str) -> (std::sync::MutexGuard<'static, ()>, PathBuf) {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let guard = LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("tb-handoff-{name}-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    crate::services::PathService::set_test_data_dir(Some(dir.clone()));
+    (guard, dir)
+}
+
+fn cleanup_test_session(id: &str, owner: &str, dir: &Path) {
+    let path = dir.join("AiSessions").join(format!("{id}.json"));
+    registry().lock().unwrap().remove(&path);
+    crate::services::PathService::set_test_data_dir(None);
+    let _ = fs::remove_dir_all(dir);
+    let _ = owner;
+}
+
+fn append_plain_msg(data: &mut AiSession, id: &str, role: &str, text: &str) {
+    data.messages.push(AiMessage { tool_running: false, id: id.into(), role: role.into(), text: text.into(),
+        created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, subagent: None, subagent_key: None,
+        model_switch: None, images: Vec::new(), todo: false, system_notice: None, agent_provider: if role == "assistant" { Some(data.provider.clone()) } else { None } });
+}
+
+#[test]
+fn handoff_preserves_provider_threads_and_builds_delta_on_return() {
+    let (_guard, dir) = handoff_test_guard("delta");
+    let owner = "handoff-owner";
+    let created = create(owner, CreateAiSession {
+        provider: "claude".into(), provider_id: Some("default:claude".into()), project_path: dir.to_string_lossy().into_owned(),
+        model: None, reasoning_effort: None, resume_session_id: None,
+        plan_mode: false, use_worktree: false, worktree_branch: None, permission_mode: None,
+    }).unwrap();
+    let id = created.id.clone();
+    {
+        let cell = load(&id, owner).unwrap();
+        let mut data = cell.data.lock().unwrap();
+        data.thread_id = Some("claude-thread-orig".into());
+        append_plain_msg(&mut data, "m1", "user", "最初需求：实现用户登录");
+        append_plain_msg(&mut data, "m2", "assistant", "Claude 给出登录方案");
+        append_plain_msg(&mut data, "m3", "tool", "Edit\nsrc/auth.rs");
+        persist_data(&cell, &data).unwrap();
+    }
+    let agy = handoff_provider(&id, owner, "antigravity", "", "").unwrap();
+    assert_eq!(agy.provider, "antigravity");
+    assert_eq!(agy.thread_id, None);
+    let saved_claude = agy.provider_threads.get("claude").unwrap();
+    assert_eq!(saved_claude.thread_id.as_deref(), Some("claude-thread-orig"));
+    assert_eq!(saved_claude.last_seen_msg_count, 3);
+    {
+        let cell = load(&id, owner).unwrap();
+        let data = cell.data.lock().unwrap();
+        assert!(data.pending_handoff_context.as_deref().unwrap_or("").contains("最初需求：实现用户登录"));
+        drop(data);
+        let mut data = cell.data.lock().unwrap();
+        data.thread_id = Some("agy-thread-1".into());
+        append_plain_msg(&mut data, "m5", "user", "按方案实施登录模块");
+        append_plain_msg(&mut data, "m6", "assistant", "Antigravity 已修改 src/login.rs 并完成接线");
+        persist_data(&cell, &data).unwrap();
+    }
+    let back = handoff_provider(&id, owner, "claude", "", "").unwrap();
+    assert_eq!(back.provider, "claude");
+    assert_eq!(back.thread_id.as_deref(), Some("claude-thread-orig"));
+    let saved_agy = back.provider_threads.get("antigravity").unwrap();
+    assert_eq!(saved_agy.thread_id.as_deref(), Some("agy-thread-1"));
+    let delta_ctx = {
+        let cell = load(&id, owner).unwrap();
+        let ctx = cell.data.lock().unwrap().pending_handoff_context.clone().unwrap_or_default();
+        ctx
+    };
+    assert!(delta_ctx.contains("增量"), "切回应走增量交接：{delta_ctx}");
+    assert!(delta_ctx.contains("Antigravity 已修改 src/login.rs 并完成接线"), "{delta_ctx}");
+    assert!(!delta_ctx.contains("最初需求：实现用户登录"), "增量上下文不应重复全量原始需求：{delta_ctx}");
+    cleanup_test_session(&id, owner, &dir);
+}
+
+#[test]
+fn handoff_sanitizes_slash_commands_for_antigravity() {
+    let raw = "先执行 /compact 再 /plan\n参考 src/a/b.rs 与 /usr/local/bin 路径，保留 ./x";
+    let clean = sanitize_slash_commands_for_acp(raw);
+    assert!(clean.contains("/\u{2060}compact"), "{clean}");
+    assert!(clean.contains("/\u{2060}plan"), "{clean}");
+    assert!(clean.contains("src/a/b.rs"), "{clean}");
+    assert!(clean.contains("/usr/local/bin"), "{clean}");
+
+    let (_guard, dir) = handoff_test_guard("sanitize");
+    let owner = "handoff-owner";
+    let created = create(owner, CreateAiSession {
+        provider: "claude".into(), provider_id: Some("default:claude".into()), project_path: dir.to_string_lossy().into_owned(),
+        model: None, reasoning_effort: None, resume_session_id: None,
+        plan_mode: false, use_worktree: false, worktree_branch: None, permission_mode: None,
+    }).unwrap();
+    let id = created.id.clone();
+    {
+        let cell = load(&id, owner).unwrap();
+        let mut data = cell.data.lock().unwrap();
+        append_plain_msg(&mut data, "u1", "user", "请不要执行 /compact，先看 src/a/b.rs");
+        persist_data(&cell, &data).unwrap();
+    }
+    handoff_provider(&id, owner, "antigravity", "", "").unwrap();
+    let ctx = {
+        let cell = load(&id, owner).unwrap();
+        let ctx = cell.data.lock().unwrap().pending_handoff_context.clone().unwrap_or_default();
+        ctx
+    };
+    assert!(ctx.contains("/\u{2060}compact"), "{ctx}");
+    assert!(ctx.contains("src/a/b.rs"), "{ctx}");
+    cleanup_test_session(&id, owner, &dir);
+}
+
+#[test]
+fn clear_and_rewind_reset_provider_threads() {
+    let (_guard, dir) = handoff_test_guard("clear-rewind");
+    let owner = "handoff-owner";
+    let created = create(owner, CreateAiSession {
+        provider: "claude".into(), provider_id: Some("default:claude".into()), project_path: dir.to_string_lossy().into_owned(),
+        model: None, reasoning_effort: None, resume_session_id: None,
+        plan_mode: false, use_worktree: false, worktree_branch: None, permission_mode: None,
+    }).unwrap();
+    let id = created.id.clone();
+    {
+        let cell = load(&id, owner).unwrap();
+        let mut data = cell.data.lock().unwrap();
+        data.provider_threads.insert("codex".into(), ProviderThreadState {
+            thread_id: Some("cx-1".into()), provider_id: None, model: None, last_seen_msg_count: 1,
+        });
+        append_plain_msg(&mut data, "u1", "user", "第一条");
+        append_plain_msg(&mut data, "u2", "user", "第二条");
+        persist_data(&cell, &data).unwrap();
+    }
+    let cleared = run_command(&id, owner, "clear").unwrap();
+    assert!(cleared.provider_threads.is_empty());
+    {
+        let cell = load(&id, owner).unwrap();
+        let mut data = cell.data.lock().unwrap();
+        data.provider_threads.insert("codex".into(), ProviderThreadState {
+            thread_id: Some("cx-1".into()), provider_id: None, model: None, last_seen_msg_count: 1,
+        });
+        persist_data(&cell, &data).unwrap();
+    }
+    let rewound = rewind(&id, owner, "u2", false).unwrap();
+    assert!(rewound.provider_threads.is_empty(), "rewind 必须清空 provider_threads");
+    cleanup_test_session(&id, owner, &dir);
+}
+
+#[test]
+fn send_with_target_handoff_switches_atomically_and_rejects_when_busy() {
+    let (_guard, dir) = handoff_test_guard("send-handoff");
+    // 指向立即退出的假 agy，避免单测拉起真实 CLI。
+    let fake_agy = dir.join("fake-agy.cmd");
+    fs::write(&fake_agy, b"@echo off\r\nexit /b 0\r\n").unwrap();
+    let prev_bin = std::env::var_os("TERMINAL_BUDDY_ANTIGRAVITY_BIN");
+    std::env::set_var("TERMINAL_BUDDY_ANTIGRAVITY_BIN", &fake_agy);
+
+    let owner = "handoff-owner";
+    let created = create(owner, CreateAiSession {
+        provider: "claude".into(), provider_id: Some("default:claude".into()), project_path: dir.to_string_lossy().into_owned(),
+        model: None, reasoning_effort: None, resume_session_id: None,
+        plan_mode: false, use_worktree: false, worktree_branch: None, permission_mode: None,
+    }).unwrap();
+    let id = created.id.clone();
+
+    // 运行中：拒绝行首 @ 交接，引擎不变。
+    {
+        let cell = load(&id, owner).unwrap();
+        cell.data.lock().unwrap().status = "running".into();
+    }
+    let busy_err = send(&id, owner, SendAiMessage {
+        text: "执行".into(), request_id: Uuid::new_v4().to_string(), steer: false, images: Vec::new(),
+        target_handoff: Some(TurnHandoffTarget { agent: "antigravity".into(), provider_id: None, model: None }),
+    }).err().expect("运行中应拒绝交接");
+    assert!(busy_err.contains("当前回合仍在运行"), "{busy_err}");
+    assert_eq!(get(&id, owner).unwrap().provider, "claude");
+    {
+        let cell = load(&id, owner).unwrap();
+        cell.data.lock().unwrap().status = "idle".into();
+    }
+
+    // 空闲：原子切换 + 正文投递。
+    let sent = send(&id, owner, SendAiMessage {
+        text: "按方案实施".into(), request_id: Uuid::new_v4().to_string(), steer: false, images: Vec::new(),
+        target_handoff: Some(TurnHandoffTarget { agent: "antigravity".into(), provider_id: None, model: None }),
+    }).unwrap();
+    assert_eq!(sent.provider, "antigravity");
+    assert!(sent.messages.iter().any(|m| m.role == "user" && m.text == "按方案实施"), "{:?}", sent.messages.iter().map(|m| (&m.role, &m.text)).collect::<Vec<_>>());
+
+    if let Some(v) = prev_bin { std::env::set_var("TERMINAL_BUDDY_ANTIGRAVITY_BIN", v); } else { std::env::remove_var("TERMINAL_BUDDY_ANTIGRAVITY_BIN"); }
+    cleanup_test_session(&id, owner, &dir);
 }

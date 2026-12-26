@@ -285,7 +285,7 @@ async fn run_agent_native(app: AppHandle, task: &ScheduledTask, run: &ScheduledR
         text: prompt,
         request_id: Uuid::new_v4().to_string(),
         steer: false,
-        images: Vec::new(),
+        images: Vec::new(), target_handoff: None,
     };
     if let Err(error) = blocking(move || ai_chat_service::send(&send_session, &send_owner, send_input)).await {
         let _ = release_session(&session_id, &owner).await;

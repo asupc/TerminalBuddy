@@ -54,12 +54,12 @@ fn begin_pending_turn(data: &mut AiSession) -> Option<PendingInput> {
     }
     data.messages.push(AiMessage { tool_running: false, id: next.request_id.clone(), role: "user".into(), text: next.text.clone(),
         created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None,
-        images: next.images.clone(), todo: false, system_notice: None });
+        images: next.images.clone(), todo: false, system_notice: None, agent_provider: None, });
     if data.title == "新对话" { data.title = input_title(&next.text, &next.images); }
     usage::begin_turn(data);
     // 新一轮任务开始：子代理与思考快照不再对应当前上下文，清空以免残留误导；
     // 任务清单仅在上一轮已全部完成时清空，未完成时保留以支持续跑 TaskUpdate。
-    reset_todos_for_new_turn(&mut data.todos); data.agents.clear();
+    reset_todos_for_new_turn(&mut data.todos); data.agents.retain(|a| a.origin.as_deref() == Some("delegated"));
     data.thinking = None;
     data.prompt_suggestion = None;
     data.queue_paused = false; data.status = "running".into(); data.error = None; data.approvals.clear(); data.result_revision = 0; touch(data);
@@ -236,8 +236,9 @@ fn message(cell: &Cell, key: &str, role: &str, text: &str, append: bool) {
         if let Some(item) = data.messages.iter_mut().rev().find(|m| m.id == key) {
             if append { item.text.push_str(text); } else { item.text = text.into(); }
         } else {
+            let agent_provider = if role == "assistant" { Some(data.provider.clone()) } else { None };
             data.messages.push(AiMessage { tool_running: false, id: key.into(), role: role.into(), text: text.into(),
-                created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
+                created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None, agent_provider });
         }
     });
 }
@@ -250,7 +251,7 @@ fn message_tool_running(cell: &Cell, key: &str, text: &str, running: bool) {
             item.tool_running = running;
         } else {
             data.messages.push(AiMessage { tool_running: running, id: key.into(), role: "tool".into(), text: text.into(),
-                created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
+                created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None, agent_provider: None, });
         }
     });
 }
@@ -278,7 +279,7 @@ fn message_tool_subagent_running(cell: &Cell, key: &str, group: &str, text: &str
         } else {
             data.messages.push(AiMessage { tool_running: running, id: key.into(), role: "tool".into(), text: text.into(),
                 created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None,
-                subagent: Some(agent.into()), subagent_key: Some(group.into()), images: Vec::new(), todo: false, system_notice: None });
+                subagent: Some(agent.into()), subagent_key: Some(group.into()), images: Vec::new(), todo: false, system_notice: None, agent_provider: None, });
         }
     });
 }
@@ -293,7 +294,7 @@ fn message_todo(cell: &Cell, key: &str, role: &str, text: &str) {
         } else {
             data.messages.push(AiMessage { tool_running: false, id: key.into(), role: role.into(), text: text.into(),
                 created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None,
-                subagent_key: None, subagent: None, images: Vec::new(), todo: true, system_notice: None });
+                subagent_key: None, subagent: None, images: Vec::new(), todo: true, system_notice: None, agent_provider: None, });
         }
     });
 }
@@ -308,7 +309,7 @@ fn parse_todos(value: &Value) -> Vec<AiTodo> {
             content: content.to_string(),
             status: normalize_todo_status(item["status"].as_str()).unwrap_or_else(|| "pending".into()),
             active_form: item["activeForm"].as_str().map(str::trim)
-                .filter(|text| !text.is_empty()).map(str::to_string),
+                .filter(|text| !text.is_empty()).map(str::to_string), owner_agent: None,
         })
     }).collect()).unwrap_or_default()
 }
@@ -359,7 +360,7 @@ fn task_position(todos: &[AiTodo], task_id: &str) -> Option<usize> {
 /// 写入或更新 `TaskCreate` 产生的任务条目：记录真实编号，并发乱序返回时按数字编号归位。
 fn upsert_task_todo(todos: &mut Vec<AiTodo>, task_id: Option<String>, content: String, active_form: Option<String>) {
     let normalized_id = task_id.as_deref().and_then(normalize_task_id);
-    let todo = AiTodo { id: normalized_id.clone(), content, status: "pending".into(), active_form };
+    let todo = AiTodo { id: normalized_id.clone(), content, status: "pending".into(), active_form, owner_agent: None, };
     if let Some(id) = normalized_id.as_deref() {
         if let Some(index) = task_position(todos, id) {
             todos[index] = todo;
@@ -483,7 +484,7 @@ fn todos_from_task_calls(messages: &[AiMessage]) -> Vec<AiTodo> {
                     let active_form = task_position(&todos, &id)
                         .and_then(|index| todos.get(index))
                         .and_then(|todo| todo.active_form.clone());
-                    AiTodo { id: Some(id), content, status, active_form }
+                    AiTodo { id: Some(id), content, status, active_form, owner_agent: None, }
                 }).collect();
                 continue;
             }
@@ -523,7 +524,7 @@ fn todos_from_task_calls(messages: &[AiMessage]) -> Vec<AiTodo> {
     }
     // 没有编号结果的创建调用（结果被截断时）：按出现顺序补在末尾，保持可见。
     for (content, active_form) in pending {
-        todos.push(AiTodo { id: None, content, status: "pending".into(), active_form });
+        todos.push(AiTodo { id: None, content, status: "pending".into(), active_form, owner_agent: None, });
     }
     todos
 }
@@ -544,7 +545,7 @@ fn message_with_skill(cell: &Cell, key: &str, name: &str, text: &str) {
             item.skill_name = Some(name.into());
         } else {
             data.messages.push(AiMessage { tool_running: false, id: key.into(), role: "user".into(), text: text.into(),
-                created_at: chrono::Utc::now().timestamp_millis(), skill_name: Some(name.into()), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
+                created_at: chrono::Utc::now().timestamp_millis(), skill_name: Some(name.into()), model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None, agent_provider: None, });
         }
     });
 }
@@ -557,8 +558,9 @@ fn message_append_quiet(cell: &Cell, key: &str, text: &str) {
         if let Some(item) = data.messages.iter_mut().rev().find(|m| m.id == key) {
             item.text.push_str(text);
         } else {
+            let agent_provider = Some(data.provider.clone());
             data.messages.push(AiMessage { tool_running: false, id: key.into(), role: "assistant".into(), text: text.into(),
-                created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None });
+                created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None, images: Vec::new(), todo: false, system_notice: None, agent_provider });
         }
         touch(&mut data);
     }
@@ -574,9 +576,10 @@ fn message_with_subagent(cell: &Cell, key: &str, group: &str, role: &str, text: 
             item.subagent = Some(agent.into());
             item.subagent_key = Some(group.into());
         } else {
+            let agent_provider = if role == "assistant" { Some(data.provider.clone()) } else { None };
             data.messages.push(AiMessage { tool_running: false, id: key.into(), role: role.into(), text: text.into(),
                 created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None,
-                subagent: Some(agent.into()), subagent_key: Some(group.into()), images: Vec::new(), todo: false, system_notice: None });
+                subagent: Some(agent.into()), subagent_key: Some(group.into()), images: Vec::new(), todo: false, system_notice: None, agent_provider });
         }
     });
 }
@@ -590,9 +593,10 @@ fn message_sub_quiet(cell: &Cell, key: &str, group: &str, text: &str, agent: &st
             item.text.push_str(text);
             if item.subagent_key.is_none() { item.subagent_key = Some(group.into()); }
         } else {
+            let agent_provider = Some(data.provider.clone());
             data.messages.push(AiMessage { tool_running: false, id: key.into(), role: "assistant".into(), text: text.into(),
                 created_at: now, skill_name: None, model_switch: None,
-                subagent: Some(agent.into()), subagent_key: Some(group.into()), images: Vec::new(), todo: false, system_notice: None });
+                subagent: Some(agent.into()), subagent_key: Some(group.into()), images: Vec::new(), todo: false, system_notice: None, agent_provider });
         }
         // 流式文本增量同样刷新子代理活动时间，避免长输出期间误报停滞。
         if let Some((_, parent_id)) = group.split_once(':') {

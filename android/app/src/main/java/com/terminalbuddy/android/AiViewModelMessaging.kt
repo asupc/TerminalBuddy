@@ -15,7 +15,13 @@ import java.util.UUID
 
 internal fun AiViewModel.draftImpl(text: String) {
     mutable.value.selected?.id?.let { drafts[it] = text }
-    mutable.update { it.copy(draft = text) }
+    mutable.update { current ->
+        // 草稿改到不再是原来的行首 @agent 时，自然恢复自动接力判断。
+        val keepTextOnly = current.handoffTextOnly && parseLineStartHandoff(text)?.let { next ->
+            next.agent == parseLineStartHandoff(current.draft)?.agent
+        } == true
+        current.copy(draft = text, handoffTextOnly = keepTextOnly)
+    }
 }
 
 /** 从系统相册 / 文件选择器添加图片：读取为 base64 并生成即时预览。 */
@@ -187,7 +193,8 @@ internal fun AiViewModel.clearOutgoing(restoreDraft: Boolean) {
 internal fun AiViewModel.sendImpl() {
     val ui = mutable.value
     val session = ui.selected ?: return
-    val rawText = ui.draft.trim()
+    val (handoffBody, targetHandoff) = resolveHandoffForSend(ui.draft, ui.handoffTextOnly)
+    val rawText = handoffBody.trim()
     val replyTarget = ui.replyTo
     val attachments = ui.attachments
     if ((rawText.isEmpty() && attachments.isEmpty()) || !session.canSend || ui.sending || ui.loadingSession || sendJob?.isActive == true) return
@@ -200,8 +207,9 @@ internal fun AiViewModel.sendImpl() {
         val model = ui.launchModel ?: return
         Triple(project, provider, model)
     } else null
-    // 文本 + 图片共同构成幂等键：只改图片时不能复用旧的 requestId。
-    val signature = text + "\u0000" + attachments.joinToString("\u0000") { it.id }
+    // 文本 + 图片 + 接力目标共同构成幂等键：只改图片或目标引擎时不能复用旧的 requestId。
+    val signature = text + "\u0000" + attachments.joinToString("\u0000") { it.id } +
+        "\u0000" + (targetHandoff?.let { "${it.agent}:${it.model.orEmpty()}" } ?: "")
     val request = requests[session.id]?.takeIf { it.first == signature }
         ?: (signature to UUID.randomUUID().toString()).also { requests[session.id] = it }
     val message = AiViewModel.OutgoingMessage(
@@ -219,7 +227,7 @@ internal fun AiViewModel.sendImpl() {
     drafts[session.id] = ""
     // 任务未结束时只在下方队列显示，发送确认后即可继续添加下一条。
     mutable.update {
-        it.copy(selected = message.display(session), draft = "", attachments = emptyList(), replyTo = null, sending = true, error = null)
+        it.copy(selected = message.display(session), draft = "", attachments = emptyList(), replyTo = null, sending = true, error = null, handoffTextOnly = false)
     }
     val notificationAccountId = repository.accounts.activeId
     notificationAccountId?.let { taskNotifications.expectTask(it, session) }
@@ -255,8 +263,9 @@ internal fun AiViewModel.sendImpl() {
                 coroutineScope {
                     val submission = async {
                         repository.send(
-                            target.id, text, request.second, ui.sendSteer,
+                            target.id, text, request.second, ui.sendSteer && targetHandoff == null,
                             attachments.map { AiSendImage(it.data, it.mediaType, it.name) },
+                            targetHandoff = targetHandoff,
                         )
                     }
                     try {

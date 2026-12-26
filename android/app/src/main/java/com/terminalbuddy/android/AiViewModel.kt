@@ -609,6 +609,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 selected = initial, loading = false, loadingSession = cached == null,
                 draft = drafts[id].orEmpty(), attachments = emptyList(), replyTo = null, sending = false, working = false, error = null,
+                handoffTextOnly = false,
             )
         }
         selectJob = viewModelScope.launch restoreCache@{
@@ -646,7 +647,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         slashCatalogJob?.cancel()
         slashCatalogJob = null
         mutable.update {
-            it.copy(selected = null, draft = "", attachments = emptyList(), replyTo = null, slashCatalogFallback = null, loadingSession = false, sending = false, working = false, error = null)
+            it.copy(selected = null, draft = "", attachments = emptyList(), replyTo = null, slashCatalogFallback = null, loadingSession = false, sending = false, working = false, error = null, handoffTextOnly = false)
         }
         refresh()
     }
@@ -681,7 +682,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                 selected = session, loading = false, loadingSession = false,
                 draft = "", attachments = emptyList(), replyTo = null, slashCatalogFallback = null,
                 sending = false, working = false, connected = false,
-                reconnecting = false, error = null,
+                reconnecting = false, error = null, handoffTextOnly = false,
             )
         }
         if (session.provider.isNotBlank()) {
@@ -690,6 +691,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun draft(text: String) = draftImpl(text)
+    fun setHandoffTextOnly(value: Boolean) = mutable.update { it.copy(handoffTextOnly = value) }
     fun addImages(uris: List<Uri>) = addImagesImpl(uris)
     fun removeAttachment(id: String) = removeAttachmentImpl(id)
     fun imageUrl(path: String): String = imageUrlImpl(path)

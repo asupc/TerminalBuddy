@@ -12,7 +12,7 @@ export interface ActiveSlashCommand {
 
 export interface SlashCommandItem {
   name: string;
-  group: 'skill' | 'goal' | 'builtin';
+  group: 'skill' | 'goal' | 'builtin' | 'template';
   description?: string;
 }
 
@@ -101,7 +101,7 @@ export function SlashCompletions({
     <div className="agent-slash-menu" role="listbox" aria-label="斜杠命令与技能">
       {items.map((item, index) => {
         const isActive = index === activeIndex;
-        const groupLabel = item.group === 'skill' ? 'Skill' : item.group === 'goal' ? '目标' : '命令';
+        const groupLabel = item.group === 'skill' ? 'Skill' : item.group === 'goal' ? '目标' : item.group === 'template' ? '编排模板' : '命令';
         return (
           <button
             key={item.name}

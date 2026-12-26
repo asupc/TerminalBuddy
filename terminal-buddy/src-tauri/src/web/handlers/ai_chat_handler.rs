@@ -167,6 +167,15 @@ pub struct SwitchAiModel {
 pub async fn switch_model(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<SwitchAiModel>) -> Result<Json<AiSession>, ApiError> {
     blocking(move || service::switch_model(&id, &claims.0.sub, &input.provider_id, &input.model)).await
 }
+/// Android / Web 直接调用的跨引擎交接（与桌面 `ai_session_handoff` 行为一致）。
+pub async fn handoff(claims: ClaimsFromRequest, Path(id): Path<String>, Json(target): Json<TurnHandoffTarget>) -> Result<Json<AiSession>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
+        super::ensure_project_scope(&session.project_path)?;
+        service::handoff_provider(&id, &claims.0.sub, &target.agent, target.provider_id.as_deref().unwrap_or(""), target.model.as_deref().unwrap_or(""))
+            .map(Json).map_err(service_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
+}
 /// ACP 会话动态配置热切换（模型、模式、推理强度等）。
 pub async fn set_config_option(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<SetAiConfigOption>) -> Result<Json<AiSession>, ApiError> {
     blocking(move || service::set_config_option(&id, &claims.0.sub, &input.config_id, &input.value)).await
