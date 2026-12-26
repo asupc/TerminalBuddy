@@ -122,6 +122,7 @@ pub fn build_router(state: AppState) -> Router {
         // 因此把该路由的 body 上限从普通 API 的 2MB 放宽到 32MB。
         .route("/api/desktop/invoke/{command}", post(handlers::desktop_handler::invoke)
             .layer(DefaultBodyLimit::max(32 * 1024 * 1024)))
+        .route("/api/desktop/batch", post(handlers::desktop_handler::batch))
         .route("/api/desktop/jobs/{id}", get(handlers::desktop_handler::job))
         .route("/api/desktop/file", get(handlers::desktop_handler::file))
         .route("/ws/events", get(handlers::desktop_handler::events))
@@ -323,9 +324,132 @@ pub fn build_router(state: AppState) -> Router {
         .merge(preview_router)
         .merge(upload_router)
         .with_state(state)
+        .layer(axum::middleware::from_fn(compress_response))
         .layer(axum::middleware::from_fn(fresh_frontend_document))
         // CORS 放最外层让 408 等错误响应也带跨域头，便于开发期排查。
         .layer(cors)
+}
+
+/// 超过阈值且可压缩的响应体用 gzip 压缩（最小 512B，避免小响应反向变大）。
+const GZIP_MIN_BYTES: usize = 512;
+const GZIP_MAX_BYTES: usize = 32 * 1024 * 1024;
+const GZIP_OFFLOAD_BYTES: usize = 64 * 1024;
+
+fn accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
+    let Some(raw) = headers.get(axum::http::header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    raw.split(',').any(|part| {
+        let mut segments = part.trim().split(';');
+        let encoding = segments.next().map(str::trim).unwrap_or("");
+        if !encoding.eq_ignore_ascii_case("gzip") {
+            return false;
+        }
+        for param in segments {
+            let mut kv = param.trim().splitn(2, '=');
+            if kv.next().is_some_and(|k| k.trim().eq_ignore_ascii_case("q")) {
+                if kv.next().and_then(|v| v.trim().parse::<f32>().ok()).is_some_and(|q| q <= 0.0) {
+                    return false;
+                }
+            }
+        }
+        true
+    })
+}
+
+fn is_compressible_content_type(content_type: &str) -> bool {
+    let mime = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    if mime == "text/event-stream" {
+        return false;
+    }
+    mime == "application/json"
+        || mime.ends_with("+json")
+        || mime == "application/javascript"
+        || mime == "text/javascript"
+        || mime == "image/svg+xml"
+        || mime.starts_with("text/")
+}
+
+fn gzip_bytes(input: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(input.len() / 3), flate2::Compression::fast());
+    encoder.write_all(input)?;
+    encoder.finish()
+}
+
+/// 为慢速远程网络压缩 JSON / 文本 / 前端脚本响应，跳过 WebSocket、Range、文件流与已压缩响应。
+async fn compress_response(
+    request: Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let path = request.uri().path();
+    let skip_path = path.starts_with("/ws/")
+        || path.starts_with("/api/desktop/download")
+        || path.starts_with("/api/desktop/file")
+        || path.starts_with("/api/desktop/upload")
+        || path.starts_with("/api/preview/");
+    let should_compress = !skip_path
+        && !request.headers().contains_key(axum::http::header::RANGE)
+        && !request.headers().contains_key(axum::http::header::UPGRADE)
+        && accepts_gzip(request.headers());
+    let response = next.run(request).await;
+    if !should_compress {
+        return response;
+    }
+    let status = response.status();
+    if !status.is_success() || status == StatusCode::NO_CONTENT {
+        return response;
+    }
+    if response.headers().contains_key(axum::http::header::CONTENT_ENCODING) {
+        return response;
+    }
+    let Some(content_type) = response.headers().get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) else {
+        return response;
+    };
+    if !is_compressible_content_type(content_type) {
+        return response;
+    }
+    if let Some(len) = response
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        if len < GZIP_MIN_BYTES || len > GZIP_MAX_BYTES {
+            return response;
+        }
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, GZIP_MAX_BYTES).await else {
+        return axum::response::Response::from_parts(parts, axum::body::Body::empty());
+    };
+    if bytes.len() < GZIP_MIN_BYTES {
+        return axum::response::Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
+    let raw_len = bytes.len();
+    let compressed = if raw_len > GZIP_OFFLOAD_BYTES {
+        let owned = bytes.clone();
+        match tokio::task::spawn_blocking(move || gzip_bytes(&owned)).await {
+            Ok(Ok(data)) => data,
+            _ => return axum::response::Response::from_parts(parts, axum::body::Body::from(bytes)),
+        }
+    } else {
+        match gzip_bytes(&bytes) {
+            Ok(data) => data,
+            Err(_) => return axum::response::Response::from_parts(parts, axum::body::Body::from(bytes)),
+        }
+    };
+    if compressed.len() >= raw_len {
+        return axum::response::Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
+    parts.headers.insert(axum::http::header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    parts.headers.insert(axum::http::header::CONTENT_LENGTH, HeaderValue::from(compressed.len()));
+    parts.headers.append(axum::http::header::VARY, HeaderValue::from_static("accept-encoding"));
+    // 强 ETag 对应未压缩字节序列，压缩后移除以免校验不一致。
+    if parts.headers.get(axum::http::header::ETAG).and_then(|v| v.to_str().ok()).is_some_and(|etag| !etag.starts_with("W/")) {
+        parts.headers.remove(axum::http::header::ETAG);
+    }
+    axum::response::Response::from_parts(parts, axum::body::Body::from(compressed))
 }
 
 /// 回滚会复用旧镜像内较早的首页 mtime，不能据此返回 304 并继续使用新版首页。
@@ -566,4 +690,87 @@ pub async fn run_server(
     }
     println!("[WebAPI] 服务器已停止。");
     Ok(())
+}
+
+#[cfg(test)]
+mod compression_tests {
+    use super::*;
+    use axum::{body::Body, http::{header, Request, StatusCode}, routing::get, Json, Router};
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+    use tower::ServiceExt;
+
+    #[test]
+    fn accepts_gzip_respects_quality_and_case() {
+        let mut headers = axum::http::HeaderMap::new();
+        assert!(!accepts_gzip(&headers));
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("br, GZip, deflate"));
+        assert!(accepts_gzip(&headers));
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip;q=0, br;q=1"));
+        assert!(!accepts_gzip(&headers));
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip;q=0.5"));
+        assert!(accepts_gzip(&headers));
+    }
+
+    #[test]
+    fn compressible_content_types_exclude_streams_and_binary() {
+        assert!(is_compressible_content_type("application/json; charset=utf-8"));
+        assert!(is_compressible_content_type("text/html; charset=utf-8"));
+        assert!(is_compressible_content_type("application/javascript"));
+        assert!(!is_compressible_content_type("text/event-stream"));
+        assert!(!is_compressible_content_type("application/octet-stream"));
+        assert!(!is_compressible_content_type("image/png"));
+    }
+
+    #[tokio::test]
+    async fn compress_response_gzips_large_json_and_skips_small_or_range() {
+        let big = serde_json::json!({ "items": vec!["terminal-buddy-remote-workspace-payload"; 120] });
+        let big_for_route = big.clone();
+        let app = Router::new()
+            .route("/api/big", get(move || {
+                let payload = big_for_route.clone();
+                async move { Json(payload) }
+            }))
+            .route("/api/small", get(|| async { Json(serde_json::json!({ "ok": true })) }))
+            .layer(axum::middleware::from_fn(compress_response));
+
+        // 1. 大 JSON + Accept-Encoding: gzip -> 应压缩且解压后完全一致
+        let resp = app.clone().oneshot(
+            Request::builder()
+                .uri("/api/big")
+                .header(header::ACCEPT_ENCODING, "gzip, br")
+                .body(Body::empty())
+                .unwrap(),
+        ).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers().get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()), Some("gzip"));
+        let compressed = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let expected_raw = serde_json::to_vec(&big).unwrap();
+        assert!(compressed.len() < expected_raw.len() / 2);
+        let mut decoder = GzDecoder::new(&compressed[..]);
+        let mut decompressed = Vec::new();
+        decoder.read_to_end(&mut decompressed).unwrap();
+        assert_eq!(decompressed, expected_raw);
+
+        // 2. 小 JSON (< 512B) -> 不压缩
+        let small = app.clone().oneshot(
+            Request::builder()
+                .uri("/api/small")
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .body(Body::empty())
+                .unwrap(),
+        ).await.unwrap();
+        assert!(small.headers().get(header::CONTENT_ENCODING).is_none());
+
+        // 3. 带 Range 头 -> 不压缩
+        let ranged = app.oneshot(
+            Request::builder()
+                .uri("/api/big")
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .header(header::RANGE, "bytes=0-100")
+                .body(Body::empty())
+                .unwrap(),
+        ).await.unwrap();
+        assert!(ranged.headers().get(header::CONTENT_ENCODING).is_none());
+    }
 }

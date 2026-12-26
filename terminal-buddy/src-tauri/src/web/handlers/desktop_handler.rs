@@ -266,6 +266,103 @@ pub async fn job(State(_state): State<AppState>, _claims: ClaimsFromRequest, Pat
     Ok(Json(json!({"status":"running"})))
 }
 
+fn is_git_mutation(command: &str) -> bool {
+    matches!(
+        command,
+        "git_pull"
+            | "git_pull_with_options"
+            | "git_fetch"
+            | "git_push_with_options"
+            | "git_checkout_branch"
+            | "git_create_branch"
+            | "git_commit_paths"
+            | "git_commit_paths_with_options"
+            | "git_revert_paths"
+            | "git_reset"
+            | "git_cherry_pick"
+            | "git_revert_commit"
+            | "git_stash_save"
+            | "git_stash_action"
+    )
+}
+
+fn is_long_operation(command: &str) -> bool {
+    is_git_mutation(command)
+        || matches!(
+            command,
+            "claude_history_rescan"
+                | "codex_history_rescan"
+                | "antigravity_history_rescan"
+        )
+}
+
+const MAX_BATCH_CALLS: usize = 32;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchRequest {
+    calls: Vec<BatchCall>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchCall {
+    command: String,
+    #[serde(default)]
+    args: Value,
+}
+
+/// 批量调用入口：把多次启动/界面读操作合并为单次往返，在服务端并发执行。
+/// 每条子调用仍严格走与单条 `invoke` 相同的参数/权限校验与命令派发，互不跳过鉴权。
+pub async fn batch(
+    State(state): State<AppState>,
+    claims: ClaimsFromRequest,
+    headers: axum::http::HeaderMap,
+    Json(payload): Json<BatchRequest>,
+) -> Result<Json<Value>, ApiError> {
+    if payload.calls.len() > MAX_BATCH_CALLS {
+        return Err(ApiError::BadRequest(format!(
+            "单次批量调用最多支持 {} 条请求",
+            MAX_BATCH_CALLS
+        )));
+    }
+    let owner = claims.0.sub.clone();
+    let client_kind = client_kind_from_headers(&headers);
+    let futures = payload.calls.into_iter().map(|call| {
+        let state = state.clone();
+        let owner = owner.clone();
+        async move {
+            let args = if call.args.is_null() { json!({}) } else { call.args };
+            if is_long_operation(&call.command) {
+                return json!({"ok": false, "message": "批量调用不支持长时间后台任务"});
+            }
+            let check_cmd = call.command.clone();
+            let check_args = args.clone();
+            let check_app = state.app_handle.clone();
+            let checked = tokio::task::spawn_blocking(move || {
+                check_arguments(&check_cmd, &check_args, &check_app)
+            })
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))
+            .and_then(|res| res);
+            let outcome = match checked {
+                Ok(()) => execute(&call.command, args, client_kind, state.app_handle, owner).await,
+                Err(error) => Err(error),
+            };
+            match outcome {
+                Ok(value) => json!({"ok": true, "value": value}),
+                Err(ApiError::Internal(msg)) => {
+                    eprintln!("[WebAPI] Batch internal error ({}): {}", call.command, msg);
+                    json!({"ok": false, "message": "服务器内部错误"})
+                }
+                Err(error) => json!({"ok": false, "message": error.message()}),
+            }
+        }
+    });
+    let results = futures_util::future::join_all(futures).await;
+    Ok(Json(json!({ "results": results })))
+}
+
 pub async fn invoke(State(state): State<AppState>, claims: ClaimsFromRequest, headers: axum::http::HeaderMap, Path(command): Path<String>, Json(args): Json<Value>) -> Result<Json<Value>, ApiError> {
     // 浏览器端原生 AI 会话以登录账号为 owner，与手机 REST/WS 看到同一批会话。
     let owner = claims.0.sub.clone();
@@ -278,13 +375,8 @@ pub async fn invoke(State(state): State<AppState>, claims: ClaimsFromRequest, he
     tokio::task::spawn_blocking(move || check_arguments(&check_cmd, &check_args, &check_app))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))??;
-    let git_mutation = matches!(command.as_str(), "git_pull" | "git_pull_with_options" | "git_fetch" | "git_push_with_options" | "git_checkout_branch" | "git_create_branch" | "git_commit_paths" | "git_commit_paths_with_options" | "git_revert_paths" | "git_reset" | "git_cherry_pick" | "git_revert_commit" | "git_stash_save" | "git_stash_action");
-    let long_operation = git_mutation || matches!(
-        command.as_str(),
-        "claude_history_rescan"
-            | "codex_history_rescan"
-            | "antigravity_history_rescan"
-    );
+    let git_mutation = is_git_mutation(&command);
+    let long_operation = is_long_operation(&command);
     if long_operation {
         let lease = if git_mutation {
             let path = args.get("path").or_else(|| args.get("options").and_then(|v| v.get("path"))).and_then(Value::as_str)

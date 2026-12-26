@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { getCurrentWindow } from '../../services/remoteWorkspace/window';
 import { Bot, Check, Terminal } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
+import { waitForCriticalStartup } from '../../services/remoteBootstrap';
 import {
   answerClaudeHookDecision,
   continueClaudeHookInTerminal,
@@ -83,7 +84,11 @@ export function ClaudeDecisionDialog() {
         return;
       }
       cleanups = listeners;
-      void getPendingClaudeHookDecisions()
+      void waitForCriticalStartup()
+        .then(() => {
+          if (cancelled) return [];
+          return getPendingClaudeHookDecisions();
+        })
         .then(pending => {
           if (!cancelled) pending.forEach(addDecision);
         })

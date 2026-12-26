@@ -16,8 +16,14 @@ import {
 export type { AgentCli, AgentCliEnvironment, AgentCliStatus };
 export type { ContainerCli, ContainerCliStatus, ContainerEnvironment };
 
+let inFlightEnvironment: Promise<AgentCliEnvironment> | null = null;
+
 export function getAgentCliEnvironment(): Promise<AgentCliEnvironment> {
-  return isWebBackend() ? getContainerEnvironment() : invokeGetEnvironment();
+  if (!inFlightEnvironment) {
+    inFlightEnvironment = (isWebBackend() ? getContainerEnvironment() : invokeGetEnvironment())
+      .finally(() => { inFlightEnvironment = null; });
+  }
+  return inFlightEnvironment;
 }
 
 export function getAgentCli(tool: AgentCli, checkUpdates = false): Promise<AgentCliStatus> {

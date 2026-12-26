@@ -24,6 +24,7 @@ import { useHiddenProjectNames } from '../../hooks/useHiddenProjectNames';
 import { isGroupHidden } from '../../utils/projectVisibility';
 import { effectiveProfilePath } from '../../utils/projectPath';
 import { defaultShellType, isDockerClient, serverUsesWindowsPaths, supportsSystemExplorerOpen } from '../../services/platform';
+import { waitForCriticalStartup } from '../../services/remoteBootstrap';
 import './ConfigNav.css';
 
 const TYPE_ICONS: Record<string, string> = {
@@ -111,10 +112,16 @@ export const ConfigNav: FC<ConfigPanelProps> = ({
     setRecentAgentLaunches(prev => prev.filter(item => !ids.has(item.id)));
   }, []);
 
-  // 模型菜单数据源：挂载时加载，右键打开时用缓存。
+  // 模型菜单数据源：等首屏就绪后仅在尚未加载时补拉，避免与 App 启动预取重复请求。
   useEffect(() => {
-    void refreshClaudeLaunchTargets();
-    void refreshCodexLaunchTargets();
+    let cancelled = false;
+    void waitForCriticalStartup().then(() => {
+      if (cancelled) return;
+      const state = useAppStore.getState();
+      if (!state.claudeLaunchTargetsLoaded) void refreshClaudeLaunchTargets();
+      if (!state.codexProviderState) void refreshCodexLaunchTargets();
+    });
+    return () => { cancelled = true; };
   }, [refreshClaudeLaunchTargets, refreshCodexLaunchTargets]);
 
   // 启动时从后端恢复宽度

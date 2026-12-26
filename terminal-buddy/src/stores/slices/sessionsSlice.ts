@@ -406,28 +406,45 @@ export const createSessionsSlice = (
 	restoreDraftTabs: async () => {
 		const drafts = await loadDraftIndex();
 		if (drafts.length === 0) return;
-		set({ _skipSaveTabs: true });
-		try {
-			for (const draft of drafts) {
-				// Skip if already restored (e.g. by restoreTabs)
-				const existing = get().sessions.find((s) => s.sessionType === "editor" && s.profileId === draft.filePath);
-				if (existing) continue;
+		const existingPaths = new Set(
+			get().sessions
+				.filter((s) => s.sessionType === "editor")
+				.map((s) => s.profileId),
+		);
+		const pendingDrafts = drafts.filter((draft) => !existingPaths.has(draft.filePath));
+		if (pendingDrafts.length === 0) return;
+		const { getFileSize } = await import("../../services/tauri");
+		const checks = await Promise.all(
+			pendingDrafts.map(async (draft) => {
 				try {
-					const { getFileSize } = await import("../../services/tauri");
 					await getFileSize(draft.filePath);
+					return { draft, exists: true };
+				} catch {
+					return { draft, exists: false };
+				}
+			}),
+		);
+		const missingPaths = new Set(checks.filter((c) => !c.exists).map((c) => c.draft.filePath));
+		const validDrafts = checks.filter((c) => c.exists).map((c) => c.draft);
+		if (validDrafts.length > 0) {
+			set({ _skipSaveTabs: true });
+			try {
+				for (const draft of validDrafts) {
+					const existing = get().sessions.find((s) => s.sessionType === "editor" && s.profileId === draft.filePath);
+					if (existing) continue;
 					get().ensureEditorGroup();
 					const id = crypto.randomUUID();
 					const session = makeEditorSession(id, draft.filePath, "未命名");
 					get().addSession(session, true);
-				} catch {
-					// Draft file no longer exists, remove from index
-					const remaining = (await loadDraftIndex()).filter((d) => d.filePath !== draft.filePath);
-					await saveDraftIndex(remaining);
 				}
+			} finally {
+				set({ _skipSaveTabs: false });
+				void flushPendingSaveTabs();
 			}
-		} finally {
-			set({ _skipSaveTabs: false });
-			void flushPendingSaveTabs();
+		}
+		if (missingPaths.size > 0) {
+			const remaining = (await loadDraftIndex()).filter((d) => !missingPaths.has(d.filePath));
+			await saveDraftIndex(remaining);
 		}
 	},
 	sessionDirectories: {},

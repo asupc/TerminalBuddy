@@ -23,6 +23,9 @@ use tokio_util::io::ReaderStream;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 const MAX_PROXY_BODY_BYTES: usize = 32 * 1024 * 1024;
+/// 切换/登录远程工作区后紧接着整页重载，在此窗口内复用刚完成的 `/api/runtime` 校验，
+/// 避免慢速网络下连续做两次相同的探活往返。
+const ACTIVATION_VERIFY_CACHE_TTL: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -174,12 +177,17 @@ struct Inner {
     store: RwLock<WorkspaceStore>,
     active: std::sync::atomic::AtomicBool,
     proxy_addr: OnceLock<SocketAddr>,
+    last_verified: RwLock<Option<(String, Instant)>>,
 }
 
 impl RemoteWorkspaceService {
     pub fn new() -> Self {
         let client = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
+            .tcp_nodelay(true)
+            .tcp_keepalive(Some(Duration::from_secs(30)))
+            .pool_idle_timeout(Some(Duration::from_secs(90)))
+            .pool_max_idle_per_host(16)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let stored = Self::load().normalize();
@@ -191,8 +199,30 @@ impl RemoteWorkspaceService {
                 store: RwLock::new(store),
                 active: std::sync::atomic::AtomicBool::new(active),
                 proxy_addr: OnceLock::new(),
+                last_verified: RwLock::new(None),
             }),
         }
+    }
+
+    fn mark_verified(&self, connection_id: &str) {
+        if let Ok(mut guard) = self.inner.last_verified.write() {
+            *guard = Some((connection_id.to_string(), Instant::now()));
+        }
+    }
+
+    fn clear_verified(&self) {
+        if let Ok(mut guard) = self.inner.last_verified.write() {
+            *guard = None;
+        }
+    }
+
+    fn is_recently_verified(&self, connection_id: &str) -> bool {
+        self.inner
+            .last_verified
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().cloned())
+            .is_some_and(|(id, at)| id == connection_id && at.elapsed() < ACTIVATION_VERIFY_CACHE_TTL)
     }
 
     /// 解密全部已保存连接的登录令牌；无法解密的条目会被跳过并记录日志。
@@ -310,7 +340,8 @@ impl RemoteWorkspaceService {
                 origin("http://localhost:1450"),
             ].into_iter().flatten().collect::<Vec<_>>())
             .allow_methods(tower_http::cors::Any)
-            .allow_headers(tower_http::cors::Any);
+            .allow_headers(tower_http::cors::Any)
+            .max_age(Duration::from_secs(86400));
         let router = Router::new()
             .route("/__tb_remote/ws/{*path}", axum::routing::get(proxy_socket))
             .route("/__tb_remote/api/preview/port/{mount_id}", axum::routing::any(proxy_preview_port))
@@ -367,6 +398,10 @@ impl RemoteWorkspaceService {
             store.current_id = Some(id);
         }
         self.inner.active.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(current) = self.snapshot() {
+            self.mark_verified(&current.info.id);
+        }
+        let _ = self.start_proxy().await;
         self.save()?;
         Ok(self.state())
     }
@@ -386,9 +421,10 @@ impl RemoteWorkspaceService {
             input.confirm_password.as_deref(),
         ).await?;
         let runtime = runtime_info(&self.inner.client, &current.info.server).await?;
+        let verified_id = current.info.id.clone();
         {
             let mut store = self.inner.store.write().map_err(|_| "远程连接状态不可用".to_string())?;
-            let Some(index) = store.connections.iter().position(|item| item.info.id == current.info.id) else {
+            let Some(index) = store.connections.iter().position(|item| item.info.id == verified_id) else {
                 return Err("远程连接已被删除，请重新添加".into());
             };
             let info = RemoteConnectionInfo {
@@ -400,6 +436,8 @@ impl RemoteWorkspaceService {
             store.connections[index] = ActiveConnection { info, token };
         }
         self.inner.active.store(true, std::sync::atomic::Ordering::Release);
+        self.mark_verified(&verified_id);
+        let _ = self.start_proxy().await;
         self.save()?;
         Ok(self.state())
     }
@@ -424,9 +462,16 @@ impl RemoteWorkspaceService {
         };
         // 用户主动删除了登录凭据：直接引导重新登录，不发无令牌请求。
         if current.token.is_empty() {
+            self.clear_verified();
             return Err("REMOTE_TOKEN_EXPIRED".into());
         }
-        let checked = self.check_runtime(&current).await;
+        // 页面切换远程工作区后会立刻整页重载：刚验证过的当前激活连接在短暂窗口内直接复用，
+        // 避免慢速网络下连续做两次 `/api/runtime` 探活。显式指定 `id` 时仍重新校验。
+        if id.is_none() && previous_active && self.is_recently_verified(&current.info.id) {
+            let _ = self.start_proxy().await;
+            return Ok(self.state());
+        }
+        let (checked, _) = tokio::join!(self.check_runtime(&current), self.start_proxy());
         let (platform, is_docker) = match checked {
             Ok(runtime) => runtime,
             Err(error) => {
@@ -434,9 +479,10 @@ impl RemoteWorkspaceService {
                 return Err(error);
             }
         };
+        let verified_id = current.info.id.clone();
         {
             let mut store = self.inner.store.write().map_err(|_| "远程连接状态不可用".to_string())?;
-            let Some(index) = store.connections.iter().position(|item| item.info.id == current.info.id) else {
+            let Some(index) = store.connections.iter().position(|item| item.info.id == verified_id) else {
                 drop(store);
                 self.restore_selection(previous_id, previous_active);
                 return Err("远程连接已被删除，请重新添加".into());
@@ -448,6 +494,7 @@ impl RemoteWorkspaceService {
             store.current_id = Some(store.connections[index].info.id.clone());
         }
         self.inner.active.store(true, std::sync::atomic::Ordering::Release);
+        self.mark_verified(&verified_id);
         self.save()?;
         Ok(self.state())
     }
@@ -488,6 +535,7 @@ impl RemoteWorkspaceService {
         if active {
             return Err("请使用进入远程工作区操作".into());
         }
+        self.clear_verified();
         self.inner.active.store(false, std::sync::atomic::Ordering::Release);
         self.save()
     }
@@ -501,6 +549,7 @@ impl RemoteWorkspaceService {
                 item.token.clear();
             }
         }
+        self.clear_verified();
         self.inner.active.store(false, std::sync::atomic::Ordering::Release);
         self.save()
     }
@@ -515,6 +564,7 @@ impl RemoteWorkspaceService {
         if store.current_id.as_deref() == Some(id) {
             store.current_id = store.connections.first().map(|item| item.info.id.clone());
             // 删掉正在使用的连接必须回到本机，避免代理继续指向已删除的服务。
+            self.clear_verified();
             self.inner.active.store(false, std::sync::atomic::Ordering::Release);
         }
         drop(store);
@@ -651,6 +701,7 @@ impl RemoteWorkspaceService {
         let mut outgoing = self.inner.client.request(parts.method, url)
             .timeout(REQUEST_TIMEOUT)
             .body(bytes);
+        let has_range = parts.headers.contains_key(header::RANGE);
         for name in [
             header::ACCEPT,
             header::CONTENT_TYPE,
@@ -663,6 +714,13 @@ impl RemoteWorkspaceService {
                 outgoing = outgoing.header(name, value);
             }
         }
+        // 透传 Accept-Encoding（Range 字节区间请求除外）：上游服务端或反代直接返回 gzip/br，
+        // reqwest 不解压原样流回 WebView2，慢速网络下 JSON/文本传输体积可减少 5–15 倍。
+        if !has_range {
+            if let Some(value) = parts.headers.get(header::ACCEPT_ENCODING) {
+                outgoing = outgoing.header(header::ACCEPT_ENCODING, value);
+            }
+        }
         if !is_capability_preview && !connection.token.is_empty() {
             outgoing = outgoing.bearer_auth(&connection.token);
         }
@@ -672,11 +730,13 @@ impl RemoteWorkspaceService {
         let mut builder = Response::builder().status(status);
         for name in [
             header::CONTENT_TYPE,
+            header::CONTENT_ENCODING,
             header::CONTENT_LENGTH,
             header::CONTENT_RANGE,
             header::ACCEPT_RANGES,
             header::CONTENT_DISPOSITION,
             header::CACHE_CONTROL,
+            header::VARY,
         ] {
             if let Some(value) = headers.get(&name) {
                 builder = builder.header(name, value);
@@ -980,5 +1040,24 @@ mod tests {
     fn clears_current_id_when_no_connections() {
         let workspace = StoredWorkspace { active: false, current_id: Some("gone".into()), connections: Vec::new(), connection: None };
         assert!(workspace.normalize().current_id.is_none());
+    }
+
+    #[test]
+    fn activation_verification_cache_tracks_connection_and_clears() {
+        let service = RemoteWorkspaceService {
+            inner: Arc::new(Inner {
+                client: reqwest::Client::new(),
+                store: RwLock::new(WorkspaceStore::default()),
+                active: std::sync::atomic::AtomicBool::new(false),
+                proxy_addr: OnceLock::new(),
+                last_verified: RwLock::new(None),
+            }),
+        };
+        assert!(!service.is_recently_verified("conn-1"));
+        service.mark_verified("conn-1");
+        assert!(service.is_recently_verified("conn-1"));
+        assert!(!service.is_recently_verified("conn-2"));
+        service.clear_verified();
+        assert!(!service.is_recently_verified("conn-1"));
     }
 }

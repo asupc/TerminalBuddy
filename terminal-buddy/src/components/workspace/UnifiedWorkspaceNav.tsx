@@ -28,6 +28,7 @@ import {
   writeClientData,
 } from '../../services/tauri';
 import { isDockerClient } from '../../services/platform';
+import { waitForCriticalStartup } from '../../services/remoteBootstrap';
 import { useHiddenProjectNames } from '../../hooks/useHiddenProjectNames';
 import { useResizablePanel } from '../../hooks/useResizablePanel';
 import { useSessionCloseActions } from '../../hooks/useSessionCloseActions';
@@ -199,8 +200,14 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
   const popoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    void refreshClaudeLaunchTargets();
-    void refreshCodexLaunchTargets();
+    let cancelled = false;
+    void waitForCriticalStartup().then(() => {
+      if (cancelled) return;
+      const state = useAppStore.getState();
+      if (!state.claudeLaunchTargetsLoaded) void refreshClaudeLaunchTargets();
+      if (!state.codexProviderState) void refreshCodexLaunchTargets();
+    });
+    return () => { cancelled = true; };
   }, [refreshClaudeLaunchTargets, refreshCodexLaunchTargets]);
 
   // Load/save collapse state

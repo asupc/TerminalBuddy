@@ -509,7 +509,9 @@ async function clearStaleBrowserSessions(): Promise<void> {
   }
 }
 
-let resyncChain: Promise<void> = Promise.resolve();
+let resyncRunning = false;
+let resyncPending = false;
+let resyncPendingAllowRestore = false;
 let startupRestoreComplete = false;
 
 /** 启动流程（含初始恢复与对账）结束后才允许 web-resync 走重启恢复逻辑。 */
@@ -528,22 +530,36 @@ interface BrowserResyncOptions {
 
 /**
  * web-resync 在 socket 打开、终端增删和事件丢包时都会触发，可能连续多次到达。
- * 串行处理，避免同一客户端并发执行恢复/对账。
+ * 串行合并处理：运行期间重复到达的触发合并为至多一次后续执行（保留 allowRestore），
+ * 避免慢速网络下 `web-connected` + `web-resync` 连续跑两轮完整对账。
  */
 export function scheduleBrowserResync(options: BrowserResyncOptions = {}): void {
-  if (!isWebBackend()) return;
-  resyncChain = resyncChain.then(async () => {
-    if (!startupRestoreComplete) return;
-    const settings = getAppSettings();
-    if (settings.restoreTabsOnStartup && !import.meta.env.DEV) {
-      if (options.allowRestore) await ensureBrowserSessionsRestored();
-    } else {
-      await clearStaleBrowserSessions();
+  if (!isWebBackend() || !startupRestoreComplete) return;
+  resyncPending = true;
+  if (options.allowRestore) resyncPendingAllowRestore = true;
+  if (resyncRunning) return;
+  resyncRunning = true;
+  void (async () => {
+    try {
+      while (resyncPending) {
+        const allowRestore = resyncPendingAllowRestore;
+        resyncPending = false;
+        resyncPendingAllowRestore = false;
+        const settings = getAppSettings();
+        if (settings.restoreTabsOnStartup && !import.meta.env.DEV) {
+          if (allowRestore) await ensureBrowserSessionsRestored();
+        } else {
+          await clearStaleBrowserSessions();
+        }
+        await reconcileBackendSessions();
+      }
+    } catch (error) {
+      console.error('网页会话重同步失败:', error);
+    } finally {
+      resyncRunning = false;
+      if (resyncPending) scheduleBrowserResync();
     }
-    await reconcileBackendSessions();
-  }).catch(error => {
-    console.error('网页会话重同步失败:', error);
-  });
+  })();
 }
 
 /**
@@ -595,9 +611,11 @@ export async function restoreTabs() {
   // 先恢复聊天标签：终端恢复流程结尾会落盘，若此时 agentTabs 还是空，会把保存的聊天标签覆盖掉。
   await restoreNativeAgentTabs(savedAgentTabs, activeAgentTabKey);
   if (isWebBackend()) {
-    // 每次页面加载都恢复 editor 页签（幂等）；终端页签只在服务端重启后重建。
-    for (const tab of tabs) {
-      if (tab.sessionType === 'editor') await restoreEditorTab(tab);
+    // 每次页面加载都恢复 editor 页签（幂等），并行校验文件存在性，避免多文件串行等待；
+    // 终端页签只在服务端重启后重建。
+    const editorTabs = tabs.filter(tab => tab.sessionType === 'editor');
+    if (editorTabs.length > 0) {
+      await Promise.all(editorTabs.map(tab => restoreEditorTab(tab)));
     }
     const browserOutcome = await ensureBrowserSessionsRestored();
     await reconcileBackendSessions();

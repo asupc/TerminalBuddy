@@ -60,7 +60,14 @@ export default function WebEntry() {
       if (status.setupRequired) { setToken(''); setAuthenticated(false); }
     });
     void Promise.all([runtimeRequest, statusRequest]).then(() => {
-      if (!cancelled) setReady(true);
+      if (!cancelled) {
+        if (getToken()) {
+          void import('../../services/remoteBootstrap')
+            .then(({ prefetchStartupBatch }) => prefetchStartupBatch())
+            .catch(() => {});
+        }
+        setReady(true);
+      }
     }).catch((reason: unknown) => { if (!cancelled) setError(reason instanceof Error ? reason.message : '无法连接服务端'); });
     const expired = () => { setAuthenticated(false); setPassword(''); setError('登录已过期，请重新登录；服务器终端会话仍然保留'); };
     window.addEventListener('terminal-buddy-auth-expired', expired);

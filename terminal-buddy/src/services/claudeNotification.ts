@@ -1,6 +1,7 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useAppStore } from '../stores/appStore';
 import { getAppSettings } from '../utils/settings';
+import { waitForCriticalStartup } from './remoteBootstrap';
 import {
   getPendingClaudeHookDecisions,
   onClaudeHookDecision,
@@ -344,7 +345,11 @@ export async function initializeClaudeNotificationActions(): Promise<() => void>
     return () => {};
   }
 
-  void getPendingClaudeHookDecisions()
+  void waitForCriticalStartup()
+    .then(() => {
+      if (!isActiveRuntime()) return [];
+      return getPendingClaudeHookDecisions();
+    })
     .then(decisions => decisions.forEach(decision => {
       if (!isActiveRuntime()) return;
       if (settledDecisionIds.has(decision.decisionId)) return;

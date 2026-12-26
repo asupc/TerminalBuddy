@@ -29,6 +29,8 @@ import { StatusBarAgent } from './StatusBarAgent';
 import type { AgentStatusView } from './agentStatusView';
 import { getWebApiStatus, openInExplorer } from '../../services/tauri';
 import { isBrowserClient, supportsSystemExplorerOpen } from '../../services/platform';
+import { waitForCriticalStartup } from '../../services/remoteBootstrap';
+import { getAppSettings } from '../../utils/settings';
 import { openTerminalInDir } from '../../utils/openTerminalInDir';
 import { fitContextMenuToViewport } from '../../utils/contextMenu';
 import { notifyStatusBarPopoverOpen, subscribeStatusBarPopoverOpen } from '../../utils/statusbarPopoverBus';
@@ -102,14 +104,21 @@ interface WebApiBarStatus {
   port: number;
 }
 
-/** Web 服务状态：挂载时查一次，设置变更后重新查询，不额外轮询。 */
+/** Web 服务状态：首屏就绪后查一次，仅在 Web API 相关设置变更时重查，避免启动期重复拉取。 */
 function useWebApiBarStatus(): WebApiBarStatus | null {
   const [status, setStatus] = useState<WebApiBarStatus | null>(null);
 
   useEffect(() => {
     if (browserClient) return;
     let cancelled = false;
+    let initialized = false;
+    let lastSettingsKey = '';
+    const settingsKey = () => {
+      const s = getAppSettings();
+      return `${s.webApiEnabled}:${s.webApiPort}:${s.webApiShareSessions}`;
+    };
     const refresh = () => {
+      lastSettingsKey = settingsKey();
       getWebApiStatus()
         .then(info => {
           if (!cancelled) setStatus({ enabled: info.enabled, port: info.port });
@@ -118,11 +127,21 @@ function useWebApiBarStatus(): WebApiBarStatus | null {
           if (!cancelled) setStatus(null);
         });
     };
-    refresh();
-    window.addEventListener('app-settings-changed', refresh);
+    const onSettingsChanged = () => {
+      if (!initialized) return;
+      const nextKey = settingsKey();
+      if (nextKey === lastSettingsKey) return;
+      refresh();
+    };
+    void waitForCriticalStartup().then(() => {
+      if (cancelled) return;
+      initialized = true;
+      refresh();
+    });
+    window.addEventListener('app-settings-changed', onSettingsChanged);
     return () => {
       cancelled = true;
-      window.removeEventListener('app-settings-changed', refresh);
+      window.removeEventListener('app-settings-changed', onSettingsChanged);
     };
   }, []);
 

@@ -34,6 +34,8 @@ export async function initializeWorkspace(): Promise<RemoteWorkspaceState> {
   setServerUsername(connection.username);
   document.documentElement.dataset.workspace = 'remote';
   document.title = `${connection.name} — TerminalBuddy`;
+  // 代理就绪后立刻发出单次启动批量预取，与 React 挂载 <App /> 并行重叠。
+  void import('../remoteBootstrap').then(({ prefetchStartupBatch }) => prefetchStartupBatch()).catch(() => {});
   return activated;
 }
 

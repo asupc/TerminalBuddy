@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
 import { getSystemResources, type SystemResources } from '../services/tauri';
 import { recordResourceSample } from '../services/resourceHistory';
+import { isWebBackend } from '../services/platform';
+import { waitForCriticalStartup } from '../services/remoteBootstrap';
 
 /** 状态栏资源读数刷新间隔：远大于 sysinfo 的 CPU 采样窗口，又足够及时。 */
-const POLL_INTERVAL_MS = 3_000;
+const LOCAL_POLL_INTERVAL_MS = 3_000;
+/** 远程 / 网页端放缓轮询频率，减少慢速链路上的背景请求和连接占用。 */
+const REMOTE_POLL_INTERVAL_MS = 8_000;
 
 /**
  * 轮询本机 CPU / 内存占用。
@@ -20,43 +24,59 @@ export function useSystemResources(enabled = true): SystemResources | null {
     }
 
     let cancelled = false;
-    let timer: ReturnType<typeof setInterval> | undefined;
+    let inFlight = false;
+    let warmedUp = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const pollIntervalMs = isWebBackend() ? REMOTE_POLL_INTERVAL_MS : LOCAL_POLL_INTERVAL_MS;
+
+    const schedule = (delayMs: number) => {
+      clearTimeout(timer);
+      if (cancelled || document.hidden) return;
+      timer = setTimeout(() => { void refresh(); }, delayMs);
+    };
 
     const refresh = async () => {
+      if (cancelled || inFlight || document.hidden) return;
+      inFlight = true;
+      clearTimeout(timer);
+      let nextDelay = pollIntervalMs;
       try {
         const next = await getSystemResources();
         if (cancelled) return;
         setResources(next);
         // 趋势图共用这份采样：保留近 2 小时，页面刷新后仍可查看。
         recordResourceSample(next);
+        // 首次调用若离基准采样不足 sysinfo 最小窗口（读数为 0%），600ms 后补采一次，
+        // 避免慢网下并发抢发两次请求。
+        if (!warmedUp) {
+          warmedUp = true;
+          if (next.cpuUsage === 0) nextDelay = 600;
+        }
       } catch {
         // 服务端暂时不可达时静默重试。
+      } finally {
+        inFlight = false;
+        if (!cancelled && !document.hidden) schedule(nextDelay);
       }
     };
-    const start = () => {
-      clearInterval(timer);
-      timer = setInterval(() => { void refresh(); }, POLL_INTERVAL_MS);
-    };
+
     const handleVisibilityChange = () => {
       if (document.hidden) {
-        clearInterval(timer);
+        clearTimeout(timer);
         timer = undefined;
         return;
       }
       void refresh();
-      start();
     };
 
-    void refresh();
-    // 首次调用可能离基准采样不足 sysinfo 的最小更新窗口，600ms 后补一次，避免先闪 0%。
-    const warmup = setTimeout(() => { void refresh(); }, 600);
-    start();
+    void waitForCriticalStartup().then(() => {
+      if (!cancelled && !document.hidden) void refresh();
+    });
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       cancelled = true;
-      clearInterval(timer);
-      clearTimeout(warmup);
+      clearTimeout(timer);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [enabled]);

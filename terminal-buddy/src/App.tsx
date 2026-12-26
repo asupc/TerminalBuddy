@@ -24,7 +24,15 @@ import { GlobalDialogHost } from "./components/shared/GlobalDialogHost";
 import { Toast } from "./components/shared/Toast";
 import { initTheme, applyTheme, getAppSettings, initAppSettings, saveAppSettings, flushPendingAppSettings, applyListSelectionStyle } from './utils/settings';
 import { useAppStore, initFileTreeNav } from './stores/appStore';
+import { useTaskSummaryStore } from './stores/taskSummaryStore';
 import { flushPendingSaveTabs } from './stores/slices/sessionsSlice';
+import {
+  finishStartupBootstrapCache,
+  markCriticalStartupReady,
+  prefetchSecondaryBatch,
+  prefetchStartupBatch,
+  waitForCriticalStartup,
+} from './services/remoteBootstrap';
 import { defaultShellType } from './services/platform';
 import { getAgentCliEnvironment, type AgentCliEnvironment } from './services/agentCli';
 import { getAllProfiles, getProjects, startTerminal, startBlankTerminal, updateProfileLastUsed, createProfile, updateProfile, windowExitApp, startMstsc, getBackendAppSettings, getClaudeSessionsForTerminals, getAgentSessionsForTerminals, checkAppUpdate, readClientData, type UpdateInfo } from './services/tauri';
@@ -165,8 +173,21 @@ function App() {
   }, [historyPanelFocusToken]);
 
   useEffect(() => {
-    checkAppUpdate()
-      .then(info => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    void (async () => {
+      await waitForCriticalStartup();
+      if (cancelled) return;
+      // 远程 / 网页端错峰 2 秒检查更新，避免占满慢网连接槽位。
+      if (isWebBackend()) {
+        await new Promise<void>(resolve => {
+          timer = setTimeout(resolve, 2_000);
+        });
+      }
+      if (cancelled) return;
+      try {
+        const info = await checkAppUpdate();
+        if (cancelled) return;
         const now = Date.now();
         setLastCheckedAt(now);
         if (!info) return;
@@ -174,8 +195,14 @@ function App() {
         if (info.version === dismissed) return;
         if (compareVersions(info.version, APP_VERSION) <= 0) return;
         setUpdateInfo(info);
-      })
-      .catch(() => {});
+      } catch {
+        // 检查更新失败静默忽略。
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
   }, []);
 
   // 预加载终端组件 chunk（xterm.js + addons），让 restoreTabs 时不需等待网络/IO
@@ -275,31 +302,61 @@ function App() {
   }, []);
 
   // 启动时预加载菜单数据，右键菜单挂载时只读取全局缓存。
+  // 远程 / 网页端等核心界面数据就绪后再合并批量拉取，避免与首屏项目/页签争抢慢网连接。
   useEffect(() => {
-    const {
-      setAgentCliEnvironment,
-      refreshClaudeLaunchTargets,
-      refreshCodexLaunchTargets,
-      refreshAntigravityAccounts,
-    } = useAppStore.getState();
-    void getAgentCliEnvironment().then(setAgentCliEnvironment).catch(() => {});
-    void refreshClaudeLaunchTargets();
-    void refreshCodexLaunchTargets();
-    void refreshAntigravityAccounts();
+    let cancelled = false;
+    void (async () => {
+      await waitForCriticalStartup();
+      if (cancelled) return;
+      void prefetchSecondaryBatch();
+      const {
+        setAgentCliEnvironment,
+        refreshClaudeLaunchTargets,
+        refreshCodexLaunchTargets,
+        refreshAntigravityAccounts,
+      } = useAppStore.getState();
+      void refreshClaudeLaunchTargets();
+      void refreshCodexLaunchTargets();
+      void refreshAntigravityAccounts();
+      void getAgentCliEnvironment().then(environment => {
+        if (!cancelled) setAgentCliEnvironment(environment);
+      }).catch(() => {});
+    })();
 
     const onChange = (event: Event) => {
       const environment = (event as CustomEvent<AgentCliEnvironment>).detail;
-      if (environment) setAgentCliEnvironment(environment);
+      if (environment) useAppStore.getState().setAgentCliEnvironment(environment);
     };
     window.addEventListener('agent-cli-status-changed', onChange);
-    return () => window.removeEventListener('agent-cli-status-changed', onChange);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('agent-cli-status-changed', onChange);
+    };
   }, []);
 
   useEffect(() => {
     void (async () => {
       await migrateLocalStorageToBackend();
+      // 远程 / 网页端一次性批量预取全部首屏数据，将十余轮串行往返合并为单次请求。
+      void prefetchStartupBatch();
 
-      const [theme] = await Promise.all([initTheme(), initAppSettings()]);
+      const [
+        [theme],
+        ,
+        rawExclusions,
+        backend,
+        profilesAndProjects,
+      ] = await Promise.all([
+        Promise.all([initTheme(), initAppSettings()]),
+        initFileTreeNav(),
+        readClientData('exclusion_patterns').catch(() => null),
+        getBackendAppSettings().catch(() => null),
+        Promise.all([getAllProfiles(), getProjects()]).catch((err) => {
+          console.error('Failed to load profiles:', err);
+          return null;
+        }),
+      ]);
+
       applyTheme(theme);
       // 先恢复布局再挂载面板，避免冷启动或工作区切换时短暂全部展开并触发历史扫描。
       const settings = getAppSettings();
@@ -319,24 +376,20 @@ function App() {
       });
       setPanelSettingsReady(true);
 
-      await initFileTreeNav();
-
       // 文件排除规则回读（审查 H-9）：持久化在 ClientData/exclusion_patterns，
       // 读取失败或无记录时保持默认规则。直接 setState，避免触发 action 里的写回。
-      try {
-        const rawExclusions = await readClientData('exclusion_patterns');
-        if (rawExclusions) {
+      if (rawExclusions) {
+        try {
           const parsed = JSON.parse(rawExclusions);
           // 空数组是用户明确清空规则的结果，必须原样恢复；只有「无记录」才保持默认。
           if (Array.isArray(parsed) && parsed.every(p => typeof p === 'string')) {
             useAppStore.setState({ exclusionPatterns: parsed });
           }
-        }
-      } catch { /* 保持默认规则 */ }
+        } catch { /* 保持默认规则 */ }
+      }
 
       // Sync backend settings (source of truth) into frontend cache
-      try {
-        const backend = await getBackendAppSettings();
+      if (backend) {
         const currentSettings = getAppSettings();
         const synced = {
           ...currentSettings,
@@ -354,30 +407,53 @@ function App() {
           codex: commands.codex ?? '',
           antigravity: commands.antigravity ?? '',
         });
-        saveAppSettings(synced);
+        if (typeof backend.showTaskSummary === 'boolean') {
+          useTaskSummaryStore.setState({ enabled: backend.showTaskSummary });
+        }
+        // 仅在后端权威值与前端缓存确有差异时才写回，避免每次远程启动多打一次写盘请求。
+        const settingsChanged =
+          synced.closeBehavior !== currentSettings.closeBehavior
+          || synced.launchWindowMode !== currentSettings.launchWindowMode
+          || synced.enableTabNavigation !== currentSettings.enableTabNavigation
+          || synced.singleInstance !== currentSettings.singleInstance
+          || synced.agentIdleRecycleEnabled !== currentSettings.agentIdleRecycleEnabled
+          || synced.agentIdleRecycleHours !== currentSettings.agentIdleRecycleHours;
+        if (settingsChanged) {
+          saveAppSettings(synced);
+        }
         setEnableTabNav(synced.enableTabNavigation);
-      } catch {
+      } else {
         setEnableTabNav(getAppSettings().enableTabNavigation);
       }
 
-      await loadProfiles();
+      if (profilesAndProjects) {
+        setProfiles(profilesAndProjects[0]);
+        setProjects(profilesAndProjects[1]);
+      }
+
+      // 首屏关键信息（主题、设置、项目与配置）已就绪，放行次要背景请求。
+      markCriticalStartupReady();
 
       // dev（Vite 开发服务器）下不自动恢复：改代码重启频繁，恢复会连带拉起一堆
       // claude --resume 会话。设置项语义不变，发布版照旧按开关执行。
-      if (getAppSettings().restoreTabsOnStartup && !import.meta.env.DEV) {
+      const willRestoreTabs = getAppSettings().restoreTabsOnStartup && !import.meta.env.DEV;
+      if (willRestoreTabs) {
         await restoreTabsOnce();
         await useAppStore.getState().restoreDraftTabs();
       } else {
         // 聊天标签不拉起任何进程；即使用户关闭了终端页签恢复，也保留上次打开的 AI 会话。
         await restoreAgentChatTabs();
       }
-      // 恢复完成后补一次账：启动期间（WebView 就绪前）建立的会话没有 terminal-created
-      // 事件可收，默认终端 handoff 冷启动就属于这一类。
-      await reconcileBackendSessions();
+      // 恢复完成后补一次账：网页 / 远程端在 restoreTabs 内已对账，仅在未走 restoreTabs 或本机桌面时补调。
+      if (!isWebBackend() || !willRestoreTabs) {
+        await reconcileBackendSessions();
+      }
       // 远端（网页 / 桌面远程工作区）本地页签恢复完成后，再补齐桌面端当前已打开的原生会话标签；
       // 放到恢复之后是为了不干扰 restoreNativeAgentTabs 对 web_saved_tabs 的恢复。
       if (isWebBackend()) await startDesktopOpenTabsSync();
     })().finally(() => {
+      finishStartupBootstrapCache();
+      markCriticalStartupReady();
       // 启动流程结束（成功或失败）后才允许 web-resync 走重启恢复，避免与初始恢复并发。
       markStartupRestoreComplete();
     });
@@ -655,9 +731,9 @@ function App() {
 
   const loadProfiles = useCallback(async () => {
     try {
-      const data = await getAllProfiles();
+      const [data, projectList] = await Promise.all([getAllProfiles(), getProjects()]);
       setProfiles(data);
-      setProjects(await getProjects());
+      setProjects(projectList);
     } catch (err) {
       console.error('Failed to load profiles:', err);
     }

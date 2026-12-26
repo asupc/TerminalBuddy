@@ -4837,6 +4837,7 @@ dependencies = [
  "cron",
  "dirs",
  "encoding_rs",
+ "flate2",
  "futures-util",
  "hex",
  "hyper",

@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { getCurrentWindow } from '../services/remoteWorkspace/window';
 import { useAppStore } from '../stores/appStore';
-import { isBrowserClient } from '../services/platform';
+import { isBrowserClient, isWebBackend } from '../services/platform';
+import { waitForCriticalStartup } from '../services/remoteBootstrap';
 import { refreshTaskSummaries, terminalDisplayTitle, useTaskSummaryStore } from '../stores/taskSummaryStore';
 import { onPageVisible } from '../utils/visibility';
 
@@ -17,29 +18,39 @@ export function useTerminalTaskSummaries() {
   useEffect(() => {
     let disposed = false;
     let busy = false;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const pollIntervalMs = isWebBackend() ? 6_000 : 4_000;
     const refresh = async () => {
       if (disposed || busy || document.hidden) return;
+      // 没有任何终端会话时无需周期性轮询，避免远程慢网下空转打请求；
+      // 有会话打开或设置变更事件到达时会立即刷新。
+      if (!ids) return;
       busy = true;
       clearTimeout(timer);
       try {
-        await refreshTaskSummaries(ids ? ids.split(',') : []);
+        await refreshTaskSummaries(ids.split(','));
       } catch {
         // 暂时离线时保留已显示的摘要，下一次自动重试。
       } finally {
         busy = false;
-        if (!disposed && !document.hidden) timer = setTimeout(refresh, 4000);
+        if (!disposed && !document.hidden && ids) timer = setTimeout(refresh, pollIntervalMs);
       }
     };
-    void refresh();
+    const refreshOnSettingsChange = () => {
+      if (ids) void refresh();
+      else void refreshTaskSummaries([]).catch(() => {});
+    };
+    void waitForCriticalStartup().then(() => {
+      if (!disposed) void refresh();
+    });
     const unlistenVisible = onPageVisible(() => { void refresh(); });
-    window.addEventListener('terminal-task-summary-changed', refresh);
+    window.addEventListener('terminal-task-summary-changed', refreshOnSettingsChange);
     window.addEventListener('focus', refresh);
     return () => {
       disposed = true;
       clearTimeout(timer);
       unlistenVisible();
-      window.removeEventListener('terminal-task-summary-changed', refresh);
+      window.removeEventListener('terminal-task-summary-changed', refreshOnSettingsChange);
       window.removeEventListener('focus', refresh);
     };
   }, [ids]);

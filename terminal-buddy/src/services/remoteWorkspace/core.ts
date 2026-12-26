@@ -1,6 +1,7 @@
 import { invoke as tauriInvoke, convertFileSrc as tauriConvertFileSrc } from '@tauri-apps/api/core';
 import { convertFileSrc as browserConvertFileSrc } from '../browser/core';
-import { isTauriRuntime } from '../platform';
+import { isTauriRuntime, isWebBackend } from '../platform';
+import { invokeWebWithBootstrap } from '../remoteBootstrap';
 import { isRemoteWorkspace, remoteProxyOrigin } from './config';
 // 仅需拼 URL，不引入代理的 Tauri 依赖链。
 function remoteFileUrl(path: string): string {
@@ -13,8 +14,13 @@ function remoteFileUrl(path: string): string {
  */
 export async function invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   if (isRemoteWorkspace()) {
-    const { remoteInvoke } = await import('./proxy');
-    return remoteInvoke<T>(command, args);
+    return invokeWebWithBootstrap<T>(command, args, async () => {
+      const { remoteInvoke } = await import('./proxy');
+      return remoteInvoke<T>(command, args);
+    });
+  }
+  if (isWebBackend()) {
+    return invokeWebWithBootstrap<T>(command, args, () => tauriInvoke<T>(command, args));
   }
   return tauriInvoke<T>(command, args);
 }

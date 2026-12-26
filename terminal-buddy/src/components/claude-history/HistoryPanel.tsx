@@ -128,9 +128,14 @@ export const HistoryPanel: FC<HistoryPanelProps> = props => {
       setAntigravityAvailable(isCliReady(environment.antigravity?.status));
       setEnvironmentChecked(true);
     };
-    void getAgentCliEnvironment().then(apply).catch(() => {
-      if (!cancelled) setEnvironmentChecked(true);
-    });
+    const cachedEnv = useAppStore.getState().agentCliEnvironment;
+    if (cachedEnv) {
+      apply(cachedEnv);
+    } else {
+      void getAgentCliEnvironment().then(apply).catch(() => {
+        if (!cancelled) setEnvironmentChecked(true);
+      });
+    }
     const onChange = (event: Event) => {
       const detail = (event as CustomEvent<{
         codex?: { status: string };
@@ -237,11 +242,12 @@ const HistoryPanelContent: FC<HistoryPanelProps & {
     setScopeDismissed(false);
   }, [focusToken]);
 
-  // 模型菜单数据源：面板可见时加载，右键打开时用缓存。
+  // 模型菜单数据源：面板可见且尚未缓存时再加载，右键打开时用缓存。
   useEffect(() => {
     if (!isActive) return;
-    if (activeProviders.includes('claude')) void refreshClaudeLaunchTargets();
-    if (activeProviders.includes('codex')) void refreshCodexLaunchTargets();
+    const state = useAppStore.getState();
+    if (activeProviders.includes('claude') && !state.claudeLaunchTargetsLoaded) void refreshClaudeLaunchTargets();
+    if (activeProviders.includes('codex') && !state.codexProviderState) void refreshCodexLaunchTargets();
   }, [activeProviders, refreshClaudeLaunchTargets, refreshCodexLaunchTargets, isActive]);
 
   useEffect(() => {
