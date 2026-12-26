@@ -22,3 +22,4 @@
 | [`precision-redesign/index.html`](precision-redesign/index.html) | 方案 A · 精密仪器（Precision Instrument）详细设计：仪器暗室/白昼实验台双主题、4 组强调色校准、紧凑密度、活动栏+会话树+右侧上下文检查器、终端 1/2/4 分屏、Git Diff、定时任务、设置/用量中心、手机抽屉与底栏 | [`precision-redesign/DESIGN.md`](precision-redesign/DESIGN.md) |
 | [`command-deck-redesign/index.html`](command-deck-redesign/index.html) | 方案 E · 并行指挥舱（Parallel Command Deck）详细设计：跨会话审批收件箱（高危批量保护）、Bento / 审批优先 / 监控墙三布局预设、专注单会话下钻、项目徽章轨、用量会话排行、手机审批优先四 Tab | [`command-deck-redesign/DESIGN.md`](command-deck-redesign/DESIGN.md) |
 | [`context-menu-audit/index.html`](context-menu-audit/index.html) | 全功能页面右键菜单盘点与统一优化对比预览（17 组场景 / 30+ 变体现状还原 vs 优化后，含分组、命名规范词表、子菜单交互与问题诊断） | — |
+| [`multi-agent-dispatch/index.html`](multi-agent-dispatch/index.html) | 同会话 `@指定 Agent` 任务派发与多 Agent 进度总览交互原型（Claude 规划 → Antigravity 实施 → Codex 审核五阶段演示、Mission HUD 看板、可交互子会话抽屉、双模式 `@` 补全、桌面/Android 与深浅主题切换） | — |

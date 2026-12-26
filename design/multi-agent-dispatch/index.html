@@ -1,0 +1,2577 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>TerminalBuddy · 同会话多 Agent 任务派发与进度总览（可交互 UI 原型）</title>
+<style>
+/* ============================================================
+   TerminalBuddy 设计令牌（对齐 src/styles/global.css 与 AgentChat-tasks.css）
+   ============================================================ */
+:root {
+  color-scheme: light;
+  --bg: #f3f4f6;
+  --bg-2: #ffffff;
+  --bg-3: #e9ebee;
+  --bg-elev: #ffffff;
+  --bg-subtle: #f7f8fa;
+  --fg: #1f2329;
+  --fg-2: #5b626b;
+  --fg-3: #868e96;
+  --accent: #176fbd;
+  --border: #d6d9de;
+  --border-2: #e5e7eb;
+  --ok: #1d8a56;
+  --warn: #b47409;
+  --danger: #cf3d47;
+  --agent: #7c5ce0;
+
+  /* 三大引擎品牌色 */
+  --claude: #d97757;
+  --agy: #0284c7;
+  --codex: #059669;
+
+  --font-ui: system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 9px;
+  --r-xl: 12px;
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.14);
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #141619;
+  --bg-2: #1c1f24;
+  --bg-3: #262a31;
+  --bg-elev: #22262d;
+  --bg-subtle: #181b20;
+  --fg: #e6e8ec;
+  --fg-2: #9aa1ac;
+  --fg-3: #6c737f;
+  --accent: #4b95e9;
+  --border: #30353e;
+  --border-2: #262a31;
+  --ok: #4ec58a;
+  --warn: #e5a93c;
+  --danger: #f06d75;
+  --agent: #a78bfa;
+
+  --claude: #e58a6b;
+  --agy: #38bdf8;
+  --codex: #34d399;
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+[hidden] { display: none !important; }
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+}
+
+button, input, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+/* ── 顶部原型控制栏 ─────────────────────────────────────────── */
+.proto-bar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  background: color-mix(in srgb, var(--bg-2) 92%, transparent);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+}
+
+.proto-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.proto-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.proto-title h1 {
+  font-size: 14.5px;
+  font-weight: 650;
+}
+
+.stage-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--fg-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 140ms var(--ease);
+}
+
+.pill-btn:hover {
+  border-color: var(--accent);
+  color: var(--fg);
+}
+
+.pill-btn.active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pill-btn.play {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.pill-btn.play:hover {
+  filter: brightness(1.08);
+}
+
+.proto-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ── 主舞台布局 ─────────────────────────────────────────────── */
+.stage-wrap {
+  max-width: 1460px;
+  margin: 16px auto 32px;
+  padding: 0 16px;
+  display: flex;
+  justify-content: center;
+}
+
+.app-frame {
+  width: 100%;
+  height: calc(100vh - 92px);
+  min-height: 680px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  overflow: hidden;
+  display: flex;
+  box-shadow: var(--shadow-lg);
+  transition: max-width 220ms var(--ease);
+  position: relative;
+}
+
+.app-frame.mobile-mode {
+  max-width: 410px;
+  height: 780px;
+  border-radius: 26px;
+  border-width: 4px;
+}
+
+/* ── 左侧会话侧边栏（桌面模式可见） ──────────────────────────── */
+.sidebar {
+  width: 248px;
+  flex-shrink: 0;
+  background: var(--bg-subtle);
+  border-right: 1px solid var(--border-2);
+  display: flex;
+  flex-direction: column;
+}
+
+.app-frame.mobile-mode .sidebar {
+  display: none;
+}
+
+.sidebar-head {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-2);
+}
+
+.session-tree {
+  padding: 8px;
+  overflow-y: auto;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sess-parent {
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.sess-parent-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.sess-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sess-meta {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--fg-2);
+}
+
+.sess-children {
+  margin-top: 6px;
+  margin-left: 10px;
+  padding-left: 10px;
+  border-left: 1.5px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sess-child {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--r-md);
+  font-size: 11.5px;
+  color: var(--fg-2);
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  transition: all 120ms var(--ease);
+}
+
+.sess-child:hover {
+  background: var(--bg-3);
+  color: var(--fg);
+}
+
+.sess-child.active {
+  background: var(--bg-elev);
+  border-color: var(--border);
+  color: var(--fg);
+}
+
+.sess-child-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sess-other {
+  padding: 8px 10px;
+  border-radius: var(--r-lg);
+  color: var(--fg-3);
+  font-size: 12px;
+}
+
+.sidebar-foot {
+  padding: 10px 12px;
+  border-top: 1px solid var(--border-2);
+  font-size: 11px;
+  color: var(--fg-3);
+  line-height: 1.45;
+}
+
+/* ── 中央主会话区 ───────────────────────────────────────────── */
+.main-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.chat-header {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--bg-2);
+}
+
+.chat-header-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.chat-header-title {
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-header-sub {
+  font-size: 11.5px;
+  color: var(--fg-2);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--fg-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 120ms var(--ease);
+}
+
+.mini-btn:hover {
+  border-color: var(--accent);
+  color: var(--fg);
+}
+
+.mini-btn.danger:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.mini-btn.warn-pill {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 50%, transparent);
+  color: var(--warn);
+  font-weight: 600;
+  animation: pulseWarn 1.8s infinite;
+}
+
+@keyframes pulseWarn {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 35%, transparent); }
+  50% { box-shadow: 0 0 0 4px transparent; }
+}
+
+/* ── 顶部：同会话任务进度总览 & 多 Agent 协同看板（Mission HUD）── */
+.mission-hud {
+  border-bottom: 1px solid var(--border-2);
+  background: color-mix(in srgb, var(--bg-subtle) 85%, var(--bg-2));
+  flex-shrink: 0;
+}
+
+.mission-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 120ms var(--ease);
+}
+
+.mission-bar:hover {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+
+.pipeline-steps {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.pipeline-steps::-webkit-scrollbar { display: none; }
+
+.step-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 140ms var(--ease);
+}
+
+.step-node:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.step-node.done {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  background: color-mix(in srgb, var(--ok) 10%, var(--bg-2));
+}
+
+.step-node.running {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-2));
+  font-weight: 600;
+}
+
+.step-node.approval {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 14%, var(--bg-2));
+  font-weight: 600;
+}
+
+.step-node.pending {
+  opacity: 0.65;
+}
+
+.step-arrow {
+  color: var(--fg-3);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.mission-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.progress-compact {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+}
+
+.progress-track {
+  width: 68px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 300ms var(--ease), background 200ms var(--ease);
+}
+
+.progress-fill.done { background: var(--ok); }
+.progress-fill.approval { background: var(--warn); }
+
+.hud-toggle-label {
+  font-size: 11.5px;
+  color: var(--accent);
+  font-weight: 500;
+}
+
+/* 展开态：全 Agent 任务看板 + 统一任务清单 */
+.mission-board {
+  padding: 2px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px dashed var(--border-2);
+}
+
+.agent-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.app-frame.mobile-mode .agent-grid {
+  grid-template-columns: 1fr;
+}
+
+.agent-card {
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: all 140ms var(--ease);
+  position: relative;
+}
+
+.agent-card:hover {
+  border-color: var(--accent);
+}
+
+.agent-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.agent-card.approval {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 6%, var(--bg-2));
+}
+
+.agent-card-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.agent-card-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.role-tag {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  color: var(--fg-2);
+  font-weight: 500;
+}
+
+.status-tag {
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.status-tag.done { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+.status-tag.running { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.status-tag.approval { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
+.status-tag.pending { background: var(--bg-3); color: var(--fg-3); }
+.status-tag.rework { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+
+.agent-card-model {
+  font-size: 11px;
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wt-chip {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  color: var(--ok);
+}
+
+.agent-card-action {
+  font-size: 11.5px;
+  color: var(--fg-2);
+  background: var(--bg-subtle);
+  padding: 5px 8px;
+  border-radius: var(--r-md);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+}
+
+.agent-card-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  overflow: hidden;
+}
+
+.agent-card-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 300ms var(--ease);
+}
+
+.agent-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--fg-3);
+}
+
+.agent-card-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+}
+
+.agent-card-btns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tiny-btn {
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--fg-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.tiny-btn:hover { border-color: var(--accent); color: var(--fg); }
+.tiny-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.tiny-btn.warn {
+  background: var(--warn);
+  border-color: var(--warn);
+  color: #111;
+  font-weight: 600;
+}
+
+/* 跨 Agent 统一 Todo 清单 */
+.unified-todos {
+  background: var(--bg-2);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-lg);
+  padding: 8px 10px;
+}
+
+.unified-todos-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fg-2);
+  margin-bottom: 6px;
+}
+
+.todo-rows {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+}
+
+.app-frame.mobile-mode .todo-rows {
+  grid-template-columns: 1fr;
+}
+
+.todo-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  padding: 3px 6px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+
+.todo-row:hover { background: var(--bg-subtle); }
+
+.todo-mark {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  flex-shrink: 0;
+  border: 1.5px solid var(--border);
+  color: var(--fg-3);
+}
+
+.todo-row.done .todo-mark {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #fff;
+}
+
+.todo-row.now .todo-mark {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.todo-row.approval .todo-mark {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.todo-row.done .todo-text {
+  color: var(--fg-3);
+  text-decoration: line-through;
+}
+
+.todo-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.todo-owner {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+/* ── 主对话消息流 ───────────────────────────────────────────── */
+.messages-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.app-frame.mobile-mode .messages-scroll {
+  padding: 12px;
+}
+
+.msg-user-wrap {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.msg-user {
+  max-width: 82%;
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-3));
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  border-radius: 14px 14px 4px 14px;
+  padding: 9px 13px;
+  font-size: 13.5px;
+}
+
+.mention-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  margin: 0 2px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: baseline;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.mention-chip.claude { background: color-mix(in srgb, var(--claude) 18%, transparent); color: var(--claude); border-color: color-mix(in srgb, var(--claude) 38%, transparent); }
+.mention-chip.agy { background: color-mix(in srgb, var(--agy) 18%, transparent); color: var(--agy); border-color: color-mix(in srgb, var(--agy) 38%, transparent); }
+.mention-chip.codex { background: color-mix(in srgb, var(--codex) 18%, transparent); color: var(--codex); border-color: color-mix(in srgb, var(--codex) 38%, transparent); }
+.mention-chip.file { background: var(--bg-3); color: var(--fg); border-color: var(--border); font-family: var(--font-mono); font-size: 11.5px; }
+
+.msg-ai {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-width: 92%;
+}
+
+.msg-ai-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+
+.engine-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 650;
+  color: var(--fg);
+}
+
+.msg-ai-body {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-2);
+  border-radius: 4px 12px 12px 12px;
+  padding: 11px 14px;
+  font-size: 13.5px;
+}
+
+.msg-ai-body ul, .msg-ai-body ol {
+  margin: 6px 0 6px 18px;
+}
+
+.msg-ai-body li { margin: 3px 0; }
+
+.msg-ai-body code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-3);
+}
+
+/* 消息流中的跨引擎委托子代理卡（升级版 SubagentCard） */
+.subagent-card {
+  width: 100%;
+  max-width: 680px;
+  text-align: left;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: var(--r-lg);
+  padding: 10px 12px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: all 140ms var(--ease);
+}
+
+.subagent-card:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 4%, var(--bg-2));
+}
+
+.subagent-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.subagent-card.agy { border-left-color: var(--agy); }
+.subagent-card.codex { border-left-color: var(--codex); }
+.subagent-card.claude { border-left-color: var(--claude); }
+.subagent-card.approval { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn) 6%, var(--bg-2)); }
+
+.subcard-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.subcard-name { font-weight: 650; font-size: 13px; }
+.subcard-model { font-family: var(--font-mono); font-size: 11px; color: var(--fg-3); }
+.subcard-meta { margin-left: auto; font-size: 11.5px; color: var(--fg-2); font-family: var(--font-mono); display: flex; gap: 8px; align-items: center; }
+
+.subcard-preview {
+  font-size: 12px;
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.subcard-approval-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* 系统分隔条 / 自动唤醒事件条 */
+.wake-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+  border: 1px dashed var(--border);
+  font-size: 12px;
+  color: var(--fg-2);
+}
+
+.wake-divider.handoff {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-subtle));
+}
+
+.wake-divider-act {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+
+/* ── 底部输入框区域（ChatComposer） ─────────────────────────── */
+.composer-area {
+  padding: 8px 16px 12px;
+  border-top: 1px solid var(--border-2);
+  background: var(--bg-2);
+  position: relative;
+}
+
+.app-frame.mobile-mode .composer-area {
+  padding: 8px 10px 10px;
+}
+
+/* 底部紧凑子代理状态条（与现有 AgentChips 风格一致） */
+.agent-chips-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 120ms var(--ease);
+}
+
+.agent-chip:hover { border-color: var(--accent); }
+.agent-chip.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg-subtle)); }
+.agent-chip.approval { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, var(--bg-subtle)); color: var(--warn); font-weight: 600; }
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.dot.done { background: var(--ok); }
+.dot.running { background: var(--accent); animation: blink 1.2s infinite; }
+.dot.approval { background: var(--warn); animation: blink 0.9s infinite; }
+.dot.pending { background: var(--fg-3); }
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+/* 双模式智能横幅 */
+.mode-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 7px;
+  border-radius: var(--r-md);
+  font-size: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg-subtle));
+}
+
+.mode-banner.delegate {
+  border-color: color-mix(in srgb, var(--agent) 36%, var(--border));
+  background: color-mix(in srgb, var(--agent) 10%, var(--bg-subtle));
+}
+
+.composer-box {
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--bg-subtle);
+  padding: 8px 10px 6px;
+  transition: border-color 140ms var(--ease);
+}
+
+.composer-box:focus-within {
+  border-color: var(--accent);
+}
+
+.composer-input {
+  width: 100%;
+  min-height: 44px;
+  max-height: 120px;
+  resize: none;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-2);
+}
+
+.composer-left-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.send-btn {
+  padding: 5px 14px;
+  border-radius: var(--r-md);
+  border: 0;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.send-btn:hover { filter: brightness(1.08); }
+
+/* @ 补全弹窗 */
+.mention-popover {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: calc(100% - 6px);
+  max-width: 440px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+  padding: 6px;
+  z-index: 30;
+}
+
+.mention-group-label {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--fg-3);
+  padding: 4px 8px 3px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.mention-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.mention-option:hover, .mention-option.active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.mention-opt-sub {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+}
+
+/* ── 右侧：可交互子会话抽屉（Interactive AgentDrawer） ─────── */
+.drawer {
+  width: 520px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--border);
+  background: var(--bg-2);
+  display: flex;
+  height: 100%;
+  z-index: 25;
+}
+
+.app-frame.mobile-mode .drawer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  border-left: 0;
+}
+
+.drawer-tabs {
+  width: 126px;
+  flex-shrink: 0;
+  background: var(--bg-subtle);
+  border-right: 1px solid var(--border-2);
+  padding: 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.app-frame.mobile-mode .drawer-tabs {
+  width: 100%;
+  flex-direction: row;
+  border-right: 0;
+  border-bottom: 1px solid var(--border-2);
+  overflow-x: auto;
+}
+
+.app-frame.mobile-mode .drawer {
+  flex-direction: column;
+}
+
+.drawer-tab {
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: var(--r-md);
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.app-frame.mobile-mode .drawer-tab {
+  width: auto;
+  min-width: 112px;
+}
+
+.drawer-tab:hover { background: var(--bg-3); }
+.drawer-tab.active {
+  background: var(--bg-2);
+  border-color: var(--accent);
+}
+
+.drawer-tab-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.drawer-tab-sub {
+  font-size: 10.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drawer-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.drawer-head {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-2);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drawer-head-info h3 {
+  font-size: 13.5px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.drawer-head-meta {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+}
+
+.drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.drawer-prompt-box {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+
+.drawer-prompt-label {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--fg-3);
+  margin-bottom: 3px;
+}
+
+/* 抽屉内审批卡 */
+.approval-card {
+  border: 1.5px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, var(--bg-2));
+  border-radius: var(--r-lg);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.approval-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--warn);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.approval-cmd {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 7px 9px;
+}
+
+.approval-feedback {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  font-size: 12px;
+}
+
+.approval-btns {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* 抽屉内工具调用条目 */
+.tool-item {
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+  overflow: hidden;
+  font-size: 12px;
+}
+
+.tool-item-head {
+  padding: 6px 9px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.tool-badge {
+  font-size: 10px;
+  font-weight: 650;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-3);
+  color: var(--fg-2);
+}
+
+.tool-diff {
+  border-top: 1px solid var(--border-2);
+  padding: 6px 9px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  background: var(--bg);
+}
+
+.diff-add { color: var(--ok); }
+.diff-del { color: var(--danger); }
+
+.drawer-msg {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  padding: 8px 10px;
+  font-size: 12.5px;
+}
+
+.drawer-msg.user {
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-3));
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--border));
+  align-self: flex-end;
+  max-width: 90%;
+}
+
+.drawer-composer {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-2);
+  background: var(--bg-subtle);
+  display: flex;
+  gap: 6px;
+}
+
+.drawer-composer input {
+  flex: 1;
+  padding: 6px 9px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  font-size: 12px;
+  outline: none;
+}
+
+.drawer-composer input:focus { border-color: var(--accent); }
+
+.readonly-bar {
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-2);
+  background: var(--bg-subtle);
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+
+/* 引擎 Logo 小圆标 */
+.logo {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.logo.claude { background: color-mix(in srgb, var(--claude) 22%, transparent); color: var(--claude); }
+.logo.agy { background: color-mix(in srgb, var(--agy) 22%, transparent); color: var(--agy); }
+.logo.codex { background: color-mix(in srgb, var(--codex) 22%, transparent); color: var(--codex); }
+.logo.native { background: color-mix(in srgb, var(--agent) 22%, transparent); color: var(--agent); }
+
+/* Toast 反馈 */
+.toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  background: var(--bg-elev);
+  border: 1px solid var(--accent);
+  color: var(--fg);
+  padding: 9px 14px;
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+  font-size: 12.5px;
+  z-index: 60;
+  opacity: 0;
+  transform: translateY(10px);
+  pointer-events: none;
+  transition: all 200ms var(--ease);
+}
+
+.toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+</style>
+</head>
+<body>
+
+<!-- 顶部原型控制栏 -->
+<header class="proto-bar">
+  <div class="proto-title">
+    <span class="proto-badge">可交互 UI 原型</span>
+    <h1>TerminalBuddy · 同会话 `@指定 Agent` 任务派发与进度总览</h1>
+  </div>
+
+  <div class="stage-pills" id="stagePills">
+    <button class="pill-btn" data-stage="0">① Claude 规划完成</button>
+    <button class="pill-btn" data-stage="1">② Antigravity 实施中</button>
+    <button class="pill-btn active" data-stage="2">③ Agy 等待审批</button>
+    <button class="pill-btn" data-stage="3">④ Codex 审核中</button>
+    <button class="pill-btn" data-stage="4">⑤ 全部验收闭环</button>
+    <button class="pill-btn play" id="autoPlayBtn">▶ 自动演示全流程</button>
+  </div>
+
+  <div class="proto-tools">
+    <button class="pill-btn active" id="viewDesktopBtn">桌面端</button>
+    <button class="pill-btn" id="viewMobileBtn">Android 预览</button>
+    <button class="pill-btn" id="themeBtn">☀ 浅色</button>
+  </div>
+</header>
+
+<main class="stage-wrap">
+  <div class="app-frame" id="appFrame">
+
+    <!-- 左侧会话树（父会话 + 折叠归组的委托子会话） -->
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <span>原生 AI 会话</span>
+        <span style="font-family:var(--font-mono);font-size:11px;color:var(--fg-3)">D:\terminal-buddy</span>
+      </div>
+      <div class="session-tree">
+        <div class="sess-parent" id="parentSessionRow">
+          <div class="sess-parent-top">
+            <span class="logo claude">C</span>
+            <span class="sess-title">跨引擎增量交接与 MCP 改造</span>
+            <span id="sidebarApprovalDot" class="dot approval" title="子任务等待审批"></span>
+          </div>
+          <div class="sess-meta">
+            <span>主控 Claude</span>
+            <span>·</span>
+            <span id="sidebarStageText">进行中 2/3</span>
+          </div>
+          <div class="sess-children" id="sidebarChildren"></div>
+        </div>
+        <div class="sess-other">○ 修复 Android WebSocket 重连抖动</div>
+        <div class="sess-other">○ 排查 Windows PTY 字符截断</div>
+      </div>
+      <div class="sidebar-foot">
+        提示：委托子会话默认归组在父会话下，不刷屏；审批角标向上冒泡。点击任意子项可直接打开右侧交互抽屉。
+      </div>
+    </aside>
+
+    <!-- 中央主会话区 -->
+    <section class="main-pane">
+      <!-- 会话头部 -->
+      <div class="chat-header">
+        <div class="chat-header-left">
+          <span class="logo claude" id="headerEngineLogo">C</span>
+          <div style="min-width:0">
+            <div class="chat-header-title">跨引擎增量交接与 MCP 改造</div>
+            <div class="chat-header-sub">
+              <span id="headerEngineLabel">主控：Claude · claude-opus-4-6</span>
+              <span>·</span>
+              <span id="headerPermLabel">自动编辑（子任务不可越级）</span>
+            </div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button class="mini-btn warn-pill" id="headerApprovalBtn" hidden>⚠ Agy 待审批 (1)</button>
+          <button class="mini-btn" id="toggleBoardHeaderBtn">Agent 看板</button>
+          <button class="mini-btn danger" id="stopAllBtn">■ 停止全部</button>
+        </div>
+      </div>
+
+      <!-- 核心设计 1：顶部同会话任务进度总览 & 多 Agent 看板（Mission HUD） -->
+      <div class="mission-hud">
+        <div class="mission-bar" id="missionBar" title="点击展开/折叠全 Agent 任务情况看板">
+          <div class="pipeline-steps" id="pipelineSteps"></div>
+          <div class="mission-right">
+            <div class="progress-compact">
+              <span id="progressText">62%</span>
+              <div class="progress-track"><div class="progress-fill" id="progressFill" style="width:62%"></div></div>
+            </div>
+            <span class="hud-toggle-label" id="hudToggleLabel">收起看板 ▴</span>
+          </div>
+        </div>
+
+        <!-- 展开态：各个 Agent 任务情况卡片 + 统一 Todo 清单 -->
+        <div class="mission-board" id="missionBoard">
+          <div class="agent-grid" id="agentGrid"></div>
+          <div class="unified-todos">
+            <div class="unified-todos-head">
+              <span>跨 Agent 统一任务清单（点击条目定位负责的 Agent）</span>
+              <span id="todoCountText" style="font-family:var(--font-mono)">3 / 5 已完成</span>
+            </div>
+            <div class="todo-rows" id="todoRows"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 核心设计 2：同一会话统一消息流 -->
+      <div class="messages-scroll" id="messagesScroll"></div>
+
+      <!-- 核心设计 3：底部输入框 + 子代理状态带 + @补全 + 双模式提示条 -->
+      <div class="composer-area">
+        <div class="mention-popover" id="mentionPopover" hidden></div>
+        <div class="agent-chips-bar" id="agentChipsBar"></div>
+        <div class="mode-banner" id="modeBanner" hidden></div>
+
+        <div class="composer-box">
+          <textarea
+            class="composer-input"
+            id="composerInput"
+            placeholder="试试输入 @ 唤起 Agent/文件补全（行首 @codex 切换引擎；句中 @antigravity / @codex 派发任务）…"
+          ></textarea>
+          <div class="composer-foot">
+            <div class="composer-left-tools">
+              <button class="mini-btn" id="triggerAtBtn">@ 提及 Agent / 文件</button>
+              <button class="mini-btn" id="quickPipelineBtn">✨ 填入示例：派发 Agy + Codex</button>
+              <button class="mini-btn" id="quickHandoffBtn">⇄ 填入示例：行首 @codex 接力</button>
+            </div>
+            <button class="send-btn" id="sendBtn">发送 ↵</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 核心设计 4：右侧可交互子会话抽屉（Interactive AgentDrawer） -->
+    <aside class="drawer" id="agentDrawer" hidden>
+      <div class="drawer-tabs" id="drawerTabs"></div>
+      <div class="drawer-content">
+        <div class="drawer-head">
+          <div class="drawer-head-info">
+            <h3 id="drawerTitle"></h3>
+            <div class="drawer-head-meta" id="drawerMeta"></div>
+          </div>
+          <div style="display:flex;gap:5px;flex-shrink:0">
+            <button class="tiny-btn" id="drawerPopoutBtn" title="在独立标签页打开">↗ 独立打开</button>
+            <button class="tiny-btn" id="drawerCloseBtn" title="关闭抽屉 (Esc)">✕</button>
+          </div>
+        </div>
+        <div class="drawer-body" id="drawerBody"></div>
+        <div class="drawer-composer" id="drawerComposer">
+          <input type="text" id="drawerSteerInput" placeholder="直接向该子 Agent 插话或追问…" />
+          <button class="tiny-btn primary" id="drawerSteerSend">发送</button>
+        </div>
+        <div class="readonly-bar" id="drawerReadonlyBar" hidden>
+          原生只读子代理（由 Claude CLI 内部派生）：仅支持查看过程，如需调整请在主会话发送消息。
+        </div>
+      </div>
+    </aside>
+
+  </div>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ============================================================
+// 状态模型：完整模拟 5 个阶段 + 用户实时交互（审批/插话/@补全/发送）
+// ============================================================
+const ENGINE_META = {
+  claude: { name: 'Claude', short: 'C', cls: 'claude', color: 'var(--claude)', defaultModel: 'claude-opus-4-6' },
+  agy: { name: 'Antigravity', short: 'A', cls: 'agy', color: 'var(--agy)', defaultModel: 'gemini-3-pro' },
+  codex: { name: 'Codex', short: 'X', cls: 'codex', color: 'var(--codex)', defaultModel: 'gpt-5.4 · high' },
+  native: { name: 'Explore', short: 'E', cls: 'native', color: 'var(--agent)', defaultModel: 'haiku-4-5' },
+};
+
+const MENTION_CATALOG = {
+  agents: [
+    { id: 'claude', engine: 'claude', label: 'Claude · Opus 4.6', tokenHead: '@claude ', tokenInline: 'agent:claude/opus-4-6 ', sub: '规划 / 编排' },
+    { id: 'agy', engine: 'agy', label: 'Antigravity · Gemini 3 Pro', tokenHead: '@antigravity ', tokenInline: 'agent:antigravity/gemini-3-pro ', sub: 'ACP 实施' },
+    { id: 'codex', engine: 'codex', label: 'Codex · gpt-5.4 (high)', tokenHead: '@codex ', tokenInline: 'agent:codex/gpt-5.4 ', sub: '审查 / 验证' },
+  ],
+  files: [
+    { id: 'f1', label: 'session_ops.rs', token: '@src-tauri/src/services/ai_chat_service/session_ops.rs ', sub: 'ai_chat_service/' },
+    { id: 'f2', label: 'ai_chat.rs', token: '@src-tauri/src/models/ai_chat.rs ', sub: 'models/' },
+    { id: 'f3', label: 'AgentDrawer.tsx', token: '@src/components/agent-chat/AgentDrawer.tsx ', sub: 'components/agent-chat/' },
+  ],
+};
+
+function createStageState(stageIdx) {
+  const baseClaude = {
+    id: 'claude-plan',
+    engine: 'claude',
+    origin: 'lead',
+    name: 'Claude',
+    role: '规划 & 主控',
+    model: 'claude-opus-4-6',
+    worktree: null,
+    status: 'done',
+    progress: 100,
+    duration: '18s',
+    tools: 4,
+    diff: null,
+    currentAction: '规划已确认 · 当前作为主控调度子任务',
+    prompt: '分析 TerminalBuddy 跨引擎交接现状，给出多引擎线程留存与增量交接改造方案。',
+    approval: null,
+    logs: [
+      { kind: 'tool', badge: 'Read', title: 'src-tauri/src/models/ai_chat.rs (L300-L420)' },
+      { kind: 'tool', badge: 'Read', title: 'src-tauri/src/services/ai_chat_service/session_ops.rs (L1710-L1848)' },
+      { kind: 'msg', role: 'ai', text: '已梳理完 `handoff_provider` 现状：当前仅保留单 `thread_id`，切回原引擎会丢失上下文。建议新增 `provider_threads` 游标与 `/\\u2060` 消毒。' },
+    ],
+  };
+
+  const agyBase = {
+    id: 'agy-impl',
+    engine: 'agy',
+    origin: 'delegated',
+    name: 'Antigravity',
+    role: '实施',
+    model: 'gemini-3-pro',
+    worktree: 'tb/impl-handoff',
+    status: stageIdx === 0 ? 'pending' : stageIdx === 1 ? 'running' : stageIdx === 2 ? 'approval' : 'done',
+    progress: stageIdx === 0 ? 0 : stageIdx === 1 ? 65 : stageIdx === 2 ? 82 : 100,
+    duration: stageIdx === 0 ? '待命' : stageIdx === 1 ? '52s' : stageIdx === 2 ? '1m14s' : '1m38s',
+    tools: stageIdx === 0 ? 0 : stageIdx === 1 ? 7 : stageIdx === 2 ? 10 : 12,
+    diff: stageIdx === 0 ? null : '+142 / -18 (3 文件)',
+    currentAction:
+      stageIdx === 0 ? '等待主控派发实施方案' :
+      stageIdx === 1 ? 'Edit: services/ai_chat_service/session_ops.rs' :
+      stageIdx === 2 ? '等待人工审批：执行 cargo test --lib' :
+      '实施完成 · 单元测试全部通过 (14/14)',
+    prompt: '按 Claude 已确认计划实施：\n1. 在 AiSession 新增 provider_threads 映射；\n2. 升级 build_handoff_context 支持增量游标与 agy 斜杠转义；\n3. 补充切换往返单测并运行 cargo test --lib 验证。',
+    approval: stageIdx === 2 ? {
+      title: 'Antigravity 请求执行终端命令',
+      command: 'cargo test --lib ai_chat_service::tests::handoff',
+      reason: '需要运行 Rust 单元测试验证增量交接与斜杠转义逻辑（工作区：tb/impl-handoff）。',
+    } : null,
+    logs: stageIdx === 0 ? [
+      { kind: 'msg', role: 'ai', text: '尚未启动：等待 Claude 派发具体任务书。' },
+    ] : [
+      { kind: 'tool', badge: 'Edit', title: 'src-tauri/src/models/ai_chat.rs', diff: ['+ pub provider_threads: HashMap<String, ProviderThreadState>,', '+ pub last_seen_msg_count: usize,'] },
+      { kind: 'tool', badge: 'Edit', title: 'src-tauri/src/services/ai_chat_service/session_ops.rs', diff: ['- data.thread_id = None;', '+ save_provider_thread_cursor(&mut data);', '+ let handoff_ctx = build_delta_handoff_context(&data, &target);'] },
+      ...(stageIdx >= 3 ? [
+        { kind: 'tool', badge: 'Bash', title: 'cargo test --lib ai_chat_service::tests::handoff  → ok (14 passed)' },
+        { kind: 'msg', role: 'ai', text: '已完成全部代码修改与 3 个新增回归单测，改动位于 worktree `tb/impl-handoff`，请主控安排审核。' },
+      ] : []),
+    ],
+  };
+
+  const codexBase = {
+    id: 'codex-review',
+    engine: 'codex',
+    origin: 'delegated',
+    name: 'Codex',
+    role: '验证审核',
+    model: 'gpt-5.4 · high',
+    worktree: '只读核验',
+    status: stageIdx < 3 ? 'pending' : stageIdx === 3 ? 'running' : 'done',
+    progress: stageIdx < 3 ? 0 : stageIdx === 3 ? 58 : 100,
+    duration: stageIdx < 3 ? '待命' : stageIdx === 3 ? '24s' : '41s',
+    tools: stageIdx < 3 ? 0 : stageIdx === 3 ? 5 : 8,
+    diff: stageIdx === 4 ? '0 阻塞 / 1 建议' : null,
+    currentAction:
+      stageIdx < 3 ? '等待 Antigravity 实施完成后接力审核' :
+      stageIdx === 3 ? '正在审查 git diff 与边界条件（并发锁 / 历史恢复）' :
+      '审核通过 · 已验证向后兼容性与双 feature 编译',
+    prompt: '审核 Antigravity 在 worktree tb/impl-handoff 中的改动：重点核查向后兼容、serde 默认值、/clear 重置游标与 --features server 编译。',
+    approval: null,
+    logs: stageIdx < 3 ? [
+      { kind: 'msg', role: 'ai', text: '排队等待中：待 Antigravity 实施完毕后由主控自动唤醒启动。' },
+    ] : [
+      { kind: 'tool', badge: 'Bash', title: 'git diff HEAD~1 --stat  → 3 files changed, 142 insertions(+), 18 deletions(-)' },
+      { kind: 'tool', badge: 'Bash', title: 'cargo check --no-default-features --features server  → Finished' },
+      ...(stageIdx === 4 ? [
+        { kind: 'msg', role: 'ai', text: '审核结论：**通过**。\n1. `provider_threads` 带 `#[serde(default, skip_serializing)]`，旧会话 JSON 完全兼容；\n2. `/clear` 与 `rewind` 已正确清空历史游标；\n3. 双 feature 编译与 14 个单测全部通过。' },
+      ] : []),
+    ],
+  };
+
+  const nativeExplore = {
+    id: 'native-explore',
+    engine: 'native',
+    origin: 'native',
+    name: 'Explore',
+    role: '原生调研',
+    model: 'haiku-4-5',
+    worktree: null,
+    status: 'done',
+    progress: 100,
+    duration: '9s',
+    tools: 6,
+    diff: null,
+    currentAction: '已定位 5 处 handoff 调用方',
+    prompt: '快速搜索仓库中所有引用 pending_handoff_context 与 handoff_provider 的调用方。',
+    approval: null,
+    logs: [
+      { kind: 'tool', badge: 'Grep', title: 'pending_handoff_context → 6 matches' },
+      { kind: 'msg', role: 'ai', text: '已返回全部后端与前端调用方清单给主控 Claude。' },
+    ],
+  };
+
+  const todos = [
+    { id: 't1', text: '梳理跨引擎交接现状并制定增量方案', owner: 'claude', agentId: 'claude-plan', status: 'done' },
+    { id: 't2', text: '扩展 AiSession.provider_threads 与游标持久化', owner: 'agy', agentId: 'agy-impl', status: stageIdx === 0 ? 'pending' : 'done' },
+    { id: 't3', text: '实现增量交接打包与 Antigravity 斜杠消毒', owner: 'agy', agentId: 'agy-impl', status: stageIdx === 0 ? 'pending' : stageIdx === 1 ? 'now' : 'done' },
+    { id: 't4', text: '运行单元测试验证 Claude↔Agy↔Codex 往返', owner: 'agy', agentId: 'agy-impl', status: stageIdx < 2 ? 'pending' : stageIdx === 2 ? 'approval' : 'done' },
+    { id: 't5', text: '代码安全审查 + server feature 编译核验', owner: 'codex', agentId: 'codex-review', status: stageIdx < 3 ? 'pending' : stageIdx === 3 ? 'now' : 'done' },
+  ];
+
+  const messages = [
+    {
+      type: 'user',
+      html: '先帮我评估跨引擎交接丢上下文的问题，给出改造计划；确认后由我安排实施和审核。',
+    },
+    {
+      type: 'ai',
+      engine: 'claude',
+      model: 'claude-opus-4-6',
+      time: '17:40',
+      html: `我已检查 <code>session_ops.rs</code> 与 <code>ai_chat.rs</code>，建议按 3 步改造：
+        <ol>
+          <li>在 <code>AiSession</code> 中保留每引擎独立的 <code>provider_threads</code> 与已读消息游标；</li>
+          <li>切回旧引擎时只打包增量对话，并对 Antigravity 转义 <code>/\\u2060</code> 防止误触发斜杠命令；</li>
+          <li>补齐往返切换单测并验证 <code>--features server</code> 编译。</li>
+        </ol>
+        方案已就绪，确认后可直接 <code>@</code> 指定实施与审核 Agent。`,
+    },
+  ];
+
+  if (stageIdx >= 1) {
+    messages.push({
+      type: 'user',
+      html: `方案确认！请按上述计划派发给 <span class="mention-chip agy" data-open="agy-impl">A Antigravity · Gemini 3 Pro</span> 在独立 worktree 实施，完成后自动交给 <span class="mention-chip codex" data-open="codex-review">X Codex · gpt-5.4</span> 做验证审核。`,
+    });
+    messages.push({
+      type: 'ai',
+      engine: 'claude',
+      model: 'claude-opus-4-6',
+      time: '17:42',
+      html: `收到，已通过 <code>tb_delegate_task</code> 启动 <b>Antigravity</b> 实施子会话（Worktree 隔离）。子任务完成后将自动唤醒我并衔接 <b>Codex</b> 审核。`,
+    });
+    messages.push({ type: 'subcard', agentId: 'agy-impl' });
+  }
+
+  if (stageIdx >= 3) {
+    messages.push({
+      type: 'wake',
+      engine: 'agy',
+      agentId: 'agy-impl',
+      text: 'Antigravity 实施已完成（+142 / -18，14 个单测通过）· 已自动唤醒主控 Claude',
+    });
+    messages.push({
+      type: 'ai',
+      engine: 'claude',
+      model: 'claude-opus-4-6',
+      time: '17:44',
+      html: `已收到 Antigravity 实施报告与测试结果，现已自动派发给 <b>Codex (gpt-5.4 · high)</b> 对 <code>tb/impl-handoff</code> 进行代码审查与双端编译验证。`,
+    });
+    messages.push({ type: 'subcard', agentId: 'codex-review' });
+  }
+
+  if (stageIdx >= 4) {
+    messages.push({
+      type: 'wake',
+      engine: 'codex',
+      agentId: 'codex-review',
+      text: 'Codex 验证审核已完成（通过 · 0 阻塞问题）· 已自动唤醒主控 Claude',
+    });
+    messages.push({
+      type: 'ai',
+      engine: 'claude',
+      model: 'claude-opus-4-6',
+      time: '17:45',
+      html: `<b>全流程闭环完成</b>：<br/>
+        • <b>Claude（规划）</b>：产出增量交接与斜杠消毒方案（18s）<br/>
+        • <b>Antigravity（实施）</b>：完成 3 文件改造与 14 项单测（1m38s，分支 <code>tb/impl-handoff</code>）<br/>
+        • <b>Codex（审核）</b>：确认旧会话 JSON 兼容、游标清理无遗漏、双 feature 编译通过（41s）<br/>
+        如需合并分支或继续微调，可直接回复或打开任意子会话抽屉追问。`,
+    });
+  }
+
+  return {
+    stageIdx,
+    activeLeadEngine: 'claude',
+    boardExpanded: true,
+    drawerOpen: stageIdx === 2,
+    selectedAgentId: stageIdx >= 3 ? 'codex-review' : 'agy-impl',
+    agents: [baseClaude, agyBase, codexBase, nativeExplore],
+    todos,
+    messages,
+    mentionOpen: false,
+    mentionQuery: '',
+    mentionStart: -1,
+    mentionActiveIdx: 0,
+    forceInlineMode: false,
+  };
+}
+
+let state = createStageState(2);
+let autoPlayTimer = null;
+
+// ============================================================
+// DOM 引用与工具函数
+// ============================================================
+const $ = (id) => document.getElementById(id);
+
+function showToast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function statusLabel(st) {
+  return {
+    done: '已完成',
+    running: '执行中',
+    approval: '待审批',
+    pending: '待命',
+    rework: '返工中',
+  }[st] || st;
+}
+
+function logoHtml(engine) {
+  const m = ENGINE_META[engine] || ENGINE_META.native;
+  return `<span class="logo ${m.cls}">${m.short}</span>`;
+}
+
+// ============================================================
+// 渲染主界面
+// ============================================================
+function render() {
+  // 顶部阶段按钮高亮
+  document.querySelectorAll('#stagePills [data-stage]').forEach((btn) => {
+    btn.classList.toggle('active', Number(btn.dataset.stage) === state.stageIdx);
+  });
+
+  const leadMeta = ENGINE_META[state.activeLeadEngine];
+  $('headerEngineLogo').className = `logo ${leadMeta.cls}`;
+  $('headerEngineLogo').textContent = leadMeta.short;
+  $('headerEngineLabel').textContent = `主控：${leadMeta.name} · ${leadMeta.defaultModel}`;
+
+  const approvalAgent = state.agents.find((a) => a.status === 'approval');
+  $('headerApprovalBtn').hidden = !approvalAgent;
+  if (approvalAgent) {
+    $('headerApprovalBtn').textContent = `⚠ ${approvalAgent.name} 待审批 (1)`;
+  }
+  $('sidebarApprovalDot').hidden = !approvalAgent;
+
+  // 计算总进度
+  const mainStages = state.agents.filter((a) => a.origin !== 'native');
+  const totalPct = Math.round(mainStages.reduce((acc, a) => acc + a.progress, 0) / mainStages.length);
+  const doneStages = mainStages.filter((a) => a.status === 'done').length;
+  $('sidebarStageText').textContent = approvalAgent
+    ? '等待审批'
+    : doneStages === mainStages.length ? `全部完成 ${doneStages}/${mainStages.length}` : `进行中 ${doneStages}/${mainStages.length}`;
+
+  $('progressText').textContent = `${totalPct}%`;
+  const fill = $('progressFill');
+  fill.style.width = `${totalPct}%`;
+  fill.className = `progress-fill${approvalAgent ? ' approval' : totalPct === 100 ? ' done' : ''}`;
+
+  // 1. 左侧树子项
+  const delegated = state.agents.filter((a) => a.origin === 'delegated');
+  $('sidebarChildren').innerHTML = delegated.map((a) => `
+    <button class="sess-child${state.drawerOpen && state.selectedAgentId === a.id ? ' active' : ''}" data-open="${a.id}">
+      ${logoHtml(a.engine)}
+      <span class="sess-child-name">${a.name} · ${a.role}</span>
+      <span class="dot ${a.status}"></span>
+    </button>
+  `).join('');
+
+  // 2. 顶部阶段流水线步骤条
+  $('pipelineSteps').innerHTML = mainStages.map((a, i) => `
+    ${i > 0 ? '<span class="step-arrow">→</span>' : ''}
+    <button class="step-node ${a.status}" data-open="${a.id}" title="点击打开 ${a.name} 详情抽屉">
+      ${logoHtml(a.engine)}
+      <span>${a.name} · ${a.role}</span>
+      <span style="font-size:10.5px;color:${a.status === 'approval' ? 'var(--warn)' : a.status === 'done' ? 'var(--ok)' : 'var(--fg-3)'}">
+        ${a.status === 'done' ? '✓ ' + a.duration : a.status === 'approval' ? '⚠ 审批' : a.status === 'running' ? a.progress + '%' : '待命'}
+      </span>
+    </button>
+  `).join('');
+
+  // 3. 展开态全 Agent 任务看板
+  $('missionBoard').hidden = !state.boardExpanded;
+  $('hudToggleLabel').textContent = state.boardExpanded ? '收起看板 ▴' : '展开看板 ▾';
+
+  $('agentGrid').innerHTML = mainStages.map((a) => {
+    const m = ENGINE_META[a.engine];
+    const barColor = a.status === 'approval' ? 'var(--warn)' : a.status === 'done' ? 'var(--ok)' : m.color;
+    return `
+      <div class="agent-card ${a.status}${state.drawerOpen && state.selectedAgentId === a.id ? ' selected' : ''}">
+        <div class="agent-card-top">
+          ${logoHtml(a.engine)}
+          <span class="agent-card-title">${a.name}</span>
+          <span class="role-tag">${a.role}</span>
+          <span class="status-tag ${a.status}">${statusLabel(a.status)}</span>
+        </div>
+        <div class="agent-card-model">
+          <span>${a.model}</span>
+          ${a.worktree ? `<span class="wt-chip">⎇ ${a.worktree}</span>` : ''}
+        </div>
+        <div class="agent-card-action" title="${a.currentAction}">${a.currentAction}</div>
+        <div class="agent-card-bar"><span style="width:${a.progress}%;background:${barColor}"></span></div>
+        <div class="agent-card-foot">
+          <div class="agent-card-stats">
+            <span>⏱ ${a.duration}</span>
+            ${a.tools > 0 ? `<span>🔧 ${a.tools}</span>` : ''}
+            ${a.diff ? `<span style="color:var(--ok)">${a.diff}</span>` : ''}
+          </div>
+          <div class="agent-card-btns">
+            ${a.status === 'approval'
+              ? `<button class="tiny-btn warn" data-open="${a.id}">去审批</button>`
+              : `<button class="tiny-btn" data-open="${a.id}">查看</button>`}
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  // 4. 跨 Agent 统一 Todo 清单
+  const todoDone = state.todos.filter((t) => t.status === 'done').length;
+  $('todoCountText').textContent = `${todoDone} / ${state.todos.length} 已完成`;
+  $('todoRows').innerHTML = state.todos.map((t) => {
+    const m = ENGINE_META[t.owner];
+    const mark = t.status === 'done' ? '✓' : t.status === 'approval' ? '!' : t.status === 'now' ? '◐' : '';
+    return `
+      <div class="todo-row ${t.status}" data-open="${t.agentId}">
+        <span class="todo-mark">${mark}</span>
+        <span class="todo-text" title="${t.text}">${t.text}</span>
+        <span class="todo-owner" style="background:color-mix(in srgb, ${m.color} 16%, transparent);color:${m.color}">${m.name}</span>
+      </div>
+    `;
+  }).join('');
+
+  // 5. 主对话消息流
+  $('messagesScroll').innerHTML = state.messages.map((item) => {
+    if (item.type === 'user') {
+      return `<div class="msg-user-wrap"><div class="msg-user">${item.html}</div></div>`;
+    }
+    if (item.type === 'ai') {
+      const m = ENGINE_META[item.engine];
+      return `
+        <div class="msg-ai">
+          <div class="msg-ai-head">
+            <span class="engine-pill">${logoHtml(item.engine)} ${m.name}</span>
+            <span style="font-family:var(--font-mono);font-size:11px">${item.model}</span>
+            <span>·</span>
+            <span>${item.time}</span>
+          </div>
+          <div class="msg-ai-body">${item.html}</div>
+        </div>
+      `;
+    }
+    if (item.type === 'subcard') {
+      const a = state.agents.find((x) => x.id === item.agentId);
+      if (!a) return '';
+      const active = state.drawerOpen && state.selectedAgentId === a.id;
+      return `
+        <button class="subagent-card ${a.engine} ${a.status}${active ? ' active' : ''}" data-open="${a.id}">
+          <div class="subcard-top">
+            ${logoHtml(a.engine)}
+            <span class="subcard-name">${a.name}</span>
+            <span class="role-tag">${a.role}</span>
+            <span class="status-tag ${a.status}">${statusLabel(a.status)}</span>
+            <span class="subcard-model">${a.model}</span>
+            <span class="subcard-meta">
+              ${a.diff ? `<span>${a.diff}</span>` : ''}
+              <span>🔧 ${a.tools}</span>
+              <span>⏱ ${a.duration}</span>
+              <span>›</span>
+            </span>
+          </div>
+          <div class="subcard-preview">${a.currentAction}</div>
+          ${a.status === 'approval' ? `
+            <div class="subcard-approval-hint">
+              <span>⚠ 等待审批：${a.approval.command}</span>
+              <span>点击打开抽屉审批 →</span>
+            </div>` : ''}
+        </button>
+      `;
+    }
+    if (item.type === 'wake') {
+      return `
+        <div class="wake-divider">
+          ${logoHtml(item.engine)}
+          <span>${item.text}</span>
+          <span class="wake-divider-act">
+            <button class="tiny-btn" data-open="${item.agentId}">查看子会话</button>
+          </span>
+        </div>
+      `;
+    }
+    if (item.type === 'handoff') {
+      return `
+        <div class="wake-divider handoff">
+          <span>⇄ ${item.text}</span>
+        </div>
+      `;
+    }
+    return '';
+  }).join('');
+
+  // 6. 底部子代理快速 Chip 带
+  $('agentChipsBar').innerHTML = state.agents.filter((a) => a.origin !== 'lead').map((a) => `
+    <button class="agent-chip ${a.status}${state.drawerOpen && state.selectedAgentId === a.id ? ' active' : ''}" data-open="${a.id}">
+      <span class="dot ${a.status}"></span>
+      ${logoHtml(a.engine)}
+      <span>${a.name} · ${a.role}</span>
+      <span style="font-size:10.5px;color:var(--fg-3)">${a.status === 'approval' ? '待审批' : a.duration}</span>
+    </button>
+  `).join('');
+
+  // 7. 右侧抽屉
+  renderDrawer();
+  renderComposerBanner();
+  bindDynamicClicks();
+}
+
+function renderDrawer() {
+  const drawer = $('agentDrawer');
+  drawer.hidden = !state.drawerOpen;
+  if (!state.drawerOpen) return;
+
+  const current = state.agents.find((a) => a.id === state.selectedAgentId) || state.agents[1];
+  const m = ENGINE_META[current.engine];
+
+  // 左侧纵向选项卡
+  $('drawerTabs').innerHTML = state.agents.filter((a) => a.origin !== 'lead').map((a) => `
+    <button class="drawer-tab${a.id === current.id ? ' active' : ''}" data-open="${a.id}">
+      <div class="drawer-tab-top">
+        <span class="dot ${a.status}"></span>
+        ${logoHtml(a.engine)}
+        <span>${a.name}</span>
+      </div>
+      <div class="drawer-tab-sub">${a.role} · ${statusLabel(a.status)}</div>
+    </button>
+  `).join('');
+
+  $('drawerTitle').innerHTML = `${logoHtml(current.engine)} ${current.name} <span class="role-tag">${current.role}</span> <span class="status-tag ${current.status}">${statusLabel(current.status)}</span>`;
+  $('drawerMeta').textContent = `${current.model}${current.worktree ? ' · ⎇ ' + current.worktree : ''} · ${current.duration}`;
+
+  // 抽屉正文
+  let bodyHtml = `
+    <div class="drawer-prompt-box">
+      <div class="drawer-prompt-label">${current.origin === 'delegated' ? '主控派发的任务书（独立上下文）' : '子代理任务说明'}</div>
+      <div style="white-space:pre-line">${current.prompt}</div>
+    </div>
+  `;
+
+  if (current.approval) {
+    bodyHtml += `
+      <div class="approval-card">
+        <div class="approval-title">⚠ ${current.approval.title}</div>
+        <div class="approval-cmd">${current.approval.command}</div>
+        <div style="font-size:11.5px;color:var(--fg-2)">${current.approval.reason}</div>
+        <input class="approval-feedback" id="approvalFeedbackInput" placeholder="可选：拒绝或修改要求（如：请先只跑 handoff 相关单测）" />
+        <div class="approval-btns">
+          <button class="tiny-btn primary" id="approveOnceBtn">✓ 允许执行并继续</button>
+          <button class="tiny-btn" id="rejectFeedbackBtn">✕ 拒绝并反馈意见</button>
+        </div>
+      </div>
+    `;
+  }
+
+  for (const log of current.logs) {
+    if (log.kind === 'tool') {
+      bodyHtml += `
+        <div class="tool-item">
+          <div class="tool-item-head">
+            <span class="tool-badge">${log.badge}</span>
+            <span>${log.title}</span>
+          </div>
+          ${log.diff ? `<div class="tool-diff">${log.diff.map((l) => `<div class="${l.startsWith('+') ? 'diff-add' : 'diff-del'}">${l}</div>`).join('')}</div>` : ''}
+        </div>
+      `;
+    } else {
+      bodyHtml += `<div class="drawer-msg${log.role === 'user' ? ' user' : ''}">${log.text.replace(/\n/g, '<br/>')}</div>`;
+    }
+  }
+
+  $('drawerBody').innerHTML = bodyHtml;
+
+  const interactive = current.origin === 'delegated';
+  $('drawerComposer').hidden = !interactive;
+  $('drawerReadonlyBar').hidden = interactive;
+  if (interactive) {
+    $('drawerSteerInput').placeholder = current.status === 'done'
+      ? `继续向已完成的 ${current.name} 子会话追问或要求返工…`
+      : `直接向运行中的 ${current.name} 子会话插话…`;
+  }
+
+  // 绑定审批按钮
+  const approveBtn = $('approveOnceBtn');
+  if (approveBtn) {
+    approveBtn.onclick = () => {
+      showToast('已批准 Antigravity 执行 cargo test → 实施完成 → 自动唤醒 Claude 派发 Codex 审核');
+      state = createStageState(3);
+      state.drawerOpen = true;
+      state.selectedAgentId = 'codex-review';
+      render();
+    };
+  }
+  const rejectBtn = $('rejectFeedbackBtn');
+  if (rejectBtn) {
+    rejectBtn.onclick = () => {
+      const fb = ($('approvalFeedbackInput')?.value || '').trim() || '请先只执行单文件测试并检查 unwrap 风险';
+      current.logs.push({ kind: 'msg', role: 'user', text: `拒绝审批并附意见：${fb}` });
+      current.logs.push({ kind: 'msg', role: 'ai', text: '收到反馈，正在按您的意见调整测试命令并重新验证…' });
+      current.approval = null;
+      current.status = 'running';
+      current.currentAction = '已按人工反馈调整方案继续执行…';
+      state.todos.forEach((t) => { if (t.status === 'approval') t.status = 'now'; });
+      showToast('已将修改意见透传给 Antigravity，同一回合继续修订');
+      render();
+    };
+  }
+}
+
+function bindDynamicClicks() {
+  document.querySelectorAll('[data-open]').forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const id = el.dataset.open;
+      if (id === 'claude-plan') {
+        showToast('Claude 是当前主会话主控，正在中央主视图展示');
+        return;
+      }
+      state.selectedAgentId = id;
+      state.drawerOpen = true;
+      render();
+    };
+  });
+}
+
+// ============================================================
+// Composer `@` 补全 + 双模式识别（行首接力 vs 句中派发）
+// ============================================================
+function detectMention(text, cursor) {
+  const prefix = text.slice(0, cursor);
+  const at = prefix.lastIndexOf('@');
+  if (at < 0) return null;
+  if (at > 0 && !/[\s([{"'`，。、：；]/.test(prefix[at - 1])) return null;
+  const q = prefix.slice(at + 1);
+  if (/\s/.test(q)) return null;
+  return { start: at, end: cursor, query: q.toLowerCase(), isAtStart: text.slice(0, at).trim() === '' };
+}
+
+function filteredMentionItems(query) {
+  const agents = MENTION_CATALOG.agents.filter((a) =>
+    !query || a.label.toLowerCase().includes(query) || a.id.includes(query) || a.tokenHead.toLowerCase().includes(query)
+  );
+  const files = MENTION_CATALOG.files.filter((f) =>
+    !query || f.label.toLowerCase().includes(query) || f.token.toLowerCase().includes(query)
+  );
+  return { agents, files, flat: [...agents.map((x) => ({ kind: 'agent', ...x })), ...files.map((x) => ({ kind: 'file', ...x }))] };
+}
+
+function renderMentionPopover() {
+  const pop = $('mentionPopover');
+  if (!state.mentionOpen) { pop.hidden = true; return; }
+  const { agents, files, flat } = filteredMentionItems(state.mentionQuery);
+  if (flat.length === 0) { pop.hidden = true; return; }
+  state.mentionActiveIdx = Math.min(state.mentionActiveIdx, flat.length - 1);
+
+  let html = '';
+  let idx = 0;
+  if (agents.length > 0) {
+    html += `<div class="mention-group-label">Agent / 模型（行首=交接 · 句中=派发）</div>`;
+    for (const a of agents) {
+      const active = idx === state.mentionActiveIdx ? ' active' : '';
+      html += `<button type="button" class="mention-option${active}" data-midx="${idx}">${logoHtml(a.engine)}<span>${a.label}</span><span class="mention-opt-sub">${a.sub}</span></button>`;
+      idx++;
+    }
+  }
+  if (files.length > 0) {
+    html += `<div class="mention-group-label">项目文件</div>`;
+    for (const f of files) {
+      const active = idx === state.mentionActiveIdx ? ' active' : '';
+      html += `<button type="button" class="mention-option${active}" data-midx="${idx}"><span>📄</span><span>${f.label}</span><span class="mention-opt-sub">${f.sub}</span></button>`;
+      idx++;
+    }
+  }
+  pop.innerHTML = html;
+  pop.hidden = false;
+  pop.querySelectorAll('[data-midx]').forEach((btn) => {
+    btn.onmousedown = (e) => {
+      e.preventDefault();
+      pickMentionItem(Number(btn.dataset.midx));
+    };
+  });
+}
+
+function pickMentionItem(index) {
+  const input = $('composerInput');
+  const { flat } = filteredMentionItems(state.mentionQuery);
+  const item = flat[index];
+  if (!item) return;
+  const cursor = input.selectionStart ?? input.value.length;
+  const info = detectMention(input.value, cursor);
+  const start = info ? info.start : state.mentionStart;
+  const end = info ? info.end : cursor;
+  const isAtStart = info ? info.isAtStart : input.value.slice(0, start).trim() === '';
+
+  let insertText = '';
+  if (item.kind === 'agent') {
+    insertText = isAtStart && !state.forceInlineMode ? item.tokenHead : item.tokenInline;
+  } else {
+    insertText = item.token;
+  }
+  input.value = input.value.slice(0, start) + insertText + input.value.slice(end);
+  const nextPos = start + insertText.length;
+  input.setSelectionRange(nextPos, nextPos);
+  input.focus();
+  state.mentionOpen = false;
+  renderMentionPopover();
+  renderComposerBanner();
+}
+
+function parseDraftMode(text) {
+  const trimmed = text.trimStart();
+  const headMatch = /^@(claude|antigravity|codex)\b/i.exec(trimmed);
+  const inlineMatches = [...text.matchAll(/agent:(claude|antigravity|codex)(?:\/[^\s]+)?/gi)].map((m) => m[1].toLowerCase());
+  if (headMatch && !state.forceInlineMode && inlineMatches.length === 0) {
+    const raw = headMatch[1].toLowerCase();
+    return { mode: 'handoff', target: raw === 'antigravity' ? 'agy' : raw };
+  }
+  const allTargets = new Set(inlineMatches);
+  if (headMatch && state.forceInlineMode) {
+    const raw = headMatch[1].toLowerCase();
+    allTargets.add(raw === 'antigravity' ? 'agy' : raw);
+  }
+  if (allTargets.size > 0) {
+    return { mode: 'delegate', targets: [...allTargets].map((t) => (t === 'antigravity' ? 'agy' : t)) };
+  }
+  return null;
+}
+
+function renderComposerBanner() {
+  const banner = $('modeBanner');
+  const parsed = parseDraftMode($('composerInput').value);
+  if (!parsed) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  if (parsed.mode === 'handoff') {
+    const m = ENGINE_META[parsed.target];
+    banner.className = 'mode-banner';
+    banner.innerHTML = `
+      <span>⇄ <b>模式 A（行首显式接力）</b>：发送后将自动交接至 <b>${m.name}</b>，保留当前 ${ENGINE_META[state.activeLeadEngine].name} 原线程游标</span>
+      <button type="button" class="tiny-btn" id="switchToDelegateBtn">改为句中派发</button>
+    `;
+    $('switchToDelegateBtn').onclick = () => {
+      state.forceInlineMode = true;
+      renderComposerBanner();
+    };
+  } else {
+    const chips = parsed.targets.map((t) => {
+      const m = ENGINE_META[t];
+      return `<span class="mention-chip ${m.cls}">${m.short} ${m.name}</span>`;
+    }).join('');
+    banner.className = 'mode-banner delegate';
+    banner.innerHTML = `
+      <span>✦ <b>模式 B（主控自主派发）</b>：保持 ${ENGINE_META[state.activeLeadEngine].name} 主控，自动调度 ${chips}</span>
+      <span style="font-size:11px;color:var(--fg-3)">完成后自动唤醒主会话</span>
+    `;
+  }
+}
+
+function handleSendComposer() {
+  const input = $('composerInput');
+  const raw = input.value.trim();
+  if (!raw) return;
+  const parsed = parseDraftMode(raw);
+  const formattedHtml = raw
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/agent:(claude|antigravity|codex)(?:\/([^\s]+))?/gi, (_, eng, mod) => {
+      const key = eng.toLowerCase() === 'antigravity' ? 'agy' : eng.toLowerCase();
+      const m = ENGINE_META[key];
+      return `<span class="mention-chip ${m.cls}">${m.short} ${m.name}${mod ? ' · ' + mod : ''}</span>`;
+    })
+    .replace(/^@(claude|antigravity|codex)\b/i, (_, eng) => {
+      const key = eng.toLowerCase() === 'antigravity' ? 'agy' : eng.toLowerCase();
+      const m = ENGINE_META[key];
+      return `<span class="mention-chip ${m.cls}">${m.short} ${m.name}</span>`;
+    });
+
+  if (parsed?.mode === 'handoff') {
+    const prev = ENGINE_META[state.activeLeadEngine].name;
+    const nextMeta = ENGINE_META[parsed.target];
+    state.messages.push({
+      type: 'handoff',
+      text: `跨引擎增量交接：${prev} → ${nextMeta.name}（已保存 ${prev} 原线程游标，无损延续上下文）`,
+    });
+    state.activeLeadEngine = parsed.target;
+    state.messages.push({ type: 'user', html: formattedHtml });
+    state.messages.push({
+      type: 'ai',
+      engine: parsed.target,
+      model: nextMeta.defaultModel,
+      time: '刚刚',
+      html: `已由 <b>${nextMeta.name}</b> 接手本回合（已自动加载前序增量上下文与改动文件清单），正在处理您的指令…`,
+    });
+    showToast(`模式 A：已平滑交接至 ${nextMeta.name}`);
+  } else if (parsed?.mode === 'delegate') {
+    state.messages.push({ type: 'user', html: formattedHtml });
+    const names = parsed.targets.map((t) => ENGINE_META[t].name).join('、');
+    state.messages.push({
+      type: 'ai',
+      engine: state.activeLeadEngine,
+      model: ENGINE_META[state.activeLeadEngine].defaultModel,
+      time: '刚刚',
+      html: `收到！已解析您的 <code>@</code> 目标，正在通过本地 MCP <code>tb_delegate_task</code> 向 <b>${names}</b> 派发子任务，您可在上方任务看板与右侧抽屉实时跟进。`,
+    });
+    if (state.stageIdx === 0) {
+      state = createStageState(1);
+    }
+    showToast(`模式 B：已向 ${names} 派发委托子任务`);
+  } else {
+    state.messages.push({ type: 'user', html: formattedHtml });
+    state.messages.push({
+      type: 'ai',
+      engine: state.activeLeadEngine,
+      model: ENGINE_META[state.activeLeadEngine].defaultModel,
+      time: '刚刚',
+      html: `已收到消息，正在由当前主控 <b>${ENGINE_META[state.activeLeadEngine].name}</b> 处理。`,
+    });
+  }
+
+  input.value = '';
+  state.forceInlineMode = false;
+  state.mentionOpen = false;
+  renderMentionPopover();
+  render();
+  $('messagesScroll').scrollTop = $('messagesScroll').scrollHeight;
+}
+
+// ============================================================
+// 事件绑定
+// ============================================================
+document.querySelectorAll('#stagePills [data-stage]').forEach((btn) => {
+  btn.onclick = () => {
+    clearInterval(autoPlayTimer);
+    autoPlayTimer = null;
+    $('autoPlayBtn').textContent = '▶ 自动演示全流程';
+    state = createStageState(Number(btn.dataset.stage));
+    render();
+  };
+});
+
+$('autoPlayBtn').onclick = () => {
+  if (autoPlayTimer) {
+    clearInterval(autoPlayTimer);
+    autoPlayTimer = null;
+    $('autoPlayBtn').textContent = '▶ 自动演示全流程';
+    return;
+  }
+  let s = 0;
+  state = createStageState(s);
+  render();
+  $('autoPlayBtn').textContent = '⏸ 停止演示';
+  autoPlayTimer = setInterval(() => {
+    s += 1;
+    if (s > 4) {
+      clearInterval(autoPlayTimer);
+      autoPlayTimer = null;
+      $('autoPlayBtn').textContent = '▶ 自动演示全流程';
+      showToast('全流程演示完成：规划 → 实施 → 审批 → 审核 → 闭环');
+      return;
+    }
+    state = createStageState(s);
+    render();
+  }, 2400);
+};
+
+$('viewDesktopBtn').onclick = () => {
+  $('appFrame').classList.remove('mobile-mode');
+  $('viewDesktopBtn').classList.add('active');
+  $('viewMobileBtn').classList.remove('active');
+};
+
+$('viewMobileBtn').onclick = () => {
+  $('appFrame').classList.add('mobile-mode');
+  $('viewMobileBtn').classList.add('active');
+  $('viewDesktopBtn').classList.remove('active');
+};
+
+$('themeBtn').onclick = () => {
+  const root = document.documentElement;
+  const isDark = root.getAttribute('data-theme') === 'dark';
+  root.setAttribute('data-theme', isDark ? 'light' : 'dark');
+  $('themeBtn').textContent = isDark ? '☾ 深色' : '☀ 浅色';
+};
+
+$('missionBar').onclick = () => {
+  state.boardExpanded = !state.boardExpanded;
+  render();
+};
+
+$('toggleBoardHeaderBtn').onclick = () => {
+  state.boardExpanded = !state.boardExpanded;
+  render();
+};
+
+$('headerApprovalBtn').onclick = () => {
+  const a = state.agents.find((x) => x.status === 'approval');
+  if (a) {
+    state.selectedAgentId = a.id;
+    state.drawerOpen = true;
+    render();
+  }
+};
+
+$('stopAllBtn').onclick = () => {
+  state.agents.forEach((a) => {
+    if (a.status === 'running' || a.status === 'approval') {
+      a.status = 'pending';
+      a.approval = null;
+      a.currentAction = '已被用户从父会话级联停止';
+    }
+  });
+  showToast('已向主会话及所有活跃委托子会话发送级联停止信号');
+  render();
+};
+
+$('drawerCloseBtn').onclick = () => {
+  state.drawerOpen = false;
+  render();
+};
+
+$('drawerPopoutBtn').onclick = () => {
+  const a = state.agents.find((x) => x.id === state.selectedAgentId);
+  showToast(`已在新标签页打开独立子会话：${a?.name} · ${a?.role}`);
+};
+
+$('drawerSteerSend').onclick = () => {
+  const input = $('drawerSteerInput');
+  const txt = input.value.trim();
+  if (!txt) return;
+  const a = state.agents.find((x) => x.id === state.selectedAgentId);
+  if (!a) return;
+  a.logs.push({ kind: 'msg', role: 'user', text: txt });
+  a.logs.push({ kind: 'msg', role: 'ai', text: `收到您的插话指令，${a.name} 正在优先响应并同步结果给主控 Claude…` });
+  if (a.status === 'done') {
+    a.status = 'running';
+    a.currentAction = '已按用户追问重新唤醒执行中…';
+  }
+  input.value = '';
+  render();
+  $('drawerBody').scrollTop = $('drawerBody').scrollHeight;
+  showToast(`已向 ${a.name} 子会话发送插话`);
+};
+
+$('drawerSteerInput').onkeydown = (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); $('drawerSteerSend').click(); }
+};
+
+const composerInput = $('composerInput');
+composerInput.oninput = () => {
+  const cursor = composerInput.selectionStart ?? composerInput.value.length;
+  const m = detectMention(composerInput.value, cursor);
+  if (m) {
+    state.mentionOpen = true;
+    state.mentionQuery = m.query;
+    state.mentionStart = m.start;
+    state.mentionActiveIdx = 0;
+  } else {
+    state.mentionOpen = false;
+  }
+  renderMentionPopover();
+  renderComposerBanner();
+};
+
+composerInput.onkeydown = (e) => {
+  if (state.mentionOpen) {
+    const { flat } = filteredMentionItems(state.mentionQuery);
+    if (e.key === 'ArrowDown') { e.preventDefault(); state.mentionActiveIdx = (state.mentionActiveIdx + 1) % flat.length; renderMentionPopover(); return; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); state.mentionActiveIdx = (state.mentionActiveIdx - 1 + flat.length) % flat.length; renderMentionPopover(); return; }
+    if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pickMentionItem(state.mentionActiveIdx); return; }
+    if (e.key === 'Escape') { e.preventDefault(); state.mentionOpen = false; renderMentionPopover(); return; }
+  }
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    handleSendComposer();
+  }
+};
+
+$('sendBtn').onclick = handleSendComposer;
+
+$('triggerAtBtn').onclick = () => {
+  const pos = composerInput.selectionStart ?? composerInput.value.length;
+  composerInput.value = composerInput.value.slice(0, pos) + '@' + composerInput.value.slice(pos);
+  composerInput.focus();
+  composerInput.setSelectionRange(pos + 1, pos + 1);
+  composerInput.oninput();
+};
+
+$('quickPipelineBtn').onclick = () => {
+  state.forceInlineMode = false;
+  composerInput.value = '按方案派发给 agent:antigravity/gemini-3-pro 在独立 worktree 实施，完成后交给 agent:codex/gpt-5.4 做代码审查与测试验证。';
+  composerInput.focus();
+  renderComposerBanner();
+};
+
+$('quickHandoffBtn').onclick = () => {
+  state.forceInlineMode = false;
+  composerInput.value = '@codex 请直接审查最近 3 个文件的改动，重点关注并发安全与向后兼容。';
+  composerInput.focus();
+  renderComposerBanner();
+};
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && state.drawerOpen && !state.mentionOpen) {
+    state.drawerOpen = false;
+    render();
+  }
+});
+
+// 初始化渲染
+render();
+</script>
+</body>
+</html>
