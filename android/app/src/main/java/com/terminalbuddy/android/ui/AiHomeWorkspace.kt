@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.sp
 import com.terminalbuddy.android.AiLaunchModel
 import com.terminalbuddy.android.AiUiState
 import com.terminalbuddy.android.AiViewModel
+import com.terminalbuddy.android.data.childPendingApprovalCount
 
 /** 快速开始聚焦创建会话，近期会话作为次级入口。横屏平板把两部分拆成左右两列。 */
 @Composable
@@ -52,7 +53,7 @@ internal fun AiHomeWorkspace(ui: AiUiState, vm: AiViewModel, sessions: () -> Uni
 /** 最近任务：竖屏作为快速开始下方的次级入口，横屏独占右列。 */
 @Composable
 private fun AiWorkspaceRecent(ui: AiUiState, vm: AiViewModel, sessions: () -> Unit) {
-    val recent = ui.recentSessions
+    val recent = ui.recentSessions.filterNot { it.hiddenInList && it.delegatedFrom != null }
     // 标题与卡片间距在上次减三分之一（20 → 13）的基础上再减半（→ 6.5）；卡片之间减三分之一（20 → 13）。
     Column(verticalArrangement = Arrangement.spacedBy(6.5.dp)) {
         AiSectionTitle("最近任务") {
@@ -70,7 +71,10 @@ private fun AiWorkspaceRecent(ui: AiUiState, vm: AiViewModel, sessions: () -> Un
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(13.dp)) {
                 recent.forEach { session ->
-                    AiSessionCard(ui, session, open = { vm.open(session.id) }, compact = true)
+                    AiSessionCard(
+                        ui, session, open = { vm.open(session.id) }, compact = true,
+                        childApprovalCount = childPendingApprovalCount(ui.sessions, session.id),
+                    )
                 }
             }
         }

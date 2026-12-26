@@ -827,6 +827,11 @@ fn take_pending_for_claude(cell: &Cell, stdin: &mut impl Write) -> Result<Option
     }
     Ok(Some(()))
 }
+struct TempMcpConfigGuard(PathBuf);
+impl Drop for TempMcpConfigGuard {
+    fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
+}
+
 fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver<Control>, worker_id: u64, signal: &WorkerSignal) -> Result<WorkerExit> {
     signal.check()?;
     let effective_prompt: Option<PendingInput> = prompt.map(|p| {
@@ -846,6 +851,15 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
     });
     let prompt = effective_prompt.as_ref();
     let session = cell.data.lock().map_err(|_| "AI 会话状态不可用")?.clone();
+    // 会话级 Loopback MCP Grant：worker 退出时经 RAII Drop 自动注销 Token。
+    let grant_depth = crate::services::ai_orchestrator_mcp::session_depth_for(
+        &session.owner, session.delegated_from.as_ref().map(|o| o.parent_session_id.as_str()));
+    let mcp_grant = crate::services::ai_orchestrator_mcp::register_session_grant(
+        &session.id, &session.owner, &session.project_path, grant_depth);
+    let mut _mcp_cfg_guard: Option<TempMcpConfigGuard> = None;
+    let mut acp_mcp_servers: Vec<Value> = Vec::new();
+    let mut orchestrate_envelope = false;
+    let orchestrator_url = crate::services::ai_orchestrator_mcp::orchestrator_mcp_url();
     let mut launch = super::ai_catalog_service::prepare(
         &session.provider, session.provider_id.as_deref(), session.model.as_deref(), session.reasoning_effort.as_deref(),
     )?;
@@ -901,6 +915,25 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
             // 子代理的文本与思考默认不转发：不加这个开关时，子代理抽屉里只能看到
             // 工具调用与结果，「该子代理干了什么、说了什么」完全缺失。
             "--forward-subagent-text"]);
+        if let Some(url) = &orchestrator_url {
+            let cfg = serde_json::json!({
+                "mcpServers": {
+                    "tb-orchestrator": {
+                        "type": "http",
+                        "url": url,
+                        "headers": { "Authorization": format!("Bearer {}", mcp_grant.token()) }
+                    }
+                }
+            });
+            let cfg_path = std::env::temp_dir().join(format!("tb-mcp-{}-{}.json", session.id, worker_id));
+            if let Ok(bytes) = serde_json::to_vec(&cfg) {
+                if super::atomic_file::atomic_write_private(&cfg_path, &bytes).is_ok() {
+                    command.arg("--mcp-config").arg(&cfg_path);
+                    _mcp_cfg_guard = Some(TempMcpConfigGuard(cfg_path));
+                    command.args(["--append-system-prompt", crate::services::ai_orchestrator_mcp::TB_ORCHESTRATION_INSTRUCTIONS]);
+                }
+            }
+        }
         if let Some(id) = &session.thread_id {
             command.arg("--resume").arg(id);
         } else if let Some(fork_id) = &session.fork_from_thread_id {
@@ -908,6 +941,12 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
         }
         if let Some(model) = &session.model { command.arg("--model").arg(model); }
     } else if session.provider == "antigravity" {
+        if std::env::var("TERMINAL_BUDDY_ACP_MCP_BRIDGE").as_deref() != Ok("off") {
+            if let Some(server) = crate::services::ai_orchestrator_mcp::acp_orchestrator_mcp_server(mcp_grant.token()) {
+                acp_mcp_servers.push(server);
+                orchestrate_envelope = true;
+            }
+        }
         command.arg("acp").args(&launch.args);
     } else {
         if session.plan_mode {
@@ -920,6 +959,12 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
             }
         } else {
             command.args(&permissions.codex_args);
+        }
+        if let Some(url) = &orchestrator_url {
+            let q = |s: &str| serde_json::to_string(s).unwrap_or_default();
+            command.args(["-c", &format!("mcp_servers.tb_orchestrator.url={}", q(url))]);
+            command.args(["-c", &format!("mcp_servers.tb_orchestrator.http_headers.Authorization={}", q(&format!("Bearer {}", mcp_grant.token())))]);
+            command.args(["-c", &format!("developer_instructions={}", q(crate::services::ai_orchestrator_mcp::TB_ORCHESTRATION_INSTRUCTIONS))]);
         }
         // 新旧对话均优先使用普通模式的标准提问工具；动态工具仅作补充。
         command.args(["-c", "features.default_mode_request_user_input=true"]).arg("app-server");
@@ -977,7 +1022,7 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
         run_claude(cell, &process, stdin, controls, output, errors, hooks.as_ref().ok_or("Claude 决策 Hook 未初始化")?, worker_id, signal, initial_pending_results)
     } else if session.provider == "antigravity" {
         write_json(&mut stdin, acp::initialize_request(1))?;
-        run_acp(cell, &session, prompt, &permissions, &mut stdin, controls, output, errors, worker_id, signal)
+        run_acp(cell, &session, prompt, &permissions, &acp_mcp_servers, orchestrate_envelope, &mut stdin, controls, output, errors, worker_id, signal)
     } else {
         write_json(&mut stdin, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"terminal_buddy_native","version":"1.0.0"},"capabilities":{"experimentalApi":true}}}))?;
         run_codex(cell, &session, prompt, &permissions, &mut stdin, controls, output, errors, worker_id, signal)

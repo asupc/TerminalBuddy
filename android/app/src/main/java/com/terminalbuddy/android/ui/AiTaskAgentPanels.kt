@@ -138,6 +138,14 @@ internal fun AiTodoCard(
                                 color = if (isDone) TbColors.TextMuted else TbColors.Text,
                                 textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None,
                             )
+                            todo.ownerAgent?.takeIf(String::isNotBlank)?.let { owner ->
+                                Text(
+                                    owner,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TbColors.TextMuted,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -176,8 +184,9 @@ internal fun AiAgentChips(
         contentPadding = PaddingValues(vertical = 2.dp),
     ) {
         items(visible, key = { it.taskId }) { agent ->
+            val isDelegated = agent.origin == "delegated"
             val isRunning = agent.status == "running"
-            val waitingApproval = isRunning && parentWaitingApproval
+            val waitingApproval = agent.hasPendingApproval || agent.status == "approval" || (isRunning && parentWaitingApproval)
             val isSelected = selectedTaskId == agent.taskId
             val elapsedMs = agent.durationMs ?: if (agent.startedAt > 0) (now - agent.startedAt).coerceAtLeast(0L) else 0L
             val accentColor = when {
@@ -198,7 +207,16 @@ internal fun AiAgentChips(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box(Modifier.size(7.dp).background(accentColor, CircleShape))
+                    if (isDelegated) {
+                        AiAgentLogo(agent.provider ?: "claude", Modifier.size(14.dp), tint = accentColor)
+                        Text(
+                            delegatedRoleLabel(agent.role),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TbColors.TextMuted,
+                        )
+                    } else {
+                        Box(Modifier.size(7.dp).background(accentColor, CircleShape))
+                    }
                     Text(
                         agent.name,
                         style = MaterialTheme.typography.labelMedium,
@@ -206,7 +224,13 @@ internal fun AiAgentChips(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (waitingApproval) {
+                    if (isDelegated && waitingApproval) {
+                        Text(
+                            "待审批",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = STATUS_AMBER,
+                        )
+                    } else if (!isDelegated && waitingApproval) {
                         Text(
                             "等待审批",
                             style = MaterialTheme.typography.labelSmall,
@@ -228,6 +252,9 @@ internal fun AiAgentChips(
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                             color = TbColors.TextMuted,
                         )
+                    }
+                    if (isDelegated && !agent.childSessionId.isNullOrBlank()) {
+                        Icon(Icons.Outlined.ChevronRight, "打开子会话", Modifier.size(13.dp), tint = TbColors.TextMuted)
                     }
                 }
             }
@@ -494,7 +521,9 @@ internal fun AiSystemNoticeRow(notice: AiSystemNotice, fallbackText: String, mod
         ) {
             HorizontalDivider(Modifier.weight(1f), color = TbColors.BorderSoft)
             Text(
-                notice.title.ifBlank { fallbackText },
+                notice.title.ifBlank { fallbackText }.ifBlank {
+                    if (notice.kind == "delegationWake") "子任务已完成，已自动唤醒主会话" else ""
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = TbColors.TextMuted,
                 maxLines = 1,

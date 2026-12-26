@@ -72,6 +72,9 @@ internal fun AiSessionsScreen(
             }
         }
         val scope = rememberCoroutineScope()
+        val visibleNativeCount = remember(ui.sessions) {
+            ui.sessions.count { !(it.hiddenInList && it.delegatedFrom != null) }
+        }
         val currentTerminalUi = if (terminalVm.isCurrentAccount() && terminalUi.connection == terminalVm.state.value.connection) {
             terminalUi
         } else ServerTerminalUiState()
@@ -100,7 +103,7 @@ internal fun AiSessionsScreen(
             AiSessionTabs(
                 pager = pager,
                 counts = listOf(
-                    (ui.sessions.size + currentAgentUi.sessions.size).takeIf {
+                    (visibleNativeCount + currentAgentUi.sessions.size).takeIf {
                         ui.homeLoaded && (currentAgentUi.listLoaded || currentAgentUi.listError != null)
                     },
                     ui.projects.distinctBy { it.path }.size.takeIf { ui.homeLoaded },
@@ -224,8 +227,16 @@ private fun AiRecentSessions(
     var highlightRequest by remember { mutableIntStateOf(0) }
     val highlightAlpha = remember { Animatable(0f) }
     val sessions = remember(ui.sessions, agentUi.sessions) {
-        (ui.sessions.map { AiRecentEntry.Native(it) } + agentUi.sessions.map { AiRecentEntry.Remote(it) })
+        val visibleNative = ui.sessions.filterNot { it.hiddenInList && it.delegatedFrom != null }
+        (visibleNative.map { AiRecentEntry.Native(it) } + agentUi.sessions.map { AiRecentEntry.Remote(it) })
             .sortedByDescending { it.updatedAt }
+    }
+    val childApprovalCounts = remember(ui.sessions) {
+        ui.sessions.filter { it.delegatedFrom != null }.groupBy { it.delegatedFrom!!.parentSessionId }
+            .mapValues { (_, children) -> children.sumOf { it.approvals.size } }
+    }
+    val childSessionCounts = remember(ui.sessions) {
+        ui.sessions.mapNotNull { it.delegatedFrom?.parentSessionId }.groupingBy { it }.eachCount()
     }
     val today = LocalDate.now()
     val zone = ZoneId.systemDefault()
@@ -347,6 +358,8 @@ private fun AiRecentSessions(
                     is AiRecentEntry.Native -> AiRecentSessionRow(
                         ui, entry.session, { vm.open(entry.session.id) }, { delete(entry.session) },
                         highlightAlpha = if (highlightedSessionId == entry.session.id) highlightAlpha.value else 0f,
+                        childApprovalCount = childApprovalCounts[entry.session.id] ?: 0,
+                        childSessionCount = childSessionCounts[entry.session.id] ?: 0,
                     )
                     is AiRecentEntry.Remote -> AiRemoteSessionRow(ui, entry.session, entry.running) {
                         openAgent(entry.session)
@@ -434,6 +447,7 @@ private fun AiRemoteSessionRow(
 @Composable
 internal fun AiRecentSessionRow(
     ui: AiUiState, session: AiSession, open: () -> Unit, delete: () -> Unit, highlightAlpha: Float = 0f,
+    childApprovalCount: Int = 0, childSessionCount: Int = 0,
 ) {
     val project = ui.projects.find { it.path == session.projectPath }?.name
         ?: session.projectPath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
@@ -491,6 +505,24 @@ internal fun AiRecentSessionRow(
                     session.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleSmall.copy(lineHeight = 17.sp),
                 )
+                if (childApprovalCount > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(Modifier.size(7.dp).background(Color(0xFFD97706), CircleShape))
+                        Text(
+                            "$childApprovalCount 待审批",
+                            color = Color(0xFFD97706),
+                            maxLines = 1,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                } else if (childSessionCount > 0) {
+                    Text(
+                        "$childSessionCount 个子任务",
+                        color = TbColors.TextMuted,
+                        maxLines = 1,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
                 Icon(Icons.Outlined.ChevronRight, null, Modifier.size(15.dp), tint = TbColors.TextMuted)
             }
             Row(
@@ -542,6 +574,7 @@ internal fun AiRecentSessionRow(
 @Composable
 internal fun AiSessionCard(
     ui: AiUiState, session: AiSession, open: () -> Unit, delete: (() -> Unit)? = null, compact: Boolean = false,
+    childApprovalCount: Int = 0,
 ) {
     var menu by remember(session.id) { mutableStateOf(false) }
     val projectName = ui.projects.find { it.path == session.projectPath }?.name
@@ -562,6 +595,17 @@ internal fun AiSessionCard(
                     Text(projectName.ifBlank { "未命名项目" }, color = TbColors.TextMuted, maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall.copy(lineHeight = if (compact) 15.sp else 20.sp))
+                }
+                if (childApprovalCount > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(Modifier.size(7.dp).background(Color(0xFFD97706), CircleShape))
+                        Text(
+                            "${childApprovalCount} 项子任务待审批",
+                            color = Color(0xFFD97706),
+                            maxLines = 1,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
                 }
                 if (delete == null) Icon(Icons.Outlined.ChevronRight, null,
                     Modifier.size(if (compact) 15.dp else 20.dp), tint = TbColors.TextMuted)

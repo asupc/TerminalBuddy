@@ -48,6 +48,7 @@ import { useDiffReviewStore } from '../../stores/diffReviewStore';
 import { handoffNativeSessionToTerminal } from '../../utils/agentTerminalHandoff';
 import { AgentMessageList, type AgentMessageListHandle, type ChatBlock } from './AgentMessageList';
 import { AgentDrawer } from './AgentDrawer';
+import { MissionHud } from './MissionHud';
 import { ArtifactPreviewPanel } from '../preview/ArtifactPreviewPanel';
 import { detectPreviewFileKind, isPreviewableFilePath, resolveSessionFilePath, type PreviewTarget } from '../../services/preview';
 import { resolveChatFileTarget } from './chatFileOpen';
@@ -2558,6 +2559,17 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           </button>
         </div>
       </header>
+
+      <MissionHud
+        provider={session?.provider ?? tab.provider}
+        model={session?.model}
+        sessionStatus={session?.status ?? 'idle'}
+        agents={session?.agents ?? EMPTY_AGENTS}
+        todos={session?.todos ?? EMPTY_TODOS}
+        hasCrossEngineSwitch={messages.some(message => Boolean(message.modelSwitch))}
+        selectedTaskId={selected?.agent.taskId ?? null}
+        onOpenAgent={switchDrawerAgent}
+      />
 
       <div className="agent-chat-body">
         <AgentMessageList

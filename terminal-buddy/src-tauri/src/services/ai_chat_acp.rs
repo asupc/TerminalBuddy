@@ -34,18 +34,27 @@ pub(super) fn initialize_request(id: u64) -> Value {
 }
 
 pub(super) fn session_new_request(id: u64, cwd: &str) -> Value {
+    session_new_request_with_mcp(id, cwd, &[])
+}
+
+pub(super) fn session_new_request_with_mcp(id: u64, cwd: &str, mcp_servers: &[Value]) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "session/new",
         "params": {
             "cwd": cwd,
-            "mcpServers": [],
+            "mcpServers": mcp_servers,
         }
     })
 }
 
+#[cfg(test)]
 pub(super) fn session_resume_request(id: u64, session_id: &str, cwd: &str) -> Value {
+    session_resume_request_with_mcp(id, session_id, cwd, &[])
+}
+
+pub(super) fn session_resume_request_with_mcp(id: u64, session_id: &str, cwd: &str, mcp_servers: &[Value]) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -53,7 +62,7 @@ pub(super) fn session_resume_request(id: u64, session_id: &str, cwd: &str) -> Va
         "params": {
             "sessionId": session_id,
             "cwd": cwd,
-            "mcpServers": [],
+            "mcpServers": mcp_servers,
         }
     })
 }
@@ -71,6 +80,10 @@ pub(super) fn session_close_request(id: u64, session_id: &str) -> Value {
 
 #[cfg(test)]
 pub(super) fn session_load_request(id: u64, session_id: &str, cwd: &str) -> Value {
+    session_load_request_with_mcp(id, session_id, cwd, &[])
+}
+
+pub(super) fn session_load_request_with_mcp(id: u64, session_id: &str, cwd: &str, mcp_servers: &[Value]) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -78,7 +91,7 @@ pub(super) fn session_load_request(id: u64, session_id: &str, cwd: &str) -> Valu
         "params": {
             "sessionId": session_id,
             "cwd": cwd,
-            "mcpServers": [],
+            "mcpServers": mcp_servers,
         }
     })
 }

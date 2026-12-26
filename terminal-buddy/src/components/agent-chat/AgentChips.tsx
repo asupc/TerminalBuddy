@@ -1,5 +1,7 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import type { AiAgent } from '../../services/tauri';
+import { AgentIcon } from './AgentIcon';
+import { delegationRoleLabel } from './agentDispatchDraft';
 
 /**
  * 底部子代理 chip 带（清单卡下方、排队消息之上）。
@@ -96,7 +98,8 @@ export const AgentChips = memo(function AgentChips({ agents, selectedTaskId, sel
     <div className="agent-chips">
       {shown.map(agent => {
         const state = chipState(agent);
-        const waiting = Boolean(parentWaitingApproval && state === 'running');
+        const isDelegated = agent.origin === 'delegated';
+        const waiting = isDelegated ? Boolean(agent.hasPendingApproval) : Boolean(parentWaitingApproval && state === 'running');
         const duration = state === 'running'
           ? null
           : durationText(agent.durationMs ?? ((agent.endedAt ?? agent.startedAt) - agent.startedAt));
@@ -115,13 +118,15 @@ export const AgentChips = memo(function AgentChips({ agents, selectedTaskId, sel
             data-task-id={agent.taskId}
           >
             <span className="agent-chip-dot" aria-hidden="true" />
+            {isDelegated && <AgentIcon provider={agent.provider} className="agent-chip-logo" />}
             <span className="agent-chip-name">{agent.name}</span>
+            {isDelegated && <span className="agent-chip-role">{delegationRoleLabel(agent.role)}</span>}
             {agent.model && <span className="agent-chip-model" title={agent.model}>{agent.model}</span>}
             {state === 'running' && agent.currentAction && !waiting && (
               <span className="agent-chip-action">{agent.currentAction}</span>
             )}
-            <span className="agent-chip-meta">
-              {waiting ? '等待审批' : state === 'running' ? <>执行中 <ChipClock since={agent.startedAt} /></> : null}
+            <span className={`agent-chip-meta${isDelegated && agent.hasPendingApproval ? ' agent-chip-meta-warn' : ''}`}>
+              {waiting ? '待审批' : state === 'running' ? <>执行中 <ChipClock since={agent.startedAt} /></> : null}
               {state === 'completed' ? <>已完成 {duration}</> : null}
               {state === 'failed' ? '失败' : null}
               {state === 'stopped' ? '已停止' : null}

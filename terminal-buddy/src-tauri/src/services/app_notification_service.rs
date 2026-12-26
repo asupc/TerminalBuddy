@@ -184,6 +184,26 @@ impl AppNotificationService {
         });
     }
 
+    /// 委托子会话进入等待审批状态时向桌面 / 手机推送提醒。
+    pub fn publish_delegation_approval(child_session_id: &str, provider: &str, task_name: &str) {
+        publish(AppNotificationEvent {
+            id: format!("delegation-approval:{child_session_id}:{}", chrono::Utc::now().timestamp_millis()),
+            kind: "delegation_approval".to_string(),
+            terminal_id: child_session_id.to_string(),
+            terminal_name: task_name.to_string(),
+            provider: Some(provider.to_string()),
+            title: format!("子任务「{task_name}」等待审批"),
+            summary: "打开子会话批准或拒绝该工具调用，完成后会自动唤醒主会话。".to_string(),
+            decision_id: None,
+            questions: Vec::new(),
+            expires_at: None,
+            task_id: None,
+            run_id: None,
+            session_id: Some(child_session_id.to_string()),
+            occurred_at: chrono::Utc::now().timestamp_millis(),
+        });
+    }
+
     /// 定时任务完成 / 失败 / 等待确认。`kind` 取 `completed` / `failed` / `approval`。
     pub fn publish_scheduled(
         kind: &str,

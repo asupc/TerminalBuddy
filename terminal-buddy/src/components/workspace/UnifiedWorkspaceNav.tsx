@@ -17,10 +17,18 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useAppStore, sessionReplayTabKey, type TerminalActivityState } from '../../stores/appStore';
+import { useAppStore, sessionReplayTabKey, nativeAgentTabKey, type TerminalActivityState } from '../../stores/appStore';
 import { terminalDisplayTitle, useTaskSummaryStore } from '../../stores/taskSummaryStore';
 import {
+  AI_SESSION_CREATED_EVENT,
+  AI_SESSION_REMOVED_EVENT,
+  AI_SESSION_UPDATE_EVENT,
+  aiSessionList,
   deleteProfile as deleteProfileCmd,
+  listenTauri,
+  type AiSession,
+  type AiSessionUpdateFrame,
+  type AiSessionCreatedFrame,
   getAllProfiles,
   getBackendAppSettings,
   readClientData,
@@ -28,6 +36,7 @@ import {
   writeClientData,
 } from '../../services/tauri';
 import { isDockerClient } from '../../services/platform';
+import { openExistingAgentSession } from '../../utils/openAgentChat';
 import { waitForCriticalStartup } from '../../services/remoteBootstrap';
 import { useHiddenProjectNames } from '../../hooks/useHiddenProjectNames';
 import { useResizablePanel } from '../../hooks/useResizablePanel';
@@ -126,6 +135,65 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
   const profiles = useAppStore(s => s.profiles);
   const sessions = useAppStore(s => s.sessions);
   const agentTabs = useAppStore(s => s.agentTabs);
+  const [delegatedMetaById, setDelegatedMetaById] = useState<Record<string, AiSession>>({});
+
+  // 拉取并订阅隐藏的委托子会话元数据，用于左侧父会话下方的缩进子行与审批橙点聚合。
+  useEffect(() => {
+    let disposed = false;
+    const upsert = (session: AiSession | undefined) => {
+      if (!session?.id) return;
+      setDelegatedMetaById(prev => {
+        const keep = Boolean(session.hiddenInList && session.delegatedFrom?.parentSessionId);
+        if (!keep && !(session.id in prev)) return prev;
+        const next = { ...prev };
+        if (keep) next[session.id] = session;
+        else delete next[session.id];
+        return next;
+      });
+    };
+    aiSessionList()
+      .then(list => {
+        if (disposed) return;
+        const map: Record<string, AiSession> = {};
+        for (const s of list) {
+          if (s.hiddenInList && s.delegatedFrom?.parentSessionId) map[s.id] = s;
+        }
+        setDelegatedMetaById(map);
+      })
+      .catch(() => {});
+    const unlistenUpdate = listenTauri<AiSessionUpdateFrame>(AI_SESSION_UPDATE_EVENT, frame => {
+      if (!disposed && frame.session?.id) upsert(frame.session);
+    });
+    const unlistenCreated = listenTauri<AiSessionCreatedFrame>(AI_SESSION_CREATED_EVENT, frame => {
+      if (!disposed && frame.session?.id) upsert(frame.session);
+    });
+    const unlistenRemoved = listenTauri<string>(AI_SESSION_REMOVED_EVENT, id => {
+      if (disposed || !id) return;
+      setDelegatedMetaById(prev => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    });
+    return () => {
+      disposed = true;
+      void unlistenUpdate.then(off => off());
+      void unlistenCreated.then(off => off());
+      void unlistenRemoved.then(off => off());
+    };
+  }, []);
+
+  const delegatedByParent = useMemo(() => {
+    const map: Record<string, AiSession[]> = {};
+    for (const s of Object.values(delegatedMetaById)) {
+      const pid = s.delegatedFrom?.parentSessionId;
+      if (!pid) continue;
+      (map[pid] ??= []).push(s);
+    }
+    for (const list of Object.values(map)) list.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+    return map;
+  }, [delegatedMetaById]);
   const tabGroups = useAppStore(s => s.groups);
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const activeAgentTabKey = useAppStore(s => s.activeAgentTabKey);
@@ -686,9 +754,11 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                         const tab = leaf.tab;
                         const active = !isNavSelectionActive && activeSpecialTab === 'agent-chat' && activeAgentTabKey === tab.key;
                         const unread = Boolean(unreadTasks[`a:${tab.key}`]);
+                        const childList = delegatedByParent[tab.sessionId] ?? [];
+                        const childApprovalCount = childList.reduce((sum, c) => sum + (c.approvals?.length ?? 0), 0);
                         return (
+                          <React.Fragment key={key}>
                           <div
-                            key={key}
                             className={`uwn-session-row${active ? ' active' : ''}${unread ? ' unread' : ''}`}
                             title={unread ? `${tab.title}（任务已完成，点击查看）` : tab.title}
                             onClick={() => {
@@ -714,6 +784,9 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                             />
                             <AgentIcon provider={tab.provider} className="uwn-agent-icon" />
                             <span className="uwn-session-title">{tab.title}</span>
+                            {childApprovalCount > 0 && (
+                              <span className="uwn-child-approval-dot" title={`${childApprovalCount} 项子任务待审批`} aria-label="子任务待审批" />
+                            )}
                             {unread && (
                               <span className="uwn-unread-dot" title="任务已完成，点击查看" aria-label="未读任务" />
                             )}
@@ -726,6 +799,32 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                               <X size={12} />
                             </button>
                           </div>
+                          {childList.map(child => {
+                            const childKey = nativeAgentTabKey(child.id);
+                            const childActive = activeAgentTabKey === childKey;
+                            const dotColor = child.status === 'running' ? '#4f8cff' : child.status === 'approval' ? '#f59e0b' : child.status === 'idle' ? '#22c55e' : '#8b949e';
+                            return (
+                              <div
+                                key={`child-${child.id}`}
+                                className={`uwn-session-row uwn-session-child-row${childActive ? ' active' : ''}`}
+                                title={`委托子会话：${child.title}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openExistingAgentSession(child);
+                                }}
+                                onAuxClick={(e) => e.preventDefault()}
+                                onContextMenu={(e) => e.preventDefault()}
+                              >
+                                <span className="uwn-status-dot" style={{ background: dotColor }} aria-hidden="true" />
+                                <AgentIcon provider={child.provider} className="uwn-agent-icon" />
+                                <span className="uwn-session-title">{child.title}</span>
+                                {(child.approvals?.length ?? 0) > 0 && (
+                                  <span className="uwn-child-approval-dot" title={`${child.approvals.length} 项待审批`} aria-label="待审批" />
+                                )}
+                              </div>
+                            );
+                          })}
+                          </React.Fragment>
                         );
                       }
 

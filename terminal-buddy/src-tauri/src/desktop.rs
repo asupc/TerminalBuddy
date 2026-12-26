@@ -410,6 +410,13 @@ fn bootstrap_claude_hook(app: &tauri::AppHandle) {
         }
         Err(error) => boot_log(format!("Claude hook HTTP server disabled: {}", error)),
     }
+    match crate::web::orchestrator_mcp_server::bind() {
+        Ok(listener) => {
+            tauri::async_runtime::spawn(crate::web::orchestrator_mcp_server::run(listener));
+            boot_log("Orchestrator MCP HTTP server task spawned".to_string());
+        }
+        Err(error) => boot_log(format!("Orchestrator MCP HTTP server disabled: {}", error)),
+    }
 }
 
 pub fn run(context: tauri::Context) {

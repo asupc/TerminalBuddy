@@ -1,5 +1,7 @@
 import { memo } from 'react';
-import { Bot, ChevronRight } from 'lucide-react';
+import { Bot, ChevronRight, GitBranch } from 'lucide-react';
+import { AgentIcon } from './AgentIcon';
+import { delegationRoleLabel } from './agentDispatchDraft';
 import type { AiAgent } from '../../services/tauri';
 import { durationText } from './AgentChips';
 
@@ -61,17 +63,23 @@ export const SubagentCard = memo(function SubagentCard({
     <button
       type="button"
       className={`agent-subcard ${status}${active ? ' active' : ''}`}
-      onClick={() => toolUseId && onOpen?.(toolUseId)}
+      onClick={() => { if (toolUseId || agent?.origin === 'delegated') onOpen?.(toolUseId); }}
       aria-pressed={active}
       title={description || name}
       aria-label={`查看子代理 ${name} 的工作过程`}
     >
       <div className="agent-subcard-top">
         <span className={`agent-subcard-dot ${status}`} aria-hidden="true" />
-        <Bot className="agent-subcard-icon" aria-hidden="true" />
+        {agent?.origin === 'delegated'
+          ? <AgentIcon provider={agent.provider} className="agent-subcard-icon" />
+          : <Bot className="agent-subcard-icon" aria-hidden="true" />}
         <span className="agent-subcard-name">{name}</span>
+        {agent?.origin === 'delegated' && (
+          <span className="agent-subcard-role-tag">{delegationRoleLabel(agent.role)}</span>
+        )}
+        {agent?.worktreeIsolated && <GitBranch className="agent-subcard-wt-icon" aria-label="Worktree 隔离" />}
         {agent?.model && <span className="agent-subcard-model">{agent.model}</span>}
-        <span className={`agent-subcard-badge ${status}`}>{STATUS_TEXT[status] ?? status}</span>
+        <span className={`agent-subcard-badge ${status}`}>{agent?.hasPendingApproval ? '待审批' : (STATUS_TEXT[status] ?? status)}</span>
         <span className="agent-subcard-meta">
           {toolCount > 0 && <span>{toolCount} 次工具</span>}
           {textCount > 0 && <span>{textCount} 段输出</span>}
@@ -82,6 +90,12 @@ export const SubagentCard = memo(function SubagentCard({
       {description && <div className="agent-subcard-desc">{description}</div>}
       {cleanPreview && (
         <div className={`agent-subcard-preview${isRunning ? ' live' : ''}`}>{cleanPreview}</div>
+      )}
+      {agent?.hasPendingApproval && (
+        <div className="agent-subcard-approval-hint">
+          <span>⚠ 子会话等待审批：{agent.currentAction || '工具调用待确认'}</span>
+          <span>点击打开抽屉审批 →</span>
+        </div>
       )}
     </button>
   );

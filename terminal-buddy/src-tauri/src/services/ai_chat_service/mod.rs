@@ -336,6 +336,7 @@ enum EmitPlan {
 /// 入口按会话节流：流式 token 级更新最多每 `AI_EMIT_MIN_INTERVAL` 触发一次 `eval`，
 /// 并在窗口结束时补一帧最新状态，保证最终内容不丢。
 fn emit_update(cell: &Cell) {
+    on_delegated_session_event(cell);
     if APP.get().is_none() { return; }
     let plan = {
         let mut gate = match cell.emit_gate.lock() {
@@ -375,6 +376,7 @@ fn emit_update(cell: &Cell) {
 
 /// 立即推送一次最新状态（跳过 150ms 节流窗口），用于回合结束/中断/出错/审批等关键状态切换。
 fn emit_update_immediate(cell: &Cell) {
+    on_delegated_session_event(cell);
     if APP.get().is_none() { return; }
     if let Ok(mut gate) = cell.emit_gate.lock() {
         gate.last = Some(Instant::now());
@@ -605,7 +607,12 @@ fn load(id: &str, owner: &str) -> Result<Arc<Cell>> {
         if data.owner != owner { return Err("AI 会话不存在".into()); }
         let (migrated, interrupted) = normalize_loaded_session(&mut data);
         let candidate = Cell::new(data, path.clone());
-        if interrupted || migrated { persist(&candidate)?; }
+        if interrupted || migrated {
+            persist(&candidate)?;
+            if interrupted && candidate.data.lock().ok().is_some_and(|d| d.delegated_from.is_some()) {
+                on_delegated_session_event(&candidate);
+            }
+        }
         let mut registry = registry().lock().map_err(|_| "AI 会话状态不可用")?;
         let cell = match registry.entry(path.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => Arc::clone(entry.get()),
@@ -949,6 +956,7 @@ pub fn list_history(agent: &str, include_archived: bool, project_dir: Option<&st
 }
 
 include!("session_ops.rs");
+include!("delegation.rs");
 include!("runtime.rs");
 include!("stream_events.rs");
 include!("providers.rs");
@@ -956,6 +964,8 @@ include!("helpers.rs");
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod delegation_tests;
 #[cfg(test)]
 mod todo_agent_tests;
 #[cfg(test)]

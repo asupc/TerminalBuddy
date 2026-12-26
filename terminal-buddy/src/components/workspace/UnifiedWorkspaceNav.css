@@ -685,3 +685,18 @@
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
+
+.uwn-session-child-row {
+  padding-left: 26px !important;
+  font-size: 11.5px;
+  opacity: 0.92;
+}
+
+.uwn-child-approval-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
+}

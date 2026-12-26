@@ -177,7 +177,7 @@ fn run_acp_streams_updates_permissions_and_config_options() {
     }))).unwrap();
 
     let prompt = PendingInput { text: "测试 ACP".into(), request_id: "req-1".into(), images: Vec::new() };
-    let exit = run_acp(&cell, &session, Some(&prompt), &perms, &mut stdin_buf, ctrl_rx, out_rx, errors, 1, &signal).unwrap();
+    let exit = run_acp(&cell, &session, Some(&prompt), &perms, &[], false, &mut stdin_buf, ctrl_rx, out_rx, errors, 1, &signal).unwrap();
     assert!(matches!(exit, WorkerExit::Retired));
 
     let written = String::from_utf8(stdin_buf.bytes).unwrap();

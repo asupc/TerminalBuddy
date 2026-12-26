@@ -276,6 +276,7 @@ pub fn resume_codex_history(owner: &str, session_id: &str, project_path: String,
     save_new_session(data)
 }
 pub fn delete(id: &str, owner: &str) -> Result<()> {
+    cascade_stop_children_of(id, owner, true);
     let cell = load(id, owner)?;
     let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
     let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
@@ -316,6 +317,7 @@ pub fn stop(id: &str, owner: &str) -> Result<()> {
     }
     drop(control);
     emit_update(&cell);
+    cascade_stop_children_of(id, owner, false);
     Ok(())
 }
 
@@ -360,6 +362,7 @@ pub fn force_stop_response(id: &str, owner: &str, compact: bool) -> Result<AiSes
     let snapshot = response_snapshot(&data, compact);
     drop(data);
     drop(control);
+    cascade_stop_children_of(id, owner, true);
     emit_update(&cell);
     Ok(snapshot)
 }

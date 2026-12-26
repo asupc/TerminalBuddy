@@ -81,6 +81,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(listener) => { tokio::spawn(web::claude_hook_server::run(app.clone(), listener)); }
         Err(error) => eprintln!("Claude Hook 服务未启动：{}", error),
     }
+    match web::orchestrator_mcp_server::bind() {
+        Ok(listener) => { tokio::spawn(web::orchestrator_mcp_server::run(listener)); }
+        Err(error) => eprintln!("多引擎编排 MCP 服务未启动：{}", error),
+    }
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let shutdown_app = app.clone();
     tokio::spawn(async move {

@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod claude_hook_server;
+pub mod orchestrator_mcp_server;
 pub mod client_kind;
 pub mod error;
 pub mod handlers;

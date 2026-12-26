@@ -6,6 +6,8 @@ fn run_acp(
     session: &AiSession,
     prompt: Option<&PendingInput>,
     permissions: &super::ai_permission_service::NativePermissions,
+    acp_mcp_servers: &[Value],
+    orchestrate_envelope: bool,
     stdin: &mut impl Write,
     controls: mpsc::Receiver<Control>,
     output: mpsc::Receiver<Result<Value>>,
@@ -34,6 +36,17 @@ fn run_acp(
     let mut deferred_config_options: Vec<(String, String)> = Vec::new();
     let mut idle_since: Option<Instant> = None;
     let mut turn_progress = Instant::now();
+    let acp_mcp_servers = acp_mcp_servers.to_vec();
+    let mut envelope_pending = orchestrate_envelope;
+    let wrap_first_prompt = |text: &str, pending_flag: &mut bool| -> String {
+        if *pending_flag {
+            *pending_flag = false;
+            crate::services::ai_orchestrator_mcp::wrap_acp_prompt_envelope(text)
+        } else {
+            text.to_string()
+        }
+    };
+
     let mut alloc_id = || {
         let id = next_id;
         next_id += 1;
@@ -209,21 +222,21 @@ fn run_acp(
                     if acp::supports_resume_session(result) {
                         let req_id = alloc_id();
                         resume_request = Some(req_id);
-                        write_json(stdin, acp::session_resume_request(req_id, existing_tid, &session.project_path))?;
+                        write_json(stdin, acp::session_resume_request_with_mcp(req_id, existing_tid, &session.project_path, &acp_mcp_servers))?;
                         continue;
                     }
                     if acp::supports_load_session(result) {
                         let req_id = alloc_id();
                         replaying_load = true;
                         load_request = Some(req_id);
-                        write_json(stdin, acp::session_load_request(req_id, existing_tid, &session.project_path))?;
+                        write_json(stdin, acp::session_load_request_with_mcp(req_id, existing_tid, &session.project_path, &acp_mcp_servers))?;
                         continue;
                     }
                     load_fallback_new = true;
                 }
                 let req_id = alloc_id();
                 new_request = Some(req_id);
-                write_json(stdin, acp::session_new_request(req_id, &session.project_path))?;
+                write_json(stdin, acp::session_new_request_with_mcp(req_id, &session.project_path, &acp_mcp_servers))?;
                 continue;
             }
 
@@ -238,14 +251,14 @@ fn run_acp(
                             let req_id = alloc_id();
                             replaying_load = true;
                             load_request = Some(req_id);
-                            write_json(stdin, acp::session_load_request(req_id, existing_tid, &session.project_path))?;
+                            write_json(stdin, acp::session_load_request_with_mcp(req_id, existing_tid, &session.project_path, &acp_mcp_servers))?;
                             continue;
                         }
                     }
                     load_fallback_new = true;
                     let req_id = alloc_id();
                     new_request = Some(req_id);
-                    write_json(stdin, acp::session_new_request(req_id, &session.project_path))?;
+                    write_json(stdin, acp::session_new_request_with_mcp(req_id, &session.project_path, &acp_mcp_servers))?;
                     continue;
                 }
                 let sid = value["result"]["sessionId"].as_str().map(str::trim).filter(|s| !s.is_empty())
@@ -268,7 +281,7 @@ fn run_acp(
                 }
                 if let Some(pending) = queued_prompts.pop_front() {
                     let req_id = alloc_id();
-                    write_json(stdin, acp::session_prompt_request(req_id, &sid, &pending.text, &pending.images)?)?;
+                    write_json(stdin, acp::session_prompt_request(req_id, &sid, &wrap_first_prompt(&pending.text, &mut envelope_pending), &pending.images)?)?;
                     prompt_request = Some(req_id);
                     idle_since = None;
                     turn_progress = Instant::now();
@@ -311,6 +324,7 @@ fn run_acp(
                         pending.text.clone()
                     };
                     let req_id = alloc_id();
+                    let prompt_text = wrap_first_prompt(&prompt_text, &mut envelope_pending);
                     write_json(stdin, acp::session_prompt_request(req_id, &sid, &prompt_text, &pending.images)?)?;
                     prompt_request = Some(req_id);
                     idle_since = None;

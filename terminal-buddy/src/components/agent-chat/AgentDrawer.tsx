@@ -1,8 +1,25 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, X } from 'lucide-react';
+import { AlertTriangle, ExternalLink, Send, Square, X } from 'lucide-react';
 import { ChatMarkdown } from './ChatMarkdown';
 import { PairedToolList } from './ToolCallCards';
-import type { AiAgent, AiMessage } from '../../services/tauri';
+import { ApprovalCard } from './ApprovalCard';
+import { AgentIcon } from './AgentIcon';
+import {
+  AI_SESSION_UPDATE_EVENT,
+  aiSessionAnswer,
+  aiSessionGet,
+  aiSessionSend,
+  aiSessionStop,
+  listenTauri,
+  type AiAgent,
+  type AiMessage,
+  type AiSession,
+  type AiSessionUpdateFrame,
+  type AnswerAiApproval,
+} from '../../services/tauri';
+import { adoptAiSessionSnapshot, mergeAiSessionUpdate } from '../../utils/aiSessionMerge';
+import { openExistingAgentSession } from '../../utils/openAgentChat';
+import { delegationRoleLabel } from './agentDispatchDraft';
 
 /**
  * 子代理右侧 Sheet / Drawer：展示子代理列表与完整工作过程。
@@ -100,6 +117,186 @@ function tabSubtitle(item: AiAgent): string | null {
   if (active && item.currentAction?.trim()) return item.currentAction.trim();
   if (item.model?.trim()) return item.model.trim();
   return null;
+}
+
+
+/** 可交互委托子会话视图：完整消息流 + 内联审批卡（支持附意见）+ 底部插话输入框。 */
+function DelegatedChildBody({ childSessionId, projectPath }: { childSessionId: string; projectPath?: string }) {
+  const [child, setChild] = useState<AiSession | null>(null);
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+
+  useEffect(() => {
+    let disposed = false;
+    stickRef.current = true;
+    setChild(null);
+    setActionError(null);
+    setDraft('');
+    aiSessionGet(childSessionId)
+      .then(snap => { if (!disposed) setChild(prev => adoptAiSessionSnapshot(prev, snap)); })
+      .catch(reason => { if (!disposed) setActionError(String(reason)); });
+    const unlisten = listenTauri<AiSessionUpdateFrame>(AI_SESSION_UPDATE_EVENT, frame => {
+      if (disposed || frame.session.id !== childSessionId) return;
+      setChild(prev => mergeAiSessionUpdate(prev, frame));
+    });
+    return () => {
+      disposed = true;
+      void unlisten.then(off => off());
+    };
+  }, [childSessionId]);
+
+  const messages = useMemo(() => child?.messages ?? [], [child?.messages]);
+  useEffect(() => {
+    if (!stickRef.current) return;
+    const node = bodyRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [messages.length, messages[messages.length - 1]?.text]);
+
+  const segments = useMemo<DrawerSegment[]>(() => {
+    const result: DrawerSegment[] = [];
+    for (const msg of messages) {
+      if (msg.todo) continue;
+      if (msg.role === 'tool') {
+        const last = result[result.length - 1];
+        if (last?.kind === 'tools') last.messages.push(msg);
+        else result.push({ kind: 'tools', id: `cdtools-${msg.id}`, messages: [msg] });
+      } else {
+        result.push({ kind: 'message', message: msg });
+      }
+    }
+    return result;
+  }, [messages]);
+
+  const isChildRunning = child?.status === 'running' || child?.status === 'background' || child?.status === 'stopping';
+
+  const handleAnswer = useCallback(async (input: AnswerAiApproval): Promise<boolean> => {
+    try {
+      setActionError(null);
+      await aiSessionAnswer(childSessionId, input);
+      setChild(prev => prev ? { ...prev, approvals: prev.approvals.filter(item => item.id !== input.approvalId) } : prev);
+      return true;
+    } catch (reason) {
+      setActionError(String(reason));
+      return false;
+    }
+  }, [childSessionId]);
+
+  const handleSend = useCallback(async () => {
+    const text = draft.trim();
+    if (!text || sending) return;
+    setSending(true);
+    setActionError(null);
+    try {
+      const snap = await aiSessionSend(childSessionId, {
+        text,
+        requestId: crypto.randomUUID(),
+        steer: true,
+      });
+      setChild(prev => adoptAiSessionSnapshot(prev, snap));
+      setDraft('');
+      stickRef.current = true;
+    } catch (reason) {
+      setActionError(String(reason));
+    } finally {
+      setSending(false);
+    }
+  }, [childSessionId, draft, sending]);
+
+  return (
+    <>
+      <div
+        className="agent-drawer-body"
+        ref={bodyRef}
+        onScroll={() => {
+          const node = bodyRef.current;
+          if (node) stickRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
+        }}
+      >
+        {agentPromptHeader(child)}
+        {segments.map((segment, index) => {
+          if (segment.kind === 'tools') {
+            return (
+              <PairedToolList
+                key={segment.id}
+                messages={segment.messages}
+                projectPath={projectPath}
+                isTailRunning={isChildRunning && index === segments.length - 1}
+              />
+            );
+          }
+          const message = segment.message;
+          if (message.modelSwitch || message.systemNotice) {
+            return <div key={message.id} className="agent-drawer-deleg-sysline">{message.text}</div>;
+          }
+          return (
+            <div key={message.id} className={`agent-drawer-row ${message.role}`}>
+              {message.role === 'assistant' && message.agentProvider && (
+                <span className={`agent-provider-badge provider-${message.agentProvider}`}>
+                  <AgentIcon provider={message.agentProvider} />
+                </span>
+              )}
+              <div className={`agent-drawer-bubble ${message.role}`}>
+                <ChatMarkdown text={message.text} streaming={isChildRunning && index === segments.length - 1} projectPath={projectPath} />
+              </div>
+            </div>
+          );
+        })}
+        {messages.length === 0 && (
+          <div className="agent-drawer-empty">{child ? '该子会话暂无聊天记录' : '正在加载子会话…'}</div>
+        )}
+        {isChildRunning && (
+          <div className="agent-drawer-live"><span className="agent-drawer-live-action">子会话正在执行，可直接输入插话引导方向…</span></div>
+        )}
+      </div>
+
+      {(child?.approvals?.length ?? 0) > 0 && (
+        <div className="agent-drawer-child-approvals" role="region" aria-label="子会话待审批">
+          {child!.approvals.map(approval => (
+            <ApprovalCard
+              key={approval.id}
+              approval={approval}
+              onAnswer={handleAnswer}
+              keyboardActive={false}
+            />
+          ))}
+        </div>
+      )}
+      {actionError && <div className="agent-drawer-deleg-error" role="alert">{actionError}</div>}
+      <div className="agent-drawer-deleg-footer">
+        <textarea
+          className="agent-drawer-deleg-input"
+          value={draft}
+          rows={1}
+          placeholder="向该子会话插话或下达返工指令…（Enter 发送，Shift+Enter 换行）"
+          aria-label="向子会话发送指令"
+          onChange={event => setDraft(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              void handleSend();
+            }
+            if (event.key === 'Escape') event.stopPropagation();
+          }}
+        />
+        <button type="button" className="agent-drawer-deleg-send" disabled={sending || !draft.trim()} onClick={() => { void handleSend(); }} title="发送给子会话">
+          <Send size={13} aria-hidden="true" />
+        </button>
+      </div>
+    </>
+  );
+}
+
+function agentPromptHeader(child: AiSession | null) {
+  if (!child) return null;
+  return (
+    <div className="agent-drawer-deleg-origin">
+      {child.delegatedFrom && <span>角色：{delegationRoleLabel(child.delegatedFrom.role)} · 独立子会话（{child.provider}）</span>}
+      {child.planMode && <span className="agent-drawer-deleg-plan">Plan 只读模式</span>}
+    </div>
+  );
 }
 
 export const AgentDrawer = memo(function AgentDrawer({
@@ -330,6 +527,32 @@ export const AgentDrawer = memo(function AgentDrawer({
             {agent.model && <span className="agent-drawer-model" title={agent.model}>{agent.model}</span>}
             <span className={`agent-drawer-badge ${agent.status}`}>{statusText(agent.status)}</span>
             <span className="agent-drawer-spacer" />
+            {agent.origin === 'delegated' && agent.childSessionId && (
+              <>
+                <button
+                  type="button"
+                  className="agent-drawer-ico-btn"
+                  title="在独立标签页打开该子会话"
+                  onClick={() => {
+                    const id = agent.childSessionId;
+                    if (!id) return;
+                    aiSessionGet(id).then(openExistingAgentSession).catch(() => {});
+                  }}
+                >
+                  <ExternalLink size={11} aria-hidden="true" />
+                  <span>独立标签页</span>
+                </button>
+                <button
+                  type="button"
+                  className="agent-drawer-ico-btn"
+                  title="停止该子会话当前执行"
+                  onClick={() => { const id = agent.childSessionId; if (id) void aiSessionStop(id).catch(() => {}); }}
+                >
+                  <Square size={11} aria-hidden="true" />
+                  <span>停止</span>
+                </button>
+              </>
+            )}
             <button ref={closeRef} type="button" className="agent-drawer-close" onClick={onClose} aria-label="关闭子代理面板" title="关闭 (Esc)">
               <X aria-hidden="true" />
             </button>
@@ -350,6 +573,10 @@ export const AgentDrawer = memo(function AgentDrawer({
               {meta.map((text, index) => <span key={`${index}-${text}`}>{text}</span>)}
             </div>
           )}
+          {agent.origin === 'delegated' && agent.childSessionId ? (
+            <DelegatedChildBody childSessionId={agent.childSessionId} projectPath={projectPath} />
+          ) : (
+            <>
           {isRunning && (
             <SubagentLiveBar
               currentAction={agent.currentAction}
@@ -396,6 +623,8 @@ export const AgentDrawer = memo(function AgentDrawer({
               )
             ))}
           </div>
+            </>
+          )}
         </div>
       </div>
     </aside>
