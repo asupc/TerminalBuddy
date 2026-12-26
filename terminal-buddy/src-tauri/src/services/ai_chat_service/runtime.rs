@@ -827,6 +827,27 @@ fn take_pending_for_claude(cell: &Cell, stdin: &mut impl Write) -> Result<Option
     }
     Ok(Some(()))
 }
+/// Claude `--append-system-prompt` 入参：Windows 下 CLI 常为 .cmd，经 `cmd.exe /D /C` 转发时
+/// 参数内换行会被当作命令结束符，导致提示词被截断、后续 `--resume` 等参数整段丢失；因此压成单行。
+fn claude_append_system_prompt_arg() -> String {
+    #[cfg(windows)]
+    { crate::services::ai_orchestrator_mcp::TB_ORCHESTRATION_INSTRUCTIONS.replace('\n', " ") }
+    #[cfg(not(windows))]
+    { crate::services::ai_orchestrator_mcp::TB_ORCHESTRATION_INSTRUCTIONS.to_string() }
+}
+
+#[cfg(test)]
+mod claude_launch_args_tests {
+    #[test]
+    fn append_system_prompt_arg_keeps_all_rules_without_newlines_on_windows() {
+        let prompt = super::claude_append_system_prompt_arg();
+        assert!(prompt.contains("tb_capabilities") && prompt.contains("tb_delegate_task"));
+        if cfg!(windows) {
+            assert!(!prompt.contains('\n') && !prompt.contains('\r'), "Windows 入参不得含换行");
+        }
+    }
+}
+
 struct TempMcpConfigGuard(PathBuf);
 impl Drop for TempMcpConfigGuard {
     fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
@@ -915,6 +936,14 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
             // 子代理的文本与思考默认不转发：不加这个开关时，子代理抽屉里只能看到
             // 工具调用与结果，「该子代理干了什么、说了什么」完全缺失。
             "--forward-subagent-text"]);
+        // 先放线程与模型参数：Windows 下非 .exe 入口（如 npm 的 claude.cmd）经 cmd.exe /C 转发时，
+        // 任何后续长参数异常都不应影响 --resume / --model 传递。
+        if let Some(id) = &session.thread_id {
+            command.arg("--resume").arg(id);
+        } else if let Some(fork_id) = &session.fork_from_thread_id {
+            command.arg("--resume").arg(fork_id).arg("--fork-session");
+        }
+        if let Some(model) = &session.model { command.arg("--model").arg(model); }
         if let Some(url) = &orchestrator_url {
             let cfg = serde_json::json!({
                 "mcpServers": {
@@ -930,16 +959,10 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
                 if super::atomic_file::atomic_write_private(&cfg_path, &bytes).is_ok() {
                     command.arg("--mcp-config").arg(&cfg_path);
                     _mcp_cfg_guard = Some(TempMcpConfigGuard(cfg_path));
-                    command.args(["--append-system-prompt", crate::services::ai_orchestrator_mcp::TB_ORCHESTRATION_INSTRUCTIONS]);
+                    command.arg("--append-system-prompt").arg(claude_append_system_prompt_arg());
                 }
             }
         }
-        if let Some(id) = &session.thread_id {
-            command.arg("--resume").arg(id);
-        } else if let Some(fork_id) = &session.fork_from_thread_id {
-            command.arg("--resume").arg(fork_id).arg("--fork-session");
-        }
-        if let Some(model) = &session.model { command.arg("--model").arg(model); }
     } else if session.provider == "antigravity" {
         if std::env::var("TERMINAL_BUDDY_ACP_MCP_BRIDGE").as_deref() != Ok("off") {
             if let Some(server) = crate::services::ai_orchestrator_mcp::acp_orchestrator_mcp_server(mcp_grant.token()) {

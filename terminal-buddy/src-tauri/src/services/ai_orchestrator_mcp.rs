@@ -443,6 +443,20 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
         Ok((pid, model_opt, _)) => (pid, model_opt),
         Err(e) => return err_tool("target_unavailable", e),
     };
+    let client_request_id = args["clientRequestId"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    // 幂等命中必须先于并发限流判断：超时重试同一 clientRequestId 应返回已有子任务，而非误报限流。
+    if let Some(crid) = client_request_id.as_deref() {
+        if let Some((task_id, child_id)) = crate::services::ai_chat_service::find_delegated_child_by_client_request_id(&grant.session_id, crid, &grant.owner) {
+            if let Ok(snap) = crate::services::ai_chat_service::delegated_child_snapshot(&child_id, &grant.owner) {
+                return ok_tool(json!({
+                    "taskId": task_id, "childSessionId": child_id, "status": snap.status,
+                    "hasPendingApproval": snap.has_pending_approval, "deduplicated": true,
+                    "next": "已存在相同 clientRequestId 的子任务，未重复创建。",
+                }));
+            }
+        }
+    }
+
     // 账号级并发限流保护（默认每个供应商最多 3 个同时运行的委托子会话）。
     let max_concurrency: usize = std::env::var("TERMINAL_BUDDY_DELEGATE_MAX_CONCURRENCY")
         .ok().and_then(|v| v.parse().ok()).filter(|n| *n >= 1).unwrap_or(3);
@@ -450,8 +464,6 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
     if active_count >= max_concurrency {
         return err_tool("delegation_concurrency_limit", format!("该引擎供应商同时运行的委托子任务已达上限（{max_concurrency}），请稍后重试或改用其他供应商"));
     }
-
-    let client_request_id = args["clientRequestId"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let effort = target["reasoningEffort"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
 
     let created = match crate::services::ai_chat_service::create_delegated_child(

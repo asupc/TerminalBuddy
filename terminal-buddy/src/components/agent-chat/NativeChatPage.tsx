@@ -1724,6 +1724,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
 
   const handleDraftChange = useCallback((nextVal: string, cursor: number) => {
     historyIndexRef.current = -1;
+    setForceInlineMention(false);
     setDraft(nextVal);
     setActiveSlash(detectActiveSlash(nextVal, cursor));
     setActiveMention(detectActiveMention(nextVal, cursor));

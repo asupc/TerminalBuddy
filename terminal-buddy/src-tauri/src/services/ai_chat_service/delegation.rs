@@ -86,6 +86,20 @@ fn create_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
+/// 查找父会话名下相同幂等键对应的已有委托子会话，返回 (task_id, child_session_id)。
+pub fn find_delegated_child_by_client_request_id(parent_id: &str, client_request_id: &str, owner: &str) -> Option<(String, String)> {
+    let crid = client_request_id.trim();
+    if crid.is_empty() { return None; }
+    for existing in list(owner).ok()? {
+        if let Some(origin) = existing.delegated_from.as_ref() {
+            if origin.parent_session_id == parent_id && origin.client_request_id.as_deref() == Some(crid) {
+                return Some((origin.task_id.clone(), existing.id.clone()));
+            }
+        }
+    }
+    None
+}
+
 pub fn create_delegated_child(owner: &str, parent_id: &str, spec: DelegatedChildCreate) -> Result<(String, String, bool)> {
     let _create_guard = create_lock().lock().map_err(|_| "委托创建锁不可用")?;
     let parent_cell = load(parent_id, owner)?;
@@ -95,14 +109,8 @@ pub fn create_delegated_child(owner: &str, parent_id: &str, spec: DelegatedChild
     };
 
     if let Some(crid) = spec.client_request_id.as_deref() {
-        if let Ok(sessions) = list(owner) {
-            for existing in sessions {
-                if let Some(origin) = existing.delegated_from.as_ref() {
-                    if origin.parent_session_id == parent_id && origin.client_request_id.as_deref() == Some(crid) {
-                        return Ok((origin.task_id.clone(), existing.id.clone(), true));
-                    }
-                }
-            }
+        if let Some((task_id, child_id)) = find_delegated_child_by_client_request_id(parent_id, crid, owner) {
+            return Ok((task_id, child_id, true));
         }
     }
 
