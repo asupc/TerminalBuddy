@@ -152,9 +152,7 @@ const ExploreActivityGroup = memo(function ExploreActivityGroup({ id, items }: {
 
 const CommandToolCard = memo(function CommandToolCard({ item }: { item: PairedToolCall }) {
   const storageKey = `cmd-${item.id}`;
-  const [open, setOpen] = useState(() => cardOpenState.get(storageKey) ?? (item.isError || item.status === 'running'));
-  const userToggledRef = useRef(cardOpenState.has(storageKey));
-  const wasRunningRef = useRef(item.status === 'running');
+  const [open, setOpen] = useState(() => cardOpenState.get(storageKey) ?? false);
   const [copied, setCopied] = useState(false);
   const isRunning = item.status === 'running';
   const commandText = item.commandText || item.summary || item.toolName;
@@ -163,17 +161,8 @@ const CommandToolCard = memo(function CommandToolCard({ item }: { item: PairedTo
     ? item.resultText
     : (item.liveOutput != null && item.liveOutput.trim().length > 0 ? item.liveOutput : item.resultText);
 
-  // 命令从非执行态进入执行态时自动展开（用户手动折叠过则尊重用户选择）；结束后保持展开以便回看。
-  useEffect(() => {
-    if (isRunning && !wasRunningRef.current && !userToggledRef.current) {
-      setOpen(true);
-    }
-    wasRunningRef.current = isRunning;
-  }, [isRunning]);
-
   const toggle = () => {
     const next = !open;
-    userToggledRef.current = true;
     setOpen(next);
     rememberState(cardOpenState, storageKey, next);
   };
@@ -229,7 +218,7 @@ const EditToolCard = memo(function EditToolCard({ item, projectPath }: {
   item: PairedToolCall;
   projectPath?: string;
 }) {
-  const [open, setOpen] = useState(() => cardOpenState.get(`edit-${item.id}`) ?? item.isError);
+  const [open, setOpen] = useState(() => cardOpenState.get(`edit-${item.id}`) ?? false);
   const [copied, setCopied] = useState(false);
   const changes = useMemo(
     () => extractTurnChanges([item.callMessage], projectPath, true),
@@ -306,7 +295,7 @@ const EditToolCard = memo(function EditToolCard({ item, projectPath }: {
 });
 
 const GenericToolCard = memo(function GenericToolCard({ item }: { item: PairedToolCall }) {
-  const [open, setOpen] = useState(() => cardOpenState.get(`gen-${item.id}`) ?? item.isError);
+  const [open, setOpen] = useState(() => cardOpenState.get(`gen-${item.id}`) ?? false);
   const hasDetail = Boolean(item.rawInput || item.resultText);
   const toggle = () => {
     if (!hasDetail) return;

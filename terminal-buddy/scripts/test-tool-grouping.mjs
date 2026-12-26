@@ -180,4 +180,17 @@ assert.equal(
   assert.equal(failed[0].status, 'error');
 }
 
+// 9. 执行过程步骤卡片默认全部折叠（包含运行中与报错步骤），不自动展开
+{
+  const toolCardsSrc = fs.readFileSync(path.join(root, 'src/components/agent-chat/ToolCallCards.tsx'), 'utf8');
+  assert.match(toolCardsSrc, /useState\(\(\) => cardOpenState\.get\(storageKey\) \?\? false\)/);
+  assert.match(toolCardsSrc, /useState\(\(\) => cardOpenState\.get\(`edit-\$\{item\.id\}`\) \?\? false\)/);
+  assert.match(toolCardsSrc, /useState\(\(\) => cardOpenState\.get\(`gen-\$\{item\.id\}`\) \?\? false\)/);
+  assert.doesNotMatch(toolCardsSrc, /cardOpenState\.get\([^)]+\)\s*\?\?\s*\(?item\.isError/);
+  assert.doesNotMatch(toolCardsSrc, /if\s*\(isRunning\s*&&\s*!wasRunningRef\.current/);
+
+  const skillEntrySrc = fs.readFileSync(path.join(root, 'src/components/agent-chat/SkillEntry.tsx'), 'utf8');
+  assert.match(skillEntrySrc, /const \[open, setOpen\] = useState\(false\);/);
+}
+
 console.log('test-tool-grouping: ok');

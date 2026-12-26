@@ -13,7 +13,7 @@ export function SkillEntry({
   text: string;
   description?: string;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const sizeKb = (new TextEncoder().encode(text).length / 1024).toFixed(1);
   return (
     <div className={`agent-skill-entry${open ? ' open' : ''}`}>
