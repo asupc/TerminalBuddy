@@ -97,7 +97,8 @@ const nativePage = readSrc('src/components/agent-chat/NativeChatPage.tsx');
 assert.match(nativePage, /if \(!isBinaryFile\(fullPath\)\) \{\s*useAppStore\.getState\(\)\.openEditorSession\(fullPath\);/);
 
 const chatMarkdown = readSrc('src/components/agent-chat/ChatMarkdown.tsx');
-assert.match(chatMarkdown, /if \(!isBinaryFile\(fullPath\)\) \{[\s\S]*?openBuiltInEditor\(fullPath\);/);
+assert.match(chatMarkdown, /resolveChatFileTarget\(rawPath, resolveBases\)/);
+assert.match(chatMarkdown, /else if \(!binary\) \{[\s\S]*?onOpenFileLink\(fullPath, line\);[\s\S]*?openBuiltInEditor\(fullPath\);/);
 assert.match(chatMarkdown, /内置编辑器打开/);
 
 const changedCard = readSrc('src/components/agent-chat/SessionChangedFilesCard.tsx');

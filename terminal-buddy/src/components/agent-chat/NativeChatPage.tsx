@@ -2464,6 +2464,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           thinkingSince={thinkingSince}
           thinking={session?.thinking ?? null}
           projectPath={tab.projectPath}
+          workDir={effectiveWorkDir}
           slashCatalog={slashCatalog}
           agents={session?.agents ?? EMPTY_AGENTS}
           selectedToolUseId={selected?.agent.toolUseId ?? null}

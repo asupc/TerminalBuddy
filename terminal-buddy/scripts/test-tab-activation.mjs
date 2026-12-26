@@ -12,6 +12,7 @@ let storedClientData = {};
 let isBrowser = false;
 let liveTerminals = [];
 let nextTerminalSeq = 0;
+let releasedSessionIds = [];
 
 function load(file, mocks = {}) {
   const filename = path.join(root, file);
@@ -71,6 +72,7 @@ const tauriMock = {
   startTerminal: async () => `restored-term-${++nextTerminalSeq}`,
   writeToTerminal: async () => {},
   aiSessionList: async () => null,
+  aiSessionReleaseProcess: async (id) => { releasedSessionIds.push(id); },
 };
 
 const settingsMock = {
@@ -132,6 +134,7 @@ const { createAgentChatSlice } = load('src/stores/slices/agentChatSlice.ts', {
   '../appStore': appStoreBridge,
   '../../utils/tabActivation': tabActivation,
   './sessionsSlice': { debouncedSaveTabs: () => {}, flushPendingSaveTabs: async () => {} },
+  '../../services/tauri': tauriMock,
 });
 
 const realAppStore = load('src/stores/appStore.ts', {
@@ -514,6 +517,16 @@ assert.equal(state.unreadTasks['t:T-task'], undefined, '新任务开始清除旧
 assert.equal(state.applyClaudeHookActivity('T-task', 'completed', 5000), true);
 assert.equal(state.terminalActivities['T-task'].lastTaskAt, 5000);
 
+// 普通 shell 终端按回车执行命令会刷新 lastTaskAt（无 hook 时也按最新任务时间排序）
+state.addSession(makeSession('S-shell'));
+assert.equal(state.terminalActivities['S-shell'], undefined);
+state.handleTerminalInputActivity('S-shell');
+const firstShellTaskAt = state.terminalActivities['S-shell'].lastTaskAt;
+assert.ok(firstShellTaskAt > 0 && state.terminalActivities['S-shell'].phase === 'running');
+await new Promise(resolve => setTimeout(resolve, 5));
+state.handleTerminalInputActivity('S-shell');
+assert.ok(state.terminalActivities['S-shell'].lastTaskAt > firstShellTaskAt, 'shell 再次回车刷新 lastTaskAt');
+
 state.setActiveSession('T-task');
 state.markTaskUnread('t:T-task');
 state.markTaskUnread('a:agent:a1');
@@ -523,5 +536,22 @@ assert.deepEqual(Object.keys(state.unreadTasks), ['t:T-task']);
 state.setActiveSession('T-task');
 assert.deepEqual(state.unreadTasks, {});
 console.log('PASS: lastTaskAt 抗心跳抖动，任务未读标记随查看或新任务清除');
+
+// 关闭原生标签回收预热常驻进程：同一 sessionId 仍有标签打开则保留，最后一个关闭才释放
+resetStore();
+releasedSessionIds = [];
+state.openAgentTab({ ...makeAgentTab('agent:s1'), sessionId: 'shared-claude-1' });
+state.openAgentTab({ ...makeAgentTab('agent:s2'), sessionId: 'shared-claude-1' });
+state.openAgentTab(makeAgentTab('agent:other'));
+state.closeAgentTab('agent:s1');
+assert.deepEqual(releasedSessionIds, [], '另一标签仍引用同一原生会话时不回收进程');
+state.closeAgentTab('agent:other');
+assert.deepEqual(releasedSessionIds, ['agent:other'], '关闭最后一个引用标签释放对应进程');
+state.closeAgentTab('agent:s2');
+assert.deepEqual(releasedSessionIds, ['agent:other', 'shared-claude-1'], '关闭第二个引用标签释放共享会话进程');
+state.openAgentTab(makeAgentTab('agent:relay-x', 'relay'));
+state.closeAgentTab('agent:relay-x');
+assert.deepEqual(releasedSessionIds, ['agent:other', 'shared-claude-1'], 'relay 终端接力标签不触发原生进程回收');
+console.log('PASS: 关闭原生标签仅对最后一个引用回收常驻 CLI 进程');
 
 console.log('\nALL TAB ACTIVATION CHECKS PASSED!');

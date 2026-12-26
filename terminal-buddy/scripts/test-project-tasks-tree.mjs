@@ -34,7 +34,7 @@ function load(file, mocks = {}) {
 }
 
 const projectPath = load('src/utils/projectPath.ts');
-const { buildProjectTasksTree, projectConfigGroupId, sessionLeafTaskTimestamp, groupLastTaskTimestamp } = load('src/utils/projectTasksTree.ts', {
+const { buildProjectTasksTree, projectConfigGroupId, sessionLeafTaskTimestamp, groupLastTaskTimestamp, mergeProjectLastTaskTimestamps, normalizeProjectLastTaskTimestamps } = load('src/utils/projectTasksTree.ts', {
   './projectPath': projectPath,
 });
 
@@ -706,3 +706,32 @@ const ranked = sortByRecentTask([
 ]).map(group => group.id);
 assert.deepEqual(ranked, ['Pinned', 'C', 'A', 'B', 'Empty']);
 console.log('PASS: 项目最近任务时间计算与倒序排序优先级正确');
+
+// 关闭所有任务后仍保留各项目最近任务时间，项目顺序不回退到名称排序
+const persistedRaw = JSON.parse(JSON.stringify({ ...mergeProjectLastTaskTimestamps(
+  [{ id: 'A', sessions: groupA.sessions }, { id: 'B', sessions: groupB.sessions }, { id: 'C', sessions: groupC.sessions }],
+  activityMap,
+  {},
+) }));
+const loadedMap = normalizeProjectLastTaskTimestamps({ ...persistedRaw, bad: 'x', zero: 0 });
+assert.deepEqual(loadedMap, { A: 600, B: 300, C: 800 });
+const afterClose = mergeProjectLastTaskTimestamps(
+  [{ id: 'A', sessions: [] }, { id: 'B', sessions: [] }, { id: 'C', sessions: [] }],
+  {},
+  loadedMap,
+);
+assert.equal(afterClose, loadedMap, '无新任务时保持原引用不触发多余重渲染');
+const rememberedRanking = [
+  { id: 'A', label: 'A', lastTaskAt: Math.max(afterClose.A ?? 0, groupLastTaskTimestamp({ sessions: [] }, {})) },
+  { id: 'B', label: 'B', lastTaskAt: Math.max(afterClose.B ?? 0, groupLastTaskTimestamp({ sessions: [] }, {})) },
+  { id: 'C', label: 'C', lastTaskAt: Math.max(afterClose.C ?? 0, groupLastTaskTimestamp({ sessions: [] }, {})) },
+].sort((a, b) => (b.lastTaskAt - a.lastTaskAt) || a.label.localeCompare(b.label)).map(g => g.id);
+assert.deepEqual(rememberedRanking, ['C', 'A', 'B'], '所有任务关闭后仍按最近任务时间 C>A>B 排列');
+const reopenedB = mergeProjectLastTaskTimestamps(
+  [{ id: 'B', sessions: [{ kind: 'terminal', session: { ...sessions[0], id: 'b-new', createdAt: 1000 } }] }],
+  {},
+  afterClose,
+);
+assert.deepEqual(reopenedB, { A: 600, B: 1000, C: 800 }, '项目再次执行任务后时间戳单调前进');
+assert.deepEqual(normalizeProjectLastTaskTimestamps(null), {});
+console.log('PASS: 项目最近任务时间持久化记忆在任务全部关闭后保持排序');

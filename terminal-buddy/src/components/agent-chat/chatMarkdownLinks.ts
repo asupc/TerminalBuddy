@@ -123,6 +123,24 @@ const KNOWN_FILE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs|rs|kt|kts|java|py|go|rb|ph
 const UUID_PREFIX_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:[\\/]|$)/i;
 const DATE_LIKE_RE = /^\d{2,4}\/\d{1,2}\/\d{1,2}$/;
 
+// 常见命令行可执行程序名（用于区分 `node scripts/a.mjs` 这类命令与真实带空格文件路径）
+const COMMAND_NAME_RE = /^(?:node|npm|npx|pnpm|yarn|bun|deno|python[0-9.]*|pip[0-9.]*|uv|cargo|rustc|go|git|gh|docker(?:-compose)?|kubectl|helm|cd|ls|dir|cat|type|echo|rm|cp|mv|mkdir|rmdir|touch|grep|rg|find|sed|awk|bash|sh|zsh|fish|powershell|pwsh|cmd|curl|wget|ssh|scp|sftp|chmod|chown|ps|kill|export|source|make|cmake|mvn|java|javac|dotnet|gradlew|gradlew\.bat|tauri|vite|vitest|jest|eslint|prettier|tsc|claude|codex|antigravity|adb|flutter|dart)(?:\.exe|\.cmd|\.ps1)?$/i;
+
+/** 识别「程序名 + 参数」形式的命令行（如 `node scripts/test.mjs`），避免整串被当成文件路径链接化。 */
+function looksLikeCommandLine(value: string): boolean {
+  const trimmed = value.trim();
+  if (!/\s/.test(trimmed)) return false;
+  const tokens = trimmed.split(/\s+/);
+  const firstToken = tokens[0].replace(/^["']|["']$/g, '');
+  const firstName = firstToken.replace(/\\/g, '/').split('/').pop() || '';
+  if (COMMAND_NAME_RE.test(firstToken) || COMMAND_NAME_RE.test(firstName)) return true;
+  // 首段不是路径（不含分隔符/盘符）且后续带 -x / --xxx 选项，也按命令行处理
+  if (!/[\\/:]/.test(firstToken) && tokens.slice(1).some(tok => /^-{1,2}[A-Za-z]/.test(tok))) {
+    return true;
+  }
+  return false;
+}
+
 const TRAILING_PUNCT_RE = /[.,;:!?)\]'"`]+$/;
 const BOUNDARY_CHARS = '([{\'"`（【「《：，；、';
 
@@ -133,6 +151,7 @@ function isValidPlainPathCandidate(raw: string, allowSpaces = false): boolean {
   if (/^https?:\/\//i.test(filePath) || filePath.startsWith('//')) return false;
   if (/[<>|*?"]/.test(filePath)) return false;
   if (!allowSpaces && /\s/.test(filePath)) return false;
+  if (allowSpaces && /\s/.test(filePath) && looksLikeCommandLine(filePath)) return false;
   if (UUID_PREFIX_RE.test(filePath) || DATE_LIKE_RE.test(filePath)) return false;
 
   // 1. Windows 盘符绝对路径（如 D:\github\... 或 C:/Users/...）
@@ -314,7 +333,7 @@ function linkifyInlineCode(codeBlockHtml: string): string {
 /**
  * 统一增强聊天 Markdown 的外链与文件路径：
  * - 已有 `http(s)://` 链接打上 `agent-url-link` 与 Ctrl+左键提示；
- * - 行内 `<code>` 与纯文本中的 URL、裸 `file:///`、Windows/Unix/相对文件及目录路径自动高亮；
+ * - 行内 `<code>` 与纯文本中的 URL、裸 `file:///`、Windows/Unix/相对文件及目录路径自动高亮（命令行除外）；
  * - 跳过 `<pre>` 代码块、`<img>` 与标签属性，避免破坏结构或误伤代码。
  */
 export function enhanceChatMarkdownLinks(html: string): string {

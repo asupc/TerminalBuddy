@@ -1,6 +1,7 @@
 import type { StoreApi } from "zustand";
 import type { AgentTab, AppState } from "../appStore";
 import { debouncedSaveTabs, flushPendingSaveTabs } from "./sessionsSlice";
+import { aiSessionReleaseProcess } from "../../services/tauri";
 import {
 	agentChatTabKey,
 	appendBackgroundTab,
@@ -63,6 +64,7 @@ export const createAgentChatSlice = (
 	},
 
 	closeAgentTab: (key) => {
+		const closing = get().agentTabs.find((item) => item.key === key);
 		set((state) => {
 			if (!state.agentTabs.some((item) => item.key === key)) return state;
 			const agentTabs = state.agentTabs.filter((item) => item.key !== key);
@@ -80,6 +82,15 @@ export const createAgentChatSlice = (
 					state.pendingAgentInputFocusKey === key ? null : state.pendingAgentInputFocusKey,
 			};
 		});
+		// 关闭最后一个引用该原生会话的标签时，回收挂载预热拉起的常驻 CLI 进程。
+		// 否则切走或关掉标签后 claude.exe 仍长期驻留，跨会话堆积；后端仅回收空闲会话，
+		// 不影响正在执行的任务，下次再打开标签会预热/按 thread 恢复。
+		if (
+			closing?.shape === 'native' &&
+			!get().agentTabs.some((item) => item.shape === 'native' && item.sessionId === closing.sessionId)
+		) {
+			void aiSessionReleaseProcess(closing.sessionId).catch(() => {});
+		}
 		persistNow(get);
 	},
 

@@ -389,6 +389,7 @@ export const AgentDrawer = memo(function AgentDrawer({
                     <ChatMarkdown
                       text={segment.message.text}
                       streaming={isRunning && index === segments.length - 1}
+                      projectPath={projectPath}
                     />
                   </div>
                 </div>

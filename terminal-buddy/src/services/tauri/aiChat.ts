@@ -339,6 +339,9 @@ export const aiSessionProbeConfigOptions = (id: string, force = false) =>
   invoke<AiSession>('ai_session_probe_config_options', { id, force });
 export const aiSessionWarmup = (id: string) =>
   invoke<void>('ai_session_warmup', { id });
+/** 回收空闲会话的常驻 CLI 进程（保留会话记录，下次发送自动续接）；关闭最后一个引用标签时调用。 */
+export const aiSessionReleaseProcess = (id: string) =>
+  invoke<void>('ai_session_release_process', { id });
 export const aiSessionSetPlanMode = (id: string, enabled: boolean) =>
   invoke<AiSession>('ai_session_set_plan_mode', { id, enabled });
 export const aiSessionSetPermissionMode = (

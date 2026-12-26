@@ -79,6 +79,13 @@ pub async fn ai_session_warmup(id: String) -> Result<(), String> {
     claude_task(move || service::warmup(&id, &desktop_owner())).await
 }
 
+/// 回收空闲会话的常驻 CLI 进程，保留会话记录以便下次打开续接。
+/// 用于关闭最后一个引用该会话的原生标签页时释放预热的 `claude` 进程。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_session_release_process(id: String) -> Result<(), String> {
+    claude_task(move || service::release_process(&id, &desktop_owner())).await
+}
+
 /// 切换 Plan 只读规划模式。
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ai_session_set_plan_mode(id: String, enabled: bool) -> Result<AiSession, String> {

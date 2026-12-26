@@ -116,7 +116,7 @@ export function sessionLeafTaskTimestamp(
   return 0;
 }
 
-/** 项目分组下最近一次执行任务的时间（毫秒）；组内无任务记录时返回 0。 */
+/** 项目分组下当前已打开会话的最近一次任务时间（毫秒）；组内无任务记录时返回 0。 */
 export function groupLastTaskTimestamp(
   group: Pick<ProjectTasksGroup, 'sessions'>,
   terminalActivities: Record<string, TerminalActivityState | undefined>,
@@ -127,6 +127,37 @@ export function groupLastTaskTimestamp(
     if (timestamp > latest) latest = timestamp;
   }
   return latest;
+}
+
+/** 清洗持久化的项目最近任务时间表，只保留有限正数时间戳。 */
+export function normalizeProjectLastTaskTimestamps(value: unknown): Record<string, number> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const result: Record<string, number> = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) result[key] = raw;
+  }
+  return result;
+}
+
+/**
+ * 单调合并项目最近任务时间：只前进不回退，任务标签全部关闭后仍保留该项目上次任务时间，
+ * 避免关闭所有任务后项目排序退回名称排序。无变化时返回原对象引用。
+ */
+export function mergeProjectLastTaskTimestamps(
+  groups: Array<Pick<ProjectTasksGroup, 'id' | 'sessions'>>,
+  terminalActivities: Record<string, TerminalActivityState | undefined>,
+  previous: Record<string, number>,
+): Record<string, number> {
+  let changed = false;
+  const next = { ...previous };
+  for (const group of groups) {
+    const live = groupLastTaskTimestamp(group, terminalActivities);
+    if (live > (next[group.id] ?? 0)) {
+      next[group.id] = live;
+      changed = true;
+    }
+  }
+  return changed ? next : previous;
 }
 
 /**

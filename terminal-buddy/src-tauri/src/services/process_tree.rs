@@ -158,8 +158,6 @@ pub(crate) fn kill_unix_terminal_tree(
     #[cfg(target_os = "linux")]
     {
         let entries = read_linux_proc_entries();
-        let targets = collect_session_and_descendants(&entries, sid, own_pid);
-        let targets = collect_session_and_descendants(&entries, sid, own_pid);
         // 后代先杀，减少父进程在被杀前继续 fork 新任务的窗口。
         for pid in collect_session_and_descendants(&entries, sid, own_pid).into_iter().rev() {
             if pid > 1 && pid != own_pid {

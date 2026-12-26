@@ -34,6 +34,8 @@ import { useSessionCloseActions } from '../../hooks/useSessionCloseActions';
 import {
   buildProjectTasksTree,
   groupLastTaskTimestamp,
+  mergeProjectLastTaskTimestamps,
+  normalizeProjectLastTaskTimestamps,
   type ProjectTasksGroup,
   type SessionLeaf,
 } from '../../utils/projectTasksTree';
@@ -84,6 +86,8 @@ interface UnifiedViewState {
   collapsedProjects: string[];
   expandedCmdGroups: string[];
   showQuickCommands?: boolean;
+  /** 各项目最近一次执行任务的时间戳（含已关闭任务），持久化保证关掉所有任务后排序不回退。 */
+  projectLastTaskAt?: Record<string, number>;
 }
 
 function getLeafLight(
@@ -164,6 +168,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set());
   const [expandedCmdGroups, setExpandedCmdGroups] = useState<Set<string>>(() => new Set());
   const [showQuickCommands, setShowQuickCommands] = useState(true);
+  const [projectLastTaskAt, setProjectLastTaskAt] = useState<Record<string, number>>({});
   const [viewStateLoaded, setViewStateLoaded] = useState(false);
 
   // Popovers & menus
@@ -214,6 +219,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
       if (typeof saved.showQuickCommands === 'boolean') {
         setShowQuickCommands(saved.showQuickCommands);
       }
+      setProjectLastTaskAt(normalizeProjectLastTaskTimestamps(saved.projectLastTaskAt));
     }).catch(() => {}).finally(() => {
       if (!cancelled) setViewStateLoaded(true);
     });
@@ -226,12 +232,13 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
       collapsedProjects: [...collapsedProjects],
       expandedCmdGroups: [...expandedCmdGroups],
       showQuickCommands,
+      projectLastTaskAt,
     };
     const timer = window.setTimeout(() => {
       void writeClientData('unified_workspace_view', JSON.stringify(state)).catch(() => {});
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [viewStateLoaded, collapsedProjects, expandedCmdGroups, showQuickCommands]);
+  }, [viewStateLoaded, collapsedProjects, expandedCmdGroups, showQuickCommands, projectLastTaskAt]);
 
   // Resizable panel width synced with configNavWidth
   const { width, setWidth, isResizing, resizeHandleProps } = useResizablePanel({
@@ -340,6 +347,12 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
 
   const projectsByName = useMemo(() => new Map(projects.map(p => [p.name, p])), [projects]);
 
+  // 记住每个项目最近一次任务时间（单调递增）：关闭任务标签后仍保留，项目排序不回退到名称排序。
+  useEffect(() => {
+    if (!viewStateLoaded) return;
+    setProjectLastTaskAt(prev => mergeProjectLastTaskTimestamps(model.groups, terminalActivities, prev));
+  }, [viewStateLoaded, model.groups, terminalActivities]);
+
   const filteredGroups = useMemo(() => {
     const pinnedNames = new Set(projects.filter(p => p.pinned).map(p => p.name));
     const list = model.groups.map(group => {
@@ -350,7 +363,10 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
         ...group,
         sessions: sortedSessions,
         isPinned: pinnedNames.has(group.id),
-        lastTaskAt: groupLastTaskTimestamp(group, terminalActivities),
+        lastTaskAt: Math.max(
+          projectLastTaskAt[group.id] ?? 0,
+          groupLastTaskTimestamp(group, terminalActivities),
+        ),
       };
     });
     const visible = statusFilter === 'all'
@@ -367,7 +383,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
       return a.label.localeCompare(b.label, 'zh-CN', { numeric: true, sensitivity: 'base' });
     });
     return visible;
-  }, [model.groups, projects, statusFilter, terminalActivities]);
+  }, [model.groups, projects, statusFilter, terminalActivities, projectLastTaskAt]);
 
   const toggleProject = (id: string) => {
     setCollapsedProjects(prev => {

@@ -598,10 +598,11 @@ export const createSessionsSlice = (
 				return {
 					terminalActivities: {
 						...state.terminalActivities,
-						[sessionId]: { ...current, phase: "running", updatedAt: Date.now() },
+						[sessionId]: { ...current, phase: "running", updatedAt: Date.now(), lastTaskAt: Date.now() },
 					},
 				};
 			}
+			const now = Date.now();
 			return {
 				terminalActivities: {
 					...state.terminalActivities,
@@ -609,9 +610,9 @@ export const createSessionsSlice = (
 						runtimeKind: "shell",
 						source: "legacy",
 						phase: "running",
-						updatedAt: Date.now(),
+						updatedAt: now,
 						lastHookAt: current?.lastHookAt,
-						lastTaskAt: current?.lastTaskAt,
+						lastTaskAt: now,
 					},
 				},
 			};

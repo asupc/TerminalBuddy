@@ -121,6 +121,8 @@ interface Props {
   thinking?: AiThinking | null;
   /** 会话项目根目录：工具组标题里的绝对路径按它缩成相对路径。 */
   projectPath?: string;
+  /** 会话实际工作目录（如 worktree 路径），正文文件链接解析相对路径时优先使用。 */
+  workDir?: string;
   /** 斜杠命令与 Skill 目录（含 description）：用于渲染用户消息内 Skill / Goal / 命令标签与悬停详情。 */
   slashCatalog?: SlashCatalog | null;
   /** 当前会话的子代理列表（用于主消息流 SubagentCard 展示状态/耗时/模型/当前动作）。 */
@@ -452,10 +454,11 @@ const UserBubble = memo(function UserBubble({
  * 历史兜底子代理消息组：仅用于没有对应主线程 Task/Agent 卡片的旧会话数据，
  * 避免历史子代理记录丢失；新会话统一由单一 SubagentCard + 右侧 Sheet 呈现。
  */
-const SubagentGroup = memo(function SubagentGroup({ name, messages, projectPath }: {
+const SubagentGroup = memo(function SubagentGroup({ name, messages, projectPath, workDir }: {
   name: string;
   messages: AiMessage[];
   projectPath?: string;
+  workDir?: string;
 }) {
   const [open, setOpen] = useState(() => toolOpenState.get(`sub-${messages[0]?.id}`) ?? false);
   const toolCount = messages.filter(message => message.role === 'tool'
@@ -494,7 +497,7 @@ const SubagentGroup = memo(function SubagentGroup({ name, messages, projectPath 
             ? <PairedToolList key={segment.messages[0].id} messages={segment.messages} projectPath={projectPath} />
             : (
               <div key={segment.message.id} className="agent-bubble-row assistant agent-subagent-row">
-                <div className="agent-bubble assistant agent-subagent-bubble"><ChatMarkdown text={segment.message.text} projectPath={projectPath} /></div>
+                <div className="agent-bubble assistant agent-subagent-bubble"><ChatMarkdown text={segment.message.text} projectPath={projectPath} workDir={workDir} /></div>
               </div>
             ))}
         </div>
@@ -504,6 +507,7 @@ const SubagentGroup = memo(function SubagentGroup({ name, messages, projectPath 
   );
 }, (prev, next) => prev.name === next.name
   && prev.projectPath === next.projectPath
+  && prev.workDir === next.workDir
   && prev.messages.length === next.messages.length
   && prev.messages.every((message, index) => message === next.messages[index]));
 
@@ -514,6 +518,7 @@ const AssistantBubble = memo(function AssistantBubble({
   onFork,
   onOpenFileLink,
   projectPath,
+  workDir,
   onPreviewFile,
   onPreviewCode,
   onPreviewPort,
@@ -524,6 +529,7 @@ const AssistantBubble = memo(function AssistantBubble({
   onFork?: (message: AiMessage) => void;
   onOpenFileLink?: (filePath: string, line?: number) => void;
   projectPath?: string;
+  workDir?: string;
   onPreviewFile?: (filePath: string) => void;
   onPreviewCode?: (format: 'html' | 'svg', code: string) => void;
   onPreviewPort?: (port: number, path?: string) => void;
@@ -543,6 +549,7 @@ const AssistantBubble = memo(function AssistantBubble({
           text={message.text}
           streaming={streaming}
           projectPath={projectPath}
+          workDir={workDir}
           onOpenFileLink={onOpenFileLink}
           onPreviewFile={onPreviewFile}
           onPreviewCode={onPreviewCode}
@@ -623,6 +630,7 @@ export const AgentMessageList = memo(function AgentMessageList({
   thinkingSince,
   thinking,
   projectPath,
+  workDir,
   slashCatalog,
   agents,
   selectedToolUseId,
@@ -1161,7 +1169,7 @@ export const AgentMessageList = memo(function AgentMessageList({
                       />
                     )
                     : block.kind === 'subagent'
-                      ? <SubagentGroup name={block.name} messages={block.messages} projectPath={projectPath} />
+                      ? <SubagentGroup name={block.name} messages={block.messages} projectPath={projectPath} workDir={workDir} />
                       : (() => {
                       const message = block.message;
                       if (message.modelSwitch) {
@@ -1197,6 +1205,7 @@ export const AgentMessageList = memo(function AgentMessageList({
                             onFork={!busy ? onFork : undefined}
                             onOpenFileLink={onOpenFileLink}
                             projectPath={projectPath}
+                            workDir={workDir}
                             onPreviewFile={onPreviewFile}
                             onPreviewCode={onPreviewCode}
                             onPreviewPort={onPreviewPort}

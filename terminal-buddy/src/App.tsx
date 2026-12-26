@@ -444,14 +444,16 @@ function App() {
   const { closeConfirm, requestExit, confirmExit, cancelExit } = useExitConfirm(async () => {
     // 先保存 Claude 会话，然后等 300ms 防抖保存立即落盘（读取退出时刻的最新快照），
     // 最后才退出：不 await 的话未 settle 的 invoke 会随进程结束丢失最后一次变更。
-    await saveClaudeSessionsBeforeExit();
+    // 注意保存失败不能阻断退出——窗口关闭已被 preventDefault 拦截，一旦跳过 windowExitApp
+    // 整个 TB 进程和所有常驻 CLI 子进程都会继续留在后台。
     try {
+      await saveClaudeSessionsBeforeExit();
       await flushPendingSaveTabs();
     } catch (error) {
-      console.error('Failed to flush tabs before exit:', error);
+      console.error('Failed to flush sessions/tabs before exit:', error);
     }
     await flushPendingAppSettings().catch(() => {});
-    windowExitApp();
+    await windowExitApp();
   });
 
   useEffect(() => {

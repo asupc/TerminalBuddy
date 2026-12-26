@@ -542,7 +542,7 @@ pub fn run(context: tauri::Context) {
         .invoke_handler(tauri::generate_handler![
             // 原生 AI 会话（桌面端，owner 固定为 web_api_username）
             ai_session_list, ai_session_get, ai_session_create, ai_session_send,
-            ai_session_stop, ai_session_force_stop, ai_session_switch_model, ai_session_set_config_option, ai_session_probe_config_options, ai_session_warmup,
+            ai_session_stop, ai_session_force_stop, ai_session_switch_model, ai_session_set_config_option, ai_session_probe_config_options, ai_session_warmup, ai_session_release_process,
             ai_session_set_plan_mode, ai_session_set_permission_mode, ai_session_handoff, ai_session_command, ai_session_rewind, ai_session_fork,
             ai_session_answer, ai_session_delete,
             ai_session_pending_update, ai_session_pending_delete, ai_session_flush, ai_session_flush_all,

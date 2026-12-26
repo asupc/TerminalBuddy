@@ -22,6 +22,7 @@ import {
   isMacPlatform,
   parseFileUri,
 } from './chatMarkdownLinks';
+import { resolveChatFileTarget } from './chatFileOpen';
 
 /** 聊天消息专用的轻量 Markdown 渲染：无滚动同步，仅做安全 HTML，并支持文件路径高亮/右键菜单、URL Ctrl+左键打开、图片/HTML/远程端口预览入口。 */
 const markdown = new MarkdownIt({
@@ -183,6 +184,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   text,
   streaming,
   projectPath,
+  workDir,
   onOpenFileLink,
   onPreviewFile,
   onPreviewCode,
@@ -191,6 +193,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   text: string;
   streaming?: boolean;
   projectPath?: string;
+  /** 会话实际工作目录（如 worktree 路径），解析相对路径时优先于 projectPath。 */
+  workDir?: string;
   onOpenFileLink?: (filePath: string, line?: number) => void;
   onPreviewFile?: (filePath: string) => void;
   onPreviewCode?: (format: 'html' | 'svg', code: string) => void;
@@ -257,6 +261,49 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   const openSystemPath = (fullPath: string) => {
     void openPath(fullPath).catch(err => {
       useAppStore.getState().showToast(`打开文件失败：${String(err)}`, 'error');
+    });
+  };
+
+  const resolveBases = useMemo(
+    () => [workDir, projectPath].filter((v): v is string => Boolean(v && v.trim())),
+    [workDir, projectPath],
+  );
+
+  const resolveOrToast = async (rawPath: string): Promise<string | null> => {
+    const resolved = await resolveChatFileTarget(rawPath, resolveBases);
+    if (!resolved) {
+      useAppStore.getState().showToast(`未找到该文件，无法打开：${rawPath}`, 'error');
+      return null;
+    }
+    return resolved;
+  };
+
+  type FileOpenMode = 'default' | 'editor' | 'preview' | 'system' | 'reveal';
+  const openResolvedFile = (rawPath: string, lineRaw: string | undefined, mode: FileOpenMode) => {
+    void resolveOrToast(rawPath).then(fullPath => {
+      if (!fullPath) return;
+      const line = lineRaw ? Number(lineRaw) : undefined;
+      const binary = isBinaryFile(fullPath);
+      if (mode === 'reveal') {
+        revealInExplorer(fullPath);
+      } else if (mode === 'system') {
+        openSystemPath(fullPath);
+      } else if (mode === 'editor') {
+        openBuiltInEditor(fullPath);
+      } else if (mode === 'preview') {
+        if (onPreviewFile) onPreviewFile(fullPath);
+        else openSystemPath(fullPath);
+      } else if (!binary) {
+        // 文本类文件优先用内置文本编辑器打开（已确认磁盘上存在）
+        if (onOpenFileLink) onOpenFileLink(fullPath, line);
+        else openBuiltInEditor(fullPath);
+      } else if (onPreviewFile && (!lineRaw && isPreviewableFilePath(rawPath))) {
+        onPreviewFile(fullPath);
+      } else if (onOpenFileLink) {
+        onOpenFileLink(fullPath, line);
+      } else {
+        openSystemPath(fullPath);
+      }
     });
   };
 
@@ -337,30 +384,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     event.preventDefault();
     if (window.getSelection()?.toString()) return;
     const filePath = anchor.dataset.filePath;
-    const lineRaw = anchor.dataset.fileLine;
     if (!filePath) return;
-    const line = lineRaw ? Number(lineRaw) : undefined;
-    const fullPath = resolveSessionFilePath(filePath, projectPath) || filePath;
-    // 文本类文件优先用内置文本编辑器打开；图片 / PDF 等二进制预览文件保留内置预览。
-    if (!isBinaryFile(fullPath)) {
-      if (onOpenFileLink) {
-        onOpenFileLink(filePath, line);
-      } else if (fullPath && !fullPath.includes('..')) {
-        openBuiltInEditor(fullPath);
-      }
-      return;
-    }
-    if (onPreviewFile && (anchor.dataset.previewable === '1' || (!lineRaw && isPreviewableFilePath(filePath)))) {
-      onPreviewFile(filePath);
-      return;
-    }
-    if (onOpenFileLink) {
-      onOpenFileLink(filePath, line);
-      return;
-    }
-    if (fullPath && !fullPath.includes('..')) {
-      openSystemPath(fullPath);
-    }
+    openResolvedFile(filePath, anchor.dataset.fileLine, 'default');
   };
 
   const handleMarkdownContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
@@ -373,7 +398,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       if (!rawPath) return;
       event.preventDefault();
       event.stopPropagation();
-      const fullPath = resolveSessionFilePath(rawPath, projectPath) || rawPath;
+      const fullPath = resolveSessionFilePath(rawPath, workDir || projectPath) || rawPath;
       const name = getFileBaseName(fullPath);
       const canPreview = Boolean(onPreviewFile && isPreviewableFilePath(fullPath));
       setCtxMenu({
@@ -421,20 +446,20 @@ export const ChatMarkdown = memo(function ChatMarkdown({
           {ctxMenu.kind === 'file' ? (
             <>
               {!isBinaryFile(ctxMenu.fullPath) && (
-                <AppContextMenuItem icon={<FileCode2 size={14} strokeWidth={1.6} />} onClick={() => openBuiltInEditor(ctxMenu.fullPath)}>
+                <AppContextMenuItem icon={<FileCode2 size={14} strokeWidth={1.6} />} onClick={() => openResolvedFile(ctxMenu.rawPath, undefined, 'editor')}>
                   内置编辑器打开
                 </AppContextMenuItem>
               )}
               {ctxMenu.canPreview && (
-                <AppContextMenuItem icon={<Eye size={14} strokeWidth={1.6} />} onClick={() => onPreviewFile?.(ctxMenu.fullPath)}>
+                <AppContextMenuItem icon={<Eye size={14} strokeWidth={1.6} />} onClick={() => openResolvedFile(ctxMenu.rawPath, undefined, 'preview')}>
                   内置预览
                 </AppContextMenuItem>
               )}
-              <AppContextMenuItem icon={<ExternalLink size={14} strokeWidth={1.6} />} onClick={() => openSystemPath(ctxMenu.fullPath)}>
+              <AppContextMenuItem icon={<ExternalLink size={14} strokeWidth={1.6} />} onClick={() => openResolvedFile(ctxMenu.rawPath, undefined, 'system')}>
                 系统默认程序打开
               </AppContextMenuItem>
               {supportsSystemExplorerOpen() && (
-                <AppContextMenuItem icon={<FolderOpen size={14} strokeWidth={1.6} />} onClick={() => revealInExplorer(ctxMenu.fullPath)}>
+                <AppContextMenuItem icon={<FolderOpen size={14} strokeWidth={1.6} />} onClick={() => openResolvedFile(ctxMenu.rawPath, undefined, 'reveal')}>
                   在资源管理器中显示
                 </AppContextMenuItem>
               )}
