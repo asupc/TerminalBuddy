@@ -77,7 +77,7 @@ pub(super) fn extract_user_request(raw: &str) -> String {
     if let Some(start) = raw.find("<USER_REQUEST>") {
         let after = start + "<USER_REQUEST>".len();
         if let Some(rel_end) = raw[after..].find("</USER_REQUEST>") {
-            return raw[after..after + rel_end].trim().to_string();
+            return crate::services::ai_orchestrator_mcp::strip_tb_prompt_envelope(raw[after..after + rel_end].trim());
         }
     }
     let mut cleaned = raw.to_string();
@@ -89,7 +89,7 @@ pub(super) fn extract_user_request(raw: &str) -> String {
     ] {
         cleaned = strip_tag_block(&cleaned, tag);
     }
-    cleaned.trim().to_string()
+    crate::services::ai_orchestrator_mcp::strip_tb_prompt_envelope(cleaned.trim())
 }
 
 fn unquote_if_json_string(raw: &str) -> String {
@@ -570,4 +570,11 @@ mod tests {
         assert_eq!(turn_phase(&join(&[&user, &pre_shell_text, &run_cmd_done, &final_answer])), "idle");
         assert_eq!(last_reply_summary(&join(&[&user, &final_answer])).as_deref(), Some("构建脚本已执行完毕。"));
     }
+    #[test]
+    fn replay_strips_native_acp_envelope_before_restoring_user_text() {
+        let wrapped = crate::services::ai_orchestrator_mcp::wrap_acp_prompt_envelope("用户原文\n第二行", false);
+        assert_eq!(extract_user_request(&wrapped), "用户原文\n第二行");
+        assert_eq!(extract_user_request(&format!("<USER_REQUEST>{wrapped}</USER_REQUEST>")), "用户原文\n第二行");
+    }
+
 }

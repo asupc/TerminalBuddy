@@ -423,6 +423,11 @@ export interface AppState {
 	// 会话式聊天标签（原生会话 / 终端接力）
 	agentTabs: AgentTab[];
 	activeAgentTabKey: string | null;
+	/** 服务端快照派生的委托谱系，保留未打开的中间层，供所有标签关闭入口使用。 */
+	agentSessionParents: Record<string, string>;
+	syncAgentSessionLineage: (sessions: readonly Pick<import("../services/tauri").AiSession, "id" | "delegatedFrom">[]) => void;
+	/** 当前工作区内关闭的派生会话导航行；显式打开会话时清除，不影响后台任务。 */
+	closedAgentSessionIds: Record<string, true>;
 	openAgentTab: (tab: AgentTab) => void;
 	/** 仅追加标签、不切换焦点：用于其他端新建会话时在后台补开标签。 */
 	addAgentTab: (tab: AgentTab) => void;

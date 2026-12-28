@@ -109,9 +109,15 @@ fn restart_pending_after_retire(cell: &Arc<Cell>) -> Result<()> {
 }
 
 /// 常驻进程空闲后持续检查队列，覆盖结算事件之后才到达的新消息。
+fn take_pending_for_acp(cell: &Cell) -> Result<Option<PendingInput>> {
+    take_pending_when_ready(cell, true)
+}
 fn take_pending_if_idle(cell: &Cell) -> Result<Option<PendingInput>> {
+    take_pending_when_ready(cell, false)
+}
+fn take_pending_when_ready(cell: &Cell, between_acp_turns: bool) -> Result<Option<PendingInput>> {
     let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-    if data.status != "idle" || data.pending_inputs.is_empty() || data.queue_paused { return Ok(None); }
+    if !(data.status == "idle" || between_acp_turns && data.status == "running") || data.pending_inputs.is_empty() || data.queue_paused { return Ok(None); }
     let before = data.clone();
     let next = begin_pending_turn(&mut data);
     if let Err(error) = persist_data(cell, &data) { *data = before; return Err(error); }
@@ -907,21 +913,27 @@ fn take_pending_for_claude(cell: &Cell, stdin: &mut impl Write) -> Result<Option
 }
 /// Claude `--append-system-prompt` 入参：Windows 下 CLI 常为 .cmd，经 `cmd.exe /D /C` 转发时
 /// 参数内换行会被当作命令结束符，导致提示词被截断、后续 `--resume` 等参数整段丢失；因此压成单行。
-fn claude_append_system_prompt_arg() -> String {
+fn claude_append_system_prompt_arg(delegated: bool) -> String {
+    let instructions = crate::services::ai_orchestrator_mcp::orchestration_instructions(delegated);
     #[cfg(windows)]
-    { crate::services::ai_orchestrator_mcp::TB_ORCHESTRATION_INSTRUCTIONS.replace("\r\n", " ").replace(['\r', '\n'], " ") }
+    { instructions.replace("\r\n", " ").replace(['\r', '\n'], " ") }
     #[cfg(not(windows))]
-    { crate::services::ai_orchestrator_mcp::TB_ORCHESTRATION_INSTRUCTIONS.to_string() }
+    { instructions.to_string() }
 }
 
 #[cfg(test)]
 mod claude_launch_args_tests {
     #[test]
     fn append_system_prompt_arg_keeps_all_rules_without_newlines_on_windows() {
-        let prompt = super::claude_append_system_prompt_arg();
-        assert!(prompt.contains("tb_capabilities") && prompt.contains("tb_delegate_task"));
-        if cfg!(windows) {
-            assert!(!prompt.contains('\n') && !prompt.contains('\r'), "Windows 入参不得含换行");
+        for delegated in [false, true] {
+            let prompt = super::claude_append_system_prompt_arg(delegated);
+            let instructions = crate::services::ai_orchestrator_mcp::orchestration_instructions(delegated);
+            if cfg!(windows) {
+                assert!(!prompt.contains('\n') && !prompt.contains('\r'), "Windows 入参不得含换行");
+                assert_eq!(prompt, instructions.replace("\r\n", " ").replace(['\r', '\n'], " "));
+            } else {
+                assert_eq!(prompt, instructions);
+            }
         }
     }
 }
@@ -1037,7 +1049,7 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
                 if super::atomic_file::atomic_write_private(&cfg_path, &bytes).is_ok() {
                     command.arg("--mcp-config").arg(&cfg_path);
                     _mcp_cfg_guard = Some(TempMcpConfigGuard(cfg_path));
-                    command.arg("--append-system-prompt").arg(claude_append_system_prompt_arg());
+                    command.arg("--append-system-prompt").arg(claude_append_system_prompt_arg(session.delegated_from.is_some()));
                 }
             }
         }
@@ -1065,7 +1077,7 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
             let q = |s: &str| serde_json::to_string(s).unwrap_or_default();
             command.args(["-c", &format!("mcp_servers.tb_orchestrator.url={}", q(url))]);
             command.args(["-c", &format!("mcp_servers.tb_orchestrator.http_headers.Authorization={}", q(&format!("Bearer {}", mcp_grant.token())))]);
-            command.args(["-c", &format!("developer_instructions={}", q(crate::services::ai_orchestrator_mcp::TB_ORCHESTRATION_INSTRUCTIONS))]);
+            command.args(["-c", &format!("developer_instructions={}", q(crate::services::ai_orchestrator_mcp::orchestration_instructions(session.delegated_from.is_some())))]);
         }
         // 新旧对话均优先使用普通模式的标准提问工具；动态工具仅作补充。
         command.args(["-c", "features.default_mode_request_user_input=true"]).arg("app-server");

@@ -17,6 +17,7 @@ export function useAgentSessionCreatedSync() {
       if (disposed) return;
       const session = frame?.session;
       if (!session?.id) return;
+      useAppStore.getState().syncAgentSessionLineage([session]);
       // 委托子会话默认不在标签栏独立铺开，由 Mission HUD / 抽屉 / 左侧归组入口打开。
       if (session.hiddenInList && session.delegatedFrom) return;
       const store = useAppStore.getState();

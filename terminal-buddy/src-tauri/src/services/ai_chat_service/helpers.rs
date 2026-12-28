@@ -20,6 +20,7 @@ fn run_acp(
     let mut resume_request: Option<u64> = None;
     let mut new_request: Option<u64> = None;
     let mut prompt_request: Option<u64> = None;
+    let mut prompt_input_id = prompt.map(|p| p.request_id.clone());
     let mut session_id: Option<String> = None;
     let mut queued_prompts: std::collections::VecDeque<PendingInput> = match prompt {
         Some(pending) => std::collections::VecDeque::from([pending.clone()]),
@@ -42,7 +43,7 @@ fn run_acp(
     let wrap_first_prompt = |text: &str, pending_flag: &mut bool| -> String {
         if *pending_flag {
             *pending_flag = false;
-            crate::services::ai_orchestrator_mcp::wrap_acp_prompt_envelope(text)
+            crate::services::ai_orchestrator_mcp::wrap_acp_prompt_envelope(text, session.delegated_from.is_some())
         } else {
             text.to_string()
         }
@@ -148,7 +149,7 @@ fn run_acp(
                         });
                         Some(pending)
                     }
-                    None => take_pending_if_idle(cell)?,
+                    None => take_pending_for_acp(cell)?,
                 }
             } else {
                 None
@@ -167,6 +168,7 @@ fn run_acp(
                 let req_id = alloc_id();
                 write_json(stdin, acp::session_prompt_request(req_id, sid, &prompt_text, &next.images)?)?;
                 prompt_request = Some(req_id);
+                prompt_input_id = Some(next.request_id.clone());
                 idle_since = None;
                 turn_progress = Instant::now();
             } else if idle_since.is_none() {
@@ -288,6 +290,7 @@ fn run_acp(
                     let req_id = alloc_id();
                     write_json(stdin, acp::session_prompt_request(req_id, &sid, &wrap_first_prompt(&pending.text, &mut envelope_pending), &pending.images)?)?;
                     prompt_request = Some(req_id);
+                    prompt_input_id = Some(pending.request_id.clone());
                     idle_since = None;
                     turn_progress = Instant::now();
                 }
@@ -336,6 +339,7 @@ fn run_acp(
                     let prompt_text = wrap_first_prompt(&prompt_text, &mut envelope_pending);
                     write_json(stdin, acp::session_prompt_request(req_id, &sid, &prompt_text, &pending.images)?)?;
                     prompt_request = Some(req_id);
+                    prompt_input_id = Some(pending.request_id.clone());
                     idle_since = None;
                     turn_progress = Instant::now();
                 }
@@ -378,7 +382,10 @@ fn run_acp(
                         usage::finish_turn(&mut data);
                         data.approvals.clear();
                         for item in data.messages.iter_mut() { item.tool_running = false; }
-                        data.status = "idle".into();
+                        let more = !queued_prompts.is_empty()
+                            || active_request_id(&data).is_some_and(|id| Some(id) != prompt_input_id.as_deref())
+                            || (!data.queue_paused && !data.pending_inputs.is_empty());
+                        data.status = if more { "running" } else { "idle" }.into();
                         touch(&mut data);
                         data.result_revision = data.revision;
                     }

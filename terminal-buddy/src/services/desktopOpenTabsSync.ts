@@ -77,7 +77,11 @@ export function createDesktopOpenTabsSync(deps: DesktopOpenTabsSyncDeps) {
 }
 
 const defaultSync = createDesktopOpenTabsSync({
-  listSessions: aiSessionList,
+  listSessions: async () => {
+    const sessions = await aiSessionList();
+    useAppStore.getState().syncAgentSessionLineage(sessions);
+    return sessions;
+  },
   getOpenSessionIds: () => new Set(
     useAppStore.getState().agentTabs
       .filter((tab): tab is NativeAgentTab => tab.shape === 'native')

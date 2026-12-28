@@ -466,6 +466,7 @@ struct PersistedAiSession<'a> {
     thread_id: &'a Option<String>,
     request_ids: &'a [String],
     agent_selection_requests: &'a HashMap<String, Vec<AgentSelection>>,
+    delegation_contexts: &'a HashMap<String, AiDelegationContext>,
     pending_inputs: &'a [PendingInput],
     #[serde(skip_serializing_if = "is_false_ref")]
     queue_paused: bool,
@@ -525,6 +526,7 @@ impl<'a> From<&'a AiSession> for PersistedAiSession<'a> {
             thread_id: &data.thread_id,
             request_ids: &data.request_ids,
             agent_selection_requests: &data.agent_selection_requests,
+            delegation_contexts: &data.delegation_contexts,
             pending_inputs: &data.pending_inputs,
             queue_paused: data.queue_paused,
             slash_catalog: &data.slash_catalog,
@@ -918,7 +920,7 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
         project_path: effective_project_path, model: initial_model, reasoning_effort: input.reasoning_effort,
         status: "idle".into(), messages: Vec::new(), approvals: Vec::new(), error: None,
         usage: Some(usage::initial()), usage_checkpoint: None,
-        created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), agent_selection_requests: Default::default(), pending_inputs: Vec::new(), queue_paused: false,
+        created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), agent_selection_requests: Default::default(), delegation_contexts: Default::default(), pending_inputs: Vec::new(), queue_paused: false,
         slash_catalog, todos: Vec::new(), agents: Vec::new(), thinking: None, prompt_suggestion: None, compactions: 0, desktop_open: false, config_options: initial_config_options,
         plan_mode: input.plan_mode, permission_mode, pending_handoff_context: None, forked_from: None, worktree: worktree_info, fork_from_thread_id: None, turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false, };
     Ok(data)

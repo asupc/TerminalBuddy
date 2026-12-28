@@ -16,8 +16,21 @@ pub const MCP_SERVER_NAME: &str = "tb-orchestrator";
 pub const MAX_DELEGATION_DEPTH: u32 = 2;
 pub const WAKE_INLINE_MAX_BYTES: usize = 16_000;
 
-/// 精简编排指令模板（< 1,800 UTF-8 字节，远低于 Codex developer_instructions 上限）。
-pub const TB_ORCHESTRATION_INSTRUCTIONS: &str = "你是多引擎编排主控。普通单引擎编码无需编排工具；同引擎轻量探索用原生子代理。\n用户用 agent:<引擎>(/<模型>)? 或点名 Claude / Codex / Antigravity 执行阶段任务时：\n1. 每次派发前先调 tb_capabilities，严格遵守 requestedTargets 中用户固定的引擎、供应商、模型和思考强度，禁止替换；未指定时按可用目录选择。\n2. 调 tb_delegate_task 派发，task 须自包含（子会话不继承父历史，写清目标、方案、涉及文件与验收标准），默认 mode=\"async\"。\n3. 严禁轮询 tb_task_status 或 sleep 等待；按返回 next 直接结束本回合，子任务完成后系统会自动唤醒本会话。\n4. 审核用 role=\"review\" 新建任务；让原实施子会话返工用 tb_session_send 向 childSessionId 续发。\n5. 若你已是委托子会话，专注完成当前任务，不得再次派发子任务（深度限制会自动拦截）。";
+/// 精简主控指令（< 1,800 UTF-8 字节）；仅编排任务进入只派发模式，普通对话保持原行为。
+pub const TB_ORCHESTRATION_INSTRUCTIONS: &str = r#"普通聊天和单引擎任务保持原行为。用户用 agent:<引擎>(/<模型>)? 或点名 Claude / Codex / Antigravity 执行阶段任务、继续已有委托任务或收到 delegation_result 后，进入多代理编排：
+1. 主会话只负责拆分派发、依赖调度、状态跟踪和简短转述；不亲自读源码、改文件、运行命令、深入分析报告或编写交付报告。具体工作一律交给子代理。
+2. 每次派发前调 tb_capabilities，严格遵守 requestedTargets 固定的引擎、供应商、模型和思考强度，禁止替换；未指定时按目录选择。
+3. 用 tb_delegate_task 创建独立子会话，默认 mode="async"。task 必须自包含：原始目标与约束、当前阶段、已完成/未完成事项、前置结果及 sessionId、文件/分支范围、验证证据、风险和验收标准；子代理不继承父历史。
+4. 收到结果只做调度判断；结果分析、整合、返工、验证、审核及交付报告等后续工作均派给新子代理，保留用户显式指定的各引擎配置；未指定时沿用首次主会话配置（非前一子代理）；以 requestedTargets 为准，审核用 role="review"。长报告交新子代理用 tb_session_read 按需读取。tb_session_send 仅补充尚在运行的任务，不用于已结束任务续跑或分配新阶段。
+5. 不轮询 tb_task_status，不 sleep 等待；派发后按 next 结束回合，系统会自动回流状态。依赖未齐时等待，不重复派发；无需后续工作时简短转述结果并结束，禁止无限创建任务。失败或需用户决策时报告阻塞，不绕过审批。"#;
+
+/// 执行子会话不继承主控的只派发职责，避免把实际工作继续转派出去。
+pub const TB_DELEGATED_EXECUTOR_INSTRUCTIONS: &str = r#"你是委托执行子代理，不是编排主控。亲自完成当前任务书中的工作（按授权读取源码、修改文件、分析、测试或撰写报告），不得再次派发子代理，也不得把执行工作交回主会话。
+完成后报告结论、修改文件、验证证据、未解决问题及后续建议；后续阶段由主会话另派新子代理。需要前置报告时可按任务书中的 sessionId 用 tb_session_read 读取。不轮询、不等待其他任务，不绕过权限审批；信息不足或执行失败时如实报告阻塞。"#;
+
+pub fn orchestration_instructions(delegated: bool) -> &'static str {
+    if delegated { TB_DELEGATED_EXECUTOR_INSTRUCTIONS } else { TB_ORCHESTRATION_INSTRUCTIONS }
+}
 
 static MCP_PORT: AtomicU16 = AtomicU16::new(0);
 
@@ -148,20 +161,21 @@ fn sha256_hex16(text: &str) -> String {
     hex::encode(&digest[..8])
 }
 
-pub fn tb_instructions_signature() -> String {
-    sha256_hex16(TB_ORCHESTRATION_INSTRUCTIONS)
+fn tb_instructions_signature(instructions: &str) -> String {
+    sha256_hex16(instructions)
 }
 
 /// Antigravity 首轮 prompt 信封：`<user_request>` 必须前置（agy 压缩只保留开头），末尾带签名供剥离。
-pub fn wrap_acp_prompt_envelope(prompt: &str) -> String {
+pub fn wrap_acp_prompt_envelope(prompt: &str, delegated: bool) -> String {
+    let instructions = orchestration_instructions(delegated);
     format!(
         "<user_request>\n{prompt}\n</user_request>\n\n<tb_orchestration_instructions>\n{}\n\n[TB {}]\n</tb_orchestration_instructions>",
-        TB_ORCHESTRATION_INSTRUCTIONS,
-        tb_instructions_signature(),
+        instructions,
+        tb_instructions_signature(instructions),
     )
 }
 
-/// 仅当尾部签名与当前指令指纹匹配时才剥离信封，绝不误伤用户手写的相似标签。
+/// 仅当尾部签名与信封内指令指纹匹配时才剥离信封，绝不误伤用户手写的相似标签。
 pub fn strip_tb_prompt_envelope(text: &str) -> String {
     let trailer_marker = "\n\n<tb_orchestration_instructions>\n";
     let Some(trailer_idx) = text.rfind(trailer_marker) else { return text.to_string() };
@@ -170,12 +184,12 @@ pub fn strip_tb_prompt_envelope(text: &str) -> String {
     let Some(user_inner) = head.strip_prefix("<user_request>\n").and_then(|s| s.strip_suffix("\n</user_request>")) else {
         return text.to_string();
     };
-    let expected_suffix = format!("\n\n[TB {}]\n</tb_orchestration_instructions>", tb_instructions_signature());
-    if trailer == TB_ORCHESTRATION_INSTRUCTIONS || trailer.ends_with(&expected_suffix) && trailer.starts_with(TB_ORCHESTRATION_INSTRUCTIONS) {
-        user_inner.to_string()
-    } else {
-        text.to_string()
+    // 验证信封自带指令的指纹，而非仅接受当前版本常量；旧会话也能安全剥离。
+    if let Some((instructions, suffix)) = trailer.rsplit_once("\n\n[TB ") {
+        let expected = format!("{}]\n</tb_orchestration_instructions>", tb_instructions_signature(instructions));
+        if suffix == expected { return user_inner.to_string(); }
     }
+    text.to_string()
 }
 
 pub fn acp_orchestrator_mcp_server(token: &str) -> Option<Value> {
@@ -256,7 +270,7 @@ pub fn tools_list_value() -> Value {
             },
             {
                 "name": "tb_session_send",
-                "description": "向本父会话名下的委托子会话发送续跑指令",
+                "description": "仅向运行中的委托子会话补充信息；已结束任务的后续工作须新建派发",
                 "inputSchema": {
                     "type": "object",
                     "required": ["sessionId", "text"],
@@ -358,7 +372,14 @@ pub fn execute_tool(grant: &McpSessionGrant, name: &str, args: &Value) -> (Value
                 Ok(Some(child_id)) => match crate::services::ai_chat_service::delegated_child_snapshot(&child_id, &grant.owner) {
                     Ok(snap) => {
                         if is_terminal_child_status(&snap.status) {
-                            let _ = crate::services::ai_chat_service::delegate_ack_result(&child_id, &grant.owner, false);
+                            match crate::services::ai_chat_service::adopt_inline_delegation_result(&child_id, &grant.session_id, &grant.owner) {
+                                Ok(true) => { let _ = crate::services::ai_chat_service::delegate_ack_result(&child_id, &grant.owner, false); }
+                                Ok(false) => { let _ = crate::services::ai_chat_service::delegate_upgrade_wake_async(&child_id, &grant.owner); }
+                                Err(error) => {
+                                    let _ = crate::services::ai_chat_service::delegate_upgrade_wake_async(&child_id, &grant.owner);
+                                    return err_tool("followup_context_unavailable", error);
+                                }
+                            }
                         }
                         let next = if is_terminal_child_status(&snap.status) {
                             "子任务已结束，无需再次轮询。"
@@ -471,9 +492,9 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
         }
     }
 
-    // 账号级并发限流保护（默认每个供应商最多 3 个同时运行的委托子会话），在 create_lock 内原子校验。
+    // 账号级并发限流保护（默认每个供应商最多 30 个同时运行的委托子会话），在 create_lock 内原子校验。
     let max_concurrency: usize = std::env::var("TERMINAL_BUDDY_DELEGATE_MAX_CONCURRENCY")
-        .ok().and_then(|v| v.parse().ok()).filter(|n| *n >= 1).unwrap_or(3);
+        .ok().and_then(|v| v.parse().ok()).filter(|n| *n >= 1).unwrap_or(30);
     let effort = bound_effort.filter(|s| !s.trim().is_empty());
 
     let created = match crate::services::ai_chat_service::create_delegated_child(
@@ -528,6 +549,21 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
     loop {
         if let Ok(snap) = crate::services::ai_chat_service::delegated_child_snapshot(&child_id, &grant.owner) {
             if snap.status == "completed" || snap.status == "failed" || snap.status == "stopped" {
+                match crate::services::ai_chat_service::adopt_inline_delegation_result(&child_id, &grant.session_id, &grant.owner) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let _ = crate::services::ai_chat_service::delegate_upgrade_wake_async(&child_id, &grant.owner);
+                        return ok_tool(json!({
+                            "taskId": task_id, "childSessionId": child_id, "status": snap.status,
+                            "hasPendingApproval": false,
+                            "next": "主会话执行上下文已变化，已改为独立异步回流；请按回流消息的 requestedTargets 派发后续新子代理，结束当前回合，不轮询。",
+                        }));
+                    }
+                    Err(error) => {
+                        let _ = crate::services::ai_chat_service::delegate_upgrade_wake_async(&child_id, &grant.owner);
+                        return err_tool("followup_context_unavailable", error);
+                    }
+                }
                 let _ = crate::services::ai_chat_service::delegate_ack_result(&child_id, &grant.owner, false);
                 return ok_tool(json!({
                     "taskId": task_id,
@@ -535,7 +571,7 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
                     "status": snap.status,
                     "summary": snap.summary.map(|s| truncate_chars(&s, 1_800)),
                     "hasPendingApproval": false,
-                    "next": "子任务已直接返回结果，不会再触发重复唤醒。",
+                    "next": "子任务已直接返回结果，不会重复唤醒；后续新子代理须沿用初始主控配置，先调 tb_capabilities 并遵守 requestedTargets。",
                 }));
             }
             if snap.has_pending_approval {
@@ -564,6 +600,19 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
     }))
 }
 
+fn session_lineage_root(id: &str, owner: &str) -> Option<String> {
+    let mut cursor = id.to_string();
+    let mut visited = std::collections::HashSet::new();
+    for _ in 0..=MAX_DELEGATION_DEPTH {
+        if !visited.insert(cursor.clone()) { return None; }
+        match crate::services::ai_chat_service::delegated_parent_id_of(&cursor, owner).ok()? {
+            Some(parent) => cursor = parent,
+            None => return Some(cursor),
+        }
+    }
+    None
+}
+
 fn handle_session_read(grant: &McpSessionGrant, args: &Value) -> (Value, bool) {
     let session_id = args["sessionId"].as_str().unwrap_or("").trim();
     if session_id.is_empty() { return err_tool("invalid_argument", "sessionId 不能为空"); }
@@ -573,20 +622,18 @@ fn handle_session_read(grant: &McpSessionGrant, args: &Value) -> (Value, bool) {
         Ok(t) => t,
         Err(e) => return err_tool("session_forbidden", format!("会话不存在或无权限读取：{e}")),
     };
-    let norm = |p: &str| crate::services::PathService::normalize_child_process_path_str(p);
-    let same_project = norm(&target.project_path) == norm(&grant.project_path);
-    let mut same_lineage = session_id == grant.session_id;
-    if !same_lineage {
-        let mut cursor = target.delegated_from.as_ref().map(|o| o.parent_session_id.clone());
-        for _ in 0..=MAX_DELEGATION_DEPTH {
-            let Some(pid) = cursor else { break; };
-            if pid == grant.session_id {
-                same_lineage = true;
-                break;
-            }
-            cursor = crate::services::ai_chat_service::delegated_parent_id_of(&pid, &grant.owner).ok().flatten();
-        }
-    }
+    let source = match crate::services::ai_chat_service::delegated_session_core(&grant.session_id, &grant.owner) {
+        Ok(source) => source,
+        Err(e) => return err_tool("session_forbidden", e),
+    };
+    let project = |session: &crate::models::ai_chat::AiSession| {
+        crate::services::PathService::normalize_child_process_path_str(
+            session.worktree.as_ref().map(|w| w.origin_repo.as_str()).unwrap_or(&session.project_path))
+    };
+    let same_project = project(&target) == project(&source);
+    let same_lineage = session_lineage_root(session_id, &grant.owner)
+        .zip(session_lineage_root(&grant.session_id, &grant.owner))
+        .is_some_and(|(target, source)| target == source);
     if !same_project && !same_lineage {
         return err_tool("session_forbidden", "仅允许读取同一项目目录或同一委托谱系下的会话");
     }
@@ -622,36 +669,18 @@ fn handle_session_send(grant: &McpSessionGrant, args: &Value) -> (Value, bool) {
     if session_id.is_empty() || text.is_empty() {
         return err_tool("invalid_argument", "sessionId 与 text 均不能为空");
     }
-    let child = match crate::services::ai_chat_service::delegated_session_core(session_id, &grant.owner) {
-        Ok(c) => c,
-        Err(e) => return err_tool("session_forbidden", e),
-    };
-    let Some(origin) = child.delegated_from.as_ref().filter(|o| o.parent_session_id == grant.session_id) else {
-        return err_tool("session_forbidden", "仅允许向当前父会话派生的委托子会话续发指令");
-    };
-    let task_id = origin.task_id.clone();
-    if child.status == "approval" || !child.approvals.is_empty() {
-        return err_tool("child_waiting_approval", "子会话当前正在等待用户审批或结构化提问作答，普通续发消息无法解除审批阻塞；请提醒用户在顶部看板或抽屉内点击「去审批」处理。");
-    }
-    // 必须先 send() 让子会话进入 running 态，再重新打开 result_acked=false，避免旧 idle 态立刻误唤醒父会话。
-    match crate::services::ai_chat_service::send(session_id, &grant.owner, crate::models::ai_chat::SendAiMessage {
-        text: text.to_string(),
-        request_id: Uuid::new_v4().to_string(),
-        steer: true,
-        images: Vec::new(),
-        target_handoff: None, agent_selections: Vec::new(),
-    }) {
-        Ok(snap) => {
-            if let Err(e) = crate::services::ai_chat_service::delegate_rearm_wake(session_id, &grant.owner) {
-                return err_tool("rearm_failed", e);
-            }
-            ok_tool(json!({
-                "taskId": task_id,
-                "status": snap.status,
-                "next": "已发送续跑指令并重新挂载完成唤醒，完成后将自动唤醒本会话，请勿轮询。",
-            }))
-        }
-        Err(e) => err_tool("send_failed", e),
+    use crate::services::ai_chat_service::DelegatedContextError;
+    match crate::services::ai_chat_service::supplement_delegated_context(session_id, &grant.session_id, &grant.owner, text) {
+        Ok((task_id, status)) => ok_tool(json!({
+            "taskId": task_id,
+            "status": status,
+            "next": "已向运行中任务补充信息，完成后将自动唤醒本会话，请勿轮询；后续阶段须另建子代理。",
+        })),
+        Err(DelegatedContextError::Forbidden(message)) => err_tool("session_forbidden", message),
+        Err(DelegatedContextError::WaitingApproval) => err_tool("child_waiting_approval", "子会话当前正在等待用户审批或结构化提问作答，普通补充消息无法解除审批阻塞；请提醒用户在顶部看板或抽屉内点击「去审批」处理。"),
+        Err(DelegatedContextError::Finished) => err_tool("child_task_finished", "该委托子任务已结束；请用 tb_delegate_task 创建新子代理处理后续工作，并在任务书中携带原始目标、前置结果及 sessionId，不得复用已结束的子会话续跑。"),
+        Err(DelegatedContextError::NotRunning) => err_tool("child_not_running", "子会话当前未在运行或正在停止，不能补充信息；请跟踪状态，后续工作另建子代理。"),
+        Err(DelegatedContextError::SendFailed(message)) => err_tool("send_failed", message),
     }
 }
 
@@ -692,14 +721,45 @@ mod tests {
     }
 
     #[test]
+    fn orchestration_roles_keep_dispatch_and_execution_separate() {
+        let dispatcher = orchestration_instructions(false);
+        assert_eq!(dispatcher, TB_ORCHESTRATION_INSTRUCTIONS);
+        for rule in ["普通聊天和单引擎任务保持原行为", "继续已有委托任务", "主会话只负责", "不亲自读源码", "后续工作均派给新子代理", "requestedTargets", "不轮询", "禁止无限创建任务"] {
+            assert!(dispatcher.contains(rule), "缺少主控约束：{rule}");
+        }
+        let executor = orchestration_instructions(true);
+        assert_eq!(executor, TB_DELEGATED_EXECUTOR_INSTRUCTIONS);
+        assert!(executor.contains("亲自完成当前任务书中的工作"));
+        assert!(executor.contains("不得再次派发子代理"));
+        assert!(!executor.contains("主会话只负责"));
+        for instructions in [dispatcher, executor] {
+            assert!(instructions.len() < 1_800, "instructions 字节数 {}", instructions.len());
+        }
+    }
+
+    #[test]
     fn acp_envelope_roundtrip_strips_instructions_cleanly() {
-        assert!(TB_ORCHESTRATION_INSTRUCTIONS.len() < 1_800, "instructions 字节数 {}", TB_ORCHESTRATION_INSTRUCTIONS.len());
         let prompt = "第一行用户正文包含 <user_request> 字样\n第二行 [TB deadbeef] 普通内容 /compact";
-        let wrapped = wrap_acp_prompt_envelope(prompt);
-        assert!(wrapped.starts_with("<user_request>\n"));
-        assert_eq!(strip_tb_prompt_envelope(&wrapped), prompt);
+        for delegated in [false, true] {
+            let instructions = orchestration_instructions(delegated);
+            let wrapped = wrap_acp_prompt_envelope(prompt, delegated);
+            assert!(wrapped.starts_with("<user_request>\n"));
+            assert!(wrapped.contains(instructions));
+            assert_eq!(strip_tb_prompt_envelope(&wrapped), prompt);
+            let tampered = wrapped.replace(&tb_instructions_signature(instructions), "0000000000000000");
+            assert_eq!(strip_tb_prompt_envelope(&tampered), tampered, "错误签名不得剥离");
+        }
         assert_eq!(strip_tb_prompt_envelope("<user_request>\n伪造\n</user_request>\n\n<tb_orchestration_instructions>\nx\n\n[TB 0000000000000000]\n</tb_orchestration_instructions>"),
             "<user_request>\n伪造\n</user_request>\n\n<tb_orchestration_instructions>\nx\n\n[TB 0000000000000000]\n</tb_orchestration_instructions>");
         assert_eq!(strip_tb_prompt_envelope("普通用户正文 /plan"), "普通用户正文 /plan");
     }
+    #[test]
+    fn old_instruction_fingerprint_is_verified_from_envelope_body() {
+        let old = "历史版本主控规则";
+        let wrapped = format!("<user_request>\n原始用户问题\n</user_request>\n\n<tb_orchestration_instructions>\n{old}\n\n[TB {}]\n</tb_orchestration_instructions>", tb_instructions_signature(old));
+        assert_eq!(strip_tb_prompt_envelope(&wrapped), "原始用户问题");
+        let tampered = wrapped.replace(old, "修改后的规则");
+        assert_eq!(strip_tb_prompt_envelope(&tampered), tampered);
+    }
+
 }

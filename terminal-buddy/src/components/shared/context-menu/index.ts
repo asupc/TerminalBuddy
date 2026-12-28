@@ -1,5 +1,6 @@
 export {
   AppContextMenu,
+  AppContextMenuScope,
   AppContextMenuItem,
   AppContextMenuSeparator,
   AppContextMenuLabel,

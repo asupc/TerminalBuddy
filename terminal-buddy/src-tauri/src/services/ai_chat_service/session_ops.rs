@@ -116,7 +116,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         status: "idle".into(), messages, approvals: Vec::new(), error: None,
         usage: Some(initial_usage), usage_checkpoint: None,
         created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
-        owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), agent_selection_requests: Default::default(), pending_inputs: Vec::new(),
+        owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), agent_selection_requests: Default::default(), delegation_contexts: Default::default(), pending_inputs: Vec::new(),
         slash_catalog, todos, agents: Vec::new(), thinking: None, prompt_suggestion: None, compactions: 0, desktop_open: false, config_options: resume_config_options, queue_paused: false,
         plan_mode: input.plan_mode, permission_mode: initial_permission, pending_handoff_context: None, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false, };
     seed_context_window(&mut data);
@@ -494,13 +494,13 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
     };
     let selection = super::ai_catalog_service::selection(&data.provider, Some(effective_provider_id), Some(&normalized_model))?;
     let (to_provider, to_name) = selection.ok_or("所选供应商无效，请刷新后重新选择")?;
-    if data.provider_id.as_deref() == Some(to_provider.as_str()) && data.model.as_deref() == model_opt.as_deref() {
+    if data.provider_id.as_deref().unwrap_or(&format!("default:{}", data.provider)) == to_provider.as_str() && data.model.as_deref() == model_opt.as_deref() {
         return Ok(data.clone());
     }
     let same_agy_account = data.provider == "antigravity"
         && data.provider_id.as_deref().unwrap_or("default:antigravity") == to_provider.as_str();
     let same_claude_provider = data.provider == "claude"
-        && data.provider_id.as_deref() == Some(to_provider.as_str());
+        && data.provider_id.as_deref().unwrap_or(&format!("default:{}", data.provider)) == to_provider.as_str();
     let is_idle_now = data.status == "idle" && data.pending_inputs.is_empty();
     let before = data.clone();
     let mut agy_bg_refresh: Option<(String, Option<String>)> = None;
@@ -993,7 +993,7 @@ pub fn send_result(id: &str, owner: &str, input: SendAiMessage, compact: bool) -
     if input.target_handoff.is_some() && !input.agent_selections.is_empty() { return Err("同一条消息不能同时交接和配置派发目标".into()); }
     let cell = load(id, owner)?;
     let request_id = input.request_id.clone();
-    let outcome = send_locked(id, owner, &cell, input, compact);
+    let outcome = send_locked(id, owner, &cell, input, compact, None);
     emit_update(&cell);
     outcome.map(|session| SendAiMessageResult { session, request_id })
 }
@@ -1036,11 +1036,19 @@ fn apply_turn_handoff(id: &str, owner: &str, target: &TurnHandoffTarget) -> Resu
 pub fn send(id: &str, owner: &str, input: SendAiMessage) -> Result<AiSession> {
     if input.target_handoff.is_some() && !input.agent_selections.is_empty() { return Err("同一条消息不能同时交接和配置派发目标".into()); }
     let cell = load(id, owner)?;
-    let outcome = send_locked(id, owner, &cell, input, false);
+    let outcome = send_locked(id, owner, &cell, input, false, None);
     emit_update(&cell);
     outcome
 }
-fn send_locked(id: &str, owner: &str, cell: &Arc<Cell>, input: SendAiMessage, compact: bool) -> Result<AiSession> {
+/// 只供服务端结果回流使用，客户端无法通过消息正文伪造固定配置或交接上下文。
+fn send_delegation_result(id: &str, owner: &str, input: SendAiMessage, context: Option<AiDelegationContext>) -> Result<AiSession> {
+    let cell = load(id, owner)?;
+    let outcome = send_locked(id, owner, &cell, input, false, context);
+    emit_update(&cell);
+    outcome
+}
+
+fn send_locked(id: &str, owner: &str, cell: &Arc<Cell>, input: SendAiMessage, compact: bool, context: Option<AiDelegationContext>) -> Result<AiSession> {
     let SendAiMessage { text, request_id, steer, agent_selections, images: draft_images, target_handoff } = input;
     if text.trim().is_empty() && draft_images.is_empty() { return Err("消息不能为空".into()); }
     Uuid::parse_str(&request_id).map_err(|_| "消息请求标识无效")?;
@@ -1065,11 +1073,22 @@ fn send_locked(id: &str, owner: &str, cell: &Arc<Cell>, input: SendAiMessage, co
     let idle_delivery = matches!(data.status.as_str(), "idle" | "forceStopped") && data.pending_inputs.is_empty();
     if let Some(worker) = control.as_ref().filter(|_| data.status != "stopping" && (steer || idle_delivery)) {
         // forceStopped 只是给客户端看的终止结果；旧 worker 已被摘除，这里不会命中。
-        return deliver_now(&cell, &mut data, &worker.tx, request_id, text, images, agent_selections, compact);
+        let has_context = context.is_some();
+        let previous_context = context.and_then(|context| data.delegation_contexts.insert(request_id.clone(), context));
+        let outcome = deliver_now(&cell, &mut data, &worker.tx, request_id.clone(), text, images, agent_selections, compact);
+        if outcome.is_err() && has_context {
+            match previous_context {
+                Some(context) => { data.delegation_contexts.insert(request_id, context); }
+                None => { data.delegation_contexts.remove(&request_id); }
+            }
+            let _ = persist_data(&cell, &data);
+        }
+        return outcome;
     }
     if control.is_some() {
         // 执行期间只入队，当前回合结束后由 worker 直接写入同一个 CLI 进程，不需要 --resume。
         let before = data.clone();
+        if let Some(context) = context { data.delegation_contexts.insert(request_id.clone(), context); }
         bind_agent_selections(&mut data, &request_id, agent_selections);
         data.request_ids.push(request_id.clone());
         data.pending_inputs.push(PendingInput { text, request_id, images });
@@ -1079,6 +1098,7 @@ fn send_locked(id: &str, owner: &str, cell: &Arc<Cell>, input: SendAiMessage, co
         return Ok(snapshot);
     }
     let before = data.clone();
+    if let Some(context) = context { data.delegation_contexts.insert(request_id.clone(), context); }
     bind_agent_selections(&mut data, &request_id, agent_selections);
     data.request_ids.push(request_id.clone());
     // 新消息进队尾，先启动队首：中断/出错后保留的排队消息仍按用户发送顺序执行。
@@ -1164,9 +1184,11 @@ fn flush_all_locked(cell: &Arc<Cell>, compact: bool) -> Result<AiSession> {
     if data.status == "stopping" || data.status == "forceStopped" { return Err("请发送新消息后再操作排队消息".into()); }
     if data.pending_inputs.is_empty() { return Err("没有排队中的消息".into()); }
     let selections = merged_agent_selections(&data)?;
+    let context = merged_delegation_context(&data)?;
     let before = data.clone();
     let drained: Vec<PendingInput> = data.pending_inputs.drain(..).collect();
     let request_id = if drained.len() == 1 { drained[0].request_id.clone() } else { Uuid::new_v4().to_string() };
+    if let Some(context) = context { data.delegation_contexts.insert(request_id.clone(), context); }
     bind_agent_selections(&mut data, &request_id, selections);
     let text = drained.iter()
         .map(|item| item.text.trim())
@@ -1306,6 +1328,7 @@ fn change_pending_input_with_response(cell: &Cell, request_id: &str, text: Optio
         None => {
             data.pending_inputs.remove(index);
             data.agent_selection_requests.remove(request_id);
+            data.delegation_contexts.remove(request_id);
             if data.pending_inputs.is_empty() {
                 data.queue_paused = false;
             }
@@ -1578,6 +1601,7 @@ pub fn run_command(id: &str, owner: &str, command: &str) -> Result<AiSession> {
             data.provider_threads.clear();
             data.todos.clear();
             data.agents.clear();
+            data.delegation_contexts.clear();
             data.thinking = None;
             data.approvals.clear();
             data.pending_inputs.clear();
@@ -1660,6 +1684,7 @@ pub fn rewind(id: &str, owner: &str, message_id: &str, revert_files: bool) -> Re
     data.turn_checkpoints.retain(|k, _| kept_ids.contains(k));
     data.todos = todos_from_messages(&data.messages);
     data.agents.clear();
+    data.delegation_contexts.clear();
     data.thinking = None;
     data.prompt_suggestion = None;
     data.pending_handoff_context = None;
@@ -1746,7 +1771,7 @@ pub fn fork(id: &str, owner: &str, up_to_message_id: &str) -> Result<AiSession> 
         usage_checkpoint: None,
         owner: owner.into(),
         thread_id: None,
-        request_ids: Vec::new(), agent_selection_requests: Default::default(),
+        request_ids: Vec::new(), agent_selection_requests: Default::default(), delegation_contexts: Default::default(),
         pending_inputs: Vec::new(),
         queue_paused: false,
         slash_catalog: parent.slash_catalog.clone(),

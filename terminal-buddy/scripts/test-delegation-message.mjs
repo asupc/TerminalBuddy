@@ -64,7 +64,9 @@ const { DelegationResultContent } = load(read('DelegationResultContent.tsx'), {
   './ChatMarkdown': { ChatMarkdown }, './delegationMessage': parser,
 });
 const html = renderToStaticMarkup(React.createElement(DelegationResultContent, { parts }));
-assert.match(html, /<details[^>]*open/);
+assert.match(html, /<details\b[^>]*class="agent-delegation-result"/);
+assert.doesNotMatch(html, /<details\b[^>]*\sopen(?:[\s=>])/);
+assert.match(html, /<summary\b[^>]*class="agent-delegation-result-head"/);
 assert.match(html, /子任务委派结果/);
 assert.match(html, /已完成/);
 assert.match(html, /<h2>结果<\/h2>/);
@@ -75,10 +77,21 @@ assert.ok(!html.includes('<delegation_result'));
 const malicious = renderToStaticMarkup(React.createElement(DelegationResultContent, { parts: parse(node('<script>alert(1)</script>')) }));
 assert.ok(!malicious.includes('<script>'));
 assert.match(malicious, /&lt;script&gt;/);
+// 所有状态及同一消息中的多张结果卡片都默认折叠，报告内容保留供用户展开。
+for (const status of ['completed', 'failed', 'stopped', 'cancelled', 'future-status']) {
+  const resultHtml = renderToStaticMarkup(React.createElement(DelegationResultContent, { parts: parse(node('完整报告', status)) }));
+  assert.doesNotMatch(resultHtml, /<details\b[^>]*\sopen(?:[\s=>])/);
+  assert.match(resultHtml, /<summary\b/);
+  assert.ok(resultHtml.includes(statusLabel(status)));
+  assert.ok(resultHtml.includes('完整报告'));
+}
+const multiHtml = renderToStaticMarkup(React.createElement(DelegationResultContent, { parts: parse(`${node()}\n\n${node('失败详情', 'failed')}`) }));
+assert.equal([...multiHtml.matchAll(/<details\b/g)].length, 2);
+assert.doesNotMatch(multiHtml, /<details\b[^>]*\sopen(?:[\s=>])/);
 // 普通 Markdown 走现有渲染器；无 Markdown 的 Skill/文件标签仍保留原组件。
 const rich = load(read('userMessageRich.ts'));
 const Icon = () => React.createElement('span');
-const { UserRichTextBody } = load(read('UserMessageRichContent.tsx'), {
+const { UserRichTextBody, UserMessageRichBlock } = load(read('UserMessageRichContent.tsx'), {
   react: React, 'react/jsx-runtime': jsxRuntime, 'react-dom': { createPortal: () => null },
   'lucide-react': new Proxy({}, { get: () => Icon }),
   '../../services/remoteWorkspace/core': { convertFileSrc: path => path },
@@ -96,5 +109,33 @@ assert.match(tagged, /agent-user-inline-file-tag/);
 const listSource = read('AgentMessageList.tsx');
 assert.ok(listSource.includes("parseUserMessageContent(delegationParts ? '' : text || '', slashCatalog)"));
 assert.ok(listSource.includes('<DelegationResultContent parts={delegationParts}'));
-assert.ok(read('UserMessageRichContent.tsx').includes('if (hasMarkdownFormatting(text))'));
-console.log('PASS: delegation parsing, Markdown detection, safe result cards, statuses, malformed/code examples, and message-list integration');
+assert.ok(listSource.includes('renderText={partText => <UserMessageRichBlock'));
+for (const report of ['```ts\nconst value = 1;', '~~~~text\n未闭合报告', '```inline```\n正文']) {
+  assert.equal(parse(node(report))[0].text, report, '历史截断报告也能识别外层边界');
+}
+const afterUnclosed = parse(`${node('```ts\n截断报告')}\n${node('下一张报告')}`);
+assert.equal(afterUnclosed.filter(part => part.kind === 'result').length, 2);
+for (const text of ['@src/__init__.py', 'foo__bar__baz', 'src/__generated__/test.ts']) assert.equal(hasMarkdownFormatting(text), false);
+for (const text of ['__重点__', '这是 __重点__。']) assert.equal(hasMarkdownFormatting(text), true);
+const numbered = renderToStaticMarkup(React.createElement(UserRichTextBody, {
+  text: '1. agent:claude 检查 @src/__init__.py\n2. 使用 /code-skeleton', slashCatalog: { skills: ['code-skeleton'] },
+}));
+assert.match(numbered, /agent-user-agent-tag/);
+assert.match(numbered, /agent-user-inline-file-tag/);
+assert.match(numbered, /agent-user-skill-tag/);
+assert.match(numbered, /__init__\.py/);
+const ordinary = '> 上一轮问题\n\n[附件: notes.md]\n```\n附件内容\n```\n\n/goal 使用 /code-skeleton 检查 @src/main.ts';
+const mixed = renderToStaticMarkup(React.createElement(DelegationResultContent, {
+  parts: parse(`${ordinary}\n\n${node('/goal 只是报告，不开启目标模式')}`),
+  renderText: text => React.createElement(UserMessageRichBlock, { text, slashCatalog: { skills: ['code-skeleton'] } }),
+}));
+assert.match(mixed, /agent-user-reply-quote/);
+assert.match(mixed, /agent-user-goal-banner/);
+assert.match(mixed, /notes\.md/);
+assert.match(mixed, /agent-user-skill-tag/);
+assert.equal((mixed.match(/agent-user-goal-banner-label/g) ?? []).length, 1, '报告内部 Goal 不参与普通用户语法解析');
+console.log('PASS: delegation parsing, Markdown detection, safe collapsed-by-default result cards, statuses, malformed/code examples, and message-list integration');
+
+const codeLiteral = renderToStaticMarkup(React.createElement(UserRichTextBody, { text: '```ts\nagent:claude @src/main.ts\n```' }));
+assert.match(codeLiteral, /<pre><code/);
+assert.doesNotMatch(codeLiteral, /agent-user-agent-tag|agent-user-inline-file-tag/);

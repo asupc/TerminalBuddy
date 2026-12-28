@@ -1,5 +1,6 @@
 import type { StoreApi } from "zustand";
-import type { AgentTab, AppState } from "../appStore";
+import { nativeAgentTabKey, type AgentTab, type AppState } from "../appStore";
+import { delegatedSessionIds } from "../../utils/delegatedNavigation";
 import { debouncedSaveTabs, flushPendingSaveTabs } from "./sessionsSlice";
 import { aiSessionReleaseProcess } from "../../services/tauri";
 import {
@@ -29,6 +30,19 @@ export const createAgentChatSlice = (
 ): Partial<AppState> => ({
 	agentTabs: [],
 	activeAgentTabKey: null,
+	agentSessionParents: {},
+	closedAgentSessionIds: {},
+	syncAgentSessionLineage: (sessions) => set(state => {
+		let parents = state.agentSessionParents;
+		for (const session of sessions) {
+			const parentId = session.delegatedFrom?.parentSessionId;
+			if (parents[session.id] === parentId) continue;
+			if (parents === state.agentSessionParents) parents = { ...parents };
+			if (parentId) parents[session.id] = parentId;
+			else delete parents[session.id];
+		}
+		return parents === state.agentSessionParents ? state : { agentSessionParents: parents };
+	}),
 	agentDrafts: {},
 	agentDraftSelections: {},
 	setAgentDraftSelections: (key, selections) => set(state => ({ agentDraftSelections: { ...state.agentDraftSelections, [key]: selections } })),
@@ -50,6 +64,9 @@ export const createAgentChatSlice = (
 			}
 			return {
 				agentTabs,
+				closedAgentSessionIds: tab.shape === 'native'
+					? Object.fromEntries(Object.entries(state.closedAgentSessionIds).filter(([id]) => id !== tab.sessionId))
+					: state.closedAgentSessionIds,
 				activeAgentTabKey: tab.key,
 				activeSpecialTab: "agent-chat",
 				tabActivationHistory: recordTabActivation(state.tabActivationHistory, agentChatTabKey(tab.key)),
@@ -66,6 +83,9 @@ export const createAgentChatSlice = (
 			if (state.agentTabs.some((item) => item.key === tab.key)) return state;
 			return {
 				agentTabs: [...state.agentTabs, tab],
+				closedAgentSessionIds: tab.shape === 'native'
+					? Object.fromEntries(Object.entries(state.closedAgentSessionIds).filter(([id]) => id !== tab.sessionId))
+					: state.closedAgentSessionIds,
 				tabActivationHistory: appendBackgroundTab(state.tabActivationHistory, agentChatTabKey(tab.key)),
 			};
 		});
@@ -73,41 +93,43 @@ export const createAgentChatSlice = (
 	},
 
 	closeAgentTab: (key) => {
-		const closing = get().agentTabs.find((item) => item.key === key);
-		set((state) => {
-			if (!state.agentTabs.some((item) => item.key === key)) return state;
-			const agentTabs = state.agentTabs.filter((item) => item.key !== key);
-			const closeUpdate = resolveCloseTabState(state, { agentTabs }, [agentChatTabKey(key)]);
-			// 标签关闭后草稿与待发送图片没有归属，一并清掉，避免内存里残留无主内容。
-			const { [key]: _removedDraft, ...agentDrafts } = state.agentDrafts;
-			const { [key]: _removedSelections, ...agentDraftSelections } = state.agentDraftSelections;
-			const { [key]: _removedDraftImages, ...agentDraftImages } = state.agentDraftImages;
-			const unreadKey = `a:${key}`;
-			let unreadTasks = state.unreadTasks;
-			if (unreadTasks?.[unreadKey]) {
-				unreadTasks = { ...unreadTasks };
-				delete unreadTasks[unreadKey];
-			}
+		const before = get();
+		const closing = before.agentTabs.find(item => item.key === key);
+		const rootId = closing?.shape === 'native' ? closing.sessionId
+			: !closing ? Object.keys(before.agentSessionParents).find(id => nativeAgentTabKey(id) === key) : undefined;
+		if (!closing && !rootId) return;
+		// 同一会话仍有其他标签引用时，仅关闭当前标签；最后一个引用关闭才连同子树关闭。
+		const hasOtherReference = closing?.shape === 'native' && before.agentTabs.some(item =>
+			item.key !== key && item.shape === 'native' && item.sessionId === rootId);
+		const sessionIds = rootId && !hasOtherReference ? delegatedSessionIds(rootId, before.agentSessionParents) : new Set<string>();
+		const closingTabs = before.agentTabs.filter(item => item.key === key || item.shape === 'native' && sessionIds.has(item.sessionId));
+		const keys = new Set([...closingTabs.map(item => item.key), ...Array.from(sessionIds, nativeAgentTabKey)]);
+		const omit = <T,>(record: Record<string, T>, removed: Set<string>): Record<string, T> =>
+			Object.fromEntries(Object.entries(record).filter(([id]) => !removed.has(id)));
+		set(state => {
+			const agentTabs = state.agentTabs.filter(item => !keys.has(item.key));
+			const closeUpdate = resolveCloseTabState(state, { agentTabs }, Array.from(keys, agentChatTabKey));
+			const closedAgentSessionIds = { ...state.closedAgentSessionIds };
+			for (const id of sessionIds) closedAgentSessionIds[id] = true;
 			return {
 				agentTabs,
 				...closeUpdate,
-				agentDrafts,
-				agentDraftSelections,
-				agentDraftImages,
-				unreadTasks,
-				// 标签已关闭，一次性聚焦标记不该继续留着。
-				pendingAgentInputFocusKey:
-					state.pendingAgentInputFocusKey === key ? null : state.pendingAgentInputFocusKey,
+				closedAgentSessionIds,
+				agentDrafts: omit(state.agentDrafts, keys),
+				agentDraftSelections: omit(state.agentDraftSelections, keys),
+				agentDraftImages: omit(state.agentDraftImages, keys),
+				unreadTasks: omit(state.unreadTasks, new Set(Array.from(keys, key => `a:${key}`))),
+				pendingAgentInputFocusKey: state.pendingAgentInputFocusKey && keys.has(state.pendingAgentInputFocusKey)
+					? null : state.pendingAgentInputFocusKey,
 			};
 		});
-		// 关闭最后一个引用该原生会话的标签时，回收挂载预热拉起的常驻 CLI 进程。
-		// 否则切走或关掉标签后 claude.exe 仍长期驻留，跨会话堆积；后端仅回收空闲会话，
-		// 不影响正在执行的任务，下次再打开标签会预热/按 thread 恢复。
-		if (
-			closing?.shape === 'native' &&
-			!get().agentTabs.some((item) => item.shape === 'native' && item.sessionId === closing.sessionId)
-		) {
-			void aiSessionReleaseProcess(closing.sessionId).catch(() => {});
+		// 自动展示但未打开过标签的子行也有后台 CLI，必须一并请求回收。
+		// 完成/审批/排队状态由服务端在锁内校验，不依赖可能滞后的前端 status；运行中任务不会被停止。
+		const releaseIds = new Set(sessionIds);
+		for (const tab of closingTabs) if (tab.shape === 'native') releaseIds.add(tab.sessionId);
+		for (const id of releaseIds) {
+			if (get().agentTabs.some(item => item.shape === 'native' && item.sessionId === id)) continue;
+			void aiSessionReleaseProcess(id).catch(() => {});
 		}
 		persistNow(get);
 	},

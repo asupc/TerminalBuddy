@@ -39,6 +39,16 @@ interface ParentHoverValue {
 
 const ParentHoverContext = createContext<ParentHoverValue | null>(null);
 
+/** 自定义定位菜单复用分支状态；避免子菜单挂在缺省的空 Provider 上。 */
+export const AppContextMenuScope: FC<{ children: ReactNode; onClose: () => void; zIndex?: number }> = ({ children, onClose, zIndex = 1200 }) => {
+  const [openId, setOpenId] = useState<string | null>(null);
+  return <MenuContext.Provider value={{ closeRoot: onClose, zIndex, level: 0 }}>
+    <BranchContext.Provider value={{ openId, setOpenId }}>
+      <ParentHoverContext.Provider value={null}>{children}</ParentHoverContext.Provider>
+    </BranchContext.Provider>
+  </MenuContext.Provider>;
+};
+
 export interface AppContextMenuProps {
   x: number;
   y: number;

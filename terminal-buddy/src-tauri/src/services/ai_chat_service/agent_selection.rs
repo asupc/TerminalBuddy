@@ -27,12 +27,19 @@ fn bind_agent_selections(data: &mut AiSession, request_id: &str, selections: Vec
     let active = active_request_id(data).map(str::to_string);
     let pending: HashSet<_> = data.pending_inputs.iter().map(|p| p.request_id.clone()).collect();
     data.agent_selection_requests.retain(|id, _| Some(id) == active.as_ref() || pending.contains(id));
+    let own_task = data.delegated_from.as_ref().map(|o| o.task_id.as_str());
+    data.delegation_contexts.retain(|id, _| id == request_id || Some(id) == active.as_ref() || pending.contains(id) || Some(id.as_str()) == own_task);
     if !selections.is_empty() { data.agent_selection_requests.insert(request_id.to_owned(), selections); }
 }
 
 pub fn requested_agent_selections(id: &str, owner: &str) -> Result<Vec<AgentSelection>> {
     let cell = load(id, owner)?;
     let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    if let Some(context) = active_request_id(&data).and_then(|id| data.delegation_contexts.get(id)) {
+        if !context.predecessor_session_ids.is_empty() {
+            return Ok(delegation_targets(context));
+        }
+    }
     Ok(active_request_id(&data).and_then(|id| data.agent_selection_requests.get(id)).cloned().unwrap_or_default())
 }
 
@@ -61,6 +68,36 @@ fn merged_agent_selections(data: &AiSession) -> Result<Vec<AgentSelection>> {
             if let Some(existing) = result.iter().find(|s| s.agent == selection.agent) {
                 if existing != selection { return Err("排队消息的同一引擎配置不同，不能合并发送；请分别发送".into()); }
             } else { result.push(selection.clone()); }
+        }
+    }
+    Ok(result)
+}
+
+/// 合并排队通知时也要保留原主控快照和所有前置报告，禁止把不同原始需求串到一起。
+fn merged_delegation_context(data: &AiSession) -> Result<Option<AiDelegationContext>> {
+    let mut result: Option<AiDelegationContext> = None;
+    for pending in &data.pending_inputs {
+        let Some(context) = data.delegation_contexts.get(&pending.request_id) else { continue };
+        if let Some(merged) = result.as_mut() {
+            let original_id = |c: &AiDelegationContext| c.original_request.as_ref().map(|r| r.request_id.clone());
+            if merged.main_target != context.main_target || merged.requested_targets != context.requested_targets || original_id(merged) != original_id(context) {
+                return Err("排队消息属于不同编排任务或主控配置不同，不能合并发送；请分别发送".into());
+            }
+            for id in &context.predecessor_session_ids {
+                if !merged.predecessor_session_ids.contains(id) { merged.predecessor_session_ids.push(id.clone()); }
+            }
+            merged.predecessor_worktrees.extend(context.predecessor_worktrees.clone());
+        } else { result = Some(context.clone()); }
+    }
+    if let Some(context) = result.as_ref().filter(|c| !c.predecessor_session_ids.is_empty()) {
+        for pending in &data.pending_inputs {
+            let is_result = data.delegation_contexts.get(&pending.request_id).is_some_and(|c| !c.predecessor_session_ids.is_empty());
+            if is_result { continue; }
+            for selection in data.agent_selection_requests.get(&pending.request_id).into_iter().flatten() {
+                if !delegation_targets(context).contains(selection) {
+                    return Err("用户排队消息的显式代理配置与编排后续配置不同，不能合并发送；请分别发送".into());
+                }
+            }
         }
     }
     Ok(result)

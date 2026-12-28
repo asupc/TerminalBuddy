@@ -312,6 +312,9 @@ pub struct AiSession {
     pub request_ids: Vec<String>,
     #[serde(default, skip_serializing)]
     pub agent_selection_requests: std::collections::HashMap<String, Vec<AgentSelection>>,
+    /// 私有派发交接快照：主会话按 requestId、执行子会话按 taskId 索引，不发送给客户端。
+    #[serde(default, skip_serializing)]
+    pub delegation_contexts: std::collections::HashMap<String, AiDelegationContext>,
     /// 排队待发消息（非空时对客户端可见，手机端据此显示「N 条排队中」）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_inputs: Vec<PendingInput>,
@@ -417,6 +420,21 @@ pub struct AgentSelection {
     pub reasoning_effort: Option<String>,
 }
 
+/// 冻结首次派发时的主会话配置与原始需求，供结果回流后的新阶段交接。
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiDelegationContext {
+    pub main_target: AgentSelection,
+    /// 原始用户显式选择优先于主控默认配置，跨阶段保留。
+    #[serde(default)]
+    pub requested_targets: Vec<AgentSelection>,
+    pub original_request: Option<PendingInput>,
+    #[serde(default)]
+    pub predecessor_session_ids: Vec<String>,
+    #[serde(default)]
+    pub predecessor_worktrees: std::collections::HashMap<String, AiWorktreeInfo>,
+}
+
 /// 委托子会话的父子谱系信息。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -499,7 +517,7 @@ impl AiSession {
             created_at: self.created_at,
             updated_at: self.updated_at, revision: self.revision, result_revision: self.result_revision,
             usage: self.usage.clone(), usage_checkpoint: None, owner: self.owner.clone(),
-            thread_id: None, request_ids: Vec::new(), agent_selection_requests: Default::default(),
+            thread_id: None, request_ids: Vec::new(), agent_selection_requests: Default::default(), delegation_contexts: Default::default(),
             // 排队消息是客户端可见的元数据：实时帧需要它来刷新「N 条排队中」。
             pending_inputs: self.pending_inputs.clone(), queue_paused: self.queue_paused,
             slash_catalog: self.slash_catalog.clone(),

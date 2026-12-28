@@ -29,6 +29,7 @@ function catalogProviderId(provider: 'claude' | 'codex' | 'antigravity', provide
 function openAgentTabForSession(session: AiSession, focusInput = false): string {
   const key = nativeAgentTabKey(session.id);
   const store = useAppStore.getState();
+  store.syncAgentSessionLineage([session]);
   if (focusInput) store.requestAgentInputFocus(key);
   store.openAgentTab({
     key,

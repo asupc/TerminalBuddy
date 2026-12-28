@@ -526,7 +526,7 @@ fn persisted_ai_session_round_trip_preserves_disk_fields_and_drops_ephemeral() {
         }),
         owner: "alice".into(),
         thread_id: Some("thread-9".into()),
-        request_ids: vec!["req-1".into()], agent_selection_requests: Default::default(),
+        request_ids: vec!["req-1".into()], agent_selection_requests: Default::default(), delegation_contexts: Default::default(),
         pending_inputs: vec![PendingInput {
             text: "queued".into(),
             request_id: "req-2".into(),

@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix="tb-native-composer-browser-") as direct
         editor.dispatch_event("compositionstart")
         editor.press("Enter")
         assert page.evaluate("window.sent.length") == 1
-        assert editor.evaluate("el=>getComputedStyle(el).color") != "rgba(0, 0, 0, 0)"
+        assert page.locator(".agent-composer-highlight").evaluate("el=>getComputedStyle(el).opacity") == "1"
         editor.dispatch_event("compositionend")
         text = "1. /goal 多行折行😀 " * 40 + "\n" + "\n".join(f"{n}. @src/中文文件.ts 内容" for n in range(2, 35))
         editor.fill(text)
@@ -77,11 +77,44 @@ with tempfile.TemporaryDirectory(prefix="tb-native-composer-browser-") as direct
             assert geometry["badgeWidth"] <= geometry["rawWidth"] + 1, geometry
             assert abs(geometry["left"]) < 1, geometry
             editor.dispatch_event("compositionstart")
-            assert page.locator(".agent-composer-highlight").evaluate("el=>getComputedStyle(el).opacity") == "0"
+            assert page.locator(".agent-composer-highlight").evaluate("el=>getComputedStyle(el).opacity") == "1"
+            expect(badge).to_be_visible()
+            assert slot.locator(".agent-draft-agent-raw").evaluate("el=>getComputedStyle(el).visibility") == "hidden"
             editor.dispatch_event("compositionend")
             editor.press("End")
             editor.press("Enter")
             assert page.evaluate("window.sent.at(-1)") == raw + " 后续正文"
+        # 通过 Chromium IME 协议实际插入/更新/确认组词，不仅派发空的组合事件。
+        ime = page.context.new_cdp_session(page)
+        editor.fill("agent:claude 实施，agent:codex/review 审核 ")
+        editor.press("End")
+        prefix = editor.input_value()
+        sent_count = page.evaluate("window.sent.length")
+        for composing in ["zhong", "中", "中文"]:
+            ime.send("Input.imeSetComposition", {"text": composing, "selectionStart": len(composing), "selectionEnd": len(composing)})
+            expect(editor).to_have_value(prefix + composing)
+            expect(page.locator(".agent-composer-highlight > div > span").last).to_have_text(" 审核 " + composing)
+            assert page.evaluate("window.composing")
+            assert editor.evaluate("el=>getComputedStyle(el).color") == "rgba(0, 0, 0, 0)", "不能叠加显示 textarea 原文"
+            assert page.locator(".agent-composer-highlight").evaluate("el=>getComputedStyle(el).opacity") == "1"
+            expect(page.locator(".agent-draft-agent-slot.is-badge")).to_have_count(2)
+            for badge in page.locator(".agent-draft-agent-badge").all():
+                expect(badge).to_be_visible()
+            editor.dispatch_event("keydown", {"key": "Enter", "code": "Enter", "keyCode": 229, "isComposing": True})
+            assert page.evaluate("window.sent.length") == sent_count, "组词期间回车不能发送消息"
+        ime.send("Input.insertText", {"text": "中文"})
+        assert not page.evaluate("window.composing")
+        expect(editor).to_have_value(prefix + "中文")
+        editor.press("Enter")
+        assert page.evaluate("window.sent.at(-1)") == prefix + "中文"
+        # 取消组词同样不能让标签消失或改写原有草稿。
+        editor.fill(prefix)
+        editor.press("End")
+        ime.send("Input.imeSetComposition", {"text": "quxiao", "selectionStart": 6, "selectionEnd": 6})
+        ime.send("Input.imeSetComposition", {"text": "", "selectionStart": 0, "selectionEnd": 0})
+        expect(editor).to_have_value(prefix)
+        expect(page.locator(".agent-draft-agent-slot.is-badge")).to_have_count(2)
+        ime.detach()
         editor.fill("agent:claude 实施，agent:codex/review 审核")
         expect(page.locator(".agent-draft-agent-badge")).to_have_count(2)
         # 超长模型的原文可以跨行，不允许悬浮标签覆盖后续正文。

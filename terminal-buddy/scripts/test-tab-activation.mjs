@@ -111,6 +111,7 @@ const storeApi = {
 
 const appStoreBridge = {
   useAppStore: storeApi,
+  nativeAgentTabKey: id => `agent:${id}`,
   saveTabsToStorage: (...args) => realAppStore.saveTabsToStorage(...args),
   loadSavedTabs: (...args) => realAppStore.loadSavedTabs(...args),
 };
@@ -131,6 +132,7 @@ const sessionsSliceModule = load('src/stores/slices/sessionsSlice.ts', {
 });
 const { createSessionsSlice } = sessionsSliceModule;
 const { createAgentChatSlice } = load('src/stores/slices/agentChatSlice.ts', {
+  '../../utils/delegatedNavigation': load('src/utils/delegatedNavigation.ts'),
   '../appStore': appStoreBridge,
   '../../utils/tabActivation': tabActivation,
   './sessionsSlice': { debouncedSaveTabs: () => {}, flushPendingSaveTabs: async () => {} },
@@ -527,6 +529,8 @@ await new Promise(resolve => setTimeout(resolve, 5));
 state.handleTerminalInputActivity('S-shell');
 assert.ok(state.terminalActivities['S-shell'].lastTaskAt > firstShellTaskAt, 'shell 再次回车刷新 lastTaskAt');
 
+// 激活行为要求标签真实存在；不能用不存在的标签验证未读清除。
+state.addAgentTab(makeAgentTab('agent:a1'));
 state.setActiveSession('T-task');
 state.markTaskUnread('t:T-task');
 state.markTaskUnread('a:agent:a1');
@@ -553,5 +557,95 @@ state.openAgentTab(makeAgentTab('agent:relay-x', 'relay'));
 state.closeAgentTab('agent:relay-x');
 assert.deepEqual(releasedSessionIds, ['agent:other', 'shared-claude-1'], 'relay 终端接力标签不触发原生进程回收');
 console.log('PASS: 关闭原生标签仅对最后一个引用回收常驻 CLI 进程');
+
+// 委托会话关闭使用统一谱系：关闭主会话是原子批量移除，不把子会话提升为根标签。
+const nativeTab = id => ({ ...makeAgentTab(`agent:${id}`), sessionId: id });
+const lineage = [
+  { id: 'child', delegatedFrom: { parentSessionId: 'main' } },
+  { id: 'grandchild', delegatedFrom: { parentSessionId: 'child' } },
+  { id: 'sibling', delegatedFrom: { parentSessionId: 'main' } },
+];
+resetStore();
+releasedSessionIds = [];
+state.syncAgentSessionLineage(lineage);
+state.openAgentTab(nativeTab('unrelated'));
+state.openAgentTab(nativeTab('main'));
+state.openAgentTab(nativeTab('child'));
+state.openAgentTab(nativeTab('grandchild'));
+state.openAgentTab(nativeTab('sibling'));
+state.setActiveAgentTab('agent:grandchild');
+for (const id of ['main', 'child', 'grandchild', 'sibling', 'unrelated']) {
+  const key = `agent:${id}`;
+  state.setAgentDraft(key, `草稿 ${id}`);
+  state.setAgentDraftSelections(key, [{ agent: 'codex' }]);
+  state.setAgentDraftImages(key, [{ id: `image-${id}` }]);
+  state.markTaskUnread(`a:${key}`);
+}
+state.requestAgentInputFocus('agent:child');
+state.closeAgentTab('agent:main');
+assert.deepEqual(state.agentTabs.map(tab => tab.sessionId), ['unrelated']);
+assert.equal(state.activeAgentTabKey, 'agent:unrelated', '焦点应跳过整个被关闭的委托子树');
+assert.equal(state.activeSpecialTab, 'agent-chat');
+assert.deepEqual(state.tabActivationHistory, ['agent:agent:unrelated']);
+assert.deepEqual(Object.keys(state.agentDrafts), ['agent:unrelated']);
+assert.deepEqual(Object.keys(state.agentDraftSelections), ['agent:unrelated']);
+assert.deepEqual(Object.keys(state.agentDraftImages), ['agent:unrelated']);
+assert.deepEqual(Object.keys(state.unreadTasks), ['a:agent:unrelated']);
+assert.equal(state.pendingAgentInputFocusKey, null);
+assert.deepEqual(releasedSessionIds.sort(), ['main', 'child', 'grandchild', 'sibling'].sort());
+assert.deepEqual(Object.keys(state.closedAgentSessionIds).sort(), ['main', 'child', 'grandchild', 'sibling'].sort());
+await realAppStore.saveTabsToStorage(state.sessions, state.activeSessionId);
+assert.deepEqual((await realAppStore.loadSavedTabs()).agentTabs.map(tab => tab.sessionId), ['unrelated']);
+console.log('PASS: 关闭主会话原子移除全部后代标签，清理草稿/未读/焦点并落盘，不影响其他会话');
+
+// 单独关闭子会话仅关闭它及其后代，主会话和兄弟仍保留；新状态帧不会自动重新展开。
+resetStore();
+state.syncAgentSessionLineage(lineage);
+for (const id of ['main', 'child', 'grandchild', 'sibling']) state.openAgentTab(nativeTab(id));
+state.setActiveAgentTab('agent:main');
+state.closeAgentTab('agent:child');
+assert.deepEqual(state.agentTabs.map(tab => tab.sessionId), ['main', 'sibling']);
+assert.equal(state.activeAgentTabKey, 'agent:main');
+assert.equal(state.closedAgentSessionIds.child, true);
+assert.equal(state.closedAgentSessionIds.grandchild, true);
+assert.equal(state.closedAgentSessionIds.main, undefined);
+assert.equal(state.closedAgentSessionIds.sibling, undefined);
+state.syncAgentSessionLineage(lineage);
+assert.equal(state.closedAgentSessionIds.child, true);
+state.openAgentTab(nativeTab('child'));
+assert.equal(state.closedAgentSessionIds.child, undefined);
+assert.equal(state.closedAgentSessionIds.grandchild, true, '重新打开子会话不自动打开以前关闭的孙会话');
+console.log('PASS: 子会话可单独关闭、显式重新打开，主会话及兄弟标签不受影响');
+
+// 中间层没有打开的标签，仍需通过元数据递归关闭孙会话；未打开的导航子行也能关闭。
+resetStore();
+releasedSessionIds = [];
+state.syncAgentSessionLineage(lineage);
+state.openAgentTab(nativeTab('main'));
+state.openAgentTab(nativeTab('grandchild'));
+state.closeAgentTab('agent:child');
+assert.deepEqual(releasedSessionIds.sort(), ['child', 'grandchild'], '从未打开过标签的子行也立即发送进程回收请求');
+assert.deepEqual(state.agentTabs.map(tab => tab.sessionId), ['main']);
+assert.equal(state.closedAgentSessionIds.child, true);
+assert.equal(state.closedAgentSessionIds.grandchild, true);
+state.closeAgentTab('agent:sibling');
+assert.equal(state.closedAgentSessionIds.sibling, true);
+assert.equal(releasedSessionIds.filter(id => id === 'sibling').length, 1, '独立关闭未打开的子行也回收一次');
+state.openAgentTab(nativeTab('grandchild'));
+state.closeAgentTab('agent:main');
+assert.deepEqual(state.agentTabs, []);
+assert.equal(state.activeAgentTabKey, null);
+assert.equal(state.activeSpecialTab, null);
+console.log('PASS: 未打开的中间层、未打开的导航行关闭与无剩余标签的焦点处理');
+
+// 关闭主会话时，未打开过标签的派生子任务也需要安全回收，不必等空闲超时。
+resetStore();
+releasedSessionIds = [];
+state.syncAgentSessionLineage(lineage);
+state.openAgentTab(nativeTab('main'));
+state.closeAgentTab('agent:main');
+assert.deepEqual(releasedSessionIds.sort(), ['main', 'child', 'grandchild', 'sibling'].sort());
+assert.deepEqual(state.agentTabs, []);
+console.log('PASS: 关闭主会话或未打开的子行均立即请求回收全部关联进程，运行态由服务端原子检查');
 
 console.log('\nALL TAB ACTIVATION CHECKS PASSED!');

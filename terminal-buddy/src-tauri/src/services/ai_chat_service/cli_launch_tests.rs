@@ -46,7 +46,7 @@ fn native_cli_batch_launch_preserves_space_path_and_shell_sensitive_instructions
         crate::services::ai_orchestrator_mcp::TB_ORCHESTRATION_INSTRUCTIONS).unwrap());
     for args in [
         vec!["-c".to_owned(), codex_arg, "app-server".to_owned()],
-        vec!["--append-system-prompt".to_owned(), claude_append_system_prompt_arg()],
+        vec!["--append-system-prompt".to_owned(), claude_append_system_prompt_arg(false)],
         vec!["quoted=\"<missing-file> & echo unexpected\"".to_owned()],
     ] {
         let output = cli_command_for_path(&shim).args(&args).output().unwrap();

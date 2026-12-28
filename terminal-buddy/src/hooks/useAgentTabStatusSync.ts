@@ -48,6 +48,7 @@ export function useAgentTabStatusSync() {
       const session = frame.session;
       if (!session?.id || !session.status) return;
       const store = useAppStore.getState();
+      store.syncAgentSessionLineage([session]);
       const tab = store.agentTabs.find(item => item.shape === 'native' && item.sessionId === session.id);
       if (!tab || tab.shape !== 'native' || tab.status === session.status) return;
       applyNativeAgentStatusToTab(tab, session.status, session.updatedAt);

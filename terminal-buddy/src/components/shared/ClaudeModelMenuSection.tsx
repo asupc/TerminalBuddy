@@ -46,6 +46,7 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
   onPickModel,
   onGotoProviders,
   currentModel,
+  submenuClassName,
 }) => {
   const claudeTargets = useAppStore(s => s.claudeLaunchTargets);
   const claudeLoaded = useAppStore(s => s.claudeLaunchTargetsLoaded);
@@ -145,6 +146,7 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
           <AppContextMenuItem
             icon={<AgentIcon provider={source} />}
             dataAgent={source}
+            submenuClassName={submenuClassName}
             submenu={(
               <>
                 {otherTargets.map(target => (
@@ -172,6 +174,7 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
     <AppContextMenuItem
       icon={<AgentIcon provider={source} />}
       dataAgent={source}
+      submenuClassName={submenuClassName}
       submenu={(
         <>
           {currentModelId && (

@@ -1,12 +1,13 @@
-import { memo } from 'react';
+import { memo, type ReactNode } from 'react';
 import { GitBranch } from 'lucide-react';
 import { ChatMarkdown } from './ChatMarkdown';
 import { delegationStatusLabel, type DelegationMessagePart } from './delegationMessage';
 
 export const DelegationResultContent = memo(function DelegationResultContent({
-  parts, projectPath, workDir, onOpenFileLink,
+  parts, projectPath, workDir, onOpenFileLink, renderText,
 }: {
   parts: DelegationMessagePart[];
+  renderText?: (text: string) => ReactNode;
   projectPath?: string;
   workDir?: string;
   onOpenFileLink?: (filePath: string, line?: number) => void;
@@ -14,9 +15,9 @@ export const DelegationResultContent = memo(function DelegationResultContent({
   return (
     <div className="agent-delegation-content">
       {parts.map((part, index) => part.kind === 'markdown' ? (
-        <ChatMarkdown key={index} text={part.text} projectPath={projectPath} workDir={workDir} onOpenFileLink={onOpenFileLink} />
+        <div key={index}>{renderText ? renderText(part.text) : <ChatMarkdown text={part.text} projectPath={projectPath} workDir={workDir} onOpenFileLink={onOpenFileLink} />}</div>
       ) : (
-        <details className="agent-delegation-result" key={index} open>
+        <details className="agent-delegation-result" key={index}>
           <summary className="agent-delegation-result-head">
             <GitBranch size={15} aria-hidden="true" />
             <span>子任务委派结果</span>

@@ -687,7 +687,7 @@
 }
 
 .uwn-session-child-row {
-  padding-left: 26px !important;
+  padding-left: var(--delegation-indent, 26px) !important;
   font-size: 11.5px;
   opacity: 0.92;
 }

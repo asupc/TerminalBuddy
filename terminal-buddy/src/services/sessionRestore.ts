@@ -571,6 +571,7 @@ async function restoreNativeAgentTabs(saved: SavedNativeAgentTab[], activeKey: s
   // 已有运行中的聊天标签（例如 web-resync 重入）时不再覆盖。
   if (useAppStore.getState().agentTabs.some(tab => tab.shape === 'native')) return;
   const live = await aiSessionList().catch(() => null);
+  if (live) useAppStore.getState().syncAgentSessionLineage(live);
   const restored: NativeAgentTab[] = (live
     ? saved.filter(tab => live.some(session => session.id === tab.sessionId))
     : saved

@@ -26,13 +26,14 @@ import { convertFileSrc } from '../../services/remoteWorkspace/core';
 import type { AiChatImage, SlashCatalog } from '../../services/tauri';
 import { AgentIcon } from './AgentIcon';
 import { ChatMarkdown } from './ChatMarkdown';
-import { hasMarkdownFormatting } from './delegationMessage';
+import { hasMarkdownCode, hasMarkdownFormatting } from './delegationMessage';
 import { AgentMentionLabel } from './AgentMentionLabel';
 import {
   formatImageFormatBadge,
   type ParsedUserFileAttachment,
   type ParsedUserMessageContent,
   tokenizeUserBodyText,
+  parseUserMessageContent,
 } from './userMessageRich';
 
 export type RichBadgeKind = 'skill' | 'goal' | 'command' | 'file' | 'agent';
@@ -443,7 +444,7 @@ export const UserRichTextBody = memo(function UserRichTextBody({
     [text, slashCatalog],
   );
 
-  if (hasMarkdownFormatting(text)) {
+  if (hasMarkdownFormatting(text) && (hasMarkdownCode(text) || segments.every(seg => seg.kind === 'text'))) {
     return <ChatMarkdown text={text} projectPath={projectPath} workDir={workDir} onOpenFileLink={onOpenFileLink} />;
   }
 
@@ -533,4 +534,18 @@ export const UserRichTextBody = memo(function UserRichTextBody({
       })}
     </>
   );
+});
+
+/** 委派回传外的普通排队消息依然使用引用、附件、Goal 与富标签解析。 */
+export const UserMessageRichBlock = memo(function UserMessageRichBlock(props: {
+  text: string; projectPath?: string; workDir?: string; slashCatalog?: SlashCatalog | null;
+  onOpenFileLink?: (filePath: string, line?: number) => void;
+}) {
+  const parsed = useMemo(() => parseUserMessageContent(props.text, props.slashCatalog), [props.text, props.slashCatalog]);
+  return <>
+    {parsed.replyQuote && <UserMessageReplyStrip quote={parsed.replyQuote} />}
+    {parsed.goalInfo && <UserMessageGoalBanner goalInfo={parsed.goalInfo} />}
+    {parsed.files.length > 0 && <UserMessageFileCards files={parsed.files} onOpenFileLink={props.onOpenFileLink} />}
+    {parsed.bodyText && <div className="agent-bubble-text"><UserRichTextBody {...props} text={parsed.bodyText} /></div>}
+  </>;
 });

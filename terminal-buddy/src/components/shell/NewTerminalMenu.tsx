@@ -1,3 +1,4 @@
+import { AppContextMenuScope } from '../shared/context-menu';
 import { FC, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { defaultShellType, serverUsesWindowsPaths } from '../../services/platform';
@@ -87,7 +88,7 @@ export const ConfiguredTerminalMenuItem: FC<ConfiguredTerminalMenuItemProps> = (
   const scheduleSubmenuClose = (event: React.MouseEvent) => {
     cancelSubmenuClose();
     if (event.relatedTarget instanceof Element && event.relatedTarget.closest(
-      '.configured-terminal-menu-item, .new-terminal-profile-menu, .new-terminal-project-menu, .claude-model-submenu',
+      '.configured-terminal-menu-item, .new-terminal-profile-menu, .new-terminal-project-menu, .claude-model-submenu, .app-context-menu',
     )) return;
     submenuCloseTimerRef.current = window.setTimeout(() => {
       submenuCloseTimerRef.current = null;
@@ -246,7 +247,9 @@ export const ConfiguredTerminalMenuItem: FC<ConfiguredTerminalMenuItemProps> = (
           onClick={event => event.stopPropagation()}
           onWheel={event => event.stopPropagation()}
         >
-          <ProjectLaunchMenuItems project={hoveredProject.project} onLaunched={onClose} />
+          <AppContextMenuScope onClose={onClose} zIndex={1200}>
+            <ProjectLaunchMenuItems project={hoveredProject.project} onLaunched={onClose} />
+          </AppContextMenuScope>
         </div>,
         document.body,
       )}

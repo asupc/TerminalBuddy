@@ -417,7 +417,6 @@ export function ChatComposer({
   const highlightRef = useRef<HTMLDivElement>(null);
   const highlightTextRef = useRef<HTMLDivElement>(null);
   const composingRef = useRef(false);
-  const [isComposing, setIsComposing] = useState(false);
   const syncDraftHighlight = useCallback(() => {
     const input = inputRef.current;
     const highlight = highlightRef.current;
@@ -933,7 +932,7 @@ export function ChatComposer({
             }}
           />
 
-          <div className={`agent-composer-editor${isComposing ? ' is-composing' : ''}`}>
+          <div className="agent-composer-editor">
             <div ref={highlightRef} className="agent-composer-highlight" aria-hidden="true">
               <div ref={highlightTextRef}>
                 {draftSegments.map(({ segment, start }, index) => segment.kind === 'text'
@@ -992,8 +991,8 @@ export function ChatComposer({
                 event.preventDefault();
                 onAddAttachments(files);
               }}
-              onCompositionStart={() => { composingRef.current = true; setIsComposing(true); onCompositionStart(); }}
-              onCompositionEnd={() => { composingRef.current = false; setIsComposing(false); onCompositionEnd(); }}
+              onCompositionStart={() => { composingRef.current = true; onCompositionStart(); }}
+              onCompositionEnd={() => { composingRef.current = false; onCompositionEnd(); }}
             />
           </div>
 

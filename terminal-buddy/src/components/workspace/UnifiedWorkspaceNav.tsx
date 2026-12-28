@@ -1,3 +1,4 @@
+import { delegatedDescendants, delegatedNeedsAttention, hasOpenDelegatedAncestor, delegatedNavigationVisible } from '../../utils/delegatedNavigation';
 import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -135,6 +136,9 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
   const profiles = useAppStore(s => s.profiles);
   const sessions = useAppStore(s => s.sessions);
   const agentTabs = useAppStore(s => s.agentTabs);
+  const agentSessionParents = useAppStore(s => s.agentSessionParents);
+  const closedAgentSessionIds = useAppStore(s => s.closedAgentSessionIds);
+  const openNativeSessionIds = useMemo(() => new Set(agentTabs.filter(tab => tab.shape === 'native').map(tab => tab.sessionId)), [agentTabs]);
   const [delegatedMetaById, setDelegatedMetaById] = useState<Record<string, AiSession>>({});
 
   // 拉取并订阅隐藏的委托子会话元数据，用于左侧父会话下方的缩进子行与审批橙点聚合。
@@ -142,6 +146,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     let disposed = false;
     const upsert = (session: AiSession | undefined) => {
       if (!session?.id) return;
+      useAppStore.getState().syncAgentSessionLineage([session]);
       setDelegatedMetaById(prev => {
         const keep = Boolean(session.hiddenInList && session.delegatedFrom?.parentSessionId);
         if (!keep && !(session.id in prev)) return prev;
@@ -154,6 +159,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     aiSessionList()
       .then(list => {
         if (disposed) return;
+        useAppStore.getState().syncAgentSessionLineage(list);
         const map: Record<string, AiSession> = {};
         for (const s of list) {
           if (s.hiddenInList && s.delegatedFrom?.parentSessionId) map[s.id] = s;
@@ -194,6 +200,10 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     for (const list of Object.values(map)) list.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
     return map;
   }, [delegatedMetaById]);
+  const descendantsByParent = useMemo(() => Object.fromEntries(
+    Object.keys(delegatedByParent).map(id => [id, delegatedDescendants(id, delegatedByParent)
+      .filter(child => delegatedNavigationVisible(child.id, openNativeSessionIds, closedAgentSessionIds, agentSessionParents))]),
+  ), [delegatedByParent, openNativeSessionIds, closedAgentSessionIds, agentSessionParents]);
   const tabGroups = useAppStore(s => s.groups);
   const activeSessionId = useAppStore(s => s.activeSessionId);
   const activeAgentTabKey = useAppStore(s => s.activeAgentTabKey);
@@ -401,8 +411,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     );
     return agentTabs.filter(tab => {
       if (tab.shape !== 'native') return true;
-      const parentId = delegatedMetaById[tab.sessionId]?.delegatedFrom?.parentSessionId;
-      return !(parentId && openNativeIds.has(parentId));
+      return !hasOpenDelegatedAncestor(tab.sessionId, openNativeIds, delegatedMetaById);
     });
   }, [agentTabs, delegatedMetaById]);
 
@@ -428,10 +437,15 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
         active += 1;
         const light = getLeafLight(leaf, terminalActivities);
         if (light === 'attention' || light === 'failed') approval += 1;
+        if (leaf.kind === 'agent' && leaf.tab.shape === 'native') {
+          const descendants = descendantsByParent[leaf.tab.sessionId] ?? [];
+          active += descendants.length;
+          approval += descendants.filter(delegatedNeedsAttention).length;
+        }
       }
     }
     return { active, approval };
-  }, [model.groups, terminalActivities, scheduledTasksTabOpen, claudeReplayTabs.length]);
+  }, [model.groups, terminalActivities, scheduledTasksTabOpen, claudeReplayTabs.length, descendantsByParent]);
 
   const projectsByName = useMemo(() => new Map(projects.map(p => [p.name, p])), [projects]);
 
@@ -446,7 +460,8 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     const list = model.groups.map(group => {
       // 会话保持稳定的打开顺序，不随执行/完成/待确认状态跳动，避免在树里来回换位。
       const sortedSessions = [...group.sessions]
-        .filter(leaf => matchesStatusFilter(leaf, getLeafLight(leaf, terminalActivities), statusFilter));
+        .filter(leaf => matchesStatusFilter(leaf, getLeafLight(leaf, terminalActivities), statusFilter)
+          || leaf.kind === 'agent' && leaf.tab.shape === 'native' && (descendantsByParent[leaf.tab.sessionId] ?? []).some(delegatedNeedsAttention));
       return {
         ...group,
         sessions: sortedSessions,
@@ -471,7 +486,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
       return a.label.localeCompare(b.label, 'zh-CN', { numeric: true, sensitivity: 'base' });
     });
     return visible;
-  }, [model.groups, projects, statusFilter, terminalActivities, projectLastTaskAt]);
+  }, [model.groups, projects, statusFilter, terminalActivities, projectLastTaskAt, descendantsByParent]);
 
   const toggleProject = (id: string) => {
     setCollapsedProjects(prev => {
@@ -767,8 +782,8 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                         const tab = leaf.tab;
                         const active = !isNavSelectionActive && activeSpecialTab === 'agent-chat' && activeAgentTabKey === tab.key;
                         const unread = Boolean(unreadTasks[`a:${tab.key}`]);
-                        const childList = delegatedByParent[tab.sessionId] ?? [];
-                        const childApprovalCount = childList.reduce((sum, c) => sum + (c.approvals?.length ?? 0), 0);
+                        const childList = tab.shape === 'native' ? descendantsByParent[tab.sessionId] ?? [] : [];
+                        const childApprovalCount = childList.reduce((sum, c) => sum + (delegatedNeedsAttention(c) ? Math.max(1, c.approvals?.length ?? 0) : 0), 0);
                         return (
                           <React.Fragment key={key}>
                           <div
@@ -815,17 +830,21 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                           {childList.map(child => {
                             const childKey = nativeAgentTabKey(child.id);
                             const childActive = !isNavSelectionActive && activeSpecialTab === 'agent-chat' && activeAgentTabKey === childKey;
-                            const dotColor = child.status === 'running' ? '#4f8cff' : child.status === 'approval' ? '#f59e0b' : child.status === 'idle' ? '#22c55e' : '#8b949e';
+                            const dotColor = child.status === 'running' ? '#4f8cff' : child.status === 'approval' ? '#f59e0b' : child.status === 'error' ? '#f14c4c' : child.status === 'idle' ? '#22c55e' : '#8b949e';
                             return (
                               <div
                                 key={`child-${child.id}`}
                                 className={`uwn-session-row uwn-session-child-row${childActive ? ' active' : ''}`}
+                                style={{ '--delegation-indent': `${14 + 12 * child.navigationDepth}px` } as React.CSSProperties}
                                 title={`委托子会话：${child.title}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   openExistingAgentSession(child);
                                 }}
-                                onAuxClick={(e) => e.preventDefault()}
+                                onAuxClick={(e) => {
+                                  e.preventDefault();
+                                  if (e.button === 1) { e.stopPropagation(); closeAgentTab(childKey); }
+                                }}
                                 onContextMenu={(e) => e.preventDefault()}
                               >
                                 <span className="uwn-status-dot" style={{ background: dotColor }} aria-hidden="true" />
@@ -834,6 +853,10 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                                 {(child.approvals?.length ?? 0) > 0 && (
                                   <span className="uwn-child-approval-dot" title={`${child.approvals.length} 项待审批`} aria-label="待审批" />
                                 )}
+                                <button type="button" className="uwn-close-btn" title="关闭子会话" aria-label={`关闭子会话：${child.title}`}
+                                  onClick={e => { e.stopPropagation(); closeAgentTab(childKey); }}>
+                                  <X size={12} />
+                                </button>
                               </div>
                             );
                           })}
@@ -1159,19 +1182,14 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
       )}
 
       {/* Quick AI Launch Portal Popover */}
-      {quickAiPopover && createPortal(
-        <div
-          ref={popoverRef}
-          className="context-menu uwn-ai-popover"
-          style={{ left: quickAiPopover.x, top: quickAiPopover.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
+      {quickAiPopover && (
+        <AppContextMenu x={quickAiPopover.x} y={quickAiPopover.y} zIndex={2200}
+          className="uwn-ai-popover" onClose={() => setQuickAiPopover(null)} ariaLabel="新建 AI 会话">
           <ProjectLaunchMenuItems
             project={quickAiPopover.project}
             onLaunched={() => setQuickAiPopover(null)}
           />
-        </div>,
-        document.body,
+        </AppContextMenu>
       )}
 
       {/* Profile Context Menu：与配置面板保持一致的「启动 / 编辑配置… / 创建副本 / 删除配置…」用词 */}

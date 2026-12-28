@@ -1137,7 +1137,8 @@
 
 .agent-dispatch-template-save button:disabled { opacity: 0.45; cursor: default; }
 
-/* 文本仍由原生 textarea 编辑；只读底层绘制标记，不改变光标、选区或发送内容。 */
+/* 文本仍由原生 textarea 编辑；只读底层绘制标记，不改变光标、选区或发送内容。
+ * IME 组词同样通过 onChange 同步到底层，不切回原文，避免 Agent 标签在组词期间闪回文字。 */
 .agent-composer-editor {
   position: relative;
   min-width: 0;
@@ -1200,9 +1201,6 @@
   color: var(--text-primary);
   background: color-mix(in srgb, var(--accent) 35%, transparent);
 }
-
-.agent-composer-editor.is-composing .agent-input { color: var(--text-primary); }
-.agent-composer-editor.is-composing .agent-composer-highlight { opacity: 0; }
 
 .agent-target-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 14px 8px; }
 .agent-target-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-primary); padding: 5px 8px; font-size: 11px; cursor: pointer; text-align: left; }

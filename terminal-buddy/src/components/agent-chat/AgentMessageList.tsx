@@ -17,6 +17,7 @@ import { parseToolMessageId, type PairedToolCall } from './toolGrouping';
 import { parseUserMessageContent, resolveSlashOrSkillInfo } from './userMessageRich';
 import {
   UserMessageFileCards,
+  UserMessageRichBlock,
   UserMessageGoalBanner,
   UserMessageImageGrid,
   UserMessageReplyStrip,
@@ -410,7 +411,7 @@ const UserBubble = memo(function UserBubble({
             </button>
           )}
         </div>
-        <div className={`agent-bubble user${parsed.goalInfo ? ' has-goal' : ''}${delegationParts ? ' has-delegation' : ''}`}>
+        <div className={`agent-bubble user${parsed.goalInfo || delegationParts?.some(part => part.kind === 'markdown' && parseUserMessageContent(part.text, slashCatalog).goalInfo) ? ' has-goal' : ''}${delegationParts ? ' has-delegation' : ''}`}>
           {parsed.replyQuote && <UserMessageReplyStrip quote={parsed.replyQuote} />}
           {parsed.goalInfo && <UserMessageGoalBanner goalInfo={parsed.goalInfo} />}
           {images && images.length > 0 && (
@@ -419,7 +420,8 @@ const UserBubble = memo(function UserBubble({
           {parsed.files.length > 0 && (
             <UserMessageFileCards files={parsed.files} onOpenFileLink={onOpenFileLink} />
           )}
-          {delegationParts && <DelegationResultContent parts={delegationParts} projectPath={projectPath} workDir={workDir} onOpenFileLink={onOpenFileLink} />}
+          {delegationParts && <DelegationResultContent parts={delegationParts} projectPath={projectPath} workDir={workDir} onOpenFileLink={onOpenFileLink}
+            renderText={partText => <UserMessageRichBlock text={partText} projectPath={projectPath} workDir={workDir} slashCatalog={slashCatalog} onOpenFileLink={onOpenFileLink} />} />}
           {bodyText && (
             <div
               ref={textRef}
