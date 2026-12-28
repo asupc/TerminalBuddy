@@ -393,18 +393,31 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     }
   }, [renamingSessionId]);
 
+  // 委托子会话在父会话已打开时仅作为父会话下的缩进子行展示，
+  // 避免点击子行加入 agentTabs 后在左侧导航树里重复出现第二个标签。
+  const visibleAgentTabs = useMemo(() => {
+    const openNativeIds = new Set(
+      agentTabs.filter(tab => tab.shape === 'native').map(tab => tab.sessionId),
+    );
+    return agentTabs.filter(tab => {
+      if (tab.shape !== 'native') return true;
+      const parentId = delegatedMetaById[tab.sessionId]?.delegatedFrom?.parentSessionId;
+      return !(parentId && openNativeIds.has(parentId));
+    });
+  }, [agentTabs, delegatedMetaById]);
+
   // Build unified tree from canonical model
   const model = useMemo(() => buildProjectTasksTree({
     projects,
     profiles,
     sessions,
-    agentTabs,
+    agentTabs: visibleAgentTabs,
     tabGroups,
     gitChangesTab,
     gitHistoryTab,
     taskSummaries,
     hiddenGroups: hiddenProjects,
-  }), [projects, profiles, sessions, agentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries, hiddenProjects]);
+  }), [projects, profiles, sessions, visibleAgentTabs, tabGroups, gitChangesTab, gitHistoryTab, taskSummaries, hiddenProjects]);
 
   // Status counts across all opened tabs (terminals, editors, agents, git views, replay, scheduled tasks)
   const statusCounts = useMemo(() => {
@@ -801,7 +814,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                           </div>
                           {childList.map(child => {
                             const childKey = nativeAgentTabKey(child.id);
-                            const childActive = activeAgentTabKey === childKey;
+                            const childActive = !isNavSelectionActive && activeSpecialTab === 'agent-chat' && activeAgentTabKey === childKey;
                             const dotColor = child.status === 'running' ? '#4f8cff' : child.status === 'approval' ? '#f59e0b' : child.status === 'idle' ? '#22c55e' : '#8b949e';
                             return (
                               <div
