@@ -59,7 +59,7 @@ class AiModelsTest {
         )
         assertEquals(2, catalog.providers.size)
         assertEquals("Codex · Codex A", catalog.providers[1].label)
-        assertEquals("很高", catalog.providers[1].models[0].effortLabel)
+        assertEquals("极高", catalog.providers[1].models[0].effortLabel)
         assertEquals("服务端默认模型", catalog.providers[0].models[0].title)
     }
 
@@ -83,7 +83,7 @@ class AiModelsTest {
 
     @Test
     fun `model effort labels normalize case and new levels`() {
-        assertEquals("极高", AiModel(id = "m", effort = " Ultra ").effortLabel)
+        assertEquals("终极", AiModel(id = "m", effort = " Ultra ").effortLabel)
         assertEquals("关闭", AiModel(id = "m", effort = "none").effortLabel)
         assertEquals("自动", AiModel(id = "m", effort = "Auto").effortLabel)
         assertEquals("跟随服务端", AiModel(id = "m", effort = "default").effortLabel)

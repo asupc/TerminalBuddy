@@ -209,12 +209,7 @@ internal fun AiViewModel.sendImpl() {
     val text = if (replyTarget != null) {
         if (rawText.isNotEmpty()) "> ${replyTarget.preview}\n\n$rawText" else "> ${replyTarget.preview}"
     } else rawText
-    val launch = if (pending?.id == session.id) {
-        val project = ui.launchProject ?: return
-        val provider = ui.launchProvider ?: return
-        val model = ui.launchModel ?: return
-        Triple(project, provider, model)
-    } else null
+    val launch = session.takeIf { pending?.id == it.id }
     // 文本 + 图片 + 接力目标共同构成幂等键：只改图片或目标引擎时不能复用旧的 requestId。
     val signature = text + "\u0000" + attachments.joinToString("\u0000") { it.id } +
         "\u0000" + (targetHandoff?.let { "${it.agent}:${it.providerId.orEmpty()}:${it.model.orEmpty()}:${it.useDefaultSelection}" } ?: "") + "\u0000" + Json.encodeToString(selections)
@@ -247,9 +242,7 @@ internal fun AiViewModel.sendImpl() {
     val epoch = generation
     sendJob = viewModelScope.launch {
         try {
-            val target = if (launch == null) session else repository.create(
-                launch.first, launch.second, launch.third,
-            ).also { created ->
+            val target = if (launch == null) session else repository.createDraft(launch).also { created ->
                 if (pending?.id == session.id) pending = null
                 if (epoch == generation && mutable.value.selected?.id == session.id) {
                     if (visible) markViewed(created.id, created.revision)
@@ -553,22 +546,29 @@ internal fun AiViewModel.action(block: suspend (AiSession) -> Unit) {
 /** 控制回执只更新状态与队列，保留正文和正文版本，后续实时帧仍能补齐内容。 */
 
 internal fun AiViewModel.togglePlanModeImpl() = action { session ->
+    if (updatePendingConfig(session) { it.copy(planMode = !it.planMode) }) return@action
     val updated = repository.setPlanMode(session.id, !session.planMode)
     receive(updated)
 }
 
 /** 同引擎切换供应商 / 模型：运行中也接受，服务端在下一条消息时以新配置续接。 */
 internal fun AiViewModel.switchSessionModelImpl(providerId: String, model: String) = action { session ->
+    if (updatePendingConfig(session) { localModelSelection(it, it.provider, providerId, model) }) return@action
     receive(repository.switchModel(session.id, providerId, model))
 }
 
 /** ACP 配置项（Antigravity 模型）与思考等级共用的热切换。 */
 internal fun AiViewModel.setSessionConfigOptionImpl(configId: String, value: String) = action { session ->
+    if (updatePendingConfig(session) { it.withDraftConfigOption(configId, value) }) return@action
     receive(repository.setConfigOption(session.id, configId, value))
 }
 
 /** 跨引擎交接：成功后刷新新引擎的斜杠命令清单。 */
 internal fun AiViewModel.handoffSessionImpl(agent: String, providerId: String, model: String) = action { session ->
+    if (updatePendingConfig(session) { localModelSelection(it, agent, providerId, model) }) {
+        refreshSlashCatalog(agent, session.projectPath.ifBlank { null })
+        return@action
+    }
     val updated = repository.handoff(session.id, agent, providerId, model)
     receive(updated)
     refreshSlashCatalog(updated.provider, updated.projectPath.ifBlank { null })
@@ -592,4 +592,18 @@ internal fun AiViewModel.forkFromImpl(messageId: String) = action { session ->
     val forked = repository.fork(session.id, messageId)
     rememberOpened(forked.id)
     open(forked.id)
+}
+
+/** 本地壳的配置就是首次创建请求的配置，不依赖首页已改变的启动选择。 */
+private fun AiViewModel.updatePendingConfig(session: AiSession, transform: (AiSession) -> AiSession): Boolean {
+    val current = pending?.takeIf { it.id == session.id } ?: return false
+    if (mutable.value.sending) return true
+    val updated = transform(current)
+    pending = updated
+    mutable.update { ui -> if (ui.selected?.id == updated.id) ui.copy(selected = updated) else ui }
+    return true
+}
+
+private fun AiViewModel.localModelSelection(session: AiSession, agent: String, providerId: String, model: String): AiSession {
+    return session.withDraftModelSelection(mutable.value.allProviders, agent, providerId, model)
 }

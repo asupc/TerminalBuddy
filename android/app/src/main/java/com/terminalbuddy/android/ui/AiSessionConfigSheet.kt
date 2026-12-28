@@ -62,21 +62,21 @@ internal fun AiSessionConfigSheet(ui: AiUiState, session: AiSession, vm: AiViewM
     val agents = remember(providers, session.provider) {
         AI_SWITCH_AGENTS.filter { agent -> agent == session.provider || providers.any { it.agent == agent } }
     }
-    var viewing by remember(session.provider) { mutableStateOf(session.provider) }
-    var pendingHandoff by remember { mutableStateOf<AiModelChoice?>(null) }
+    var viewing by remember(session.id, session.provider) { mutableStateOf(session.provider) }
+    var pendingHandoff by remember(session.id, session.provider, session.providerId, session.model) { mutableStateOf<Pair<String, AiModelChoice>?>(null) }
     val crossEngine = viewing != session.provider
     val blockedReason = if (crossEngine) handoffBlockedReason(session) else null
     val models = remember(session, providers, viewing) { modelChoicesFor(session, providers, viewing) }
     val effort = if (crossEngine) null else remember(session) { effortOptionsFor(session) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    pendingHandoff?.let { choice ->
+    pendingHandoff?.let { (targetAgent, choice) ->
         AlertDialog(
             onDismissRequest = { pendingHandoff = null },
             title = { Text("跨引擎交接") },
             text = {
                 Text(
-                    "将当前会话交接给 ${agentProviderLabel(viewing)}" +
+                    "将当前会话交接给 ${agentProviderLabel(targetAgent)}" +
                         (choice.title.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: "") +
                         "，历史上下文会自动打包续接。",
                 )
@@ -84,7 +84,7 @@ internal fun AiSessionConfigSheet(ui: AiUiState, session: AiSession, vm: AiViewM
             confirmButton = {
                 TextButton({
                     pendingHandoff = null
-                    vm.handoffSession(viewing, choice.providerId, choice.modelId)
+                    vm.handoffSession(targetAgent, choice.providerId, choice.modelId)
                     onDismiss()
                 }) { Text("交接") }
             },
@@ -126,12 +126,12 @@ internal fun AiSessionConfigSheet(ui: AiUiState, session: AiSession, vm: AiViewM
                     Text(choice.providerName, style = MaterialTheme.typography.labelSmall, color = TbColors.TextMuted)
                 }
                 lastProvider = choice.providerId
-                val enabled = !ui.working && blockedReason == null
+                val enabled = !ui.working && !ui.sending && !ui.loadingSession && blockedReason == null
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 44.dp)
                         .clickable(enabled = enabled && !choice.active, role = Role.RadioButton) {
                             when {
-                                crossEngine -> pendingHandoff = choice
+                                crossEngine -> pendingHandoff = viewing to choice
                                 choice.configId != null -> { vm.setSessionConfigOption(choice.configId, choice.modelId); onDismiss() }
                                 else -> { vm.switchSessionModel(choice.providerId, choice.modelId); onDismiss() }
                             }
@@ -155,7 +155,7 @@ internal fun AiSessionConfigSheet(ui: AiUiState, session: AiSession, vm: AiViewM
                     effort.choices.forEach { choice ->
                         FilterChip(
                             selected = choice.value == effort.current,
-                            enabled = !ui.working,
+                            enabled = !ui.working && !ui.sending && !ui.loadingSession,
                             onClick = {
                                 if (choice.value != effort.current) vm.setSessionConfigOption(effort.configId, choice.value)
                             },

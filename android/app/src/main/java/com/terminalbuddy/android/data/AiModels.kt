@@ -430,13 +430,13 @@ data class AiModel(val id: String, val label: String = "", val effort: String = 
         "none" -> "关闭"
         "auto" -> "自动"
         "default" -> "跟随服务端"
-        "minimal" -> "极低"
+        "minimal" -> "极简"
         "low" -> "低"
         "medium" -> "中"
         "high" -> "高"
-        "xhigh" -> "很高"
+        "xhigh" -> "极高"
         "max" -> "最高"
-        "ultra" -> "极高"
+        "ultra" -> "终极"
         else -> effort
     }
 }

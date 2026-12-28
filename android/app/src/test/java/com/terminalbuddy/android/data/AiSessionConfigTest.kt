@@ -87,4 +87,41 @@ class AiSessionConfigTest {
         assertTrue(switchTakesEffectNextTurn(session(status = "running")))
         assertFalse(switchTakesEffectNextTurn(session(status = "idle")))
     }
+    @Test fun nullProviderUsesDefaultSelectionWithoutSpuriousSwitch() {
+        val choices = modelChoicesFor(session(providerId = null, model = null), providers.take(1), "codex")
+        assertTrue(choices.single().active)
+    }
+
+    @Test fun draftModelEffortAndHandoffAreReflectedInCreationSnapshot() {
+        val original = session().copy(id = "local-test", projectPath = "/original")
+        val model = original.withDraftModelSelection(providers, "codex", "codex:a", "m2")
+        val effort = model.withDraftConfigOption("reasoning_effort", "ultra")
+        assertEquals("m2", effort.model)
+        assertEquals("ultra", effort.reasoningEffort)
+        assertEquals("终极", effortOptionsFor(effort)!!.choices.find { it.value == "ultra" }!!.label)
+        assertEquals("终极", com.terminalbuddy.android.AiUiState(selected = effort).selectedEffortLabel)
+        val handoff = effort.withDraftModelSelection(providers, "claude", "default:claude", "sonnet")
+        assertEquals("claude", handoff.provider)
+        assertEquals("default:claude", handoff.providerId)
+        assertEquals("sonnet", handoff.model)
+        assertEquals("local-test", handoff.id)
+        assertEquals("/original", handoff.projectPath)
+        assertNull(handoff.reasoningEffort)
+        assertTrue(handoff.configOptions.isEmpty())
+    }
+
+    @Test fun localAntigravityWithoutAcpCanChooseCatalogModel() {
+        val s = session(provider = "antigravity", providerId = "default:antigravity")
+        val catalog = listOf(AiProvider("default:antigravity", "antigravity", "默认", models = listOf(AiModel("g"))))
+        assertEquals("g", modelChoicesFor(s, catalog, "antigravity").single().modelId)
+    }
+
+    @Test fun acpEffortCurrentValueIsCanonicalAcrossUi() {
+        val option = AiConfigOption("thought", "思考", "thought_level", "low", listOf(AiConfigOptionChoice("low", "低"), AiConfigOptionChoice("high", "高")))
+        val s = session(provider = "antigravity", configOptions = listOf(option)).withDraftConfigOption("thought", "high")
+        assertEquals("high", effortOptionsFor(s)!!.current)
+        assertEquals("高", effortOptionsFor(s)!!.choices.find { it.value == "high" }!!.label)
+        assertEquals("高", com.terminalbuddy.android.AiUiState(selected = s).selectedEffortLabel)
+    }
+
 }

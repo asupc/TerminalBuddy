@@ -55,4 +55,29 @@ $body
         listOf("普通消息", "/goal 请继续", "@src/main.ts", "agent:claude 请检查")
             .forEach { assertFalse(it, hasMarkdownFormatting(it)) }
     }
+    @Test fun unclosedReportFenceDoesNotHideClosingNodeOrNextResult() {
+        for (body in listOf("```ts\n未闭合报告", "~~~~text\n未闭合报告", "```inline```\n正文")) {
+            assertEquals(body, (parseDelegationMessage(node(body))!!.first() as DelegationMessagePart.Result).text)
+        }
+        val parts = parseDelegationMessage("${node("```ts\n截断报告")}\n${node("下一张报告")}")!!
+        assertEquals(2, parts.filterIsInstance<DelegationMessagePart.Result>().size)
+    }
+
+    @Test fun intrawordUnderscoresDoNotTriggerMarkdownAndMixedPartsKeepMetadata() {
+        listOf("@src/__init__.py", "foo__bar__baz").forEach { assertFalse(hasMarkdownFormatting(it)) }
+        assertTrue(hasMarkdownFormatting("这是 __重点__。"))
+        val text = "> 引用\n\n[附件: notes.md]\n```\n附件内容\n```\n\n/goal 检查文件\n\n${node("/goal 报告内容")}"
+        val parts = parseDelegationMessage(text)!!
+        val parsed = parseUserMessageContent((parts.first() as DelegationMessagePart.Markdown).text)
+        assertEquals("引用", parsed.replyQuote)
+        assertEquals("notes.md", parsed.files.single().name)
+        assertNotNull(parsed.goalInfo)
+    }
+
+    @Test fun codeExamplesKeepLiteralAgentAndFileText() {
+        assertTrue(hasMarkdownCode("```ts\nagent:claude @src/main.ts\n```"))
+        assertTrue(hasMarkdownCode("查看 `agent:claude` 示例"))
+        assertFalse(hasMarkdownCode("1. agent:claude 检查 @src/main.ts"))
+    }
+
 }

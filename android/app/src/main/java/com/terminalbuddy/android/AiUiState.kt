@@ -105,7 +105,9 @@ data class AiUiState(
                 ?.findLaunchModel(session.model.orEmpty(), session.reasoningEffort)
         }
     val selectedModelLabel get() = selectedModelOption?.title ?: selected?.modelLabel.orEmpty()
-    val selectedEffortLabel get() = selected?.reasoningEffort?.let {
+    val selectedEffortLabel get() = selected?.let { session ->
+        effortOptionsFor(session)?.let { options -> options.choices.find { it.value == options.current }?.label }
+    } ?: selected?.reasoningEffort?.let {
         AiModel("", effort = it).effortLabel.ifBlank { "跟随模型默认" }
     } ?: selectedModelOption?.effortLabel?.takeIf(String::isNotBlank) ?: "跟随服务端"
     val canCreate get() = launchProject != null && launchProvider != null && launchModel != null && !initialLoading && !working && !authenticating

@@ -399,6 +399,18 @@ class AiRepository(context: Context) {
             )
         )
 
+    /** 首次发送使用本地壳的最新配置，而非首页旧的启动选择。 */
+    suspend fun createDraft(session: AiSession): AiSession = ApiJson.decodeFromJsonElement(
+        request("POST", listOf("ai", "sessions"), jsonBody {
+            put("projectPath", session.projectPath)
+            put("provider", session.provider)
+            session.providerId?.takeUnless { it == "default:${session.provider}" || it.isBlank() }?.let { put("providerId", it) }
+            session.model?.takeIf(String::isNotBlank)?.let { put("model", it) }
+            session.reasoningEffort?.let { put("reasoningEffort", it) }
+            put("planMode", session.planMode)
+        })
+    )
+
     /** 同引擎切换供应商与模型：运行中也接受，下一条消息以新配置续接。 */
     suspend fun switchModel(id: String, providerId: String, model: String): AiSession =
         ApiJson.decodeFromJsonElement(

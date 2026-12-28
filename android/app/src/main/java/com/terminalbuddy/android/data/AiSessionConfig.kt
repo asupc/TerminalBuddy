@@ -61,7 +61,7 @@ fun acpModelOption(session: AiSession): AiConfigOption? =
  * - 其余：取 catalog；有自定义供应商时隐藏 `default:<agent>` 占位项（与 PC 一致）。
  */
 fun modelChoicesFor(session: AiSession, providers: List<AiProvider>, agent: String): List<AiModelChoice> {
-    if (agent == "antigravity" && session.provider == "antigravity") {
+    if (agent == "antigravity" && session.provider == "antigravity" && acpModelOption(session) != null) {
         val option = acpModelOption(session) ?: return emptyList()
         val current = option.currentValue.ifBlank { session.model.orEmpty() }
         return option.options.map {
@@ -74,7 +74,7 @@ fun modelChoicesFor(session: AiSession, providers: List<AiProvider>, agent: Stri
     return visible.flatMap { provider ->
         provider.models.map { model ->
             val sameAgent = session.provider == agent
-            val active = sameAgent && session.providerId == provider.id &&
+            val active = sameAgent && (session.providerId ?: "default:$agent") == provider.id &&
                 (session.model.orEmpty() == model.id)
             AiModelChoice(provider.id, provider.name, model.id, model.title, active)
         }
@@ -94,3 +94,25 @@ fun handoffBlockedReason(session: AiSession): String? = when {
 /** 同引擎切换在运行中允许，但需要提示「下一条消息生效」。 */
 fun switchTakesEffectNextTurn(session: AiSession): Boolean =
     session.running || session.pendingInputs.isNotEmpty()
+
+/** 尚未发送的会话壳采用与服务端创建相同的字段。 */
+fun AiSession.withDraftModelSelection(providers: List<AiProvider>, agent: String, providerId: String, model: String): AiSession {
+    val provider = providers.find { it.agent == agent && it.id == providerId }
+        ?: throw IllegalArgumentException("所选供应商不可用，请刷新后重试")
+    val selectedModel = provider.findLaunchModel(model, null) ?: AiModel(model)
+    return copy(provider = agent, providerId = providerId, providerName = provider.name,
+        model = model.takeIf(String::isNotBlank), reasoningEffort = provider.reasoningEffortFor(selectedModel),
+        configOptions = emptyList())
+}
+
+fun AiSession.withDraftConfigOption(configId: String, value: String): AiSession {
+    val option = configOptions.find { it.id == configId }
+    val updated = configOptions.map { if (it.id == configId) it.copy(currentValue = value) else it }
+    return when {
+        configId == "model" || option?.category == "model" -> copy(model = value, configOptions = updated)
+        configId == "reasoning_effort" || option?.category == "thought_level" ||
+            "effort" in configId.lowercase() || "reason" in configId.lowercase() ->
+            copy(reasoningEffort = value.takeUnless { it.isBlank() || it == "default" }, configOptions = updated)
+        else -> throw IllegalArgumentException("本地会话暂不支持此配置项")
+    }
+}

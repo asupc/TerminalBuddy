@@ -1145,7 +1145,9 @@ internal fun AiMessageBubble(
     if (mine) {
         val palette = rememberRichTagPalette()
         val hasGoal = remember(message.text, slashCatalog) {
-            parseUserMessageContent(message.text, slashCatalog).goalInfo != null
+            val parts = parseDelegationMessage(message.text)
+            if (parts == null) parseUserMessageContent(message.text, slashCatalog).goalInfo != null
+            else parts.any { it is DelegationMessagePart.Markdown && parseUserMessageContent(it.text, slashCatalog).goalInfo != null }
         }
         Row(animated, horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
             // 保留气泡左侧的状态位置，确认后隐藏菊花，避免挤动气泡正文。

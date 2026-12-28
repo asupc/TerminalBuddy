@@ -55,13 +55,16 @@ internal fun AiUserMarkdownBody(text: String) {
 }
 
 @Composable
-internal fun AiDelegationResultContent(parts: List<DelegationMessagePart>) {
+internal fun AiDelegationResultContent(
+    parts: List<DelegationMessagePart>,
+    ordinaryContent: @Composable (String) -> Unit = { StaticUserMarkdown(it, Modifier.fillMaxWidth()) },
+) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         parts.forEach { part ->
             when (part) {
-                is DelegationMessagePart.Markdown -> StaticUserMarkdown(part.text, Modifier.fillMaxWidth())
+                is DelegationMessagePart.Markdown -> ordinaryContent(part.text)
                 is DelegationMessagePart.Result -> {
-                    var expanded by remember(part.taskId, part.childSessionId) { mutableStateOf(true) }
+                    var expanded by remember(part.taskId, part.childSessionId) { mutableStateOf(false) }
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         color = TbColors.CanvasSoft,

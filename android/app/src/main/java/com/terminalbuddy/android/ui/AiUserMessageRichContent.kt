@@ -493,10 +493,13 @@ internal fun AiUserRichBubbleContent(
             }
         }
 
-        if (delegationParts != null) AiDelegationResultContent(delegationParts)
+        if (delegationParts != null) AiDelegationResultContent(delegationParts) { ordinaryText ->
+            AiUserRichBubbleContent(ordinaryText, emptyList(), slashCatalog, imageUrl)
+        }
 
         // 5. 富文本正文（Skill / Goal / Command / Agent / File 内联标签 + 3 行折叠）
-        if (parsed.bodyText.isNotEmpty() && hasMarkdownFormatting(parsed.bodyText)) {
+        val bodySegments = remember(parsed.bodyText, slashCatalog) { tokenizeUserBodyText(parsed.bodyText, slashCatalog) }
+        if (parsed.bodyText.isNotEmpty() && hasMarkdownFormatting(parsed.bodyText) && (hasMarkdownCode(parsed.bodyText) || bodySegments.all { it is UserBodySegment.Text })) {
             AiUserMarkdownBody(parsed.bodyText)
         } else if (parsed.bodyText.isNotEmpty()) {
             val segments = remember(parsed.bodyText, slashCatalog) {
