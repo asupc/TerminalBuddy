@@ -55,6 +55,39 @@ with tempfile.TemporaryDirectory(prefix="tb-native-composer-browser-") as direct
         assert editor.evaluate("el=>getComputedStyle(el).color") != "rgba(0, 0, 0, 0)"
         assert not failures, failures
         page.emulate_media(forced_colors="none")
+        # 正文词元复用发送后的品牌标签，但 textarea 与落盘/发送仍保留原始语法。
+        for raw, label, agent in [
+            ("agent:claude", "Claude", "claude"),
+            ("@codex", "Codex", "codex"),
+            ("agent:agy/pro", "Antigravity · pro", "antigravity"),
+            ("agent:codex/gpt-5.4", "Codex · gpt-5.4", "codex"),
+        ]:
+            editor.fill(raw + " 后续正文")
+            slot = page.locator(".agent-draft-agent-slot")
+            expect(slot).to_have_class("agent-draft-agent-slot agent-" + agent + " is-badge")
+            badge = slot.locator(".agent-draft-agent-badge")
+            expect(badge).to_have_text(label)
+            assert badge.locator(".agent-logo").get_attribute("data-provider") == agent
+            assert editor.input_value() == raw + " 后续正文"
+            geometry = slot.evaluate("""el=>{
+                const raw=el.querySelector('.agent-draft-agent-raw').getBoundingClientRect();
+                const badge=el.querySelector('.agent-draft-agent-badge').getBoundingClientRect();
+                return {rawWidth:raw.width,badgeWidth:badge.width,left:badge.left-raw.left};
+            }""")
+            assert geometry["badgeWidth"] <= geometry["rawWidth"] + 1, geometry
+            assert abs(geometry["left"]) < 1, geometry
+            editor.dispatch_event("compositionstart")
+            assert page.locator(".agent-composer-highlight").evaluate("el=>getComputedStyle(el).opacity") == "0"
+            editor.dispatch_event("compositionend")
+            editor.press("End")
+            editor.press("Enter")
+            assert page.evaluate("window.sent.at(-1)") == raw + " 后续正文"
+        editor.fill("agent:claude 实施，agent:codex/review 审核")
+        expect(page.locator(".agent-draft-agent-badge")).to_have_count(2)
+        # 超长模型的原文可以跨行，不允许悬浮标签覆盖后续正文。
+        editor.fill("agent:codex/" + "very-long-model-" * 30 + " 后续正文")
+        assert page.locator(".agent-draft-agent-slot.is-badge").count() == 0
+        assert page.locator(".agent-draft-agent-raw").evaluate("el=>getComputedStyle(el).visibility") == "visible"
         # PC 和手机浏览器均实际点击词元/配置标签，修改供应商与同名模型，并检查发送绑定。
         for mobile in [False, True]:
             context = browser.new_context(viewport={"width": 390 if mobile else 900, "height": 844}, is_mobile=mobile, has_touch=mobile)

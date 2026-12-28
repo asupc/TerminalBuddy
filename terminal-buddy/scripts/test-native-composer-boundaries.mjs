@@ -126,7 +126,7 @@ const composerMocks = {
   'lucide-react': dummyModule,
   './TodoCard': dummyModule, './PendingItem': dummyModule, './ModelSwitcher': dummyModule,
   './AcpConfigDropdown': dummyModule, './SlashCompletions': dummyModule, './MentionCompletions': dummyModule,
-  './AgentIcon': dummyModule, './agentDispatchDraft': dispatch, './composerDraft': draft,
+  './AgentIcon': dummyModule, './AgentMentionLabel': dummyModule, './agentDispatchDraft': dispatch, './composerDraft': draft,
   './agentSelection': load('src/components/agent-chat/agentSelection.ts'), './AgentSelectionEditor': dummyModule,
   './UsagePanel': { compact: String, contextPercent: () => null, contextSummary: () => '' },
   '../../utils/settings': { getAppSettings: () => ({ agentComposerWidth: null, agentComposerHeight: null }), saveAppSettings: () => {} },
@@ -150,6 +150,20 @@ const props = {
   onKeyDown: event => { forwarded++; if (event.parentHandled) event.preventDefault(); },
   onCompositionStart: () => {}, onCompositionEnd: () => {},
 };
+for (const [text, label, agent] of [
+  ['agent:claude 任务', 'Claude', 'claude'],
+  ['@codex 审核', 'Codex', 'codex'],
+  ['agent:agy/pro 实施', 'Antigravity · pro', 'antigravity'],
+]) {
+  const rendered = ChatComposer({ ...props, draft: text });
+  const slot = find(rendered, node => node.props?.className?.includes('agent-draft-agent-slot'));
+  assert(slot, 'Agent draft must render a reserved raw-text slot');
+  assert.equal(find(slot, node => node.props?.className === 'agent-draft-agent-raw').props.children, text.split(' ')[0]);
+  const badge = find(slot, node => node.props?.className?.includes('agent-draft-agent-badge'));
+  assert(badge.props.className.includes(`agent-user-agent-tag agent-${agent}`));
+  assert.deepEqual(badge.props.children.props, { agent, label });
+  assert.equal(find(rendered, node => node.type === 'textarea').props.value, text, 'The sent/editor value must remain raw syntax');
+}
 const tree = ChatComposer(props);
 const textarea = find(tree, node => node.type === 'textarea');
 assert(textarea && textarea.props['aria-label'] === '消息输入');
@@ -240,10 +254,12 @@ if (process.argv.includes('--browser-fixture')) {
   const overrides = {
     getAppSettings: '() => ({agentComposerWidth:null,agentComposerHeight:null})',
     contextPercent: '() => null', contextSummary: '() => ""', compact: 'String',
+    AgentIcon: '({provider,className}) => createElement("span",{className:"agent-logo "+(className||""),"data-provider":provider})',
     AGENT_DISPLAY_NAMES: '{claude:"Claude",codex:"Codex",antigravity:"Antigravity"}',
   };
   const rewrite = source => source.replace(/import \{([\s\S]*?)\} from (["'])([^"']+)\2;/g, (statement, bindings, _quote, specifier) => {
     if (specifier === './agentSelection') return statement.replace(specifier, './selection.js');
+    if (specifier === './AgentMentionLabel') return statement.replace(specifier, './agent-mention-label.js');
     if (specifier === './AgentSelectionEditor') return statement.replace(specifier, './agent-editor.js');
     if (specifier === './composerDraft') return statement.replace(specifier, './draft.js');
     if (['react', 'react/jsx-runtime', 'react-dom'].includes(specifier)) {
@@ -251,10 +267,11 @@ if (process.argv.includes('--browser-fixture')) {
     }
     const file = `stub-${stubId++}.js`;
     const exported = bindings.split(',').map(binding => binding.trim().split(/\s+as\s+/)[0]).filter(Boolean);
-    writeFileSync(path.join(dir, file), exported.map(name => `export const ${name} = ${overrides[name] ?? '() => null'};`).join('\n'));
+    writeFileSync(path.join(dir, file), `import {createElement} from ${JSON.stringify(fileURLToPath(import.meta.resolve('react')))};\n` + exported.map(name => `export const ${name} = ${overrides[name] ?? '() => null'};`).join('\n'));
     return `import {${bindings}} from './${file}';`;
   });
   writeFileSync(path.join(dir, 'composer.js'), rewrite(transpile('src/components/agent-chat/ChatComposer.tsx')));
+  writeFileSync(path.join(dir, 'agent-mention-label.js'), rewrite(transpile('src/components/agent-chat/AgentMentionLabel.tsx')));
   writeFileSync(path.join(dir, 'agent-editor.js'), rewrite(transpile('src/components/agent-chat/AgentSelectionEditor.tsx')));
   const reactPath = fileURLToPath(import.meta.resolve('react'));
   const clientPath = fileURLToPath(import.meta.resolve('react-dom/client'));
@@ -285,7 +302,7 @@ if (process.argv.includes('--browser-fixture')) {
   const bundle = await rolldown({ input: path.join(dir, 'entry.js') });
   await bundle.write({ file: path.join(dir, 'bundle.js'), format: 'iife' });
   await bundle.close();
-  const css = ['AgentChat-composer.css', 'AgentChat-orca.css'].map(file => read(`src/components/agent-chat/${file}`)).join('\n');
+  const css = ['AgentChat-messages.css', 'AgentChat-composer.css', 'AgentChat-orca.css'].map(file => read(`src/components/agent-chat/${file}`)).join('\n');
   writeFileSync(path.join(dir, 'index.html'), `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
     :root{--text-primary:#e6edf3;--text-muted:#999;--accent:#7daaff;--border:#444;--bg-primary:#171717;--bg-secondary:#202020;--native-chat-font-size:14px}
     *{box-sizing:border-box}body{margin:0;background:#111;color:#eee;font-family:Arial,sans-serif}#root{width:600px;max-width:100%;margin:10px auto}

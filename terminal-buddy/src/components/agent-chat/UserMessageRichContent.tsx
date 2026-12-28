@@ -25,6 +25,7 @@ import {
 import { convertFileSrc } from '../../services/remoteWorkspace/core';
 import type { AiChatImage, SlashCatalog } from '../../services/tauri';
 import { AgentIcon } from './AgentIcon';
+import { AgentMentionLabel } from './AgentMentionLabel';
 import {
   formatImageFormatBadge,
   type ParsedUserFileAttachment,
@@ -483,8 +484,7 @@ export const UserRichTextBody = memo(function UserRichTextBody({
               description={seg.description}
               className={`agent-user-agent-tag agent-${seg.agent}`}
             >
-              <AgentIcon provider={seg.agent} className="agent-user-tag-logo" />
-              <span>{seg.label}</span>
+              <AgentMentionLabel agent={seg.agent} label={seg.label} />
             </RichHoverTrigger>
           );
         }

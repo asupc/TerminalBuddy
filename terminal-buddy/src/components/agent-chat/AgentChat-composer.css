@@ -1176,7 +1176,19 @@
 .agent-draft-token.kind-skill { color: #b58af5; background: rgba(181, 138, 245, 0.14); }
 .agent-draft-token.kind-goal { color: #d49b28; background: rgba(212, 155, 40, 0.14); }
 .agent-draft-token.kind-file { color: #4899d8; background: rgba(72, 153, 216, 0.14); }
-.agent-draft-token.kind-agent { color: #41a88b; background: rgba(65, 168, 139, 0.14); }
+/* 与发送后的 Agent 标签共用样式；原文占位保持原生编辑、选区与发送协议不变。 */
+.agent-draft-agent-slot { position: relative; }
+.agent-draft-agent-badge {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: max-content;
+  white-space: pre;
+  transform-origin: left center;
+  visibility: hidden;
+}
+.agent-draft-agent-slot.is-badge > .agent-draft-agent-raw { visibility: hidden; }
+.agent-draft-agent-slot.is-badge > .agent-draft-agent-badge { visibility: visible; }
 .agent-draft-token.kind-number { background: none; }
 
 @media (forced-colors: active) {
@@ -1190,7 +1202,7 @@
 }
 
 .agent-composer-editor.is-composing .agent-input { color: var(--text-primary); }
-.agent-composer-editor.is-composing .agent-composer-highlight { visibility: hidden; }
+.agent-composer-editor.is-composing .agent-composer-highlight { opacity: 0; }
 
 .agent-target-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 14px 8px; }
 .agent-target-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-primary); padding: 5px 8px; font-size: 11px; cursor: pointer; text-align: left; }
