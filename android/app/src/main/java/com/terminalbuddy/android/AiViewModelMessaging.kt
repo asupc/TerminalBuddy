@@ -557,6 +557,23 @@ internal fun AiViewModel.togglePlanModeImpl() = action { session ->
     receive(updated)
 }
 
+/** 同引擎切换供应商 / 模型：运行中也接受，服务端在下一条消息时以新配置续接。 */
+internal fun AiViewModel.switchSessionModelImpl(providerId: String, model: String) = action { session ->
+    receive(repository.switchModel(session.id, providerId, model))
+}
+
+/** ACP 配置项（Antigravity 模型）与思考等级共用的热切换。 */
+internal fun AiViewModel.setSessionConfigOptionImpl(configId: String, value: String) = action { session ->
+    receive(repository.setConfigOption(session.id, configId, value))
+}
+
+/** 跨引擎交接：成功后刷新新引擎的斜杠命令清单。 */
+internal fun AiViewModel.handoffSessionImpl(agent: String, providerId: String, model: String) = action { session ->
+    val updated = repository.handoff(session.id, agent, providerId, model)
+    receive(updated)
+    refreshSlashCatalog(updated.provider, updated.projectPath.ifBlank { null })
+}
+
 internal fun AiViewModel.runSessionCommandImpl(command: String) = action { session ->
     val updated = repository.runCommand(session.id, command)
     receive(updated)

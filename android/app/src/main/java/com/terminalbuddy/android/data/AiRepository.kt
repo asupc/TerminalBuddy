@@ -399,6 +399,25 @@ class AiRepository(context: Context) {
             )
         )
 
+    /** 同引擎切换供应商与模型：运行中也接受，下一条消息以新配置续接。 */
+    suspend fun switchModel(id: String, providerId: String, model: String): AiSession =
+        ApiJson.decodeFromJsonElement(
+            request("POST", listOf("ai", "sessions", id, "model"), jsonBody {
+                put("providerId", providerId)
+                put("model", model)
+            })
+        )
+
+    /** 跨引擎交接：服务端仅在空闲类状态接受，并自动打包历史上下文。 */
+    suspend fun handoff(id: String, agent: String, providerId: String, model: String): AiSession =
+        ApiJson.decodeFromJsonElement(
+            request("POST", listOf("ai", "sessions", id, "handoff"), jsonBody {
+                put("agent", agent)
+                if (providerId.isNotBlank()) put("providerId", providerId)
+                if (model.isNotBlank()) put("model", model)
+            })
+        )
+
     /** ACP 会话动态配置热切换（模型、模式、推理强度等）。 */
     suspend fun setConfigOption(id: String, configId: String, value: String): AiSession =
         ApiJson.decodeFromJsonElement(

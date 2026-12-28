@@ -240,7 +240,9 @@ private fun AiConversation(
 ) {
     val session = ui.selected ?: return
     val tabletLandscape = isTabletLandscape()
-    var usageExpanded by rememberSaveable(session.id) { mutableStateOf(true) }
+    // 模型与用量卡片默认折叠；切换入口由输入框上方的配置 Chip 提供。
+    var usageExpanded by rememberSaveable(session.id) { mutableStateOf(false) }
+    var configSheetOpen by rememberSaveable(session.id) { mutableStateOf(false) }
     var selectedAgentTaskId by rememberSaveable(session.id) { mutableStateOf<String?>(null) }
     var collapsedTurns by remember(session.id) { mutableStateOf(setOf<String>()) }
     var rewindTarget by remember(session.id) { mutableStateOf<AiAnimatedMessage?>(null) }
@@ -521,9 +523,19 @@ private fun AiConversation(
                     expanded = usageExpanded, onExpandedChange = { usageExpanded = it },
                     modifier = if (tabletLandscape) Modifier.fillMaxWidth() else Modifier.widthIn(max = 760.dp).fillMaxWidth())
             }
+            Box(
+                Modifier.fillMaxWidth().padding(horizontal = if (tabletLandscape) 24.dp else 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                AiSessionConfigChip(
+                    session, modelLabel, effortLabel, { configSheetOpen = true },
+                    if (tabletLandscape) Modifier.fillMaxWidth() else Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+                )
+            }
             AiComposer(ui, session, vm, effectiveSlashCatalog, { scroll.following = true; vm.send() }, vm::stop, vm::draft)
         }
     }
+    if (configSheetOpen) AiSessionConfigSheet(ui, session, vm) { configSheetOpen = false }
     val drawerAgent = selectedAgentTaskId?.let { tid -> session.agents.find { it.taskId == tid } }
         ?.takeUnless { it.origin == "delegated" && !it.childSessionId.isNullOrBlank() }
     if (drawerAgent != null) {
