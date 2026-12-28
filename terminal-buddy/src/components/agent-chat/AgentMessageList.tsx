@@ -3,6 +3,8 @@ import { Bot, Check, ChevronDown, ChevronRight, ChevronUp, Copy, GitBranch, Penc
 import { convertFileSrc } from './../../services/remoteWorkspace/core';
 import { AgentIcon } from './AgentIcon';
 import { ChatMarkdown } from './ChatMarkdown';
+import { DelegationResultContent } from './DelegationResultContent';
+import { parseDelegationMessage } from './delegationMessage';
 import { SkillEntry } from './SkillEntry';
 import { ApprovalCard } from './ApprovalCard';
 import { ThinkingPanel } from './ThinkingPanel';
@@ -296,6 +298,8 @@ const SystemNoticeBlock = memo(function SystemNoticeBlock({ at, notice }: { at: 
 const UserBubble = memo(function UserBubble({
   message,
   slashCatalog,
+  projectPath,
+  workDir,
   hasResponse,
   collapsed,
   textExpanded,
@@ -309,6 +313,8 @@ const UserBubble = memo(function UserBubble({
 }: {
   message: AiMessage;
   slashCatalog?: SlashCatalog | null;
+  projectPath?: string;
+  workDir?: string;
   hasResponse: boolean;
   collapsed: boolean;
   textExpanded: boolean;
@@ -327,9 +333,10 @@ const UserBubble = memo(function UserBubble({
   const textRef = useRef<HTMLDivElement>(null);
   const { text, images } = message;
 
+  const delegationParts = useMemo(() => parseDelegationMessage(text || ''), [text]);
   const parsed = useMemo(
-    () => parseUserMessageContent(text || '', slashCatalog),
-    [text, slashCatalog],
+    () => parseUserMessageContent(delegationParts ? '' : text || '', slashCatalog),
+    [text, slashCatalog, delegationParts],
   );
   const bodyText = parsed.bodyText;
 
@@ -403,7 +410,7 @@ const UserBubble = memo(function UserBubble({
             </button>
           )}
         </div>
-        <div className={`agent-bubble user${parsed.goalInfo ? ' has-goal' : ''}`}>
+        <div className={`agent-bubble user${parsed.goalInfo ? ' has-goal' : ''}${delegationParts ? ' has-delegation' : ''}`}>
           {parsed.replyQuote && <UserMessageReplyStrip quote={parsed.replyQuote} />}
           {parsed.goalInfo && <UserMessageGoalBanner goalInfo={parsed.goalInfo} />}
           {images && images.length > 0 && (
@@ -412,6 +419,7 @@ const UserBubble = memo(function UserBubble({
           {parsed.files.length > 0 && (
             <UserMessageFileCards files={parsed.files} onOpenFileLink={onOpenFileLink} />
           )}
+          {delegationParts && <DelegationResultContent parts={delegationParts} projectPath={projectPath} workDir={workDir} onOpenFileLink={onOpenFileLink} />}
           {bodyText && (
             <div
               ref={textRef}
@@ -419,6 +427,8 @@ const UserBubble = memo(function UserBubble({
             >
               <UserRichTextBody
                 text={bodyText}
+                projectPath={projectPath}
+                workDir={workDir}
                 slashCatalog={slashCatalog}
                 onOpenFileLink={onOpenFileLink}
               />
@@ -1262,6 +1272,8 @@ export const AgentMessageList = memo(function AgentMessageList({
                       if (message.role === 'user') {
                         return (
                           <UserBubble
+                            projectPath={projectPath}
+                            workDir={workDir}
                             message={message}
                             slashCatalog={slashCatalog}
                             hasResponse={turnHasResponse.has(message.id)}

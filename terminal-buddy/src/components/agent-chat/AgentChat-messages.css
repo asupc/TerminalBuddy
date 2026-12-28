@@ -1668,3 +1668,29 @@
 .agent-model-divider.delegation-wake .agent-model-divider-text {
   color: var(--accent, #4f8cff);
 }
+
+/* 委派回传仅在展示层拆为卡片，复制/编辑仍使用原文。 */
+.agent-bubble.user.has-delegation { white-space: normal; }
+.agent-delegation-content { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.agent-delegation-result {
+  min-width: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-primary, var(--bg-secondary));
+  overflow: hidden;
+}
+.agent-delegation-result-head { padding: 9px 10px; cursor: pointer; color: var(--text-secondary); }
+.agent-delegation-result-head > svg { vertical-align: middle; margin-right: 6px; }
+.agent-delegation-result-head .agent-status-badge { margin-left: 8px; }
+.agent-delegation-result-meta { margin: 0; padding: 0 10px 8px; font-size: 11px; color: var(--text-tertiary); }
+.agent-delegation-result-meta > div { display: flex; gap: 8px; }
+.agent-delegation-result-meta dt { flex-shrink: 0; }
+.agent-delegation-result-meta dd { margin: 0; overflow-wrap: anywhere; font-family: var(--font-mono, monospace); }
+.agent-delegation-result-body { padding: 10px; border-top: 1px solid var(--border-subtle); }
+.agent-bubble.user .agent-chat-markdown { white-space: normal; min-width: 0; }
+
+/* Markdown 含嵌套块时不用 line-clamp，仍保留三行高度和展开入口。 */
+.agent-bubble-text.clamped:has(.agent-chat-markdown) {
+  display: block;
+  max-height: 4.8em;
+}

@@ -25,6 +25,8 @@ import {
 import { convertFileSrc } from '../../services/remoteWorkspace/core';
 import type { AiChatImage, SlashCatalog } from '../../services/tauri';
 import { AgentIcon } from './AgentIcon';
+import { ChatMarkdown } from './ChatMarkdown';
+import { hasMarkdownFormatting } from './delegationMessage';
 import { AgentMentionLabel } from './AgentMentionLabel';
 import {
   formatImageFormatBadge,
@@ -425,10 +427,14 @@ export const UserMessageReplyStrip = memo(function UserMessageReplyStrip({
 
 export const UserRichTextBody = memo(function UserRichTextBody({
   text,
+  projectPath,
+  workDir,
   slashCatalog,
   onOpenFileLink,
 }: {
   text: string;
+  projectPath?: string;
+  workDir?: string;
   slashCatalog?: SlashCatalog | null;
   onOpenFileLink?: (filePath: string, line?: number) => void;
 }) {
@@ -436,6 +442,10 @@ export const UserRichTextBody = memo(function UserRichTextBody({
     () => tokenizeUserBodyText(text, slashCatalog),
     [text, slashCatalog],
   );
+
+  if (hasMarkdownFormatting(text)) {
+    return <ChatMarkdown text={text} projectPath={projectPath} workDir={workDir} onOpenFileLink={onOpenFileLink} />;
+  }
 
   return (
     <>
