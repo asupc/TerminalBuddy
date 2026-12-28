@@ -170,6 +170,7 @@ const contextMenuMock = {
   ];
   const ModelSection = load('src/components/shared/ClaudeModelMenuSection.tsx', {
     react: { ...require('react'), useMemo: factory => factory() },
+    '../agent-chat/AgentIcon': { AgentIcon: () => null },
     '../../stores/appStore': { useAppStore: selector => selector({ claudeLaunchTargets: targets, claudeLaunchTargetsLoaded: true }) },
     '../../services/tauri': { codexModelVariants: () => [] },
     './context-menu': contextMenuMock,
@@ -189,6 +190,92 @@ const contextMenuMock = {
   assert.equal(sub.props.children, '切换模型恢复');
   assert.ok(sub.props.submenu, 'submenu 模式只返回一个带子菜单的触发项');
   console.log('PASS: ClaudeModelMenuSection flat-default 与 submenu 两种模式渲染结构');
+}
+
+// 4. 模型菜单恢复历史档位色阶，默认/其他供应商与两种模式均使用明确的 Agent 标记。
+{
+  const AgentIcon = () => null;
+  const palette = {
+    none: '#64748b', minimal: '#0e7490', low: '#15803d', medium: '#2563eb',
+    high: '#a16207', xhigh: '#c2410c', max: '#be123c', ultra: '#7c3aed',
+  };
+  const efforts = [...Object.keys(palette), '默认', 'custom'];
+  const targets = [true, false].map((isDefault, index) => ({
+    providerId: `p${index}`, providerName: `供应商${index}`, isDefault,
+    models: efforts.map(effort => ({ id: `model-${effort}`, effort })),
+  }));
+  const state = {
+    claudeLaunchTargets: targets, claudeLaunchTargetsLoaded: true,
+    codexProviderState: {
+      activeProviderId: 'p0',
+      providers: targets.map(target => ({
+        id: target.providerId, name: target.providerName,
+        modelVariants: efforts.map(effort => ({ id: 'same-model', effort })),
+      })),
+    },
+  };
+  const ModelSection = load('src/components/shared/ClaudeModelMenuSection.tsx', {
+    react: { ...require('react'), useMemo: factory => factory() },
+    '../agent-chat/AgentIcon': { AgentIcon },
+    '../../stores/appStore': { useAppStore: selector => selector(state) },
+    '../../services/tauri': { codexModelVariants: provider => provider.modelVariants },
+    './context-menu': contextMenuMock,
+  }).ClaudeModelMenuSection;
+
+  for (const source of ['claude', 'codex']) {
+    for (const mode of ['flat-default', 'submenu']) {
+      const picked = [];
+      const tree = ModelSection({
+        source, mode, title: `${source} 模型`,
+        onPickModel: (...args) => picked.push(args), onGotoProviders() {},
+      });
+      const rows = nodes(tree).filter(n => n.type === AppContextMenuItem && n.props.mono);
+      assert.equal(rows.length, efforts.length * 2, `${source}/${mode} 保留所有供应商与档位`);
+      rows.forEach((row, index) => {
+        const effort = efforts[index % efforts.length];
+        assert.equal(row.props.dataAgent, source);
+        assert.equal(row.props.icon.type, AgentIcon);
+        assert.equal(row.props.icon.props.provider, source);
+        assert.equal(row.props.hint.type, 'span');
+        assert.equal(row.props.hint.props.className, `claude-model-effort effort-${effort}`);
+        assert.equal(textOf(row.props.hint), effort, '保留文字，不仅依赖颜色区分档位');
+        row.props.onClick();
+        assert.deepEqual(picked.at(-1), [
+          `p${Math.floor(index / efforts.length)}`,
+          source === 'codex' ? 'same-model' : `model-${effort}`,
+          source === 'codex' ? effort : undefined,
+        ], '外观修改不改变供应商、模型和思考档位的启动参数');
+      });
+      if (mode === 'submenu') {
+        assert.equal(tree.props.icon.props.provider, source, '子菜单触发项也区分 Agent');
+      } else {
+        const heading = nodes(tree).find(n => n.props?.className === 'claude-model-menu-agent-label');
+        assert.ok(heading, '平铺分组标题有 Agent 标记');
+        assert.equal(nodes(heading).find(n => n.type === AgentIcon)?.props.provider, source);
+      }
+    }
+  }
+
+  const current = ModelSection({
+    mode: 'flat-default', currentModel: { providerId: 'p0', modelId: 'model-high' },
+    onPickModel() {}, onGotoProviders() {},
+  });
+  const currentRows = nodes(current).filter(n => n.type === AppContextMenuItem && n.props.checked);
+  assert.equal(currentRows.length, 1);
+  assert.equal(currentRows[0].props.disabled, true);
+  assert.equal(currentRows[0].props.badge, '当前');
+  assert.equal(currentRows[0].props.hint.props.className, 'claude-model-effort effort-high');
+
+  const css = readFileSync(new URL('../src/components/shared/ClaudeModelMenuSection.css', import.meta.url), 'utf8');
+  const component = readFileSync(new URL('../src/components/shared/ClaudeModelMenuSection.tsx', import.meta.url), 'utf8');
+  assert.ok(component.includes("import './ClaudeModelMenuSection.css'"), '组件实际加载彩色徽标样式');
+  for (const [effort, color] of Object.entries(palette)) {
+    const rule = css.match(new RegExp(`\\.claude-model-effort\\.effort-${effort}\\s*\\{([^}]+)\\}`));
+    assert.ok(rule, `${effort} 有独立色阶`);
+    assert.ok(rule[1].includes(`background: ${color}`), `${effort} 使用原有色阶`);
+    assert.ok(rule[1].includes('color: #fff'), `${effort} 保持白字对比度`);
+  }
+  console.log('PASS: Claude/Codex Agent 标记、全部历史思考档位色阶、当前模型与启动参数保持不变');
 }
 
 console.log('\ncontext menu unification checks passed.');

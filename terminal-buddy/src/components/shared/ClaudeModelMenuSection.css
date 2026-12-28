@@ -73,6 +73,22 @@
   margin-left: 6px;
 }
 
+/* 统一菜单保留 Agent 品牌图标与原有思考档位配色。 */
+.claude-model-menu-agent-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.claude-model-menu-agent-label .agent-logo {
+  width: 14px;
+  height: 14px;
+}
+
+.acm-hint > .claude-model-effort {
+  margin-left: 0;
+}
+
 /* 推理强度使用固定色阶，避免随主题强调色变化；白字在深浅主题下均清晰。 */
 .claude-model-effort.effort-none {
   background: #64748b;

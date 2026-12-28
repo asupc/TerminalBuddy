@@ -1,12 +1,14 @@
 import { type FC, useMemo } from 'react';
-import { Cpu, ServerCog, Sparkles } from 'lucide-react';
+import { ServerCog } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { codexModelVariants, type LlmLaunchModel, type LlmLaunchTarget } from '../../services/tauri';
+import { AgentIcon } from '../agent-chat/AgentIcon';
 import {
   AppContextMenuItem,
   AppContextMenuLabel,
   AppContextMenuSeparator,
 } from './context-menu';
+import './ClaudeModelMenuSection.css';
 
 type ModelMenuTarget = Omit<LlmLaunchTarget, 'models'> & {
   models: (LlmLaunchModel & { reasoningEffort?: string })[];
@@ -35,7 +37,7 @@ interface ClaudeModelMenuSectionProps {
 
 /**
  * Claude / Codex 模型菜单区（项目启动、会话切换模型、历史指定模型恢复共用）。
- * 统一使用 AppContextMenuItem：14px 图标槽、右侧推理强度 hint、当前模型勾选态。
+ * 统一使用 AppContextMenuItem：Agent 品牌图标、右侧彩色推理强度徽标、当前模型勾选态。
  */
 export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
   source = 'claude',
@@ -80,7 +82,7 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
   const renderModelRows = (target: ModelMenuTarget) => {
     if (target.models.length === 0) {
       return (
-        <AppContextMenuItem disabled icon={<Sparkles size={14} strokeWidth={1.6} />}>
+        <AppContextMenuItem disabled icon={<AgentIcon provider={source} />} dataAgent={source}>
           暂无可用模型
         </AppContextMenuItem>
       );
@@ -90,11 +92,12 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
       return (
         <AppContextMenuItem
           key={JSON.stringify([model.id, model.reasoningEffort])}
-          icon={<Sparkles size={14} strokeWidth={1.6} />}
+          icon={<AgentIcon provider={source} />}
+          dataAgent={source}
           mono
           checked={isCurrent}
           disabled={isCurrent}
-          hint={model.effort}
+          hint={<span className={`claude-model-effort effort-${model.effort}`}>{model.effort}</span>}
           badge={isCurrent ? '当前' : undefined}
           title={isCurrent ? `当前正在使用：${model.id}（${model.effort}）` : `${model.id}（${model.effort}）`}
           onClick={() => onPickModel(target.providerId, model.id, model.reasoningEffort)}
@@ -118,7 +121,9 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
     if (!loaded || targets.length === 0) {
       return (
         <>
-          <AppContextMenuLabel>{title}</AppContextMenuLabel>
+          <AppContextMenuLabel>
+            <span className="claude-model-menu-agent-label"><AgentIcon provider={source} />{title}</span>
+          </AppContextMenuLabel>
           {gotoProvidersItem}
         </>
       );
@@ -126,16 +131,20 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
     return (
       <>
         <AppContextMenuLabel title={defaultTarget ? `默认供应商：${defaultTarget.providerName}` : undefined}>
-          {defaultTarget ? `${title} · ${defaultTarget.providerName}（默认）` : title}
+          <span className="claude-model-menu-agent-label">
+            <AgentIcon provider={source} />
+            {defaultTarget ? `${title} · ${defaultTarget.providerName}（默认）` : title}
+          </span>
         </AppContextMenuLabel>
         {defaultTarget ? renderModelRows(defaultTarget) : (
-          <AppContextMenuItem disabled icon={<Sparkles size={14} strokeWidth={1.6} />}>
+          <AppContextMenuItem disabled icon={<AgentIcon provider={source} />} dataAgent={source}>
             暂无默认供应商
           </AppContextMenuItem>
         )}
         {otherTargets.length > 0 ? (
           <AppContextMenuItem
-            icon={<Cpu size={14} strokeWidth={1.6} />}
+            icon={<AgentIcon provider={source} />}
+            dataAgent={source}
             submenu={(
               <>
                 {otherTargets.map(target => (
@@ -161,7 +170,8 @@ export const ClaudeModelMenuSection: FC<ClaudeModelMenuSectionProps> = ({
   // submenu 模式：整块模型列表收进一个子菜单，严格两层以内（默认供应商 + 非默认供应商分组平铺）
   return (
     <AppContextMenuItem
-      icon={<Cpu size={14} strokeWidth={1.6} />}
+      icon={<AgentIcon provider={source} />}
+      dataAgent={source}
       submenu={(
         <>
           {currentModelId && (
