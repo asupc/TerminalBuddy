@@ -28,6 +28,7 @@ fn run_acp(
     let mut turn = Uuid::new_v4().to_string();
     let mut pending_approvals: HashMap<String, AcpPermissionRequest> = HashMap::new();
     let mut pending_elicitations: HashMap<String, acp::AcpElicitationRequest> = HashMap::new();
+    let mut tool_snapshots: HashMap<String, Value> = HashMap::new();
     let mut checkpoint = Instant::now();
     let mut last_persisted = session.revision;
     let mut replaying_load = false;
@@ -100,20 +101,7 @@ fn run_acp(
                     }
                 }
                 Control::Message { text, request_id, images } => {
-                    if session_id.is_some() && prompt_request.is_none() && queued_prompts.is_empty() {
-                        turn = Uuid::new_v4().to_string();
-                        if let Ok(mut data) = cell.data.lock() {
-                            usage::begin_turn(&mut data);
-                        }
-                        let sid = session_id.as_deref().unwrap_or_default();
-                        let req_id = alloc_id();
-                        write_json(stdin, acp::session_prompt_request(req_id, sid, &text, &images)?)?;
-                        prompt_request = Some(req_id);
-                        idle_since = None;
-                        turn_progress = Instant::now();
-                    } else {
-                        queued_prompts.push_back(PendingInput { text, request_id, images });
-                    }
+                    queued_prompts.push_back(PendingInput { text, request_id, images });
                 }
                 Control::Approval(answer) => {
                     let mut handled = false;
@@ -150,21 +138,34 @@ fn run_acp(
                     }
                 }
             }
-            let next_prompt = match queued_prompts.pop_front() {
-                Some(pending) => {
-                    update(cell, |data| {
-                        data.status = "running".into();
-                        usage::begin_turn(data);
-                    });
-                    Some(pending)
+            let queue_paused = cell.data.lock().map(|d| d.queue_paused).unwrap_or(false);
+            let next_prompt = if !queue_paused {
+                match queued_prompts.pop_front() {
+                    Some(pending) => {
+                        update(cell, |data| {
+                            data.status = "running".into();
+                            usage::begin_turn(data);
+                        });
+                        Some(pending)
+                    }
+                    None => take_pending_if_idle(cell)?,
                 }
-                None => take_pending_if_idle(cell)?,
+            } else {
+                None
             };
             if let Some(next) = next_prompt {
                 turn = Uuid::new_v4().to_string();
+                tool_snapshots.clear();
                 let sid = session_id.as_deref().unwrap_or_default();
+                let prompt_text = if load_fallback_new {
+                    load_fallback_new = false;
+                    build_acp_handoff_prompt(cell, &next)
+                } else {
+                    next.text.clone()
+                };
+                let prompt_text = wrap_first_prompt(&prompt_text, &mut envelope_pending);
                 let req_id = alloc_id();
-                write_json(stdin, acp::session_prompt_request(req_id, sid, &next.text, &next.images)?)?;
+                write_json(stdin, acp::session_prompt_request(req_id, sid, &prompt_text, &next.images)?)?;
                 prompt_request = Some(req_id);
                 idle_since = None;
                 turn_progress = Instant::now();
@@ -268,8 +269,12 @@ fn run_acp(
                 session_id = Some(sid.clone());
                 if let Some(ref model) = desired_model.take() {
                     if acp::current_model_from_options(&options).as_deref() != Some(model.as_str()) {
+                        let model_cfg_id = options.iter()
+                            .find(|opt| opt.category.as_deref() == Some("model") || opt.id == "model")
+                            .map(|opt| opt.id.clone())
+                            .unwrap_or_else(|| "model".into());
                         let cfg_req = alloc_id();
-                        let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, "model", model));
+                        let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, &model_cfg_id, model));
                     }
                 }
                 if session.plan_mode {
@@ -305,8 +310,12 @@ fn run_acp(
                 session_id = Some(sid.clone());
                 if let Some(ref model) = desired_model.take() {
                     if acp::current_model_from_options(&options).as_deref() != Some(model.as_str()) {
+                        let model_cfg_id = options.iter()
+                            .find(|opt| opt.category.as_deref() == Some("model") || opt.id == "model")
+                            .map(|opt| opt.id.clone())
+                            .unwrap_or_else(|| "model".into());
                         let cfg_req = alloc_id();
-                        let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, "model", model));
+                        let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, &model_cfg_id, model));
                     }
                 }
                 if session.plan_mode {
@@ -329,32 +338,29 @@ fn run_acp(
                     prompt_request = Some(req_id);
                     idle_since = None;
                     turn_progress = Instant::now();
-                } else {
-                    load_fallback_new = false;
                 }
                 continue;
             }
 
             if Some(id) == prompt_request {
                 prompt_request = None;
+                tool_snapshots.clear();
                 if let Some(err) = value.get("error") {
                     let detail = err["message"].as_str().unwrap_or("ACP 执行失败");
                     if is_interrupt_notice(detail) {
-                        if let Ok(mut data) = cell.data.lock() {
-                            thinking_clear(&mut data);
-                            usage::finish_turn(&mut data);
-                            data.status = "interrupted".into();
-                            if !data.pending_inputs.is_empty() { data.queue_paused = true; }
-                            touch(&mut data);
-                            data.result_revision = data.revision;
-                        }
-                        emit_update_immediate(cell);
+                        pending_approvals.clear();
+                        pending_elicitations.clear();
+                        return Err("已中断".into());
                     } else {
                         return Err(detail.into());
                     }
                 } else {
                     let stop_reason = value["result"]["stopReason"].as_str().unwrap_or("end_turn");
-                    let next_status = if stop_reason == "cancelled" { "interrupted" } else { "idle" };
+                    if stop_reason == "cancelled" {
+                        pending_approvals.clear();
+                        pending_elicitations.clear();
+                        return Err("已中断".into());
+                    }
                     let prompt_usage = parse_acp_turn_tokens(&value["result"]["usage"]);
                     if let Ok(mut data) = cell.data.lock() {
                         if let Some(tokens) = prompt_usage {
@@ -371,10 +377,8 @@ fn run_acp(
                         thinking_clear(&mut data);
                         usage::finish_turn(&mut data);
                         data.approvals.clear();
-                        data.status = next_status.into();
-                        if next_status == "interrupted" && !data.pending_inputs.is_empty() {
-                            data.queue_paused = true;
-                        }
+                        for item in data.messages.iter_mut() { item.tool_running = false; }
+                        data.status = "idle".into();
                         touch(&mut data);
                         data.result_revision = data.revision;
                     }
@@ -470,9 +474,22 @@ fn run_acp(
                         .as_str()
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or("tool");
-                    let text = acp::format_tool_call_text(update_obj);
+                    let merged = tool_snapshots.entry(tool_id.to_string()).or_insert_with(|| json!({}));
+                    if let (Some(dst), Some(src)) = (merged.as_object_mut(), update_obj.as_object()) {
+                        for (k, v) in src {
+                            if v.is_null() { continue; }
+                            if let Some(s) = v.as_str() {
+                                if s.trim().is_empty() && dst.contains_key(k) { continue; }
+                            }
+                            if let Some(arr) = v.as_array() {
+                                if arr.is_empty() && dst.contains_key(k) { continue; }
+                            }
+                            dst.insert(k.clone(), v.clone());
+                        }
+                    }
+                    let text = acp::format_tool_call_text(merged);
                     if !text.is_empty() {
-                        let tool_status = update_obj["status"].as_str().unwrap_or("");
+                        let tool_status = merged["status"].as_str().unwrap_or("");
                         let running = tool_status == "in_progress";
                         message_tool_running(cell, &format!("{turn}:tool:{tool_id}"), &text, running);
                     }
@@ -509,7 +526,7 @@ fn run_acp(
                             {
                                 opt.current_value = mode_id.to_string();
                             }
-                            data.plan_mode = mode_id == "plan";
+                            data.plan_mode = mode_id.trim().to_ascii_lowercase().contains("plan");
                         });
                     }
                 }
@@ -1000,13 +1017,13 @@ fn probe_acp_config_options(project_path: &str, provider_id: Option<&str>) -> Re
 
 fn sync_plan_mode_from_options(data: &mut AiSession, options: &[AiConfigOption]) {
     if let Some(opt) = options.iter().find(|o| o.category.as_deref() == Some("mode") || o.id == "mode") {
-        if !opt.current_value.is_empty() { data.plan_mode = opt.current_value == "plan"; }
+        if !opt.current_value.is_empty() { data.plan_mode = opt.current_value.trim().to_ascii_lowercase().contains("plan"); }
     }
 }
 
 fn desired_plan_config(options: &[AiConfigOption]) -> Option<(String, String)> {
     let opt = options.iter().find(|o| o.category.as_deref() == Some("mode") || o.id == "mode")?;
-    if opt.current_value == "plan" { return None; }
+    if opt.current_value.trim().to_ascii_lowercase().contains("plan") { return None; }
     let target = opt.options.iter().find(|c| c.value == "plan")
         .or_else(|| opt.options.iter().find(|c| c.value.to_ascii_lowercase().contains("plan")))?;
     Some((opt.id.clone(), target.value.clone()))

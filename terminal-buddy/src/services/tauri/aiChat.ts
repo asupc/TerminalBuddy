@@ -295,6 +295,11 @@ export interface TurnHandoffTarget {
   agent: 'claude' | 'codex' | 'antigravity';
   providerId?: string;
   model?: string;
+  useDefaultSelection?: boolean;
+}
+
+export interface AgentSelection extends TurnHandoffTarget {
+  reasoningEffort?: string;
 }
 
 export interface SendAiMessage {
@@ -306,6 +311,7 @@ export interface SendAiMessage {
   images?: SendAiChatImage[];
   /** 模式 A：行首 `@agent` 触发时随消息原子附带的跨引擎接力目标。 */
   targetHandoff?: TurnHandoffTarget | null;
+  agentSelections?: AgentSelection[];
 }
 
 /** 发送时的图片：只传 base64 正文，服务端负责校验、落盘与格式转换。 */

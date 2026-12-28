@@ -92,30 +92,32 @@ export function shortenProjectPath(text: string, projectPath?: string): string {
   return text;
 }
 
-/** 从消息 id 解析 tool_use_id 与调用/结果/实时进度角色。 */
-export function parseToolMessageId(id: string): { role: 'call' | 'result' | 'progress' | 'other'; toolUseId: string | null } {
+/** 从消息 id 解析 tool_use_id 与调用/结果/实时进度角色；可选传入 subagentKey 精确剥离含 `-` 的 parent 前缀。 */
+export function parseToolMessageId(id: string, subagentKey?: string | null): { role: 'call' | 'result' | 'progress' | 'other'; toolUseId: string | null } {
+  const knownParent = subagentKey && subagentKey.includes(':')
+    ? subagentKey.slice(subagentKey.indexOf(':') + 1)
+    : '';
+  const extractSubToolId = (rest: string): string | null => {
+    if (knownParent && rest.startsWith(`${knownParent}-`)) {
+      return rest.slice(knownParent.length + 1) || null;
+    }
+    const sep = rest.indexOf('-');
+    const toolUseId = sep >= 0 ? rest.slice(sep + 1) : rest;
+    return toolUseId || null;
+  };
   // 主线程：`{turn}-tool-{toolId}` / `{turn}-result-{toolId}` / `{turn}-progress-{toolId}`
   // 子代理：`{turn}-sub-tool-{parent}-{toolId}` / `{turn}-sub-result-{parent}-{toolId}` / `{turn}-sub-progress-{parent}-{toolId}`
   const subProgIdx = id.lastIndexOf('-sub-progress-');
   if (subProgIdx >= 0) {
-    const rest = id.slice(subProgIdx + '-sub-progress-'.length);
-    const sep = rest.indexOf('-');
-    const toolUseId = sep >= 0 ? rest.slice(sep + 1) : rest;
-    return { role: 'progress', toolUseId: toolUseId || null };
+    return { role: 'progress', toolUseId: extractSubToolId(id.slice(subProgIdx + '-sub-progress-'.length)) };
   }
   const subToolIdx = id.lastIndexOf('-sub-tool-');
   if (subToolIdx >= 0) {
-    const rest = id.slice(subToolIdx + '-sub-tool-'.length);
-    const sep = rest.indexOf('-');
-    const toolUseId = sep >= 0 ? rest.slice(sep + 1) : rest;
-    return { role: 'call', toolUseId: toolUseId || null };
+    return { role: 'call', toolUseId: extractSubToolId(id.slice(subToolIdx + '-sub-tool-'.length)) };
   }
   const subResIdx = id.lastIndexOf('-sub-result-');
   if (subResIdx >= 0) {
-    const rest = id.slice(subResIdx + '-sub-result-'.length);
-    const sep = rest.indexOf('-');
-    const toolUseId = sep >= 0 ? rest.slice(sep + 1) : rest;
-    return { role: 'result', toolUseId: toolUseId || null };
+    return { role: 'result', toolUseId: extractSubToolId(id.slice(subResIdx + '-sub-result-'.length)) };
   }
   const progIdx = id.lastIndexOf('-progress-');
   if (progIdx >= 0) {

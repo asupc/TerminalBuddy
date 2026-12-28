@@ -7,7 +7,7 @@ fn cell() -> Cell {
         "updatedAt": 0, "revision": 0,
     })).unwrap();
     Cell { data: Mutex::new(data), control: Mutex::new(None), retire_after_turn: AtomicBool::new(false), summary: Mutex::default(),
-        emitted: Mutex::default(), emit_gate: Mutex::default(), weak_self: OnceLock::new(),
+        emitted: Mutex::default(), emit_gate: Mutex::default(), emit_serial: Mutex::new(()), weak_self: OnceLock::new(),
         deleted: AtomicBool::new(false), last_access: AtomicU64::new(0), path: PathBuf::new() }
 }
 
@@ -526,7 +526,7 @@ fn persisted_ai_session_round_trip_preserves_disk_fields_and_drops_ephemeral() {
         }),
         owner: "alice".into(),
         thread_id: Some("thread-9".into()),
-        request_ids: vec!["req-1".into()],
+        request_ids: vec!["req-1".into()], agent_selection_requests: Default::default(),
         pending_inputs: vec![PendingInput {
             text: "queued".into(),
             request_id: "req-2".into(),

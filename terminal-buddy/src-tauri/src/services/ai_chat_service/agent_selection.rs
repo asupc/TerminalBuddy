@@ -1,0 +1,67 @@
+/// 目录解析和用户选择校验在接纳消息前完成，失败不写队列/图片/配置。
+fn normalize_agent_selections(items: Vec<AgentSelection>) -> Result<Vec<AgentSelection>> {
+    if items.len() > 3 { return Err("每条消息最多配置三个不同引擎".into()); }
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for mut item in items {
+        if !matches!(item.agent.as_str(), "claude" | "codex" | "antigravity") || !seen.insert(item.agent.clone()) {
+            return Err("派发引擎无效或重复".into());
+        }
+        let (pid, model, _) = resolve_handoff_selection(&item.agent, item.provider_id.as_deref().unwrap_or(""), item.model.as_deref().unwrap_or(""), None)?;
+        let canonical_pid = super::ai_catalog_service::selection(&item.agent, Some(&pid), model.as_deref())?
+            .map(|(id, _)| id)
+            .unwrap_or(pid);
+        let validation: CreateAiSession = serde_json::from_value(json!({
+            "provider": item.agent, "providerId": canonical_pid, "projectPath": "", "model": model,
+            "reasoningEffort": item.reasoning_effort,
+        })).map_err(|e| e.to_string())?;
+        super::ai_catalog_service::session_selection(&validation)?;
+        item.reasoning_effort = item.reasoning_effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        item.provider_id = Some(canonical_pid); item.model = model;
+        result.push(item);
+    }
+    Ok(result)
+}
+
+fn bind_agent_selections(data: &mut AiSession, request_id: &str, selections: Vec<AgentSelection>) {
+    let active = active_request_id(data).map(str::to_string);
+    let pending: HashSet<_> = data.pending_inputs.iter().map(|p| p.request_id.clone()).collect();
+    data.agent_selection_requests.retain(|id, _| Some(id) == active.as_ref() || pending.contains(id));
+    if !selections.is_empty() { data.agent_selection_requests.insert(request_id.to_owned(), selections); }
+}
+
+pub fn requested_agent_selections(id: &str, owner: &str) -> Result<Vec<AgentSelection>> {
+    let cell = load(id, owner)?;
+    let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    Ok(active_request_id(&data).and_then(|id| data.agent_selection_requests.get(id)).cloned().unwrap_or_default())
+}
+
+/// 固定用户指定的供应商/模型；工具不能通过省略或改写参数静默换供应商。
+pub fn enforce_agent_selection(selections: &[AgentSelection], agent: &str, provider_id: &str, model: &str, effort: Option<&str>) -> Result<(String, String, Option<String>)> {
+    let provider_id = provider_id.trim();
+    let model = model.trim();
+    let effort = effort.map(str::trim).filter(|s| !s.is_empty());
+    let Some(bound) = selections.iter().find(|s| s.agent == agent) else {
+        if !selections.is_empty() { return Err("本条消息已指定派发引擎，不得替换成未选择的引擎".into()); }
+        return Ok((provider_id.to_owned(), model.to_owned(), effort.map(str::to_owned)));
+    };
+    let pid = bound.provider_id.as_deref().unwrap_or("");
+    let chosen_model = bound.model.as_deref().unwrap_or("");
+    if (!provider_id.is_empty() && provider_id != pid) || (!model.is_empty() && model != chosen_model)
+        || effort.is_some_and(|e| Some(e) != bound.reasoning_effort.as_deref()) {
+        return Err(format!("用户已固定 {agent} 的派发配置，请重新调用 tb_capabilities，按 requestedTargets 使用供应商 {pid}、模型 {chosen_model}，不得替换"));
+    }
+    Ok((pid.to_owned(), chosen_model.to_owned(), bound.reasoning_effort.clone()))
+}
+
+fn merged_agent_selections(data: &AiSession) -> Result<Vec<AgentSelection>> {
+    let mut result: Vec<AgentSelection> = Vec::new();
+    for pending in &data.pending_inputs {
+        for selection in data.agent_selection_requests.get(&pending.request_id).into_iter().flatten() {
+            if let Some(existing) = result.iter().find(|s| s.agent == selection.agent) {
+                if existing != selection { return Err("排队消息的同一引擎配置不同，不能合并发送；请分别发送".into()); }
+            } else { result.push(selection.clone()); }
+        }
+    }
+    Ok(result)
+}

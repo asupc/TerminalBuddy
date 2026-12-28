@@ -47,7 +47,13 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
             let input: crate::models::ai_chat::SendAiMessage = argument(&args, "input")?;
             run_api(move || {
                 let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
-                crate::web::handlers::ensure_project_scope(&session.project_path)?;
+                super::super::ai_chat_handler::ensure_agent_project(&session.project_path, &session.provider)?;
+                if let Some(ref target) = input.target_handoff {
+                    super::super::ai_chat_handler::ensure_agent_project(&session.project_path, &target.agent)?;
+                }
+                for sel in &input.agent_selections {
+                    super::super::ai_chat_handler::ensure_agent_project(&session.project_path, &sel.agent)?;
+                }
                 crate::services::ai_chat_service::send(&id, &owner, input).map_err(ApiError::BadRequest)
             }).await
         }
@@ -62,21 +68,37 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
         "ai_session_switch_model" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
             let (provider_id, model) = (argument::<String>(&args, "providerId")?, argument::<String>(&args, "model")?);
-            run(move || crate::services::ai_chat_service::switch_model(&id, &owner, &provider_id, &model)).await
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                super::super::ai_chat_handler::ensure_agent_project(&session.project_path, &session.provider)?;
+                crate::services::ai_chat_service::switch_model(&id, &owner, &provider_id, &model).map_err(ApiError::BadRequest)
+            }).await
         }
         "ai_session_set_config_option" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
             let (config_id, value) = (argument::<String>(&args, "configId")?, argument::<String>(&args, "value")?);
-            run(move || crate::services::ai_chat_service::set_config_option(&id, &owner, &config_id, &value)).await
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                crate::web::handlers::ensure_project_scope(&session.project_path)?;
+                crate::services::ai_chat_service::set_config_option(&id, &owner, &config_id, &value).map_err(ApiError::BadRequest)
+            }).await
         }
         "ai_session_probe_config_options" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
             let force = args.get("force").and_then(serde_json::Value::as_bool).unwrap_or(false);
-            run(move || crate::services::ai_chat_service::probe_config_options(&id, &owner, force)).await
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                super::super::ai_chat_handler::ensure_agent_project(&session.project_path, &session.provider)?;
+                crate::services::ai_chat_service::probe_config_options(&id, &owner, force).map_err(ApiError::BadRequest)
+            }).await
         }
         "ai_session_warmup" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
-            run(move || crate::services::ai_chat_service::warmup(&id, &owner)).await
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                super::super::ai_chat_handler::ensure_agent_project(&session.project_path, &session.provider)?;
+                crate::services::ai_chat_service::warmup(&id, &owner).map_err(ApiError::BadRequest)
+            }).await
         }
         "ai_session_release_process" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
@@ -84,19 +106,31 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
         }
         "ai_session_set_plan_mode" => {
             let (owner, id, enabled) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<bool>(&args, "enabled")?);
-            run(move || crate::services::ai_chat_service::set_plan_mode(&id, &owner, enabled)).await
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                crate::web::handlers::ensure_project_scope(&session.project_path)?;
+                crate::services::ai_chat_service::set_plan_mode(&id, &owner, enabled).map_err(ApiError::BadRequest)
+            }).await
         }
         "ai_session_set_permission_mode" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
             let mode = args.get("mode").and_then(Value::as_str).map(str::to_string);
-            run(move || crate::services::ai_chat_service::set_permission_mode(&id, &owner, mode)).await
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                crate::web::handlers::ensure_project_scope(&session.project_path)?;
+                crate::services::ai_chat_service::set_permission_mode(&id, &owner, mode).map_err(ApiError::BadRequest)
+            }).await
         }
         "ai_session_handoff" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
             let target_agent = argument::<String>(&args, "targetAgent")?;
             let provider_id = argument::<String>(&args, "providerId")?;
             let model = argument::<String>(&args, "model")?;
-            run(move || crate::services::ai_chat_service::handoff_provider(&id, &owner, &target_agent, &provider_id, &model)).await
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                super::super::ai_chat_handler::ensure_agent_project(&session.project_path, &target_agent)?;
+                crate::services::ai_chat_service::handoff_provider(&id, &owner, &target_agent, &provider_id, &model).map_err(ApiError::BadRequest)
+            }).await
         }
         "ai_session_worktree_diff" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
@@ -150,7 +184,13 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
         }
         "ai_session_delete" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
-            run(move || crate::services::ai_chat_service::delete(&id, &owner)).await
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                if session.worktree.is_some() {
+                    crate::web::handlers::ensure_project_scope(&session.project_path)?;
+                }
+                crate::services::ai_chat_service::delete(&id, &owner).map_err(ApiError::BadRequest)
+            }).await
         }
         "ai_session_pending_update" => {
             let (owner, id, request_id, text) = (owner.to_string(), argument::<String>(&args, "id")?,
@@ -164,7 +204,11 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
         "ai_session_pending_delete" => {
             let (owner, id, request_id) = (owner.to_string(), argument::<String>(&args, "id")?,
                 argument::<String>(&args, "requestId")?);
-            run(move || crate::services::ai_chat_service::delete_pending_input(&id, &owner, &request_id)).await
+            run_api(move || {
+                let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
+                crate::web::handlers::ensure_project_scope(&session.project_path)?;
+                crate::services::ai_chat_service::delete_pending_input(&id, &owner, &request_id).map_err(ApiError::BadRequest)
+            }).await
         }
         "ai_session_flush" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
@@ -250,7 +294,18 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
                     crate::services::ai_chat_service::resume_codex_history(&owner, &session_id, project_dir,
                         crate::models::ai_chat::ResumeCodexHistory { provider_id, model, reasoning_effort }, history).map_err(ApiError::BadRequest)
                 }
-                _ => Err(ApiError::BadRequest("未知 Agent，请选择 Claude 或 Codex".into())),
+                "antigravity" => {
+                    let page = crate::services::ai_chat_service::replay_page("antigravity", &session_id, 0, 1)
+                        .map_err(ApiError::BadRequest)?;
+                    let project_path = super::super::ai_chat_handler::ensure_agent_project(&page.project_dir, "antigravity")?;
+                    crate::services::ai_chat_service::create(&owner, crate::models::ai_chat::CreateAiSession {
+                        provider: "antigravity".into(), provider_id, project_path, model,
+                        reasoning_effort: None,
+                        resume_session_id: Some(session_id),
+                        plan_mode: false, use_worktree: false, worktree_branch: None, permission_mode: None,
+                    }).map_err(ApiError::BadRequest)
+                }
+                _ => Err(ApiError::BadRequest("未知 Agent，请选择 Claude、Codex 或 Antigravity".into())),
             }).await
         }
         "list_claude_assets" => result(crate::commands::claude_assets::list_claude_assets(argument(&args, "projectDir")?).await),

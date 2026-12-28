@@ -73,7 +73,7 @@ fn run_acp_streams_updates_permissions_and_config_options() {
         usage_checkpoint: None,
         owner: "tester".into(),
         thread_id: None,
-        request_ids: Vec::new(),
+        request_ids: Vec::new(), agent_selection_requests: Default::default(),
         pending_inputs: Vec::new(),
         slash_catalog: None,
         todos: Vec::new(),

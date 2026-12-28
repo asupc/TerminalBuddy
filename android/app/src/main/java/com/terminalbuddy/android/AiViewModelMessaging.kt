@@ -11,6 +11,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.selects.select
 import kotlinx.serialization.json.*
+import kotlinx.serialization.encodeToString
 import java.util.UUID
 
 internal fun AiViewModel.draftImpl(text: String) {
@@ -20,7 +21,8 @@ internal fun AiViewModel.draftImpl(text: String) {
         val keepTextOnly = current.handoffTextOnly && parseLineStartHandoff(text)?.let { next ->
             next.agent == parseLineStartHandoff(current.draft)?.agent
         } == true
-        current.copy(draft = text, handoffTextOnly = keepTextOnly)
+        current.copy(draft = text, handoffTextOnly = keepTextOnly,
+            agentSelections = reconcileAgentSelections(text, current.agentSelections).also { next -> current.selected?.id?.let { agentSelectionDrafts[it] = next } })
     }
 }
 
@@ -171,6 +173,8 @@ internal fun AiViewModel.confirmedUserMessage(sessionId: String, requestId: Stri
 internal fun AiViewModel.clearOutgoing(restoreDraft: Boolean) {
     val message = outgoing ?: return
     outgoing = null
+    val restoreOriginal = restoreDraft && drafts[message.sessionId].orEmpty().isEmpty()
+    if (restoreOriginal) agentSelectionDrafts[message.sessionId] = message.agentSelections
     val restored = drafts[message.sessionId].orEmpty().let { draft ->
         if (restoreDraft && draft.isEmpty()) message.draft else draft
     }
@@ -186,6 +190,7 @@ internal fun AiViewModel.clearOutgoing(restoreDraft: Boolean) {
             draft = restored,
             // 失败/取消时把待发送图片放回输入框上方；成功确认时当前列表已为空。
             attachments = if (restoreDraft && current.attachments.isEmpty()) message.attachments else current.attachments,
+            agentSelections = if (restoreOriginal) message.agentSelections else current.agentSelections,
         )
     }
 }
@@ -193,7 +198,10 @@ internal fun AiViewModel.clearOutgoing(restoreDraft: Boolean) {
 internal fun AiViewModel.sendImpl() {
     val ui = mutable.value
     val session = ui.selected ?: return
-    val (handoffBody, targetHandoff) = resolveHandoffForSend(ui.draft, ui.handoffTextOnly)
+    val (handoffBody, handoffTarget) = resolveHandoffForSend(ui.draft, ui.handoffTextOnly)
+    val targetHandoff = handoffTarget?.copy(providerId = ui.agentSelections.find { it.agent == handoffTarget.agent }?.providerId, useDefaultSelection = ui.agentSelections.any { it.agent == handoffTarget.agent })
+    val selections = try { if (targetHandoff == null) agentSelectionsForSend(ui.draft, ui.agentSelections, ui.handoffTextOnly) else emptyList() }
+        catch (e: IllegalArgumentException) { failure(ApiException(400, e.message ?: "派发配置无效")); return }
     val rawText = handoffBody.trim()
     val replyTarget = ui.replyTo
     val attachments = ui.attachments
@@ -209,7 +217,7 @@ internal fun AiViewModel.sendImpl() {
     } else null
     // 文本 + 图片 + 接力目标共同构成幂等键：只改图片或目标引擎时不能复用旧的 requestId。
     val signature = text + "\u0000" + attachments.joinToString("\u0000") { it.id } +
-        "\u0000" + (targetHandoff?.let { "${it.agent}:${it.model.orEmpty()}" } ?: "")
+        "\u0000" + (targetHandoff?.let { "${it.agent}:${it.providerId.orEmpty()}:${it.model.orEmpty()}:${it.useDefaultSelection}" } ?: "") + "\u0000" + Json.encodeToString(selections)
     val request = requests[session.id]?.takeIf { it.first == signature }
         ?: (signature to UUID.randomUUID().toString()).also { requests[session.id] = it }
     val message = AiViewModel.OutgoingMessage(
@@ -222,12 +230,14 @@ internal fun AiViewModel.sendImpl() {
         ui.draft,
         queued = session.running || session.pendingInputs.isNotEmpty(),
         attachments = attachments,
+        agentSelections = ui.agentSelections,
     )
     outgoing = message
     drafts[session.id] = ""
+    agentSelectionDrafts.remove(session.id)
     // 任务未结束时只在下方队列显示，发送确认后即可继续添加下一条。
     mutable.update {
-        it.copy(selected = message.display(session), draft = "", attachments = emptyList(), replyTo = null, sending = true, error = null, handoffTextOnly = false)
+        it.copy(selected = message.display(session), draft = "", attachments = emptyList(), replyTo = null, sending = true, error = null, handoffTextOnly = false, agentSelections = emptyList())
     }
     val notificationAccountId = repository.accounts.activeId
     notificationAccountId?.let { taskNotifications.expectTask(it, session) }
@@ -248,6 +258,7 @@ internal fun AiViewModel.sendImpl() {
                     outgoing = outgoing?.copy(sessionId = created.id)
                     mutable.update { current -> current.copy(selected = current.selected?.copy(id = created.id)) }
                     drafts[created.id] = drafts.remove(session.id).orEmpty()
+                    agentSelectionDrafts.remove(session.id)?.let { agentSelectionDrafts[created.id] = it }
                     requests.remove(session.id)
                     requests[created.id] = request
                     // 新建会话在服务端落盘后立即登记到「已打开」。
@@ -266,6 +277,7 @@ internal fun AiViewModel.sendImpl() {
                             target.id, text, request.second, ui.sendSteer && targetHandoff == null,
                             attachments.map { AiSendImage(it.data, it.mediaType, it.name) },
                             targetHandoff = targetHandoff,
+                            agentSelections = selections,
                         )
                     }
                     try {
@@ -436,7 +448,7 @@ internal fun AiViewModel.answerImpl(
 
 internal fun AiViewModel.deleteImpl(session: AiSession) {
     if (pending?.id == session.id) {
-        drafts.remove(session.id); requests.remove(session.id)
+        drafts.remove(session.id); agentSelectionDrafts.remove(session.id); requests.remove(session.id)
         closeSession()
         return
     }
@@ -454,7 +466,7 @@ internal fun AiViewModel.deleteImpl(session: AiSession) {
                         openedSessionIds = it.openedSessionIds - session.id, working = false,
                     )
                 }
-                drafts.remove(session.id); requests.remove(session.id)
+                drafts.remove(session.id); agentSelectionDrafts.remove(session.id); requests.remove(session.id)
                 forgetSession(session.id)
             }
         } catch (e: CancellationException) {
@@ -502,7 +514,7 @@ internal fun AiViewModel.deleteAllImpl() {
                         openedSessionIds = it.openedSessionIds - session.id,
                     )
                 }
-                drafts.remove(session.id); requests.remove(session.id)
+                drafts.remove(session.id); agentSelectionDrafts.remove(session.id); requests.remove(session.id)
                 forgetSession(session.id)
                 deleted++
             }

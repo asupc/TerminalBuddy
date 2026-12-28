@@ -59,8 +59,8 @@ impl ClaudeOutputState {
                             .flatten();
                         touch_subagent_activity(cell, parent_id, action);
                     }
-                    // 新块（正文/工具）开始：上一段思考到此收尾，折叠态停止滚动。
-                    if block.kind != "thinking" { thinking_finish(cell); }
+                    // 新块（正文/工具）开始：仅主线程结束上一段思考，避免子代理块截断主线程思考。
+                    if block.kind != "thinking" && parent.is_none() { thinking_finish(cell); }
                 } else if event["delta"]["type"] == "text_delta" {
                     block.kind = "text".into();
                     match &agent {
@@ -93,7 +93,7 @@ impl ClaudeOutputState {
                 let was_thinking = tracking.and_then(|tracking| self.messages.get(&tracking))
                     .and_then(|blocks| blocks.blocks.get(&index))
                     .is_some_and(|block| block.kind == "thinking");
-                if was_thinking { thinking_finish(cell); }
+                if was_thinking && parent.is_none() { thinking_finish(cell); }
             }
             _ => {}
         }
@@ -370,7 +370,9 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
         state.usage = usage::ClaudeUsageTracker::default();
         state.response_completed = false;
     }
-    update_usage(cell, |data| state.usage.observe(data, value));
+    if !(value["type"] == "result" && subagent_parent(value).is_some()) {
+        update_usage(cell, |data| state.usage.observe(data, value));
+    }
     if let Some(id) = value["session_id"].as_str() {
         let mut changed = false;
         if let Ok(mut data) = cell.data.lock() {
@@ -423,20 +425,33 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
                 for item in blocks { if item["type"] == "tool_result" {
                     let body = item["content"].as_str().map(str::to_string).unwrap_or_else(|| item["content"].to_string());
                     let tool_id = item["tool_use_id"].as_str().unwrap_or_default();
-                    // 命令执行结束：关闭对应调用卡片的运行态并释放进度缓冲。
+                    // 命令执行结束：关闭对应调用卡片与进度卡片的运行态并释放进度缓冲。
                     let finished_shell = state.pending_shell_tools.iter().position(|(id, _)| id == tool_id);
                     if let Some(pos) = finished_shell {
                         let (_, parent_id) = state.pending_shell_tools.remove(pos);
-                        let call_key = match parent_id {
-                            Some(parent) => format!("{turn}-sub-tool-{parent}-{tool_id}"),
-                            None => format!("{turn}-tool-{tool_id}"),
+                        let (call_key, progress_key) = match parent_id {
+                            Some(parent) => (
+                                format!("{turn}-sub-tool-{parent}-{tool_id}"),
+                                format!("{turn}-sub-progress-{parent}-{tool_id}"),
+                            ),
+                            None => (
+                                format!("{turn}-tool-{tool_id}"),
+                                format!("{turn}-progress-{tool_id}"),
+                            ),
                         };
                         set_tool_message_running(cell, &call_key, false);
+                        set_tool_message_running(cell, &progress_key, false);
                         state.progress_buffers.remove(tool_id);
                     }
                     // TodoWrite / Task* 的工具结果与调用成对跳过渲染；历史恢复时也不会误当正文。
                     let is_todo = state.todo_tools.contains(tool_id) && subagent.is_none();
-                    if is_todo { state.apply_task_result(cell, tool_id, &body); }
+                    if is_todo {
+                        if item["is_error"] == true {
+                            state.pending_tasks.remove(tool_id);
+                        } else {
+                            state.apply_task_result(cell, tool_id, &body);
+                        }
+                    }
                     match &subagent {
                         Some(name) => {
                             let parent_id = subagent_parent(value).unwrap_or("");
@@ -476,26 +491,37 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
             if !tool_use_id.is_empty() {
                 if let Some(pos) = state.pending_shell_tools.iter().position(|(id, _)| id == &tool_use_id) {
                     let (_, parent_id) = state.pending_shell_tools.remove(pos);
-                    let call_key = match parent_id {
-                        Some(parent) => format!("{turn}-sub-tool-{parent}-{tool_use_id}"),
-                        None => format!("{turn}-tool-{tool_use_id}"),
+                    let (call_key, progress_key) = match parent_id {
+                        Some(parent) => (
+                            format!("{turn}-sub-tool-{parent}-{tool_use_id}"),
+                            format!("{turn}-sub-progress-{parent}-{tool_use_id}"),
+                        ),
+                        None => (
+                            format!("{turn}-tool-{tool_use_id}"),
+                            format!("{turn}-progress-{tool_use_id}"),
+                        ),
                     };
                     set_tool_message_running(cell, &call_key, false);
+                    set_tool_message_running(cell, &progress_key, false);
                     state.progress_buffers.remove(&tool_use_id);
                 }
+                state.denied_tool_ids.insert(tool_use_id.clone());
             }
-            state.denied_tool_ids.insert(tool_use_id.clone());
+            let denied_id_suffix = if tool_use_id.is_empty() { Uuid::new_v4().simple().to_string() } else { tool_use_id };
             let reason = text_field(value, "decision_reason").or_else(|| text_field(value, "message"));
             let detail = reason.map(|r| truncate_chars(&r, 600))
                 .unwrap_or_else(|| "该工具调用未获自动审批或权限策略放行，模型将据此调整后续动作。".into());
-            push_system_notice(cell, format!("{turn}-denied-{tool_use_id}"),
+            push_system_notice(cell, format!("{turn}-denied-{denied_id_suffix}"),
                 &format!("工具调用被拒绝：{tool_name}"), Some(detail), "permissionDenied");
         }
         "system" if value["subtype"] == "informational" => {
             let level = value["level"].as_str().unwrap_or("info");
             if matches!(level, "warning" | "notice") {
                 if let Some(content) = text_field(value, "content") {
-                    push_system_notice(cell, format!("info-{}", value["uuid"].as_str().unwrap_or("msg")),
+                    let msg_id = value["uuid"].as_str().filter(|s| !s.is_empty())
+                        .map(|u| format!("info-{u}"))
+                        .unwrap_or_else(|| format!("info-{}", Uuid::new_v4().simple()));
+                    push_system_notice(cell, msg_id,
                         if level == "warning" { "Claude 运行警告" } else { "Claude 运行提示" },
                         Some(truncate_chars(&content, 1200)), "informational");
                 }
@@ -503,7 +529,10 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
         }
         "system" if value["subtype"] == "local_command_output" => {
             if let Some(content) = text_field(value, "content") {
-                push_system_notice(cell, format!("cmdout-{}", value["uuid"].as_str().unwrap_or("out")),
+                let msg_id = value["uuid"].as_str().filter(|s| !s.is_empty())
+                    .map(|u| format!("cmdout-{u}"))
+                    .unwrap_or_else(|| format!("cmdout-{}", Uuid::new_v4().simple()));
+                push_system_notice(cell, msg_id,
                     "命令输出", Some(truncate_chars(&content, 4000)), "commandOutput");
             }
         }
@@ -561,12 +590,11 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
             if value["is_error"] == true {
                 let detail = value["result"].as_str().map(str::to_string)
                     .unwrap_or_else(|| value["errors"].to_string());
-                // 中断类提示只结束本段回复，保留聊天记录与进程，允许继续发送。
+                // 中断类提示只结束本段回复，保留聊天记录与进程，允许继续发送；
+                // 终态收敛、清思考、落盘与即时推送统一交由 run_claude 主循环完成。
                 if is_interrupt_notice(&detail) {
                     update(cell, |data| {
-                        data.status = "idle".into();
                         data.error = None;
-                        data.result_revision = data.revision;
                     });
                     state.response_start = cell.data.lock().map_err(|_| "AI 会话状态不可用")?.messages.len();
                     state.response_number += 1;
@@ -854,8 +882,8 @@ impl ClaudeAgents {
         }).collect();
         update(cell, |data| {
             for agent in data.agents.iter_mut() {
-                // 只在快照里消失、且仍在运行中的条目落终态；已结束的保持原样（不复活、不覆盖耗时）。
-                if agent.status == "running" && !ids.contains(&agent.task_id) {
+                // 仅收束快照中消失的 Claude 原生非终态子代理，严禁误杀编排委托子任务。
+                if agent.origin.as_deref() != Some("delegated") && !is_terminal(&agent.status) && !ids.contains(&agent.task_id) {
                     agent.status = "stopped".into();
                     agent.current_action = None;
                     agent.ended_at.get_or_insert(now);
@@ -865,7 +893,21 @@ impl ClaudeAgents {
                 }
             }
             for entry in &entries {
-                if data.agents.iter().any(|agent| agent.task_id == entry.task_id) { continue; }
+                if let Some(existing) = data.agents.iter_mut().find(|agent| agent.task_id == entry.task_id) {
+                    if existing.origin.as_deref() != Some("delegated") && !is_terminal(&existing.status) {
+                        existing.status = entry.status.clone();
+                        existing.background = entry.background;
+                        existing.last_activity_at = Some(now);
+                        if is_terminal(&existing.status) {
+                            existing.current_action = None;
+                            existing.ended_at.get_or_insert(now);
+                            if existing.duration_ms.is_none() {
+                                existing.duration_ms = Some(now.saturating_sub(existing.started_at).max(0));
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let mut entry = entry.clone();
                 entry.started_at = now;
                 if is_terminal(&entry.status) { entry.ended_at = Some(now); }

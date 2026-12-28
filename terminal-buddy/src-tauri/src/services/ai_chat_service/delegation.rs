@@ -16,6 +16,7 @@ pub struct DelegatedChildCreate {
     pub permission_mode: Option<String>,
     pub use_worktree: bool,
     pub client_request_id: Option<String>,
+    pub max_concurrency: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -114,8 +115,17 @@ pub fn create_delegated_child(owner: &str, parent_id: &str, spec: DelegatedChild
         }
     }
 
+    if let Some(max_conc) = spec.max_concurrency {
+        if let Some(pid) = spec.provider_id.as_deref() {
+            let active_count = count_active_delegated_for_provider(owner, &spec.agent, pid);
+            if active_count >= max_conc {
+                return Err(format!("CONCURRENCY_LIMIT:该引擎供应商同时运行的委托子任务已达上限（{max_conc}），请稍后重试或改用其他供应商"));
+            }
+        }
+    }
+
     let effort = if spec.agent == "antigravity" { None } else { spec.reasoning_effort.clone() };
-    let child = create(owner, CreateAiSession {
+    let mut child_data = new_session(owner, CreateAiSession {
         provider: spec.agent.clone(),
         provider_id: spec.provider_id.clone(),
         project_path: parent_meta.project_path.clone(),
@@ -127,35 +137,31 @@ pub fn create_delegated_child(owner: &str, parent_id: &str, spec: DelegatedChild
         worktree_branch: None,
         permission_mode: spec.permission_mode.clone(),
     })?;
-    let child_id = child.id.clone();
     let task_id = format!("deleg-{}", &Uuid::new_v4().simple().to_string()[..12]);
     let role_label = delegated_role_label(&spec.role);
     let title = spec.title.clone().unwrap_or_else(|| {
         let short: String = spec.task.chars().take(22).collect();
         format!("{role_label} · {short}")
     });
-    let worktree_isolated = child.worktree.is_some();
+    let worktree_isolated = child_data.worktree.is_some();
 
-    {
-        let child_cell = load(&child_id, owner)?;
-        let mut cd = child_cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-        cd.title = title.clone();
-        cd.delegated_from = Some(AiDelegationOrigin {
-            parent_session_id: parent_id.to_string(),
-            parent_session_title: Some(parent_meta.title.clone()),
-            task_id: task_id.clone(),
-            role: spec.role.clone(),
-            wake_mode: "async".into(),
-            // 先挂起唤醒位，等子会话进入 running 后再打开，防止启动前 idle 被误判为已完成。
-            result_acked: true,
-            client_request_id: spec.client_request_id.clone(),
-        });
-        cd.hidden_in_list = true;
-        touch(&mut cd);
-        persist_data(&child_cell, &cd)?;
-        drop(cd);
-        emit_update(&child_cell);
-    }
+    // 必须在 save_new_session 广播 `ai-session-created` 之前写好 delegated_from 与 hidden_in_list，
+    // 否则桌面端 `useAgentSessionCreatedSync` 会把委托子会话当普通会话多开一个独立标签。
+    child_data.title = title.clone();
+    child_data.delegated_from = Some(AiDelegationOrigin {
+        parent_session_id: parent_id.to_string(),
+        parent_session_title: Some(parent_meta.title.clone()),
+        task_id: task_id.clone(),
+        role: spec.role.clone(),
+        wake_mode: spec.wake_mode.clone(),
+        // 先挂起唤醒位，等子会话进入 running 后再打开，防止启动前 idle 被误判为已完成。
+        result_acked: true,
+        client_request_id: spec.client_request_id.clone(),
+    });
+    child_data.hidden_in_list = true;
+    touch(&mut child_data);
+    let child = save_new_session(child_data)?;
+    let child_id = child.id.clone();
 
     let now = chrono::Utc::now().timestamp_millis();
     {
@@ -193,13 +199,23 @@ pub fn create_delegated_child(owner: &str, parent_id: &str, spec: DelegatedChild
         emit_update(&parent_cell);
     }
 
-    send(&child_id, owner, SendAiMessage {
+    if let Err(err) = send(&child_id, owner, SendAiMessage {
         text: spec.task,
         request_id: Uuid::new_v4().to_string(),
         steer: false,
         images: Vec::new(),
-        target_handoff: None,
-    })?;
+        target_handoff: None, agent_selections: Vec::new(),
+    }) {
+        // send 失败回滚：移除父会话运行中卡片并删除孤立子会话及 Worktree，防止残留与污染 clientRequestId。
+        if let Ok(mut pd) = parent_cell.data.lock() {
+            pd.agents.retain(|a| a.task_id != task_id);
+            touch(&mut pd);
+            let _ = persist_data(&parent_cell, &pd);
+        }
+        emit_update(&parent_cell);
+        let _ = delete(&child_id, owner);
+        return Err(err);
+    }
 
     {
         let child_cell = load(&child_id, owner)?;
@@ -275,6 +291,8 @@ pub fn delegate_upgrade_wake_async(child_id: &str, owner: &str) -> Result<()> {
 }
 
 pub fn delegate_rearm_wake(child_id: &str, owner: &str) -> Result<()> {
+    if let Ok(mut map) = rate_retry_counts().lock() { map.remove(child_id); }
+    clear_question_forward_key(child_id);
     let cell = load(child_id, owner)?;
     {
         let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
@@ -382,7 +400,7 @@ fn build_wake_prompt(child_id: &str, origin: &AiDelegationOrigin, child_title: &
 
 fn wake_parent_once(child_cell: &Cell, owner: &str, expected_origin: &AiDelegationOrigin) -> Result<()> {
     // 第一段：原子标记 result_acked（持子锁期间绝不碰父锁），防重复唤醒。
-    let (child_title, status_label, result_text, parent_id, task_id, origin_clone) = {
+    let (child_id, child_title, status_label, result_text, parent_id, task_id, origin_clone) = {
         let _control = child_cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
         let mut data = child_cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
         if !DELEGATION_TERMINAL_CHILD_STATUSES.contains(&data.status.as_str()) { return Ok(()); }
@@ -395,12 +413,50 @@ fn wake_parent_once(child_cell: &Cell, owner: &str, expected_origin: &AiDelegati
         if let Some(o) = data.delegated_from.as_mut() { o.result_acked = true; }
         touch(&mut data);
         persist_data(child_cell, &data)?;
-        (data.title.clone(), label, result, origin.parent_session_id.clone(), origin.task_id.clone(), origin)
+        (data.id.clone(), data.title.clone(), label, result, origin.parent_session_id.clone(), origin.task_id.clone(), origin)
     };
     emit_update(child_cell);
+    if status_label == "completed" {
+        if let Ok(mut map) = rate_retry_counts().lock() { map.remove(&child_id); }
+    }
+    clear_question_forward_key(&child_id);
 
-    let (wake_prompt, detail_preview) = build_wake_prompt(child_cell_id(child_cell).as_str(), &origin_clone, &child_title, status_label, &result_text);
-    // 第二段：向父会话时间线写入紧凑唤醒分隔条。
+    let (wake_prompt, detail_preview) = build_wake_prompt(&child_id, &origin_clone, &child_title, status_label, &result_text);
+    // 第二段：先投递系统唤醒输入（若继承的 agent_selections 因供应商删除校验失败，降级为空选择重试）；
+    // 发送失败时回滚 child.result_acked = false，避免丢失唤醒且不写入虚假的“已唤醒”系统通知。
+    let inherited_selections = requested_agent_selections(&parent_id, owner).unwrap_or_default();
+    let send_res = send(&parent_id, owner, SendAiMessage {
+        text: wake_prompt.clone(),
+        request_id: Uuid::new_v4().to_string(),
+        steer: false,
+        images: Vec::new(),
+        target_handoff: None,
+        agent_selections: inherited_selections.clone(),
+    }).or_else(|err| {
+        if inherited_selections.is_empty() {
+            return Err(err);
+        }
+        send(&parent_id, owner, SendAiMessage {
+            text: wake_prompt,
+            request_id: Uuid::new_v4().to_string(),
+            steer: false,
+            images: Vec::new(),
+            target_handoff: None,
+            agent_selections: Vec::new(),
+        })
+    });
+    if let Err(err) = send_res {
+        if let Ok(mut data) = child_cell.data.lock() {
+            if let Some(o) = data.delegated_from.as_mut() {
+                if o.task_id == task_id { o.result_acked = false; }
+            }
+            touch(&mut data);
+            let _ = persist_data(child_cell, &data);
+        }
+        return Err(err);
+    }
+
+    // 第三段：唤醒发送成功后向父会话时间线写入紧凑唤醒分隔条（不嵌套锁子会话）。
     let parent_cell = load(&parent_id, owner)?;
     {
         let mut pdata = parent_cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
@@ -418,7 +474,7 @@ fn wake_parent_once(child_cell: &Cell, owner: &str, expected_origin: &AiDelegati
                     title: format!("子任务「{child_title}」{}，已唤醒主会话", if status_label == "completed" { "已完成" } else { "已结束" }),
                     detail: Some(detail_preview),
                     decision: None,
-                    child_session_id: Some(child_cell_id(child_cell)),
+                    child_session_id: Some(child_id),
                 }),
                 agent_provider: None,
             });
@@ -427,20 +483,7 @@ fn wake_parent_once(child_cell: &Cell, owner: &str, expected_origin: &AiDelegati
         }
     }
     emit_update(&parent_cell);
-
-    // 第三段：投递系统唤醒输入（父空闲直接拉起回合；父正忙自动排入 pending_inputs 队尾）。
-    let _ = send(&parent_id, owner, SendAiMessage {
-        text: wake_prompt,
-        request_id: Uuid::new_v4().to_string(),
-        steer: false,
-        images: Vec::new(),
-        target_handoff: None,
-    })?;
     Ok(())
-}
-
-fn child_cell_id(cell: &Cell) -> String {
-    cell.data.lock().map(|d| d.id.clone()).unwrap_or_default()
 }
 
 fn sync_stamps() -> &'static Mutex<HashMap<String, String>> {
@@ -494,8 +537,19 @@ fn on_delegated_session_event(cell: &Cell) {
     let has_approval = snapshot.child_status == "approval" || snapshot.approval_count > 0;
     let mapped_status = mapped_child_agent_status(&snapshot.child_status).to_string();
 
-    let stamp = format!("{mapped_status}|{has_approval}|{:?}|{}|{}", snapshot.action, snapshot.summary.as_deref().map(|s| s.len()).unwrap_or(0), snapshot.result_acked);
+    let stamp = format!(
+        "{mapped_status}|{has_approval}|{:?}|{}|{}|{}|{}|{:?}",
+        snapshot.action,
+        snapshot.summary.as_deref().map(|s| s.len()).unwrap_or(0),
+        snapshot.result_acked,
+        snapshot.origin.wake_mode,
+        snapshot.tool_count,
+        snapshot.business_question,
+    );
     let prev_stamp = sync_stamps().lock().ok().and_then(|mut map| {
+        if map.len() >= 512 && !map.contains_key(&snapshot.child_id) {
+            map.clear();
+        }
         let prev = map.get(&snapshot.child_id).cloned();
         map.insert(snapshot.child_id.clone(), stamp.clone());
         prev
@@ -543,9 +597,11 @@ fn on_delegated_session_event(cell: &Cell) {
     }
 
     // Phase 3：429 / overloaded 自动退避重试，重试期间暂不唤醒主控报瞬时错误；预算耗尽后才回流。
+    // 必须校验 !result_acked，避免父会话已 ack / cancel 后被误判复活。
     if snapshot.child_status == "error"
         && snapshot.error_text.as_deref().is_some_and(is_rate_limit_error)
         && snapshot.origin.wake_mode == "async"
+        && !snapshot.result_acked
     {
         if schedule_rate_limit_retry(&snapshot.child_id, &snapshot.owner) {
             return;
@@ -621,15 +677,15 @@ fn forward_business_question_once(_child_cell: &Cell, snapshot: &DelegatedEventS
     }
 
     let prompt = format!(
-        "<delegation_question task_id=\"{}\" child_session_id=\"{}\">\n你派发的委托子任务「{}」正在等待非权限类的业务澄清（不涉及工具权限审批）。子会话提出的问题：\n\n{}\n</delegation_question>\n\n请结合用户最初需求与项目约定判断：\n1. 若答案明确，可调用 tb_session_send({{\"sessionId\":\"{}\",\"text\":\"答案：...\"}}) 向子会话补充指引；\n2. 若问题需要用户拍板或存在多个合理选项，请勿擅自替用户决定，直接结束本回合并在回复中说明问题，提醒用户在顶部任务看板或抽屉内点击「去审批」作答（提问卡片会一直保留供人工处理）。",
-        snapshot.origin.task_id, snapshot.child_id, snapshot.child_title, question, snapshot.child_id,
+        "<delegation_question task_id=\"{}\" child_session_id=\"{}\">\n你派发的委托子任务「{}」正在等待非权限类的业务澄清（结构化提问卡片正在等待作答）。子会话提出的问题：\n\n{}\n</delegation_question>\n\n注意：子会话当前阻塞在审批/提问卡片上，普通 tb_session_send 无法直接解除该卡片阻塞。请结合用户最初需求向用户清晰说明该问题及你的建议选项，提醒用户在顶部任务看板或抽屉内点击「去审批」作答（提问卡片会一直保留供人工处理）。",
+        snapshot.origin.task_id, snapshot.child_id, snapshot.child_title, question,
     );
     let _ = send(&snapshot.origin.parent_session_id, &snapshot.owner, SendAiMessage {
         text: prompt,
         request_id: Uuid::new_v4().to_string(),
         steer: false,
         images: Vec::new(),
-        target_handoff: None,
+        target_handoff: None, agent_selections: requested_agent_selections(&snapshot.origin.parent_session_id, &snapshot.owner).unwrap_or_default(),
     });
 }
 
@@ -661,26 +717,25 @@ fn schedule_rate_limit_retry(child_id: &str, owner: &str) -> bool {
         let _task = RunningTask;
         thread::sleep(Duration::from_secs(15 * u64::from(attempt)));
         let Ok(cell) = load(&child_id, &owner) else { return };
-        {
-            let Ok(mut data) = cell.data.lock() else { return };
-            // 用户已停止、重启或手动发消息时不插手重试。
-            if data.status != "error" || data.delegated_from.is_none() { return; }
+        let origin_for_fallback = {
+            let Ok(data) = cell.data.lock() else { return };
+            // 用户已停止、重启、手动发消息，或父会话已 ack/cancel 时不再插手重试。
+            if data.status != "error" { return; }
             if data.error.as_deref().is_some_and(|e| !is_rate_limit_error(e)) { return; }
-            if let Some(origin) = data.delegated_from.as_mut() {
-                origin.result_acked = false;
-                origin.wake_mode = "async".into();
-            }
-            touch(&mut data);
-            let _ = persist_data(&cell, &data);
-        }
-        emit_update(&cell);
-        let _ = send(&child_id, &owner, SendAiMessage {
+            let Some(origin) = data.delegated_from.as_ref() else { return };
+            if origin.result_acked || origin.wake_mode != "async" { return; }
+            origin.clone()
+        };
+        let send_res = send(&child_id, &owner, SendAiMessage {
             text: "上一次执行遇到模型服务限流（429/overloaded），系统已自动退避重试。请继续完成当前子任务并给出最终报告。".into(),
             request_id: Uuid::new_v4().to_string(),
             steer: false,
             images: Vec::new(),
-            target_handoff: None,
+            target_handoff: None, agent_selections: Vec::new(),
         });
+        if send_res.is_err() {
+            let _ = wake_parent_once(&cell, &owner, &origin_for_fallback);
+        }
     });
     if spawn_res.is_err() {
         RUNNING.fetch_sub(1, Ordering::Relaxed);
@@ -748,26 +803,47 @@ pub fn merge_worktree_into_origin(id: &str, owner: &str) -> Result<String> {
         return Err("Worktree 仍有未提交修改，请先让子会话提交或清理后再合并".into());
     }
     let current_out = git_out(&["-C", &wt.origin_repo, "rev-parse", "--abbrev-ref", "HEAD"])?;
+    if !current_out.status.success() {
+        return Err("无法读取主仓库当前分支，请检查 Git 仓库状态".into());
+    }
     let current_branch = String::from_utf8_lossy(&current_out.stdout).trim().to_string();
-    let base = wt.base_branch.clone().unwrap_or(current_branch.clone());
+    if current_branch.is_empty() || current_branch == "HEAD" {
+        return Err("主仓库当前处于分离 HEAD 状态，请先切回目标分支后再合并".into());
+    }
+    let base = wt.base_branch.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&current_branch).to_string();
     if current_branch != base {
         return Err(format!("主仓库当前分支为「{current_branch}」，与隔离基线分支「{base}」不一致，请先切回 {base} 后再合并"));
+    }
+    // 合并前检查主仓库是否已处于未完成合并态，避免 merge 失败后误执行 merge --abort 销毁用户原有合并现场。
+    let pre_merge_head = git_out(&["-C", &wt.origin_repo, "rev-parse", "-q", "--verify", "MERGE_HEAD"])?;
+    if pre_merge_head.status.success() {
+        return Err("主仓库当前存在未完成的 Git 合并（MERGE_HEAD），请先完成或中止后再合并子任务分支".into());
     }
     // 检查是否有相对基线分支的新提交，没有提交也允许合并（可能是仅未提交被用户手动提交后无差异）。
     let merge_msg = format!("Merge delegated branch {} into {}", wt.branch, base);
     let merged = git_out(&["-C", &wt.origin_repo, "merge", "--no-ff", "-m", &merge_msg, &wt.branch])?;
     if !merged.status.success() {
         let detail = format!("{}{}", String::from_utf8_lossy(&merged.stdout), String::from_utf8_lossy(&merged.stderr));
-        let _ = git_out(&["-C", &wt.origin_repo, "merge", "--abort"]);
+        if git_out(&["-C", &wt.origin_repo, "rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok_and(|o| o.status.success()) {
+            let _ = git_out(&["-C", &wt.origin_repo, "merge", "--abort"]);
+        }
         return Err(format!("合并分支 {} 出现冲突或失败，已自动回滚 merge，未污染主仓库。详情：{}", wt.branch, detail.trim().chars().take(500).collect::<String>()));
     }
     let head_out = git_out(&["-C", &wt.origin_repo, "rev-parse", "--short", "HEAD"])?;
     let head_sha = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
-    let removed = git_out(&["-C", &wt.origin_repo, "worktree", "remove", &wt_path])?;
-    let removed_note = if removed.status.success() { "，已清理临时工作副本" } else { "（分支已合并保留，临时工作副本清理未完成可手动 git worktree prune）" };
+    // Windows 下刚发送 Control::Retire 时子进程句柄可能尚未完全释放，短暂重试移除 Worktree。
+    let mut removed_ok = false;
+    for attempt in 0..5 {
+        if attempt > 0 { thread::sleep(Duration::from_millis(150)); }
+        if git_out(&["-C", &wt.origin_repo, "worktree", "remove", &wt_path]).is_ok_and(|o| o.status.success()) {
+            removed_ok = true;
+            break;
+        }
+    }
+    let removed_note = if removed_ok { "，已清理临时工作副本" } else { "（分支已合并，但临时工作副本仍被占用未清理，可稍后手动执行 git worktree prune）" };
     {
         let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-        data.worktree = None;
+        if removed_ok { data.worktree = None; }
         data.messages.push(AiMessage { tool_running: false,
             id: format!("sys-wt-merge-{}", Uuid::new_v4().simple()),
             role: "system".into(),
@@ -780,13 +856,12 @@ pub fn merge_worktree_into_origin(id: &str, owner: &str) -> Result<String> {
         persist_data(&cell, &data)?;
     }
     emit_update(&cell);
-    // 同步父会话 agents 中的 Worktree 标记，避免卡片继续显示已合并的分支入口。
+    // 同步父会话 agents 中的 Worktree 标记，避免卡片继续显示已合并的分支入口（直接使用入参 id，绝不嵌套加锁）。
     let parent_id = cell.data.lock().ok().and_then(|d| d.delegated_from.as_ref().map(|o| o.parent_session_id.clone()));
     if let Some(pid) = parent_id {
         if let Ok(pcell) = load(&pid, owner) {
             if let Ok(mut pd) = pcell.data.lock() {
-                let cid = cell.data.lock().ok().map(|d| d.id.clone()).unwrap_or_default();
-                if let Some(agent) = pd.agents.iter_mut().find(|a| a.child_session_id.as_deref() == Some(cid.as_str())) {
+                if let Some(agent) = pd.agents.iter_mut().find(|a| a.child_session_id.as_deref() == Some(id)) {
                     agent.worktree_isolated = false;
                     touch(&mut pd);
                     let _ = persist_data(&pcell, &pd);

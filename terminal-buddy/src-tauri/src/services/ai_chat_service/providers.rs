@@ -1,4 +1,4 @@
-fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls: mpsc::Receiver<Control>,
+fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: impl Write, controls: mpsc::Receiver<Control>,
     output: mpsc::Receiver<Result<Value>>, errors: Arc<Mutex<String>>, hooks: &NativeClaudeHooks, worker_id: u64, signal: &WorkerSignal, initial_pending_results: u64) -> Result<WorkerExit> {
     let mut checkpoint = Instant::now();
     let mut persisted_revision = 0;
@@ -9,7 +9,8 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
     let mut input = Some(stdin);
     let mut pending: HashMap<String, ClaudeApproval> = HashMap::new();
     let mut next_host_control: u64 = 1;
-    let mut host_controls: HashMap<String, &'static str> = HashMap::new();
+    let mut host_controls: HashMap<String, (&'static str, Instant)> = HashMap::new();
+    let mut deferred_messages: std::collections::VecDeque<(String, Vec<AiImage>)> = std::collections::VecDeque::new();
     // 每条写入 stdin 的用户消息都会产生一个 result；归零才表示当前回合任务全部结束。
     let mut pending_results = initial_pending_results;
     let mut output_closed = false;
@@ -46,6 +47,10 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
                 Control::ForceStop => { drop(input.take()); return Ok(WorkerExit::Forced); },
                 Control::Retire => { drop(input.take()); return Ok(WorkerExit::Retired); }
                 Control::Message { text, request_id: _, images } => {
+                    if pending_results == 0 && !host_controls.is_empty() {
+                        deferred_messages.push_back((text, images));
+                        continue;
+                    }
                     let stdin = input.as_mut().ok_or("Claude 输入通道已关闭，请重新发送消息")?;
                     // 空闲后收到的新消息开始新回合；运行中收到的直接交给 CLI 自行插话。
                     let new_turn = pending_results == 0;
@@ -77,7 +82,7 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
                         let req_id = format!("tb-cfg-{worker_id}-{next_host_control}");
                         next_host_control += 1;
                         if let Some((id, frame, kind)) = claude_host_control_request(&config_id, &value, &req_id) {
-                            if write_json(stdin, frame).is_ok() { host_controls.insert(id, kind); }
+                            if write_json(stdin, frame).is_ok() { host_controls.insert(id, (kind, Instant::now())); }
                         }
                     }
                 }
@@ -94,6 +99,42 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
                         turn_progress = now;
                     }
                 }
+            }
+        }
+        // 清理超时的热切控制请求并标记回合后退休，防止 CLI 无响应时长期以旧配置运行。
+        let mut timed_out_ctrl = false;
+        host_controls.retain(|_, (_, sent_at)| {
+            if sent_at.elapsed() >= Duration::from_secs(10) {
+                timed_out_ctrl = true;
+                false
+            } else {
+                true
+            }
+        });
+        if timed_out_ctrl {
+            cell.retire_after_turn.store(true, Ordering::Release);
+        }
+        if host_controls.is_empty() && !deferred_messages.is_empty() {
+            if let Some((text, images)) = deferred_messages.pop_front() {
+                let stdin = input.as_mut().ok_or("Claude 输入通道已关闭，请重新发送消息")?;
+                let new_turn = pending_results == 0;
+                if new_turn { turn = Uuid::new_v4().to_string(); }
+                update(cell, |data| {
+                    data.prompt_suggestion = None;
+                    if new_turn { usage::begin_turn(data); }
+                    if data.approvals.is_empty() { data.status = "running".into(); }
+                });
+                let session_id = cell.data.lock().map_err(|_| "AI 会话状态不可用")?.thread_id.clone().unwrap_or_default();
+                write_claude_user(stdin, &session_id, &text, &images)?;
+                let waiting_hook = cell.data.lock().ok().is_some_and(|data| {
+                    data.approvals.iter().any(|item| item.method == approval::CLAUDE_HOOK_METHOD)
+                });
+                if new_turn && pending.is_empty() && !waiting_hook {
+                    pending_results = 1;
+                }
+                let now = Instant::now();
+                last_event = now;
+                turn_progress = now;
             }
         }
         // 正文持续入内存，每 5 秒合并一次原子落盘；空闲且没有变化时不重复写历史，回合结束/审批/退出会立即落盘。
@@ -113,9 +154,23 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
         let process_status = process.lock().map_err(|_| "AI 进程状态不可用")?.0.as_mut()
             .ok_or("AI 进程不可用")?.try_wait().map_err(|e| format!("读取 Claude 进程状态失败：{e}"))?;
         if let Some(status) = process_status {
-            // 进程已回收：先尽力排空已就绪的输出，避免丢掉最后几条事件。
+            // 进程已回收：短暂等待 stdout 读线程排空已写出的尾帧（防止 try_wait 早于反序列化导致误报丢尾帧）。
             let mut drained = Vec::new();
-            while let Ok(ready) = output.try_recv() { drained.push(ready); }
+            let drain_deadline = Instant::now() + Duration::from_millis(250);
+            loop {
+                match output.try_recv() {
+                    Ok(ready) => drained.push(ready),
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        let remain = drain_deadline.saturating_duration_since(Instant::now());
+                        if remain.is_zero() { break; }
+                        match output.recv_timeout(remain.min(Duration::from_millis(50))) {
+                            Ok(ready) => drained.push(ready),
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
             for ready in drained {
                 let value = ready?;
                 if value["type"] == "control_request" { continue; }
@@ -166,6 +221,7 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
                 let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
                 if data.status == "idle" { false } else {
                     thinking_clear(&mut data);
+                    for item in data.messages.iter_mut() { item.tool_running = false; }
                     data.status = "idle".into(); touch(&mut data); data.result_revision = data.revision;
                     // 完成状态与最终正文一起落盘，通知连接读到 idle 时结果已经保存。
                     persist_data(cell, &data)?;
@@ -226,7 +282,7 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
         for value in batch {
             if value["type"] == "control_response" {
                 let response = &value["response"];
-                if let Some(kind) = response["request_id"].as_str().and_then(|id| host_controls.remove(id)) {
+                if let Some((kind, _)) = response["request_id"].as_str().and_then(|id| host_controls.remove(id)) {
                     let failed = response["subtype"] != "success" || response["is_error"] == true;
                     if failed {
                         // 热切换被拒（例如会话未允许 bypassPermissions）：标记回合结束退休，
@@ -240,7 +296,10 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: ChildStdin, controls
                                 if mode == "plan" { data.plan_mode = true; }
                                 else {
                                     data.plan_mode = false;
-                                    data.permission_mode = Some(mode.to_string());
+                                    // 仅当会话原本有显式会话级权限覆盖时同步回写，保留 None（沿用全局默认）语义。
+                                    if data.permission_mode.is_some() {
+                                        data.permission_mode = Some(mode.to_string());
+                                    }
                                 }
                                 touch(data);
                             });
@@ -344,6 +403,7 @@ const MAX_CODEX_COMMAND_OUTPUT_BYTES: usize = 512 * 1024;
 
 #[derive(Default)]
 struct CodexCommandOutput {
+    message_key: String,
     command: String,
     output: String,
     running: bool,
@@ -394,6 +454,10 @@ impl CodexOutputState {
             "agentMessage" if completed => message(cell, &key, "assistant", item["text"].as_str().unwrap_or(""), false),
             "commandExecution" => {
                 let command = self.commands.entry(id.into()).or_default();
+                if command.message_key.is_empty() {
+                    command.message_key = key.clone();
+                }
+                let card_key = command.message_key.clone();
                 command.running = !final_item;
                 if let Some(text) = item["command"].as_str() { command.command = text.into(); }
                 if let Some(output) = item["aggregatedOutput"].as_str() {
@@ -401,7 +465,7 @@ impl CodexOutputState {
                 }
                 let name = if command.command.is_empty() { "执行命令" } else { &command.command };
                 cap_command_output(&mut command.output);
-                message_tool_running(cell, &key, &format!("{name}\n{}", command.output), command.running);
+                message_tool_running(cell, &card_key, &format!("{name}\n{}", command.output), command.running);
             }
             "mcpToolCall" => {
                 let server = item["server"].as_str().unwrap_or("MCP");
@@ -507,12 +571,16 @@ fn apply_codex_event(cell: &Cell, turn: &str, state: &mut CodexOutputState, valu
                 message(cell, &key, "assistant", text, true);
             } else {
                 let command = state.commands.entry(id.into()).or_default();
+                if command.message_key.is_empty() {
+                    command.message_key = key.clone();
+                }
+                let card_key = command.message_key.clone();
                 command.running = true;
                 command.output.push_str(text);
                 cap_command_output(&mut command.output);
                 let name = if command.command.is_empty() { "执行命令" } else { &command.command };
                 // 统一按累计快照写入并维护 tool_running：避免截断或乱序增量导致前端输出错位。
-                message_tool_running(cell, &key, &format!("{name}\n{}", command.output), command.running);
+                message_tool_running(cell, &card_key, &format!("{name}\n{}", command.output), command.running);
             }
         }
         "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" => {
@@ -643,13 +711,57 @@ impl CodexBackgroundState {
 }
 /// 判断 turn/steer 的错误是否属于「回合已结束或 turn 不匹配」，可在不回退用户消息的前提下改走新回合。
 fn finish_codex_compact_status(cell: &Cell, state: &CodexOutputState, background: &CodexBackgroundState) {
-    update(cell, |data| {
-        thinking_clear(data);
+    if let Ok(mut data) = cell.data.lock() {
+        thinking_clear(&mut data);
         data.status = if background.running(state) { "background".into() } else { "idle".into() };
+        touch(&mut data);
         data.result_revision = data.revision;
-        touch(data);
-    });
+    }
     emit_update_immediate(cell);
+}
+
+/// 按会话级 `plan_mode` / `permission_mode` 覆写 Codex RPC 权限；仅在未设置会话级覆写时回落全局权限。
+fn apply_codex_session_permissions(
+    params: &mut Value,
+    session: &AiSession,
+    permissions: &super::ai_permission_service::NativePermissions,
+    is_turn: bool,
+) {
+    if session.plan_mode {
+        params["approvalPolicy"] = json!("on-request");
+        if !is_turn {
+            params["sandbox"] = json!("read-only");
+        }
+        return;
+    }
+    if let Some(perm_mode) = session.permission_mode.as_deref() {
+        match perm_mode {
+            "bypassPermissions" => {
+                params["approvalPolicy"] = json!("never");
+                if !is_turn {
+                    params["sandbox"] = json!("danger-full-access");
+                }
+            }
+            "acceptEdits" => {
+                params["approvalPolicy"] = json!("on-failure");
+                if !is_turn {
+                    params["sandbox"] = json!("workspace-write");
+                }
+            }
+            _ => {
+                params["approvalPolicy"] = json!("on-request");
+                if !is_turn {
+                    params["sandbox"] = json!("workspace-write");
+                }
+            }
+        }
+        return;
+    }
+    if is_turn {
+        permissions.apply_turn(params);
+    } else {
+        permissions.apply_thread(params);
+    }
 }
 
 fn codex_steer_should_restart_turn(error: &Value) -> bool {
@@ -757,7 +869,7 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
     let mut decision_instructions = approval::codex_decision_instructions(None);
     let mut resume_request = None;
     let mut turn_request = None;
-    let mut steer_request: Option<(u64, PendingInput)> = None;
+    let mut steer_requests: HashMap<u64, PendingInput> = HashMap::new();
     let mut compact_pending = false;
     let mut compact_request: Option<u64> = None;
     let mut compact_turn_active = false;
@@ -765,7 +877,10 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
     // 握手就绪与可从磁盘恢复是两个状态，不能仅凭 threadId 判断。
     let mut thread_ready = false;
     let mut thread_has_rollout = session.thread_id.is_some();
-    let mut queued_prompt = prompt.cloned();
+    let mut queued_prompts: std::collections::VecDeque<PendingInput> = match prompt {
+        Some(p) => std::collections::VecDeque::from([p.clone()]),
+        None => std::collections::VecDeque::new(),
+    };
     let mut request_id = if prompt.is_some() { active_request_id(session).map(str::to_string) } else { None };
     let mut agent_queries: HashMap<u64, String> = HashMap::new();
     let mut agent_checkpoint = Instant::now();
@@ -786,11 +901,13 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
                 Control::Retire => return Ok(WorkerExit::Retired),
                 Control::Message { text, request_id: accepted_id, images } => {
                     request_id = Some(accepted_id.clone());
-                    if !thread_ready || resume_request.is_some() {
-                        // 预热 / 恢复握手仍在进行中：不能提前对尚未加载的 thread 发请求。
-                        state.finished = false;
-                        if let Ok(mut data) = cell.data.lock() { usage::begin_turn(&mut data); state.usage.start(&mut data); }
-                        queued_prompt = Some(PendingInput { text, request_id: accepted_id, images });
+                    if !thread_ready || resume_request.is_some() || turn_request.is_some() {
+                        // 握手 / resume / turn/start 仍在途：入队等待，不覆写已有队列也不清空正在启动的回合状态。
+                        if !thread_ready {
+                            state.finished = false;
+                            if let Ok(mut data) = cell.data.lock() { usage::begin_turn(&mut data); state.usage.start(&mut data); }
+                        }
+                        queued_prompts.push_back(PendingInput { text, request_id: accepted_id, images });
                         turn_progress = Instant::now();
                         continue;
                     }
@@ -805,16 +922,9 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
                             "input": codex_user_input(&text, &images),
                         });
                         let rpc_id = codex_request(stdin, &mut next_id, "turn/steer", params)?;
-                        steer_request = Some((rpc_id, PendingInput { text, request_id: accepted_id, images }));
+                        steer_requests.insert(rpc_id, PendingInput { text, request_id: accepted_id, images });
                     } else {
-                        turn = Uuid::new_v4().to_string();
-                        state.completed_items.clear();
-                        state.commands.retain(|_, cmd| cmd.running);
-                        background.completed_items.clear();
-                        state.usage = usage::CodexUsageTracker::default();
-                        if let Ok(mut data) = cell.data.lock() { usage::begin_turn(&mut data); state.usage.start(&mut data); }
-                        queued_prompt = Some(PendingInput { text, request_id: accepted_id, images });
-                        state.turn_id = None;
+                        queued_prompts.push_back(PendingInput { text, request_id: accepted_id, images });
                     }
                     turn_progress = Instant::now();
                 }
@@ -837,8 +947,8 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
             persist(cell)?;
         }
         // 原生上下文压缩（thread/compact/start）：不能作为普通文本 "/compact" 发给模型。
-        if thread_ready && compact_pending && state.finished && queued_prompt.is_none()
-            && resume_request.is_none() && turn_request.is_none() && steer_request.is_none()
+        if thread_ready && compact_pending && state.finished && queued_prompts.is_empty()
+            && resume_request.is_none() && turn_request.is_none() && steer_requests.is_empty()
             && compact_request.is_none() && !compact_turn_active
         {
             let id = state.thread_id.as_deref().ok_or("Codex 未返回会话标识")?;
@@ -853,39 +963,41 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
             emit_update(cell);
         }
         // 主回合与后台任务全部结束后，先检查是否因配置变更需要退休，再按队首先后启动下一回合。
-        if thread_ready && queued_prompt.is_none() && resume_request.is_none() && turn_request.is_none() && settle_at.is_none()
+        if thread_ready && queued_prompts.is_empty() && resume_request.is_none() && turn_request.is_none() && settle_at.is_none()
             && !compact_pending && compact_request.is_none() && !compact_turn_active {
             if retire_for_config_change(cell, worker_id)? {
                 return Ok(WorkerExit::Retired);
             }
             if let Some(next) = take_pending_if_idle(cell)? {
-                turn = Uuid::new_v4().to_string();
-                state.completed_items.clear();
-                state.commands.retain(|_, cmd| cmd.running);
-                background.completed_items.clear();
                 request_id = Some(next.request_id.clone());
-                state.usage = usage::CodexUsageTracker::default();
-                if let Ok(mut data) = cell.data.lock() { usage::begin_turn(&mut data); state.usage.start(&mut data); }
-                queued_prompt = Some(next);
-                state.turn_id = None;
+                queued_prompts.push_back(next);
                 // 新回合刚启动：不重置就会沿用上一轮的计时，直接被判停。
                 turn_progress = Instant::now();
             }
         }
-        if thread_ready && resume_request.is_none() && turn_request.is_none() && queued_prompt.is_some() {
+        if thread_ready && state.finished && settle_at.is_none() && !compact_turn_active && compact_request.is_none()
+            && resume_request.is_none() && turn_request.is_none() && !queued_prompts.is_empty()
+        {
             let id = state.thread_id.as_deref().ok_or("Codex 未返回会话标识")?;
-            let permissions = super::ai_permission_service::for_agent("codex")?;
+            let current_permissions = super::ai_permission_service::for_agent("codex")?;
+            turn = Uuid::new_v4().to_string();
+            state.completed_items.clear();
+            state.commands.retain(|_, cmd| cmd.running);
+            background.completed_items.clear();
+            state.usage = usage::CodexUsageTracker::default();
+            if let Ok(mut data) = cell.data.lock() { usage::begin_turn(&mut data); state.usage.start(&mut data); }
+            state.turn_id = None;
             if thread_has_rollout {
                 // 已落盘会话仍按原有逻辑刷新线程配置和权限，再提交下一轮。
                 // excludeTurns: TB 不消费 resume 返回的全量历史 turns，避免每次恢复都水合整段对话。
                 let mut params = json!({"threadId":id,"cwd":session.project_path,"developerInstructions":decision_instructions,"excludeTurns":true});
-                permissions.apply_thread(&mut params);
+                apply_codex_session_permissions(&mut params, session, &current_permissions, false);
                 if let Some(model) = &session.model { params["model"] = json!(model); }
                 resume_request = Some(codex_request(stdin, &mut next_id, "thread/resume", params)?);
-            } else if let Some(input) = queued_prompt.take() {
+            } else if let Some(input) = queued_prompts.pop_front() {
                 // 同一 app-server 中的空线程直接开始首轮；resume 会查磁盘并报 no rollout found。
                 let mut params = json!({"threadId":id,"input":codex_user_input(&input.text, &input.images)});
-                permissions.apply_turn(&mut params);
+                apply_codex_session_permissions(&mut params, session, &current_permissions, true);
                 state.usage.submitted();
                 state.finished = false;
                 turn_request = Some(codex_request(stdin, &mut next_id, "turn/start", params)?);
@@ -921,7 +1033,7 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
                 AGENT_STALL_TIMEOUT.as_secs() / 60));
         }
         let idle_ready = state.finished && !background.running(&state) && pending.is_empty()
-            && resume_request.is_none() && turn_request.is_none() && settle_at.is_none() && queued_prompt.is_none();
+            && resume_request.is_none() && turn_request.is_none() && settle_at.is_none() && queued_prompts.is_empty();
         if !idle_ready { idle_since = None; }
         let Some(value) = next_output(&output, &errors)? else {
             if retire_idle_process(cell, worker_id, &mut idle_since, idle_ready)? { return Ok(WorkerExit::Retired); }
@@ -929,17 +1041,13 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
         };
         idle_since = None;
         if let Some(id) = value["id"].as_u64().filter(|_| value.get("method").is_none()) {
-            if let Some((_, fallback_input)) = steer_request.take_if(|(pending_id, _)| *pending_id == id) {
+            if let Some(fallback_input) = steer_requests.remove(&id) {
                 if value.get("error").is_some() {
                     if codex_steer_should_restart_turn(&value["error"]) {
                         // 回合在我们收到完成通知前已结束：回退按新回合启动，不能丢掉插话内容。
-                        turn = Uuid::new_v4().to_string();
                         state.turn_id = None;
-                        state.completed_items.clear();
-                        state.finished = false;
-                        state.usage = usage::CodexUsageTracker::default();
-                        if let Ok(mut data) = cell.data.lock() { usage::begin_turn(&mut data); state.usage.start(&mut data); }
-                        queued_prompt = Some(fallback_input);
+                        state.finished = true;
+                        queued_prompts.push_front(fallback_input);
                     } else {
                         return Err(format!("插话失败：{}", value["error"]["message"].as_str().unwrap_or("Codex 拒绝插话")));
                     }
@@ -952,6 +1060,8 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
                 compact_request = None;
                 if value.get("error").is_some() {
                     compact_turn_active = false;
+                    state.finished = true;
+                    settle_at = None;
                     update(cell, |data| { if data.status == "running" { data.status = "idle".into(); touch(data); } });
                     let msg = value["error"]["message"].as_str().unwrap_or("未知错误");
                     message(cell, &format!("compact-error-{id}"), "system", &format!("上下文压缩未启动：{msg}"), false);
@@ -996,7 +1106,7 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
             config_request = None;
             decision_instructions = approval::codex_decision_instructions(value["result"]["config"]["developer_instructions"].as_str());
             let mut params = json!({"cwd":session.project_path,"developerInstructions":decision_instructions});
-            permissions.apply_thread(&mut params);
+            apply_codex_session_permissions(&mut params, session, permissions, false);
             if let Some(model) = &session.model { params["model"] = json!(model); }
             let method = if let Some(id) = &session.thread_id {
                 params["threadId"] = json!(id); params["excludeTurns"] = json!(true); "thread/resume"
@@ -1011,9 +1121,10 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
             if thread_has_rollout {
                 update(cell, |data| data.thread_id = Some(id.into())); persist(cell)?;
             }
-            if let Some(pending) = queued_prompt.take() {
+            if let Some(pending) = queued_prompts.pop_front() {
                 let mut params = json!({"threadId":id,"input": codex_user_input(&pending.text, &pending.images)});
-                super::ai_permission_service::for_agent("codex")?.apply_turn(&mut params);
+                let current_permissions = super::ai_permission_service::for_agent("codex")?;
+                apply_codex_session_permissions(&mut params, session, &current_permissions, true);
                 state.usage.submitted();
                 state.finished = false;
                 turn_request = Some(codex_request(stdin, &mut next_id, "turn/start", params)?);

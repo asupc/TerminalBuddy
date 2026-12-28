@@ -44,8 +44,45 @@ export interface LeadingHandoffMatch {
   prefixLength: number;
 }
 
-const LEADING_AGENT_RE = /^@(claude|antigravity|codex)(?::([^\s]+))?(?:\s+([\s\S]*))?$/i;
-const INLINE_AGENT_RE = /agent:(claude|antigravity|codex|agy)(?:\/([^\s,;，；)）\]】]+))?/gi;
+const LEADING_AGENT_RE = /^@(claude|antigravity|codex)(?::([^\s,;，；。！？：)）\]】"'`]+))?(?:[\s,;，；。！？：]+([\s\S]*))?$/i;
+const INLINE_AGENT_RE = /(?:^|(?<=[\s([（【，。！？：；]))agent:(claude|antigravity|codex|agy)(?![\w:.-])(?:\/([^\s,;，；)）\]】]+))?/gi;
+
+/** 将 Markdown 代码围栏与行内反引号替换为等长空格，防止扫描 @agent / agent:xxx 时误命中代码或日志片段。 */
+export function maskMarkdownCodeSegments(text: string): string {
+  if (!text.includes('`')) return text;
+  const out = text.split('');
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === '`') {
+      let ticks = 1;
+      while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
+      const isFence = ticks >= 3 && (i === 0 || text[i - 1] === '\n');
+      let j = i + ticks;
+      if (isFence) {
+        const closeRe = new RegExp(`(?:^|\\n)\`{${ticks},}(?=[^\`\\n]*\\r?(?:\\n|$))`, 'g');
+        closeRe.lastIndex = j;
+        const m = closeRe.exec(text);
+        const end = m ? m.index + m[0].length : text.length;
+        for (let k = i; k < end; k += 1) {
+          if (out[k] !== '\n') out[k] = ' ';
+        }
+        i = end;
+        continue;
+      }
+      const closeIdx = text.indexOf('`'.repeat(ticks), j);
+      if (closeIdx >= 0 && !text.slice(j, closeIdx).includes('\n')) {
+        const end = closeIdx + ticks;
+        for (let k = i; k < end; k += 1) out[k] = ' ';
+        i = end;
+        continue;
+      }
+      i += ticks;
+      continue;
+    }
+    i += 1;
+  }
+  return out.join('');
+}
 
 /** 解析行首 `@agent[:model]` 显式接力目标；未命中返回 null。 */
 export function parseLeadingHandoff(text: string): LeadingHandoffMatch | null {
@@ -71,8 +108,11 @@ export function convertLeadingHandoffToInline(text: string): string | null {
 
 /** 提取正文中所有 `agent:<provider>(/<model>)?` 提及的引擎集合（按首次出现顺序去重）。 */
 export function extractInlineAgentTargets(text: string): AgentKind[] {
+  const masked = maskMarkdownCodeSegments(text);
   const seen = new Set<AgentKind>();
-  for (const m of text.matchAll(INLINE_AGENT_RE)) {
+  const midAt = /(?:^|(?<=[\s(\[（【，。！？：；]))@(claude|codex|antigravity)(?::([^\s,;，；)）\]】"'`]+))?(?![\w:./\\-])/gi;
+  const matches = [...masked.matchAll(INLINE_AGENT_RE), ...[...masked.matchAll(midAt)].filter(m => masked.slice(0, m.index).trim())].sort((a, b) => a.index! - b.index!);
+  for (const m of matches) {
     const agent = parseAgentKind(m[1] ?? '');
     if (agent) seen.add(agent);
   }
@@ -97,7 +137,7 @@ export function parseDraftAgentMode(
     return { mode: 'handoff', target: { agent: leading.agent, model: leading.model } };
   }
   const all = new Set<AgentKind>(inlineTargets);
-  if (leading && (forceInlineMode || textMentionOnly)) {
+  if (leading && (forceInlineMode || textMentionOnly || inlineTargets.length > 0)) {
     if (!textMentionOnly) all.add(leading.agent);
   }
   if (all.size > 0) return { mode: 'delegate', targets: [...all] };
@@ -175,7 +215,7 @@ export function buildMentionAgentCandidates(
         label: `${AGENT_DISPLAY_NAMES[kind]} · ${model.label || modelId}`,
         subLabel: `${provider.name}${provider.isDefault ? ' · 默认供应商' : ''}`,
       });
-      break;
+      if (modelItems.length >= 6) break;
     }
     if (modelItems.length >= 6) break;
   }

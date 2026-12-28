@@ -184,8 +184,8 @@ assert.equal(
 {
   const toolCardsSrc = fs.readFileSync(path.join(root, 'src/components/agent-chat/ToolCallCards.tsx'), 'utf8');
   assert.match(toolCardsSrc, /useState\(\(\) => cardOpenState\.get\(storageKey\) \?\? false\)/);
-  assert.match(toolCardsSrc, /useState\(\(\) => cardOpenState\.get\(`edit-\$\{item\.id\}`\) \?\? false\)/);
-  assert.match(toolCardsSrc, /useState\(\(\) => cardOpenState\.get\(`gen-\$\{item\.id\}`\) \?\? false\)/);
+  assert.match(toolCardsSrc, /const storageKey = `\$\{keyPrefix\}edit-\$\{item\.id\}`;/);
+  assert.match(toolCardsSrc, /const storageKey = `\$\{keyPrefix\}gen-\$\{item\.id\}`;/);
   assert.doesNotMatch(toolCardsSrc, /cardOpenState\.get\([^)]+\)\s*\?\?\s*\(?item\.isError/);
   assert.doesNotMatch(toolCardsSrc, /if\s*\(isRunning\s*&&\s*!wasRunningRef\.current/);
 

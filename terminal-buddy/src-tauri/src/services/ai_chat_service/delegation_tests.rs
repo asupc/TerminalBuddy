@@ -229,8 +229,10 @@ fn parent_stop_cascades_to_active_children() {
     let pcell = load(&parent_id, &owner).unwrap();
     let mut parent_rx = attach_fake_worker(&pcell);
     let child_id = make_child(&owner, &env.dir, &parent_id, "task-cascade-1", "claude", "async", false);
+    pcell.data.lock().unwrap().status = "running".into();
     let ccell = load(&child_id, &owner).unwrap();
-    let mut child_rx = attach_fake_worker(&ccell);
+    ccell.data.lock().unwrap().status = "running".into();
+    let child_rx = attach_fake_worker(&ccell);
 
     stop(&parent_id, &owner).unwrap();
     assert!(matches!(parent_rx.try_recv(), Ok(Control::Stop)), "父会话应收到 Stop");

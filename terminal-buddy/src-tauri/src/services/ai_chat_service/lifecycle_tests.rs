@@ -32,7 +32,7 @@ impl Fixture {
     }
     fn id(&self) -> String { self.cell.data.lock().unwrap().id.clone() }
     fn input(text: &str, request_id: &str, steer: bool) -> SendAiMessage {
-        SendAiMessage { text: text.into(), request_id: request_id.into(), steer, images: Vec::new(), target_handoff: None, }
+        SendAiMessage { text: text.into(), request_id: request_id.into(), steer, images: Vec::new(), target_handoff: None, agent_selections: Vec::new(), }
     }
     fn send(&self, text: &str, request_id: &str, steer: bool) -> AiSession {
         send(&self.id(), OWNER, Self::input(text, request_id, steer)).unwrap()
@@ -327,4 +327,116 @@ fn message_deltas_report_removals_and_do_not_resend_unchanged_bodies() {
     assert!(changed.is_empty());
     assert_eq!(removed, ["keep", "new"]);
     assert!(baseline.is_empty());
+}
+
+#[test]
+fn agent_selection_binding_survives_queue_steer_edit_restart_and_delete() {
+    let f = Fixture::new("codex");
+    let request = Uuid::new_v4().to_string();
+    let mut input = Fixture::input("agent:codex 审核", &request, false);
+    input.agent_selections = vec![AgentSelection { agent: "codex".into(), provider_id: Some("default:codex".into()), model: None, reasoning_effort: None }];
+    send(&f.id(), OWNER, input).unwrap();
+    assert_eq!(f.disk().agent_selection_requests[&request][0].provider_id.as_deref(), Some("default:codex"));
+    update_pending_input(&f.id(), OWNER, &request, "agent:codex 追加测试".into()).unwrap();
+    assert!(f.disk().agent_selection_requests.contains_key(&request));
+    flush(&f.id(), OWNER, Some(&request)).unwrap();
+    assert_eq!(requested_agent_selections(&f.id(), OWNER).unwrap().len(), 1);
+    registry().lock().unwrap().remove(&f.cell.path);
+    let public = get(&f.id(), OWNER).unwrap();
+    assert!(serde_json::to_value(&public).unwrap().get("agentSelectionRequests").is_none());
+    assert_eq!(requested_agent_selections(&f.id(), OWNER).unwrap()[0].agent, "codex");
+}
+
+#[test]
+fn explicit_agent_selection_cannot_be_changed_by_model_tool_arguments() {
+    let selected = AgentSelection { agent: "codex".into(), provider_id: Some("codex:b".into()), model: Some("shared".into()), reasoning_effort: Some("high".into()) };
+    let bound = vec![selected];
+    let resolved = enforce_agent_selection(&bound, "codex", "", "", None).unwrap();
+    assert_eq!(resolved, ("codex:b".into(), "shared".into(), Some("high".into())));
+    assert!(enforce_agent_selection(&bound, "codex", "codex:a", "shared", Some("high")).is_err());
+    assert!(enforce_agent_selection(&bound, "codex", "codex:b", "other", Some("high")).is_err());
+    assert!(enforce_agent_selection(&bound, "codex", "codex:b", "shared", Some("low")).is_err());
+    assert!(enforce_agent_selection(&bound, "claude", "", "", None).is_err());
+    assert!(enforce_agent_selection(&[], "claude", "legacy", "model", None).is_ok());
+}
+
+#[test]
+fn merging_conflicting_agent_selections_is_rejected_without_losing_queue() {
+    let f = Fixture::new("codex");
+    for pid in ["codex:a", "codex:b"] {
+        let request = Uuid::new_v4().to_string();
+        f.send("agent:codex 审核", &request, false);
+        f.cell.data.lock().unwrap().agent_selection_requests.insert(request, vec![AgentSelection { agent: "codex".into(), provider_id: Some(pid.into()), model: Some("shared".into()), reasoning_effort: None }]);
+    }
+    let before = f.cell.data.lock().unwrap().clone();
+    assert!(flush_all_locked(&f.cell, false).err().unwrap().contains("配置不同"));
+    assert_eq!(f.cell.data.lock().unwrap().pending_inputs.len(), before.pending_inputs.len());
+    let first = before.pending_inputs[0].request_id.clone();
+    delete_pending_input(&f.id(), OWNER, &first).unwrap();
+    assert!(!f.disk().agent_selection_requests.contains_key(&first));
+}
+
+#[test]
+fn explicit_default_handoff_does_not_restore_an_old_models_selection() {
+    let f = Fixture::new("claude");
+    {
+        let mut data = f.cell.data.lock().unwrap();
+        data.status = "idle".into();
+        data.provider_threads.insert("codex".into(), ProviderThreadState { thread_id: Some("saved-thread".into()), provider_id: Some("default:codex".into()), model: Some("removed-old-model".into()), last_seen_msg_count: 0 });
+    }
+    let legacy = TurnHandoffTarget { agent: "codex".into(), provider_id: None, model: None, use_default_selection: false };
+    assert!(apply_turn_handoff(&f.id(), OWNER, &legacy).is_err());
+    let configured = TurnHandoffTarget { use_default_selection: true, ..legacy };
+    apply_turn_handoff(&f.id(), OWNER, &configured).unwrap();
+    let data = f.cell.data.lock().unwrap();
+    assert_eq!(data.provider, "codex");
+    assert_eq!(data.provider_id.as_deref(), Some("default:codex"));
+    assert_eq!(data.model, None);
+    assert_eq!(data.thread_id.as_deref(), Some("saved-thread"));
+}
+
+#[test]
+fn invalid_agent_selection_is_rejected_before_queue_or_revision_changes() {
+    let f = Fixture::new("codex");
+    let before = f.disk().revision;
+    for selections in [
+        vec![AgentSelection { agent: "unknown".into(), provider_id: None, model: None, reasoning_effort: None }],
+        vec![AgentSelection { agent: "codex".into(), provider_id: Some("codex:deleted".into()), model: None, reasoning_effort: None }],
+        vec![AgentSelection { agent: "codex".into(), provider_id: Some("default:codex".into()), model: Some("not-a-default-model".into()), reasoning_effort: None }],
+    ] {
+        let mut input = Fixture::input("agent:codex 审核", &Uuid::new_v4().to_string(), false);
+        input.agent_selections = selections;
+        assert!(send(&f.id(), OWNER, input).is_err());
+        assert_eq!(f.disk().revision, before);
+        assert!(f.disk().pending_inputs.is_empty());
+        assert!(f.disk().agent_selection_requests.is_empty());
+    }
+}
+
+#[test]
+fn compatible_merged_queue_keeps_agent_selection_binding() {
+    let f = Fixture::new("codex");
+    for _ in 0..2 {
+        let mut input = Fixture::input("agent:codex 审核", &Uuid::new_v4().to_string(), false);
+        input.agent_selections = vec![AgentSelection { agent: "codex".into(), provider_id: Some("default:codex".into()), model: None, reasoning_effort: None }];
+        send(&f.id(), OWNER, input).unwrap();
+    }
+    flush_all_locked(&f.cell, false).unwrap();
+    assert!(f.disk().pending_inputs.is_empty());
+    assert_eq!(requested_agent_selections(&f.id(), OWNER).unwrap()[0].provider_id.as_deref(), Some("default:codex"));
+}
+
+#[test]
+fn request_retry_cannot_replace_accepted_agent_selection() {
+    let f = Fixture::new("codex");
+    let request = Uuid::new_v4().to_string();
+    let mut input = Fixture::input("agent:codex 审核", &request, false);
+    input.agent_selections = vec![AgentSelection { agent: "codex".into(), provider_id: Some("default:codex".into()), model: None, reasoning_effort: None }];
+    send(&f.id(), OWNER, input).unwrap();
+    let before = f.disk().revision;
+    let mut retry = Fixture::input("agent:codex 审核", &request, false);
+    retry.agent_selections = vec![AgentSelection { agent: "codex".into(), provider_id: Some("codex:deleted".into()), model: None, reasoning_effort: None }];
+    send(&f.id(), OWNER, retry).unwrap();
+    assert_eq!(f.disk().revision, before);
+    assert_eq!(f.disk().agent_selection_requests[&request][0].provider_id.as_deref(), Some("default:codex"));
 }

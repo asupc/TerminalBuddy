@@ -35,12 +35,6 @@ export const BUILTIN_SLASH_DESCRIPTIONS: Record<string, string> = {
   fork: '从当前对话节点分叉出独立的新会话',
 };
 
-const UNIX_ROOT_OR_API_PREFIXES = new Set([
-  'tmp', 'var', 'etc', 'usr', 'opt', 'bin', 'sbin', 'dev',
-  'proc', 'sys', 'mnt', 'srv', 'home', 'root', 'lib', 'lib64',
-  'api', 'v1', 'v2', 'v3',
-]);
-
 const CODE_FILE_EXTENSIONS = new Set([
   'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'rs', 'py', 'go', 'java', 'kt', 'kts',
   'c', 'cc', 'cpp', 'h', 'hpp', 'cs', 'swift', 'rb', 'php', 'vue', 'svelte',
@@ -128,7 +122,7 @@ export function extractFileDisplayParts(rawPath: string): {
   isCode: boolean;
   line?: number;
 } {
-  const { path, line } = splitFilePathAndLine(rawPath.trim());
+  const { path, line } = splitFilePathAndLine(rawPath);
   const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
   const slashIdx = normalized.lastIndexOf('/');
   const name = slashIdx >= 0 ? normalized.slice(slashIdx + 1) : (normalized || path);
@@ -249,18 +243,21 @@ export function resolveSlashOrSkillInfo(
 export function parseUserMessageContent(
   rawText: string,
   catalog?: SlashCatalog | null,
+  options?: { preserveBodyMarkers?: boolean },
 ): ParsedUserMessageContent {
   if (!rawText) {
     return { replyQuote: null, files: [], bodyText: '', goalInfo: null };
   }
+  rawText = stripTbPromptEnvelope(rawText);
 
   const inlineFiles: ParsedUserFileAttachment[] = [];
   const refFiles: ParsedUserFileAttachment[] = [];
   let fileIndex = 0;
 
-  const inlineRegex = /\[附件:\s*([^\]]+)\]\r?\n```\r?\n([\s\S]*?)\r?\n```/g;
-  const withoutInline = rawText.replace(inlineRegex, (_match, rawName: string, content: string) => {
-    const name = rawName.trim();
+  const inlineRegex = /^\[附件:\s*("(?:\\.|[^"\\])*"|[^\]\r\n]+)\]\r?\n(`{3,})\r?\n([\s\S]*?)\r?\n\2(?=\r?$|\r?\n)/gm;
+  const withoutInline = rawText.replace(inlineRegex, (_match, rawName: string, _fence: string, content: string) => {
+    const name = decodeQuotedFilePath(rawName.trim());
+    if (!name) return _match;
     if (name) {
       const parts = extractFileDisplayParts(name);
       const lineCount = content ? content.split(/\r?\n/).length : 0;
@@ -297,17 +294,19 @@ export function parseUserMessageContent(
 
   for (let i = 0; i < paragraphs.length; i++) {
     const para = paragraphs[i];
-    if (i === 0 && para.startsWith('> ') && !para.includes('\n') && (paragraphs.length > 1 || inlineFiles.length > 0)) {
+    if (!options?.preserveBodyMarkers && i === 0 && para.startsWith('> ') && !para.includes('\n') && (paragraphs.length > 1 || inlineFiles.length > 0)) {
       const quote = para.slice(2).trim();
       if (quote) {
         replyQuote = quote;
         continue;
       }
     }
-    if (/^(?:@\S+)(?:\s+@\S+)*$/.test(para)) {
-      const tokens = para.split(/\s+/);
+    const tokens = tokenizeUserBodyText(para, catalog);
+    if (tokens.some(token => token.kind === 'file')
+      && tokens.every(token => token.kind === 'file' || (token.kind === 'text' && !token.text.trim()))) {
       for (const token of tokens) {
-        const rawPath = token.slice(1);
+        if (token.kind !== 'file') continue;
+        const rawPath = token.path + (token.line ? `:L${token.line}` : '');
         if (!rawPath || seenPaths.has(rawPath)) continue;
         seenPaths.add(rawPath);
         const parts = extractFileDisplayParts(rawPath);
@@ -333,7 +332,7 @@ export function parseUserMessageContent(
   // 仅句首的 /goal 视为开启目标模式并抽离为顶部横幅，避免与横幅或正文内联标签重复展示；
   // 句中的 /goal 仍作为普通内联标签高亮，不额外插入目标模式横幅。
   const goalMatch = /^[\/／]goal(?=$|[\s)\]）】.,;:!?，。；：！？])([\s\S]*)/i.exec(bodyText);
-  if (goalMatch) {
+  if (goalMatch && !options?.preserveBodyMarkers) {
     const info = resolveSlashOrSkillInfo('goal', false, catalog);
     const afterGoal = (goalMatch[1] ?? '').trim();
     const firstLine = (afterGoal.split(/\r?\n/).find(l => l.trim()) ?? '').trim();
@@ -350,6 +349,28 @@ export function parseUserMessageContent(
     bodyText,
     goalInfo,
   };
+}
+
+function decodeQuotedFilePath(raw: string): string {
+  if (raw.startsWith('"') && raw.endsWith('"')) {
+    try { return JSON.parse(raw) as string; } catch { return raw; }
+  }
+  if (raw.startsWith("'") && raw.endsWith("'")) return raw.slice(1, -1);
+  return raw;
+}
+
+export function formatUserFileReference(path: string): string {
+  const quoted = /[\s,;，；()（）\[\]【】"'`]/.test(path) || !looksLikeInlineFilePath(path);
+  return `@${quoted ? JSON.stringify(path) : path}`;
+}
+
+export function formatUserInlineAttachment(name: string, text: string): string {
+  const runs = text.match(/`{3,}/g) ?? [];
+  const fence = '`'.repeat(runs.reduce((max, run) => Math.max(max, run.length + 1), 3));
+  const label = (/[\]\r\n"']/.test(name) || name !== name.trim()) ? JSON.stringify(name) : name;
+  // 末尾孤立 CR 不能与追加的 LF 合并后被解析器误当作围栏分隔符吞掉。
+  const closingBreak = text.endsWith('\r') ? '\r\n' : '\n';
+  return `[附件: ${label}]\n${fence}\n${text}${closingBreak}${fence}`;
 }
 
 function looksLikeInlineFilePath(candidate: string): boolean {
@@ -393,7 +414,7 @@ export function tokenizeUserBodyText(
   bodyText = stripTbPromptEnvelope(bodyText);
 
   // 命名捕获组：避免新增分支改变索引；Agent 分支放在文件 `@path` 之前，文件分支最后兜底。
-  const tokenRe = /(?<slashWhole>(?:^|(?<=[\s([（【]))[\/／](?<slashName>[a-zA-Z][\w:.-]*)(?![\w:./\\-]))|(?:\bskill:(?<skillPrefixName>[a-zA-Z0-9_.:-]+))|(?<dollarWhole>(?:^|(?<=[\s([（【]))\$[a-zA-Z][a-zA-Z0-9_.:-]*(?![\w:./\\{-]))|(?<wordSkillWhole>(?<![a-zA-Z0-9_.:-])(?<wordBefore>[a-zA-Z][a-zA-Z0-9_.:-]{0,48})\s+skill\b)|(?<inlineAgentWhole>(?:^|(?<=[\s([（【]))agent:(?<inlineAgent>claude|antigravity|codex)(?:\/(?<inlineModel>[^\s,;，；)）\]】"'`]+))?)|(?<headAgentWhole>^@(?<headAgent>claude|antigravity|codex)(?::(?<headModel>[^\s:,\/]+))?)(?![\w:-])|(?<fileWhole>(?:^|(?<=[\s([（【]))@(?<filePath>[^\s,;，；)）\]】"'`]+))/gi;
+  const tokenRe = /(?<slashWhole>(?:^|(?<=[\s([（【，。！？：；]))[\/／](?<slashName>[a-zA-Z][\w:.-]*)(?![\w:./\\-]))|(?:\bskill:(?<skillPrefixName>[a-zA-Z0-9_.:-]+))|(?<dollarWhole>(?:^|(?<=[\s([（【，。！？：；]))\$[a-zA-Z][a-zA-Z0-9_.:-]*(?![\w:./\\{-]))|(?<wordSkillWhole>(?<![a-zA-Z0-9_.:-])(?<wordBefore>[a-zA-Z][a-zA-Z0-9_.:-]{0,48})\s+skill\b)|(?<inlineAgentWhole>(?:^|(?<=[\s([（【，。！？：；]))agent:(?<inlineAgent>claude|antigravity|codex|agy)(?![\w:.-])(?:\/(?<inlineModel>[^\s,;，；)）\]】"'`]+))?)|(?<headAgentWhole>(?:^|(?<=[\s([（【，。！？：；]))@(?<headAgent>claude|antigravity|codex)(?::(?<headModel>[^\s,;，；)）\]】"'`]+))?)(?![\w:./\\-])|(?<fileWhole>(?:^|(?<=[\s([（【，。！？：；]))@(?<filePath>"(?:\\.|[^"\\])*"|'[^'\r\n]*'|[^\s,;，；)）\]】"'`]+))/gi;
 
   const segments: UserBodySegment[] = [];
   let lastIndex = 0;
@@ -409,7 +430,7 @@ export function tokenizeUserBodyText(
   };
 
   const buildAgentSegment = (raw: string, agent: string, model?: string): UserBodySegment => {
-    const canonical = agent.toLowerCase() as 'claude' | 'codex' | 'antigravity';
+    const canonical = (agent.toLowerCase() === 'agy' ? 'antigravity' : agent.toLowerCase()) as 'claude' | 'codex' | 'antigravity';
     const label = canonical === 'antigravity' ? 'Antigravity' : canonical === 'claude' ? 'Claude' : 'Codex';
     const modelLabel = model?.trim() || '';
     return {
@@ -435,8 +456,7 @@ export function tokenizeUserBodyText(
     if (g.slashWhole) {
       const slashName = g.slashName;
       const info = resolveSlashOrSkillInfo(slashName, false, catalog);
-      const allowAtMessageStart = start === 0 && !UNIX_ROOT_OR_API_PREFIXES.has(slashName.toLowerCase());
-      if (!info.isKnownCommand && !allowAtMessageStart) {
+      if (!info.isKnownCommand) {
         pushPlainText(full);
       } else {
         segments.push({ kind: info.kind, raw: full, name: info.name, description: info.description });
@@ -463,14 +483,16 @@ export function tokenizeUserBodyText(
     } else if (g.headAgentWhole) {
       segments.push(buildAgentSegment(full, g.headAgent, g.headModel));
     } else if (g.fileWhole) {
-      const candidatePath = g.filePath;
-      if (!looksLikeInlineFilePath(candidatePath)) {
+      const explicitlyQuoted = g.filePath.startsWith('"') || g.filePath.startsWith("'");
+      const rawPath = explicitlyQuoted ? g.filePath : g.filePath.replace(/[.!?。！？：]+$/u, '');
+      const candidatePath = decodeQuotedFilePath(rawPath);
+      if (!candidatePath || (!explicitlyQuoted && !looksLikeInlineFilePath(candidatePath))) {
         pushPlainText(full);
       } else {
         const parts = extractFileDisplayParts(candidatePath);
         segments.push({
           kind: 'file',
-          raw: full,
+          raw: `@${rawPath}`,
           path: parts.path,
           name: parts.name,
           dirHint: parts.dirHint,
@@ -478,6 +500,7 @@ export function tokenizeUserBodyText(
           isCode: parts.isCode,
           line: parts.line,
         });
+        pushPlainText(full.slice(rawPath.length + 1));
       }
     } else {
       pushPlainText(full);

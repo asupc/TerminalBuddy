@@ -18,6 +18,21 @@ pub(super) fn validate(approval: &AiApproval, answer: &AnswerAiApproval) -> Resu
                 return Err("请回答所有问题后再提交".into());
             }
             if question["multiSelect"] != true && values.len() > 1 { return Err("单选问题只能提交一个答案".into()); }
+            if let Some(value_type) = question["valueType"].as_str() {
+                if let Some(raw) = values.first().and_then(Value::as_str).map(str::trim) {
+                    if raw != SKIP_FIELD_LABEL && !raw.is_empty() {
+                        match value_type {
+                            "integer" if raw.parse::<i64>().is_err() => {
+                                return Err(format!("字段需要整数，收到：{raw}"));
+                            }
+                            "number" if !raw.parse::<f64>().is_ok_and(|n| n.is_finite()) => {
+                                return Err(format!("字段需要有效数字，收到：{raw}"));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -30,8 +45,14 @@ pub(super) fn is_valid_permission_mode_value(mode: &str) -> bool {
 /// 非必填 Elicitation 字段在选项里提供的「跳过」标签：映射为不写入 `content`。
 const SKIP_FIELD_LABEL: &str = "（留空跳过）";
 
+#[derive(Clone, Copy)]
+enum ElicitationNumericKind {
+    Integer,
+    Number,
+}
+
 enum ElicitationFieldKind {
-    Text { numeric: bool },
+    Text { numeric: Option<ElicitationNumericKind> },
     Choice { multi: bool, values: Vec<(String, Value)> },
 }
 
@@ -106,18 +127,27 @@ pub(super) fn build_elicitation_questions(schema: &Value) -> (Vec<Value>, Vec<El
             if !is_required {
                 options = vec![json!({"label": SKIP_FIELD_LABEL})];
             } else { options = Vec::new(); }
-            ElicitationFieldKind::Text { numeric: prop_type == "number" || prop_type == "integer" }
+            let numeric = match prop_type {
+                "integer" => Some(ElicitationNumericKind::Integer),
+                "number" => Some(ElicitationNumericKind::Number),
+                _ => None,
+            };
+            ElicitationFieldKind::Text { numeric }
         };
         let question_id = format!("field-{index}");
         let question_text = if is_required { header.clone() } else { format!("{header}（可选）") };
-        questions.push(json!({
+        let mut q = json!({
             "id": question_id,
             "question": question_text,
             "header": header,
             "description": description,
             "options": options,
             "multiSelect": multi,
-        }));
+        });
+        if matches!(prop_type, "integer" | "number") {
+            q["valueType"] = json!(prop_type);
+        }
+        questions.push(q);
         fields.push(ElicitationField { key: key.to_string(), question_id, kind });
     }
     (questions, fields)
@@ -133,22 +163,37 @@ pub(super) fn elicitation_content(fields: &[ElicitationField], answer: &AnswerAi
             ElicitationFieldKind::Text { numeric } => {
                 let raw = values[0].trim();
                 if raw == SKIP_FIELD_LABEL || raw.is_empty() { continue; }
-                if *numeric {
-                    if let Ok(n) = raw.parse::<i64>() { content.insert(field.key.clone(), json!(n)); continue; }
-                    if let Ok(n) = raw.parse::<f64>() { content.insert(field.key.clone(), json!(n)); continue; }
-                    return Err(format!("字段需要数字，收到：{raw}"));
+                match numeric {
+                    Some(ElicitationNumericKind::Integer) => {
+                        if let Ok(n) = raw.parse::<i64>() { content.insert(field.key.clone(), json!(n)); continue; }
+                        return Err(format!("字段需要整数，收到：{raw}"));
+                    }
+                    Some(ElicitationNumericKind::Number) => {
+                        if let Ok(n) = raw.parse::<i64>() { content.insert(field.key.clone(), json!(n)); continue; }
+                        if let Ok(n) = raw.parse::<f64>() {
+                            if n.is_finite() { content.insert(field.key.clone(), json!(n)); continue; }
+                        }
+                        return Err(format!("字段需要有效数字，收到：{raw}"));
+                    }
+                    None => {
+                        content.insert(field.key.clone(), json!(raw));
+                    }
                 }
-                content.insert(field.key.clone(), json!(raw));
             }
             ElicitationFieldKind::Choice { multi, values: choices } => {
+                let mut skipped = false;
                 let mut mapped = Vec::new();
                 for raw in &values {
-                    if *raw == SKIP_FIELD_LABEL { continue; }
+                    if *raw == SKIP_FIELD_LABEL { skipped = true; continue; }
                     let val = choices.iter().find(|(label, _)| label == raw).map(|(_, v)| v.clone())
                         .unwrap_or_else(|| json!(raw));
                     mapped.push(val);
                 }
-                if *multi { content.insert(field.key.clone(), Value::Array(mapped)); }
+                if *multi {
+                    if !(skipped && mapped.is_empty()) {
+                        content.insert(field.key.clone(), Value::Array(mapped));
+                    }
+                }
                 else if let Some(first) = mapped.into_iter().next() { content.insert(field.key.clone(), first); }
             }
         }

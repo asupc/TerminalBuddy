@@ -428,6 +428,7 @@ class AiRepository(context: Context) {
         id: String, text: String, requestId: String, steer: Boolean = false,
         images: List<AiSendImage> = emptyList(),
         targetHandoff: AiTurnHandoffTarget? = null,
+        agentSelections: List<AiAgentSelection> = emptyList(),
     ): AiSendResult =
         decodeSendResult(
             request("POST", listOf("ai", "sessions", id, "messages"), jsonBody {
@@ -436,8 +437,17 @@ class AiRepository(context: Context) {
                 if (steer) put("steer", true)
                 if (targetHandoff != null) put("targetHandoff", buildJsonObject {
                     put("agent", targetHandoff.agent)
+                    if (targetHandoff.useDefaultSelection) put("useDefaultSelection", true)
                     targetHandoff.providerId?.takeIf(String::isNotBlank)?.let { put("providerId", it) }
                     targetHandoff.model?.takeIf(String::isNotBlank)?.let { put("model", it) }
+                })
+                if (agentSelections.isNotEmpty()) put("agentSelections", buildJsonArray {
+                    agentSelections.forEach { target -> addJsonObject {
+                        put("agent", target.agent)
+                        target.providerId?.let { put("providerId", it) }
+                        target.model?.let { put("model", it) }
+                        target.reasoningEffort?.let { put("reasoningEffort", it) }
+                    } }
                 })
                 if (images.isNotEmpty()) put("images", buildJsonArray {
                     images.forEach { image ->
@@ -712,11 +722,12 @@ class AiRepository(context: Context) {
                         val raw = response.body?.string().orEmpty()
                         val value = runCatching { ApiJson.parseToJsonElement(raw) }.getOrNull()
                         if (!response.isSuccessful) {
+                            val serverMessage = value.asObject().text("message", fallback = "").trim()
                             val message = when (response.code) {
                                 401 -> "AI 服务账号或密码错误，或登录已过期"
-                                404 -> "服务不支持原生 AI 会话，请更新 TerminalBuddy 服务端"
+                                404 -> serverMessage.ifEmpty { "服务不支持原生 AI 会话，请更新 TerminalBuddy 服务端" }
                                 429 -> "请求过于频繁，请在 ${response.header("Retry-After") ?: "几"} 秒后重试"
-                                else -> value.asObject().text("message", fallback = "AI 服务请求失败（${response.code}）")
+                                else -> serverMessage.ifEmpty { "AI 服务请求失败（${response.code}）" }
                             }
                             throw ApiException(response.code, message)
                         }

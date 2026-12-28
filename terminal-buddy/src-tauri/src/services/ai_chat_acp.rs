@@ -271,6 +271,9 @@ pub(super) struct AcpPermissionRequest {
 
 impl AcpPermissionRequest {
     pub fn from_request(rpc_id: Value, params: &Value) -> Option<Self> {
+        if rpc_id.is_null() {
+            return None;
+        }
         let options: Vec<AcpPermissionOption> = params["options"]
             .as_array()
             .map(|items| {
@@ -393,22 +396,27 @@ impl AcpPermissionRequest {
                     }
                 });
             }
-        } else if let Some(reject) = self
-            .options
-            .iter()
-            .find(|opt| opt.kind == "reject_once")
-            .or_else(|| self.options.iter().find(|opt| opt.kind.starts_with("reject")))
-        {
-            return json!({
-                "jsonrpc": "2.0",
-                "id": self.rpc_id,
-                "result": {
-                    "outcome": {
-                        "outcome": "selected",
-                        "optionId": reject.option_id,
+        } else {
+            let explicit_reject = answer
+                .answers
+                .get("optionId")
+                .and_then(Value::as_str)
+                .and_then(|id| self.options.iter().find(|opt| opt.option_id == id && opt.kind.starts_with("reject")));
+            if let Some(reject) = explicit_reject
+                .or_else(|| self.options.iter().find(|opt| opt.kind == "reject_once"))
+                .or_else(|| self.options.iter().find(|opt| opt.kind.starts_with("reject")))
+            {
+                return json!({
+                    "jsonrpc": "2.0",
+                    "id": self.rpc_id,
+                    "result": {
+                        "outcome": {
+                            "outcome": "selected",
+                            "optionId": reject.option_id,
+                        }
                     }
-                }
-            });
+                });
+            }
         }
         json!({
             "jsonrpc": "2.0",

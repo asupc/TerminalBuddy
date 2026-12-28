@@ -57,7 +57,7 @@ export function parseFileUri(rawHref: string): ParsedFileRef | null {
     filePath = `//${filePath}`;
   }
   filePath = filePath.replace(/\\/g, '/');
-  if (!filePath || filePath.includes('..')) return null;
+  if (!filePath || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(filePath)) return null;
 
   let line: string | undefined;
   let endLine: string | undefined;
@@ -123,8 +123,8 @@ const KNOWN_FILE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs|rs|kt|kts|java|py|go|rb|ph
 const UUID_PREFIX_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:[\\/]|$)/i;
 const DATE_LIKE_RE = /^\d{2,4}\/\d{1,2}\/\d{1,2}$/;
 
-// 常见无扩展名文件名（这些才是文件，其余无扩展名路径按目录处理，避免 D:\terminal-buddy 等文件夹被当成文件）
-const KNOWN_EXTENSIONLESS_FILE_RE = /^(?:dockerfile|makefile|gemfile|rakefile|procfile|license|readme|\.gitignore|\.gitattributes|\.dockerignore|\.editorconfig|\.npmrc|\.env)$/i;
+// 常见无扩展名文件名（含常见点配置文件，其余无扩展名路径按目录处理，避免 D:\terminal-buddy 等文件夹被当成文件）
+const KNOWN_EXTENSIONLESS_FILE_RE = /^(?:dockerfile|makefile|gemfile|rakefile|procfile|license|readme|\.gitignore|\.gitattributes|\.dockerignore|\.editorconfig|\.npmrc|\.env(?:\.[a-z0-9_-]+)?|\.eslintrc(?:\.[a-z]+)?|\.prettierrc(?:\.[a-z]+)?|\.babelrc|\.nvmrc|\.browserslistrc)$/i;
 
 function hasPlausibleFileName(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -160,7 +160,7 @@ function isValidPlainPathCandidate(raw: string, allowSpaces = false): boolean {
   // 以分隔符结尾或最后一段无文件扩展名（且无行号定位）的路径视为目录，不识别成文件链接
   if (/[\\/]$/.test(raw.trim())) return false;
   const { filePath, line } = splitPathAndLine(raw);
-  if (!filePath || filePath.length < 3 || filePath.includes('..')) return false;
+  if (!filePath || filePath.length < 3 || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(filePath)) return false;
   if (/^https?:\/\//i.test(filePath) || filePath.startsWith('//')) return false;
   if (/[<>|*?"]/.test(filePath)) return false;
   if (!allowSpaces && /\s/.test(filePath)) return false;
@@ -259,7 +259,7 @@ const PLAIN_FILE_URI_RE = /file:\/\/\/[^\s<>"'`（）【】「」《》，。；
 // - 显式相对路径：.\... / ./...
 // - Unix 绝对路径：/foo/bar...
 // - 相对路径或带行号/预览扩展名的文件名：build/a/b/c、src/foo.ts:12、report.pdf
-const PLAIN_PATH_RE = /(?:^|[\s([{\'"`（【「《：，；、])((?:[A-Za-z]:[\\/][^\s<>"'`（）【】「」《》，。；：！？、]+|\.[\\/][^\s<>"'`（）【】「」《》，。；：！？、]+|\/[A-Za-z0-9._-]+\/[^\s<>"'`（）【】「」《》，。；：！？、]+|[A-Za-z0-9_.\-/\\]+(?:[\\/][A-Za-z0-9_.\-]+)+(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?|[A-Za-z0-9_.\-/\\]+\.[A-Za-z0-9]+(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)))/g;
+const PLAIN_PATH_RE = /(?:^|[\s([{\'"`（【「《：，；、])((?:[A-Za-z]:[\\/][^\s<>"'`,;（）【】「」《》，。；：！？、]+|\.[\\/][^\s<>"'`,;（）【】「」《》，。；：！？、]+|\/[A-Za-z0-9._-]+\/[^\s<>"'`,;（）【】「」《》，。；：！？、]+|[A-Za-z0-9_.\-/\\()\u4e00-\u9fff]+(?:[\\/][A-Za-z0-9_.\-()\u4e00-\u9fff]+)+(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?|[A-Za-z0-9_.\-/\\()\u4e00-\u9fff]+\.[A-Za-z0-9]+(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)))/g;
 
 function linkifyTextNode(escapedText: string): string {
   // 1. 先处理纯文本 http(s):// URL，避免被路径正则拆碎
@@ -354,8 +354,8 @@ export function parseMarkdownLocalHref(rawHref: string): ParsedFileRef | null {
   const trimmed = rawHref.trim();
   if (!trimmed || trimmed.startsWith('#')) return null;
   if (/^file:\/\//i.test(trimmed)) return parseFileUri(trimmed);
-  // 单字母盘符（如 C:/a.ts）不是协议；其余 `xxx:` 视为外部协议
-  if (/^[A-Za-z][A-Za-z0-9+.-]{1,}:|^\/\//i.test(trimmed)) return null;
+  // 单字母盘符（如 C:/a.ts）及无目录前缀的 `文件名:行号` 不是外部协议；其余 `xxx:` 视为外部协议
+  if (!/^[^/:\\]+:(?:L?\d+)(?::\d+|-L?\d+)?$/i.test(trimmed) && /^[A-Za-z][A-Za-z0-9+.-]{1,}:|^\/\//i.test(trimmed)) return null;
   let decoded = trimmed;
   try { decoded = decodeURIComponent(trimmed); } catch { /* 保留原串 */ }
   const hashMatch = decoded.match(/#L(\d+)(?:-L?(\d+))?$/i);

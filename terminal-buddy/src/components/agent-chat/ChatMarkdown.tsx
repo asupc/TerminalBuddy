@@ -3,7 +3,7 @@ import { Copy, ExternalLink, Eye, FileCode2, FolderOpen, Globe } from 'lucide-re
 import DOMPurify from 'dompurify';
 import hljs from '../../utils/hljs';
 import MarkdownIt from 'markdown-it';
-import { convertFileSrc } from '../../services/runtimeBridge/core';
+import { convertFileSrc } from '../../services/remoteWorkspace/core';
 import {
   getFileBaseName,
   isPreviewableFilePath,
@@ -61,11 +61,44 @@ markdown.renderer.rules.fence = (tokens, idx) => {
   return markdown.options.highlight?.(token.content, langName, '') ?? `<pre class="hljs"><code>${escapeHtml(token.content)}</code></pre>`;
 };
 
+function safeConvertFileSrc(path: string): string {
+  try {
+    return convertFileSrc(path);
+  } catch {
+    return '';
+  }
+}
+
+function unescapeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, '\'')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
+}
+
 // 允许解析 Markdown 中的 `[name](file:///...)` 本地文件链接（仍拦截 javascript:/vbscript:/data:）。
 const defaultValidateLink = markdown.validateLink.bind(markdown);
 markdown.validateLink = (url: string): boolean => {
   if (/^file:\/\//i.test(url.trim())) return true;
   return defaultValidateLink(url);
+};
+
+// 将 Markdown 中的 `![alt](file:///...)` 在消毒前转为可被 rewriteInlineImages 安全解析的本地路径，避免 DOMPurify 剥离 file: src。
+const defaultImageRender = markdown.renderer.rules.image
+  ?? ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+
+markdown.renderer.rules.image = (tokens, idx, options, env, self) => {
+  const token = tokens[idx];
+  const rawSrc = token.attrGet('src') ?? '';
+  if (/^file:\/\//i.test(rawSrc.trim())) {
+    const parsed = parseMarkdownLocalHref(rawSrc);
+    if (parsed?.filePath) {
+      token.attrSet('src', parsed.filePath);
+    }
+  }
+  return defaultImageRender(tokens, idx, options, env, self);
 };
 
 // 将 Markdown 的 `file:///` 链接在消毒前转为安全的 `agent-file-link` 锚点，避免 DOMPurify 丢弃 file: 协议。
@@ -119,9 +152,9 @@ function truncateForRender(text: string): string {
 const STREAM_THROTTLE_MS = 80;
 
 /** 将 Markdown 中的本地/远程文件路径图片转为可加载的缩略图，点击可直接拉起内置预览。 */
-function rewriteInlineImages(html: string, projectPath?: string): string {
+function rewriteInlineImages(html: string, baseDir?: string): string {
   return html.replace(/<img\b([^>]*?)src="([^"]+)"([^>]*)>/gi, (full, before: string, rawSrc: string, after: string) => {
-    const trimmed = rawSrc.trim();
+    const trimmed = unescapeHtmlEntities(rawSrc).trim();
     if (
       !trimmed
       || trimmed.startsWith('http://')
@@ -130,22 +163,26 @@ function rewriteInlineImages(html: string, projectPath?: string): string {
       || trimmed.startsWith('blob:')
       || trimmed.startsWith('/api/')
       || trimmed.startsWith('/__tb_remote/')
-      || trimmed.includes('..')
+      || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmed)
     ) {
       return full;
     }
-    const resolved = resolveSessionFilePath(trimmed, projectPath);
+    const resolved = resolveSessionFilePath(trimmed, baseDir);
     if (!resolved) return full;
-    const assetSrc = escapeHtml(convertFileSrc(resolved));
+    const rawAsset = safeConvertFileSrc(resolved);
+    if (!rawAsset) return full;
+    const assetSrc = escapeHtml(rawAsset);
     const safeOrig = escapeHtml(resolved);
-    return `<img${before}src="${assetSrc}" class="agent-inline-preview-img" data-preview-image-path="${safeOrig}" title="点击放大预览 ${safeOrig}"${after}>`;
+    const hasTitle = /\btitle\s*=/i.test(`${before} ${after}`);
+    const titleAttr = hasTitle ? '' : ` title="点击放大预览 ${safeOrig}"`;
+    return `<img${before}src="${assetSrc}" class="agent-inline-preview-img" data-preview-image-path="${safeOrig}"${titleAttr}${after}>`;
   });
 }
 
 /** 为 http://localhost:PORT / 127.0.0.1:PORT 链接附加「远程预览」快捷按钮。 */
 function enhanceLocalhostLinks(html: string): string {
   return html.replace(/<a\b([^>]*?)href="([^"]+)"([^>]*)>([\s\S]*?)<\/a>/gi, (full, _before: string, href: string) => {
-    const parsed = parseLocalhostUrl(href);
+    const parsed = parseLocalhostUrl(unescapeHtmlEntities(href));
     if (!parsed) return full;
     const safePath = escapeHtml(parsed.path);
     return `${full}<button type="button" class="agent-port-preview-btn" data-preview-port="${parsed.port}" data-preview-path="${safePath}" title="通过远程服务代理内置预览 127.0.0.1:${parsed.port}${safePath}">内置预览</button>`;
@@ -160,6 +197,7 @@ type LinkContextMenuState =
     rawPath: string;
     fullPath: string;
     name: string;
+    line?: string;
     canPreview: boolean;
   }
   | {
@@ -239,13 +277,13 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         'data-external-url',
       ],
     });
-    clean = rewriteInlineImages(clean, projectPath);
+    clean = rewriteInlineImages(clean, workDir || projectPath);
     clean = enhanceChatMarkdownLinks(clean);
     if (onPreviewPort) {
       clean = enhanceLocalhostLinks(clean);
     }
     return clean;
-  }, [source, projectPath, onPreviewPort]);
+  }, [source, workDir, projectPath, onPreviewPort]);
 
   const openExternalUrl = (url: string) => {
     void openUrl(url).catch(err => {
@@ -295,7 +333,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       } else if (mode === 'system') {
         openSystemPath(fullPath);
       } else if (mode === 'editor') {
-        openBuiltInEditor(fullPath);
+        if (line && onOpenFileLink) onOpenFileLink(fullPath, line);
+        else openBuiltInEditor(fullPath);
       } else if (mode === 'preview') {
         if (onPreviewFile) onPreviewFile(fullPath);
         else openSystemPath(fullPath);
@@ -420,6 +459,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         rawPath,
         fullPath,
         name,
+        line: fileAnchor.dataset.fileLine || undefined,
         canPreview,
       });
       return;
@@ -458,7 +498,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
           {ctxMenu.kind === 'file' ? (
             <>
               {!isBinaryFile(ctxMenu.fullPath) && (
-                <AppContextMenuItem icon={<FileCode2 size={14} strokeWidth={1.6} />} onClick={() => openResolvedFile(ctxMenu.rawPath, undefined, 'editor')}>
+                <AppContextMenuItem icon={<FileCode2 size={14} strokeWidth={1.6} />} onClick={() => openResolvedFile(ctxMenu.rawPath, ctxMenu.line, 'editor')}>
                   内置编辑器打开
                 </AppContextMenuItem>
               )}

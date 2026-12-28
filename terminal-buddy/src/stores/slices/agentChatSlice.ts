@@ -30,6 +30,8 @@ export const createAgentChatSlice = (
 	agentTabs: [],
 	activeAgentTabKey: null,
 	agentDrafts: {},
+	agentDraftSelections: {},
+	setAgentDraftSelections: (key, selections) => set(state => ({ agentDraftSelections: { ...state.agentDraftSelections, [key]: selections } })),
 	agentDraftImages: {},
 	// 只活在内存里：刷新页面后不需要再补焦点。
 	pendingAgentInputFocusKey: null,
@@ -40,11 +42,18 @@ export const createAgentChatSlice = (
 			const agentTabs = exists
 				? state.agentTabs.map((item) => (item.key === tab.key ? ({ ...item, ...tab } as AgentTab) : item))
 				: [...state.agentTabs, tab];
+			const unreadKey = `a:${tab.key}`;
+			let unreadTasks = state.unreadTasks;
+			if (unreadTasks?.[unreadKey]) {
+				unreadTasks = { ...unreadTasks };
+				delete unreadTasks[unreadKey];
+			}
 			return {
 				agentTabs,
 				activeAgentTabKey: tab.key,
 				activeSpecialTab: "agent-chat",
 				tabActivationHistory: recordTabActivation(state.tabActivationHistory, agentChatTabKey(tab.key)),
+				unreadTasks,
 			};
 		});
 		persistNow(get);
@@ -71,12 +80,21 @@ export const createAgentChatSlice = (
 			const closeUpdate = resolveCloseTabState(state, { agentTabs }, [agentChatTabKey(key)]);
 			// 标签关闭后草稿与待发送图片没有归属，一并清掉，避免内存里残留无主内容。
 			const { [key]: _removedDraft, ...agentDrafts } = state.agentDrafts;
+			const { [key]: _removedSelections, ...agentDraftSelections } = state.agentDraftSelections;
 			const { [key]: _removedDraftImages, ...agentDraftImages } = state.agentDraftImages;
+			const unreadKey = `a:${key}`;
+			let unreadTasks = state.unreadTasks;
+			if (unreadTasks?.[unreadKey]) {
+				unreadTasks = { ...unreadTasks };
+				delete unreadTasks[unreadKey];
+			}
 			return {
 				agentTabs,
 				...closeUpdate,
 				agentDrafts,
+				agentDraftSelections,
 				agentDraftImages,
+				unreadTasks,
 				// 标签已关闭，一次性聚焦标记不该继续留着。
 				pendingAgentInputFocusKey:
 					state.pendingAgentInputFocusKey === key ? null : state.pendingAgentInputFocusKey,
@@ -142,7 +160,10 @@ export const createAgentChatSlice = (
 	},
 
 	setActiveAgentTab: (key) => {
+		let switched = false;
 		set((state) => {
+			if (!state.agentTabs.some((item) => item.key === key)) return state;
+			switched = true;
 			const unreadKey = `a:${key}`;
 			let unreadTasks = state.unreadTasks;
 			if (unreadTasks?.[unreadKey]) {
@@ -156,6 +177,8 @@ export const createAgentChatSlice = (
 				unreadTasks,
 			};
 		});
-		schedulePersist(get);
+		if (switched) {
+			schedulePersist(get);
+		}
 	},
 });

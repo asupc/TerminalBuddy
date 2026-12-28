@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+const read = name => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+const source = read('src/components/agent-chat/agentSelection.ts');
+const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } });
+const module = { exports: {} };
+new Function('require', 'module', 'exports', outputText)(name => { throw new Error(name); }, module, module.exports);
+const { agentMentionSpans, replaceAgentSelection, reconcileAgentSelections, selectionsForSend } = module.exports;
+const selection = { agent: 'codex', providerId: 'codex:b', model: 'shared', reasoningEffort: 'high' };
+for (const [text, model, mode] of [['@codex 做任务', undefined, 'handoff'], ['  @codex:shared 做任务', 'shared', 'handoff'], ['交给 agent:codex/shared 审核', 'shared', 'delegate'], ['请 @codex 审核', undefined, 'delegate']]) {
+  const tokens = agentMentionSpans(text);
+  assert.equal(tokens.length, 1, text); assert.equal(tokens[0].agent, 'codex'); assert.equal(tokens[0].model, model); assert.equal(tokens[0].mode, mode);
+}
+for (const text of ['@codex.ts', '@codex/file.ts', 'agent:codexify', 'notagent:codex', 'mail@example.com']) assert.equal(agentMentionSpans(text).length, 0, text);
+assert.equal(replaceAgentSelection('@codex 做任务', selection, 'delegate'), 'agent:codex/shared 做任务');
+assert.equal(replaceAgentSelection('agent:codex/shared 做任务', selection, 'handoff'), '@codex:shared 做任务');
+assert.throws(() => replaceAgentSelection('请 agent:codex 做任务', selection, 'handoff'));
+assert.throws(() => replaceAgentSelection('@codex 做任务， agent:claude 审核', selection, 'handoff'));
+assert.equal(replaceAgentSelection('agent:codex/old 做一项，再 agent:codex/old 做第二项', selection, 'delegate'), 'agent:codex/shared 做一项，再 agent:codex/shared 做第二项');
+assert.deepEqual(selectionsForSend('agent:codex/shared 审核', [selection]), [selection]);
+assert.deepEqual(selectionsForSend('agent:codex/shared 审核', [{ ...selection, providerId: 'codex:a' }]), [{ ...selection, providerId: 'codex:a' }]);
+assert.deepEqual(selectionsForSend('@codex:shared 做任务', [selection]), []);
+assert.deepEqual(selectionsForSend('agent:claude 实施， agent:codex/shared 审核', [selection]), [{ agent: 'claude', model: undefined }, selection]);
+assert.deepEqual(selectionsForSend('@claude 实施， agent:codex/shared 审核', [selection]), [{ agent: 'claude', model: undefined }, selection]);
+assert.throws(() => selectionsForSend('agent:codex/first 一项， agent:codex/second 另一项', [selection]));
+assert.deepEqual(reconcileAgentSelections('已删除提及', [selection]), []);
+assert.deepEqual(reconcileAgentSelections('agent:codex/other 审核', [selection]), []);
+assert.deepEqual(reconcileAgentSelections('agent:codex/shared 审核', [selection]), [selection]);
+assert.equal(agentMentionSpans('agent:agy/pro 处理')[0].agent, 'antigravity');
+const native = read('src/components/agent-chat/NativeChatPage.tsx');
+assert.match(native, /agentSelections: dispatchSelections/);
+assert.match(native, /providerId: agentSelections\.find/);
+const android = read('../android/app/src/main/java/com/terminalbuddy/android/data/AiRepository.kt');
+assert(android.includes('put("agentSelections"'));
+assert(android.includes('target.reasoningEffort'));
+console.log('PASS: Agent 配置词元、模式切换、同名模型供应商隔离、多引擎配置、手动编辑失效与跨端发送接线');

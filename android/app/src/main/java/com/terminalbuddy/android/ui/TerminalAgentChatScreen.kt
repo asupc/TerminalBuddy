@@ -31,7 +31,10 @@ import com.terminalbuddy.android.TerminalAgentViewModel
 import com.terminalbuddy.android.TerminalReplyStatus
 import com.terminalbuddy.android.data.AiHistoryMessage
 import com.terminalbuddy.android.data.AiMessage
+import com.terminalbuddy.android.data.AiSlashCatalog
 import com.terminalbuddy.android.data.TerminalAgentSession
+import com.terminalbuddy.android.data.defaultSlashCatalogForProvider
+import com.terminalbuddy.android.data.mergeSlashCatalogs
 
 /**
  * 终端 Agent 会话使用完整版聊天组件展示消息和执行记录，沿用原终端镜像与受限回复通道。
@@ -178,8 +181,11 @@ internal fun TerminalAgentChatScreen(
                         }
                     }
                     items(entries, key = { it.key }) { entry ->
+                        val effectiveSlashCatalog = remember(ui.slashCatalog, session.provider) {
+                            mergeSlashCatalogs(ui.slashCatalog, defaultSlashCatalogForProvider(session.provider))
+                        }
                         when (entry) {
-                            is AgentChatEntry.Message -> AgentReplayMessage(session, entry.message)
+                            is AgentChatEntry.Message -> AgentReplayMessage(session, entry.message, effectiveSlashCatalog)
                             is AgentChatEntry.Process -> AgentProcessGroup(session, entry.steps) {
                                 scroll.following = false
                             }
@@ -321,7 +327,7 @@ private fun AgentPendingRow(text: String, label: String, color: Color, spinning:
 
 /** 转录只适配消息数据，头像、首行对齐、Markdown 和用户气泡均复用完整版组件。 */
 @Composable
-private fun AgentReplayMessage(session: TerminalAgentSession, message: AiHistoryMessage) {
+private fun AgentReplayMessage(session: TerminalAgentSession, message: AiHistoryMessage, slashCatalog: AiSlashCatalog? = null) {
     val animated = remember(session.terminalId, session.sessionId, session.revision, message) {
         AiAnimatedMessage(
             AiMessage(
@@ -332,7 +338,7 @@ private fun AgentReplayMessage(session: TerminalAgentSession, message: AiHistory
             animate = false,
         )
     }
-    AiMessageBubble(animated, session.provider)
+    AiMessageBubble(animated, session.provider, slashCatalog = slashCatalog)
 }
 
 /** 只转换工具名称、入参和原始输出，执行记录的折叠与详情直接复用完整版。 */
@@ -408,6 +414,9 @@ private fun AgentComposer(
             else -> "Claude"
         }
         val slashItems = remember(ui.draft, ui.slashCatalog, session.provider) { vm.slashItems(ui.draft) }
+        val effectiveSlashCatalog = remember(ui.slashCatalog, session.provider) {
+            mergeSlashCatalogs(ui.slashCatalog, defaultSlashCatalogForProvider(session.provider))
+        }
         AiMessageComposer(
             value = ui.draft, onValueChange = vm::draft,
             placeholder = when {
@@ -417,6 +426,7 @@ private fun AgentComposer(
             },
             enabled = enabled, actionEnabled = enabled && ui.draft.isNotBlank(), onAction = send,
             actionLabel = if (ui.starting || ui.sending || ui.queuedReplies.isNotEmpty()) "发送排队消息" else "发送消息",
+            slashCatalog = effectiveSlashCatalog,
             slashItems = slashItems, onPickSlash = { vm.draft("/$it ") },
         )
     }

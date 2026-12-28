@@ -60,6 +60,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     private var viewedRevisions = mutableMapOf<String, Long>()
     private var viewedBaselineReady = false
     internal val drafts = mutableMapOf<String, String>()
+    internal val agentSelectionDrafts = mutableMapOf<String, List<AiAgentSelection>>()
     /** 会话 ID → 待发送文本 + requestId；结果未知时重试复用同一个 requestId。 */
     internal val requests = mutableMapOf<String, Pair<String, String>>()
     /** 斜杠命令清单的兜底缓存：会话尚未启动 CLI 时借用同一 Agent 上一次的清单。 */
@@ -70,6 +71,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         val sessionId: String, val message: AiMessage, val draft: String, val queued: Boolean,
         /** 发送失败/取消时放回输入框上方的图片。 */
         val attachments: List<AiDraftImage> = emptyList(),
+        val agentSelections: List<AiAgentSelection> = emptyList(),
         /** HTTP 与实时流共用同一确认，任一路收到回执即可完成本次发送。 */
         val accepted: CompletableDeferred<Unit> = CompletableDeferred(),
     ) {
@@ -327,7 +329,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         cancelHistoryJobs()
         stopRealtime(); refreshJob?.cancel(); refreshJob = null; selectJob?.cancel(); cancelSend(); actionJob?.cancel()
         repository.sessionCache.invalidate()
-        drafts.clear(); requests.clear(); pending = null
+        drafts.clear(); agentSelectionDrafts.clear(); requests.clear(); pending = null
         slashFallback = null
         slashCatalogFetchedKey = null
         viewedRevisions.clear(); viewedBaselineReady = false
@@ -608,7 +610,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         mutable.update {
             it.copy(
                 selected = initial, loading = false, loadingSession = cached == null,
-                draft = drafts[id].orEmpty(), attachments = emptyList(), replyTo = null, sending = false, working = false, error = null,
+                draft = drafts[id].orEmpty(), agentSelections = agentSelectionDrafts[id].orEmpty(), attachments = emptyList(), replyTo = null, sending = false, working = false, error = null,
                 handoffTextOnly = false,
             )
         }
@@ -647,7 +649,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         slashCatalogJob?.cancel()
         slashCatalogJob = null
         mutable.update {
-            it.copy(selected = null, draft = "", attachments = emptyList(), replyTo = null, slashCatalogFallback = null, loadingSession = false, sending = false, working = false, error = null, handoffTextOnly = false)
+            it.copy(selected = null, draft = "", agentSelections = emptyList(), attachments = emptyList(), replyTo = null, slashCatalogFallback = null, loadingSession = false, sending = false, working = false, error = null, handoffTextOnly = false)
         }
         refresh()
     }
@@ -680,7 +682,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         mutable.update {
             it.copy(
                 selected = session, loading = false, loadingSession = false,
-                draft = "", attachments = emptyList(), replyTo = null, slashCatalogFallback = null,
+                draft = "", agentSelections = emptyList(), attachments = emptyList(), replyTo = null, slashCatalogFallback = null,
                 sending = false, working = false, connected = false,
                 reconnecting = false, error = null, handoffTextOnly = false,
             )
@@ -690,6 +692,13 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun configureAgent(selection: AiAgentSelection, handoff: Boolean) {
+        val ui = mutable.value
+        val text = replaceAgentSelection(ui.draft, selection, handoff)
+        val next = ui.agentSelections.filterNot { it.agent == selection.agent } + selection
+        ui.selected?.id?.let { drafts[it] = text; agentSelectionDrafts[it] = next }
+        mutable.update { it.copy(draft = text, agentSelections = next, handoffTextOnly = false) }
+    }
     fun draft(text: String) = draftImpl(text)
     fun setHandoffTextOnly(value: Boolean) = mutable.update { it.copy(handoffTextOnly = value) }
     fun addImages(uris: List<Uri>) = addImagesImpl(uris)

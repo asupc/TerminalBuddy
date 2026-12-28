@@ -101,6 +101,7 @@ data class AiTurnHandoffTarget(
     val agent: String,
     val providerId: String? = null,
     val model: String? = null,
+    val useDefaultSelection: Boolean = false,
 )
 
 /** 服务端已落盘的聊天图片；本地待发送预览用 `data:` URL 装在 path 里。 */

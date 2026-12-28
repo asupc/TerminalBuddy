@@ -35,9 +35,9 @@ impl NativePermissions {
     /// 因此不算在内；原生会话需要据此阻止模型自行进入计划模式，否则 CLI 会在
     /// bypassPermissions 之上再次为 WebFetch / Bash 等工具发起授权请求。
     pub fn claude_bypasses_permissions(&self) -> bool {
-        // 显式指定了权限模式时以模式为准（例如同时残留 `--permission-mode plan`）。
+        // 显式指定了权限模式时以最后一个生效项为准（CLI 参数后项覆盖前项）。
         if let Some(mode) = self.claude_args.windows(2)
-            .find(|pair| pair[0] == "--permission-mode").map(|pair| pair[1].as_str())
+            .rfind(|pair| pair[0] == "--permission-mode").map(|pair| pair[1].as_str())
         {
             return mode == "bypassPermissions";
         }
@@ -81,6 +81,55 @@ impl NativePermissions {
     }
 }
 
+/// 兼容 Windows 路径反斜杠的轻量命令拆词：不将普通路径反斜杠当作 POSIX 转义吞掉。
+fn split_command_tokens(command: &str) -> Result<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = command.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if ch == '\'' { quote = None; }
+                else { current.push(ch); }
+            }
+            Some('"') => {
+                if ch == '"' { quote = None; }
+                else if ch == '\\' && chars.peek() == Some(&'"') {
+                    // 仅在 \" 后还有字符或非 Windows 路径尾斜杠时转义；此处统一保留普通反斜杠，仅转义 \"。
+                    chars.next();
+                    current.push('"');
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => {
+                if ch.is_whitespace() {
+                    if in_token {
+                        tokens.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                } else if ch == '\'' || ch == '"' {
+                    quote = Some(ch);
+                    in_token = true;
+                } else {
+                    current.push(ch);
+                    in_token = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    if quote.is_some() {
+        return Err("Agent 基础启动命令的引号不匹配，请修正后重试".into());
+    }
+    if in_token {
+        tokens.push(current);
+    }
+    Ok(tokens)
+}
+
 pub(crate) fn for_agent(agent: &str) -> Result<NativePermissions> {
     let settings = SettingsService::get_settings();
     let (configured, fallback) = match agent {
@@ -89,7 +138,7 @@ pub(crate) fn for_agent(agent: &str) -> Result<NativePermissions> {
         _ => (settings.agent_commands.codex, DEFAULT_CODEX_COMMAND),
     };
     let command = if configured.trim().is_empty() { fallback } else { configured.trim() };
-    let tokens = shell_words::split(command).map_err(|_| "Agent 基础启动命令的引号不匹配，请修正后重试")?;
+    let tokens = split_command_tokens(command)?;
     let mut permissions = NativePermissions::default();
     let mut index = 0;
     while index < tokens.len() {
@@ -98,7 +147,10 @@ pub(crate) fn for_agent(agent: &str) -> Result<NativePermissions> {
         let (flag, inline) = token.split_once('=').map_or((token.as_str(), None), |(flag, value)| (flag, Some(value)));
         if agent == "claude" {
             match flag {
-                "--dangerously-skip-permissions" | "--allow-dangerously-skip-permissions" => permissions.claude_args.push(token.clone()),
+                "--dangerously-skip-permissions" | "--allow-dangerously-skip-permissions" => {
+                    if inline.is_some() { return Err(format!("Claude {flag} 开关不接受附加值，请检查 Agent 基础启动命令")); }
+                    permissions.claude_args.push(token.clone());
+                }
                 "--permission-mode" => {
                     permissions.claude_args.push(flag.into());
                     permissions.claude_args.push(option_value(&tokens, &mut index, inline, flag)?);
@@ -116,7 +168,10 @@ pub(crate) fn for_agent(agent: &str) -> Result<NativePermissions> {
             }
         } else if agent == "antigravity" {
             match flag {
-                "--dangerously-skip-permissions" | "--yolo" => permissions.antigravity_bypass = true,
+                "--dangerously-skip-permissions" | "--yolo" => {
+                    if inline.is_some() { return Err(format!("Antigravity {flag} 开关不接受附加值，请检查 Agent 基础启动命令")); }
+                    permissions.antigravity_bypass = true;
+                }
                 _ => {}
             }
         } else {
@@ -125,13 +180,16 @@ pub(crate) fn for_agent(agent: &str) -> Result<NativePermissions> {
                     if inline.is_some() { return Err("Codex 免确认开关不接受附加值，请检查 Agent 基础启动命令".into()); }
                     permissions.approval("never")?; permissions.sandbox("danger-full-access")?;
                 }
-                "--full-auto" => { permissions.approval("on-request")?; permissions.sandbox("workspace-write")?; }
+                "--full-auto" => {
+                    if inline.is_some() { return Err("Codex --full-auto 开关不接受附加值，请检查 Agent 基础启动命令".into()); }
+                    permissions.approval("on-request")?; permissions.sandbox("workspace-write")?;
+                }
                 "--ask-for-approval" | "-a" => permissions.approval(&option_value(&tokens, &mut index, inline, flag)?)?,
                 "--sandbox" | "-s" => permissions.sandbox(&option_value(&tokens, &mut index, inline, flag)?)?,
                 "--config" | "-c" => permissions.config(&option_value(&tokens, &mut index, inline, flag)?)?,
-                flag if flag.starts_with("-c") && !flag.starts_with("--") => permissions.config(&token[2..])?,
-                flag if flag.starts_with("-a") && !flag.starts_with("--") => permissions.approval(&token[2..])?,
-                flag if flag.starts_with("-s") && !flag.starts_with("--") => permissions.sandbox(&token[2..])?,
+                flag if flag.starts_with("-c") && !flag.starts_with("--") && token.contains('=') => permissions.config(&token[2..])?,
+                flag if flag.starts_with("-a") && !flag.starts_with("--") && matches!(&token[2..], "never" | "on-request" | "onRequest" | "untrusted" | "unlessTrusted" | "on-failure" | "onFailure") => permissions.approval(&token[2..])?,
+                flag if flag.starts_with("-s") && !flag.starts_with("--") && matches!(&token[2..], "read-only" | "readOnly" | "workspace-write" | "workspaceWrite" | "danger-full-access" | "dangerFullAccess") => permissions.sandbox(&token[2..])?,
                 _ => {}
             }
         }
@@ -141,7 +199,12 @@ pub(crate) fn for_agent(agent: &str) -> Result<NativePermissions> {
 }
 
 fn option_value(tokens: &[String], index: &mut usize, inline: Option<&str>, flag: &str) -> Result<String> {
-    if let Some(value) = inline { return Ok(value.into()); }
+    if let Some(value) = inline {
+        if value.trim().is_empty() {
+            return Err(format!("Agent 基础启动命令中的 {flag} 缺少参数"));
+        }
+        return Ok(value.into());
+    }
     *index += 1;
     let value = tokens.get(*index).ok_or_else(|| format!("Agent 基础启动命令中的 {flag} 缺少参数"))?;
     if value.starts_with('-') { return Err(format!("Agent 基础启动命令中的 {flag} 缺少参数")); }

@@ -82,14 +82,15 @@ const OutputPre = memo(function OutputPre({ id, text, className, autoScroll = fa
   );
 });
 
-const ExploreItemRow = memo(function ExploreItemRow({ item }: { item: PairedToolCall }) {
-  const [open, setOpen] = useState(() => cardOpenState.get(`exp-item-${item.id}`) ?? false);
+const ExploreItemRow = memo(function ExploreItemRow({ item, keyPrefix }: { item: PairedToolCall; keyPrefix: string }) {
+  const storageKey = `${keyPrefix}exp-item-${item.id}`;
+  const [open, setOpen] = useState(() => cardOpenState.get(storageKey) ?? false);
   const hasDetail = Boolean(item.resultText || item.rawInput);
   const toggle = () => {
     if (!hasDetail) return;
     const next = !open;
     setOpen(next);
-    rememberState(cardOpenState, `exp-item-${item.id}`, next);
+    rememberState(cardOpenState, storageKey, next);
   };
   return (
     <div className="agent-explore-item">
@@ -107,26 +108,28 @@ const ExploreItemRow = memo(function ExploreItemRow({ item }: { item: PairedTool
       {open && hasDetail && (
         <div className="agent-explore-item-detail">
           {item.resultText
-            ? <OutputPre id={`exp-res-${item.id}`} text={item.resultText} />
-            : <OutputPre id={`exp-in-${item.id}`} text={item.rawInput} />}
+            ? <OutputPre id={`${keyPrefix}exp-res-${item.id}`} text={item.resultText} />
+            : <OutputPre id={`${keyPrefix}exp-in-${item.id}`} text={item.rawInput} />}
         </div>
       )}
     </div>
   );
 });
 
-const ExploreActivityGroup = memo(function ExploreActivityGroup({ id, items }: {
+const ExploreActivityGroup = memo(function ExploreActivityGroup({ id, items, keyPrefix }: {
   id: string;
   items: PairedToolCall[];
+  keyPrefix: string;
 }) {
-  const [open, setOpen] = useState(() => cardOpenState.get(id) ?? false);
+  const storageKey = `${keyPrefix}${id}`;
+  const [open, setOpen] = useState(() => cardOpenState.get(storageKey) ?? false);
   const isRunning = items.some(item => item.status === 'running');
   const label = formatExploreGroupLabel(items);
   const latest = items.length > 1 ? items[items.length - 1] : null;
   const toggle = () => {
     const next = !open;
     setOpen(next);
-    rememberState(cardOpenState, id, next);
+    rememberState(cardOpenState, storageKey, next);
   };
   return (
     <div className={`agent-tcard explore${open ? ' open' : ''}${isRunning ? ' running' : ''}`}>
@@ -143,15 +146,15 @@ const ExploreActivityGroup = memo(function ExploreActivityGroup({ id, items }: {
       </button>
       {open && (
         <div className="agent-explore-list">
-          {items.map(item => <ExploreItemRow key={item.id} item={item} />)}
+          {items.map(item => <ExploreItemRow key={item.id} item={item} keyPrefix={keyPrefix} />)}
         </div>
       )}
     </div>
   );
 });
 
-const CommandToolCard = memo(function CommandToolCard({ item }: { item: PairedToolCall }) {
-  const storageKey = `cmd-${item.id}`;
+const CommandToolCard = memo(function CommandToolCard({ item, keyPrefix }: { item: PairedToolCall; keyPrefix: string }) {
+  const storageKey = `${keyPrefix}cmd-${item.id}`;
   const [open, setOpen] = useState(() => cardOpenState.get(storageKey) ?? false);
   const [copied, setCopied] = useState(false);
   const isRunning = item.status === 'running';
@@ -202,7 +205,7 @@ const CommandToolCard = memo(function CommandToolCard({ item }: { item: PairedTo
             <pre className="agent-tool-cmd-full">{commandText}</pre>
           )}
           {displayOutput != null && displayOutput.trim().length > 0 ? (
-            <OutputPre id={`cmd-out-${item.id}`} text={displayOutput} autoScroll={isRunning} />
+            <OutputPre id={`${keyPrefix}cmd-out-${item.id}`} text={displayOutput} autoScroll={isRunning} />
           ) : isRunning ? (
             <div className="agent-tcard-empty">正在执行命令，等待输出…</div>
           ) : (
@@ -214,11 +217,13 @@ const CommandToolCard = memo(function CommandToolCard({ item }: { item: PairedTo
   );
 });
 
-const EditToolCard = memo(function EditToolCard({ item, projectPath }: {
+const EditToolCard = memo(function EditToolCard({ item, projectPath, keyPrefix }: {
   item: PairedToolCall;
   projectPath?: string;
+  keyPrefix: string;
 }) {
-  const [open, setOpen] = useState(() => cardOpenState.get(`edit-${item.id}`) ?? false);
+  const storageKey = `${keyPrefix}edit-${item.id}`;
+  const [open, setOpen] = useState(() => cardOpenState.get(storageKey) ?? false);
   const [copied, setCopied] = useState(false);
   const changes = useMemo(
     () => extractTurnChanges([item.callMessage], projectPath, true),
@@ -231,7 +236,7 @@ const EditToolCard = memo(function EditToolCard({ item, projectPath }: {
   const toggle = () => {
     const next = !open;
     setOpen(next);
-    rememberState(cardOpenState, `edit-${item.id}`, next);
+    rememberState(cardOpenState, storageKey, next);
   };
   const copyPatch = (event: React.MouseEvent) => {
     event.stopPropagation();
@@ -294,14 +299,15 @@ const EditToolCard = memo(function EditToolCard({ item, projectPath }: {
   );
 });
 
-const GenericToolCard = memo(function GenericToolCard({ item }: { item: PairedToolCall }) {
-  const [open, setOpen] = useState(() => cardOpenState.get(`gen-${item.id}`) ?? false);
+const GenericToolCard = memo(function GenericToolCard({ item, keyPrefix }: { item: PairedToolCall; keyPrefix: string }) {
+  const storageKey = `${keyPrefix}gen-${item.id}`;
+  const [open, setOpen] = useState(() => cardOpenState.get(storageKey) ?? false);
   const hasDetail = Boolean(item.rawInput || item.resultText);
   const toggle = () => {
     if (!hasDetail) return;
     const next = !open;
     setOpen(next);
-    rememberState(cardOpenState, `gen-${item.id}`, next);
+    rememberState(cardOpenState, storageKey, next);
   };
   return (
     <div className={`agent-tcard generic${open ? ' open' : ''}${item.isError ? ' error' : ''}`}>
@@ -342,16 +348,19 @@ const GenericToolCard = memo(function GenericToolCard({ item }: { item: PairedTo
  * 结构化工具调用列表：将 call/result 配对并按语义归类渲染，供主消息流和右侧子代理抽屉共用。
  */
 export const PairedToolList = memo(function PairedToolList({
+  sessionId,
   messages,
   projectPath,
   isTailRunning = false,
   renderSubagent,
 }: {
+  sessionId?: string;
   messages: readonly AiMessage[];
   projectPath?: string;
   isTailRunning?: boolean;
   renderSubagent?: (call: PairedToolCall) => ReactNode;
 }) {
+  const keyPrefix = sessionId ? `${sessionId}:` : '';
   const displayItems = useMemo(() => {
     const paired = pairToolMessages(messages, { projectPath, isTailRunning });
     return groupPairedToolCalls(paired);
@@ -361,23 +370,24 @@ export const PairedToolList = memo(function PairedToolList({
     <div className="agent-tcard-stack">
       {displayItems.map(entry => {
         if (entry.kind === 'exploreGroup') {
-          return <ExploreActivityGroup key={entry.id} id={entry.id} items={entry.items} />;
+          return <ExploreActivityGroup key={entry.id} id={entry.id} items={entry.items} keyPrefix={keyPrefix} />;
         }
         const { item } = entry;
         if (item.category === 'subagent' && renderSubagent) {
           return <div key={item.id}>{renderSubagent(item)}</div>;
         }
         if (item.category === 'command') {
-          return <CommandToolCard key={item.id} item={item} />;
+          return <CommandToolCard key={item.id} item={item} keyPrefix={keyPrefix} />;
         }
         if (item.category === 'edit') {
-          return <EditToolCard key={item.id} item={item} projectPath={projectPath} />;
+          return <EditToolCard key={item.id} item={item} projectPath={projectPath} keyPrefix={keyPrefix} />;
         }
-        return <GenericToolCard key={item.id} item={item} />;
+        return <GenericToolCard key={item.id} item={item} keyPrefix={keyPrefix} />;
       })}
     </div>
   );
-}, (prev, next) => prev.messages.length === next.messages.length
+}, (prev, next) => prev.sessionId === next.sessionId
+  && prev.messages.length === next.messages.length
   && prev.projectPath === next.projectPath
   && prev.isTailRunning === next.isTailRunning
   && prev.renderSubagent === next.renderSubagent

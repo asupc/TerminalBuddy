@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ClipboardEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ClipboardEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -27,6 +27,9 @@ import type {
   AiConfigOption,
   AiContextUsage,
   PendingInput,
+  SlashCatalog,
+  AgentSelection,
+  AiCatalog,
 } from '../../services/tauri';
 import type { AgentDraftImage } from '../../stores/appStore';
 import { TodoCard } from './TodoCard';
@@ -38,6 +41,9 @@ import { MentionCompletions, type ActiveMention, type MentionCandidate } from '.
 import { AgentIcon } from './AgentIcon';
 import { AGENT_DISPLAY_NAMES, type DraftAgentMode } from './agentDispatchDraft';
 import type { DispatchTemplate } from './dispatchTemplates';
+import { continueComposerList, deleteComposerKeywordAtCursor, tokenizeComposerDraft } from './composerDraft';
+import { agentMentionSpans, type AgentMentionSpan } from './agentSelection';
+import { AgentSelectionEditor } from './AgentSelectionEditor';
 import { compact, contextPercent, contextSummary } from './UsagePanel';
 import { getAppSettings, saveAppSettings } from '../../utils/settings';
 
@@ -84,6 +90,11 @@ interface ChatComposerProps {
   editingMessage?: { id: string; preview: string } | null;
   onJumpToEditing?: (id: string) => void;
   onCancelEdit?: () => void;
+  agentSelections?: AgentSelection[];
+  agentCatalog?: AiCatalog | null;
+  onLoadAgentCatalog?: () => void;
+  onAgentSelectionChange?: (selection: AgentSelection, mode: 'handoff' | 'delegate') => void;
+  slashCatalog?: SlashCatalog | null;
   slashItems: SlashCommandItem[];
   slashIndex: number;
   onPickSlash: (command: string) => void;
@@ -260,7 +271,7 @@ function PermissionModeDropdown({
             const active = opt.value === value;
             return (
               <button
-                key={opt.value ?? 'auto'}
+                key={opt.value ?? 'inherit-default'}
                 type="button"
                 role="option"
                 aria-selected={active}
@@ -343,6 +354,11 @@ export function ChatComposer({
   editingMessage,
   onJumpToEditing,
   onCancelEdit,
+  agentSelections = [],
+  agentCatalog,
+  onLoadAgentCatalog,
+  onAgentSelectionChange,
+  slashCatalog,
   slashItems,
   slashIndex,
   onPickSlash,
@@ -385,9 +401,82 @@ export function ChatComposer({
   inputRef,
   fileInputRef,
 }: ChatComposerProps) {
+  const [editingAgent, setEditingAgent] = useState<AgentMentionSpan | null>(null);
+  const mentions = useMemo(() => agentMentionSpans(draft), [draft]);
+  const closeAgentEditor = useCallback(() => setEditingAgent(null), []);
+  const openAgentEditor = (mention: AgentMentionSpan) => { setEditingAgent(mention); onLoadAgentCatalog?.(); };
+  const draftSegments = useMemo(() => {
+    let offset = 0;
+    return tokenizeComposerDraft(draft, slashCatalog).map(segment => {
+      const start = offset;
+      offset += segment.kind === 'text' ? segment.text.length : segment.raw.length;
+      return { segment, start };
+    });
+  }, [draft, slashCatalog]);
+  const highlightRef = useRef<HTMLDivElement>(null);
+  const highlightTextRef = useRef<HTMLDivElement>(null);
+  const composingRef = useRef(false);
+  const [isComposing, setIsComposing] = useState(false);
+  const syncDraftHighlight = useCallback(() => {
+    const input = inputRef.current;
+    const highlight = highlightRef.current;
+    const content = highlightTextRef.current;
+    if (!input || !highlight || !content) return;
+    const style = window.getComputedStyle(input);
+    // 排除滚动条宽度，确保长文本折行、光标和背景标记始终对齐。
+    content.style.width = `${Math.max(0, input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight))}px`;
+    highlight.scrollTop = input.scrollTop;
+    highlight.scrollLeft = input.scrollLeft;
+  }, [inputRef]);
+
+  const handleDraftKeyDown = useCallback((event: KeyboardEvent<HTMLTextAreaElement>) => {
+    onKeyDown(event);
+    if (event.defaultPrevented || composingRef.current || event.nativeEvent.isComposing
+      || event.nativeEvent.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return;
+    const input = event.currentTarget;
+    if (event.key === 'Backspace' && !event.shiftKey) {
+      const next = deleteComposerKeywordAtCursor(input.value, input.selectionStart, input.selectionEnd, slashCatalog);
+      if (!next) return;
+      event.preventDefault();
+      onDraftChange(next.text, next.cursor);
+      window.requestAnimationFrame(() => inputRef.current?.setSelectionRange(next.cursor, next.cursor));
+      return;
+    }
+    if (event.key !== 'Enter' || !event.shiftKey) return;
+    const next = continueComposerList(input.value, input.selectionStart, input.selectionEnd);
+    if (!next) return;
+    event.preventDefault();
+    onDraftChange(next.text, next.cursor);
+    window.requestAnimationFrame(() => inputRef.current?.setSelectionRange(next.cursor, next.cursor));
+  }, [inputRef, onDraftChange, onKeyDown, slashCatalog]);
+
   const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
   const [templateSaveName, setTemplateSaveName] = useState('');
+  const templateAnchorRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    setEditingAgent(null);
+    setTemplateMenuOpen(false);
+    setDismissedSuggestion(null);
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!templateMenuOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (templateAnchorRef.current?.contains(event.target as Node)) return;
+      setTemplateMenuOpen(false);
+    };
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setTemplateMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [templateMenuOpen]);
   // 自适应输入高度：单行起步，随草稿自然撑高并在 MAX_TEXTAREA_HEIGHT 后内部滚动；
   // 用户手动拖拽设定 inputHeight 后固定为该高度，仅调整输入框部分。
   const [composerWidth, setComposerWidth] = useState<number | null>(
@@ -414,21 +503,30 @@ export function ChatComposer({
 
   useEffect(() => () => resizeCleanupRef.current?.(), []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = inputRef.current;
     if (!el) return;
     if (inputHeight != null) {
       el.style.maxHeight = 'none';
       el.style.height = `${inputHeight}px`;
       el.style.overflowY = el.scrollHeight > inputHeight ? 'auto' : 'hidden';
-      return;
+    } else {
+      el.style.maxHeight = '';
+      el.style.height = 'auto';
+      const next = Math.min(MAX_TEXTAREA_HEIGHT, Math.max(MIN_TEXTAREA_HEIGHT, el.scrollHeight));
+      el.style.height = `${next}px`;
+      el.style.overflowY = el.scrollHeight > MAX_TEXTAREA_HEIGHT ? 'auto' : 'hidden';
     }
-    el.style.maxHeight = '';
-    el.style.height = 'auto';
-    const next = Math.min(MAX_TEXTAREA_HEIGHT, Math.max(MIN_TEXTAREA_HEIGHT, el.scrollHeight));
-    el.style.height = `${next}px`;
-    el.style.overflowY = el.scrollHeight > MAX_TEXTAREA_HEIGHT ? 'auto' : 'hidden';
-  }, [draft, inputRef, inputHeight]);
+    syncDraftHighlight();
+  }, [draft, inputRef, inputHeight, syncDraftHighlight]);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    const observer = new ResizeObserver(syncDraftHighlight);
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, [inputRef, syncDraftHighlight]);
 
   const persistComposerSize = useCallback((width: number | null, height: number | null) => {
     const current = getAppSettings();
@@ -821,42 +919,79 @@ export function ChatComposer({
             }}
           />
 
-          <textarea
-            ref={inputRef}
-            className="agent-input"
-            value={draft}
-            rows={1}
-            placeholder={running
-              ? '输入下一条指令（Enter 排队，Ctrl+Enter 立即插话，输入 @ 引用文件）'
-              : '向 AI 提问或交代任务（Enter 发送，Shift+Enter 换行，/ 命令，@ 文件）'}
-            onChange={event => {
-              const nextVal = event.target.value;
-              onDraftChange(nextVal, event.target.selectionStart ?? nextVal.length);
-            }}
-            onClick={event => {
-              const target = event.currentTarget;
-              onInputCursorChange(target.value, target.selectionStart ?? target.value.length);
-            }}
-            onKeyUp={event => {
-              if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+          <div className={`agent-composer-editor${isComposing ? ' is-composing' : ''}`}>
+            <div ref={highlightRef} className="agent-composer-highlight" aria-hidden="true">
+              <div ref={highlightTextRef}>
+                {draftSegments.map(({ segment, start }, index) => segment.kind === 'text'
+                  ? <span key={index}>{segment.text}</span>
+                  : <span key={index} data-agent-start={segment.kind === 'agent' ? start : undefined} className={`agent-draft-token kind-${segment.kind}`}>{segment.raw}</span>)}
+                {draft.endsWith('\n') ? '\u200b' : null}
+              </div>
+            </div>
+            <textarea
+              ref={inputRef}
+              className="agent-input"
+              aria-label="消息输入"
+              onScroll={syncDraftHighlight}
+              value={draft}
+              rows={1}
+              placeholder={running
+                ? '输入下一条指令（Enter 排队，Ctrl+Enter 立即插话，输入 @ 引用文件）'
+                : '向 AI 提问或交代任务（Enter 发送，Shift+Enter 换行，/ 命令，@ 文件）'}
+              onChange={event => {
+                const nextVal = event.target.value;
+                onDraftChange(nextVal, event.target.selectionStart ?? nextVal.length);
+              }}
+              onClick={event => {
                 const target = event.currentTarget;
-                onInputCursorChange(target.value, target.selectionStart ?? target.value.length);
-              }
-            }}
-            onKeyDown={onKeyDown}
-            onPaste={onPaste}
-            onDragOver={event => {
-              if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
-            }}
-            onDrop={event => {
-              const files = Array.from(event.dataTransfer?.files ?? []);
-              if (files.length === 0) return;
-              event.preventDefault();
-              onAddAttachments(files);
-            }}
-            onCompositionStart={onCompositionStart}
-            onCompositionEnd={onCompositionEnd}
-          />
+                const cursor = target.selectionStart ?? target.value.length;
+                onInputCursorChange(target.value, cursor);
+                if (!composingRef.current && onAgentSelectionChange && target.selectionStart === target.selectionEnd) {
+                  // 命中文字的实际区域才打开设置，点击行尾空白仍可正常落下光标。
+                  const token = [...(highlightTextRef.current?.querySelectorAll<HTMLElement>('[data-agent-start]') ?? [])]
+                    .find(node => [...node.getClientRects()].some(rect => event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom));
+                  const mention = mentions.find(m => m.start === Number(token?.dataset.agentStart));
+                  if (token && mention) openAgentEditor(mention);
+                }
+              }}
+              onKeyUp={event => {
+                if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                  const target = event.currentTarget;
+                  onInputCursorChange(target.value, target.selectionStart ?? target.value.length);
+                }
+              }}
+              onKeyDown={handleDraftKeyDown}
+              onPaste={onPaste}
+              onDragOver={event => {
+                if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
+              }}
+              onDrop={event => {
+                const files = Array.from(event.dataTransfer?.files ?? []);
+                if (files.length === 0) return;
+                event.preventDefault();
+                onAddAttachments(files);
+              }}
+              onCompositionStart={() => { composingRef.current = true; setIsComposing(true); onCompositionStart(); }}
+              onCompositionEnd={() => { composingRef.current = false; setIsComposing(false); onCompositionEnd(); }}
+            />
+          </div>
+
+          {onAgentSelectionChange && mentions.length > 0 && <div className="agent-target-chips" aria-label="本条消息的 Agent 配置">
+            {mentions.filter((m, i) => mentions.findIndex(other => other.agent === m.agent) === i).map(m => {
+              const selected = agentSelections.find(s => s.agent === m.agent);
+              const supplier = agentCatalog?.providers.find(p => p.id === selected?.providerId);
+              return <button key={m.agent} type="button" className="agent-target-chip" onClick={() => openAgentEditor(m)} aria-label={`配置 ${AGENT_DISPLAY_NAMES[m.agent]}`}>
+                <AgentIcon provider={m.agent} />{AGENT_DISPLAY_NAMES[m.agent]} · {supplier?.name ?? (selected?.providerId ? '所选供应商' : '默认供应商')} · {selected?.model || m.model || '默认模型'}{selected?.reasoningEffort ? ` · ${selected.reasoningEffort}` : ''}
+              </button>;
+            })}
+          </div>}
+          {editingAgent && onAgentSelectionChange && <AgentSelectionEditor key={`${editingAgent.agent}:${editingAgent.start}`} agent={editingAgent.agent}
+            initial={agentSelections.find(s => s.agent === editingAgent.agent) ?? { agent: editingAgent.agent, model: editingAgent.model }}
+            initialMode={mentions.length === 1 ? editingAgent.mode : 'delegate'} canHandoff={mentions.length === 1 && !draft.slice(0, editingAgent.start).trim()}
+            catalog={agentCatalog} onClose={closeAgentEditor} onApply={(selection, mode) => {
+              onAgentSelectionChange(selection, mode); closeAgentEditor();
+              window.requestAnimationFrame(() => { const input = inputRef.current; input?.focus({ preventScroll: true }); input?.setSelectionRange(input.value.length, input.value.length); });
+            }} />}
 
           <div className="agent-composer-toolbar">
             <div className="agent-composer-toolbar-left">
@@ -921,7 +1056,7 @@ export function ChatComposer({
               >
                 <AtSign aria-hidden="true" />
               </button>
-              <span className="agent-dispatch-template-anchor">
+              <span className="agent-dispatch-template-anchor" ref={templateAnchorRef}>
                 <button
                   type="button"
                   className={`agent-composer-icon-btn${templateMenuOpen ? ' active' : ''}`}

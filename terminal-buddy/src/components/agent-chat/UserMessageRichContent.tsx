@@ -70,6 +70,7 @@ export const RichHoverTrigger = memo(function RichHoverTrigger({
   title,
   description,
   meta,
+  agentProvider,
   className,
   onClick,
   children,
@@ -79,6 +80,7 @@ export const RichHoverTrigger = memo(function RichHoverTrigger({
   title: string;
   description?: string | null;
   meta?: string | null;
+  agentProvider?: 'claude' | 'codex' | 'antigravity';
   className?: string;
   onClick?: () => void;
   children: ReactNode;
@@ -142,7 +144,7 @@ export const RichHoverTrigger = memo(function RichHoverTrigger({
         >
           <div className="agent-rich-hover-head">
             <span className={`agent-rich-hover-badge kind-${kind}`}>
-              {kind === 'agent' ? <AgentIcon provider={title.toLowerCase().includes('antigravity') ? 'antigravity' : title.toLowerCase().includes('codex') ? 'codex' : 'claude'} /> : badgeIcon}
+              {kind === 'agent' ? <AgentIcon provider={agentProvider ?? (title.toLowerCase().includes('antigravity') ? 'antigravity' : title.toLowerCase().includes('codex') ? 'codex' : 'claude')} /> : badgeIcon}
               <span>{badgeLabel}</span>
             </span>
             <span className="agent-rich-hover-title">{title}</span>
@@ -208,18 +210,23 @@ const MessageImageTile = memo(function MessageImageTile({
   const [broken, setBroken] = useState(false);
   const displayName = image.name?.trim() || `图片 ${index + 1}`;
   const formatBadge = formatImageFormatBadge(image.mediaType, image.name);
+  let imageSrc = '';
+  if (!broken) {
+    try { imageSrc = convertFileSrc(image.path); } catch { imageSrc = ''; }
+  }
+  const showBroken = broken || !imageSrc;
 
   return (
     <RichHoverTrigger
       kind="file"
       badgeLabel={`图片 · ${formatBadge}`}
       title={displayName}
-      description={broken ? '本地缓存图片文件已不可用' : '点击打开大图预览（支持缩放与切换）'}
+      description={showBroken ? '本地缓存图片文件已不可用' : '点击打开大图预览（支持缩放与切换）'}
       meta={image.mediaType || undefined}
-      className={`agent-message-image-card${broken ? ' is-broken' : ''}`}
-      onClick={broken ? undefined : onClick}
+      className={`agent-message-image-card${showBroken ? ' is-broken' : ''}`}
+      onClick={showBroken ? undefined : onClick}
     >
-      {broken ? (
+      {showBroken ? (
         <span className="agent-message-image-fallback">
           <ImageOff size={18} aria-hidden="true" />
           <span className="agent-message-image-fallback-name">{displayName}</span>
@@ -227,7 +234,7 @@ const MessageImageTile = memo(function MessageImageTile({
       ) : (
         <>
           <img
-            src={convertFileSrc(image.path)}
+            src={imageSrc}
             alt={displayName}
             loading="lazy"
             onError={() => setBroken(true)}
@@ -470,6 +477,7 @@ export const UserRichTextBody = memo(function UserRichTextBody({
             <RichHoverTrigger
               key={idx}
               kind="agent"
+              agentProvider={seg.agent}
               badgeLabel="指定 AGENT"
               title={seg.label}
               description={seg.description}

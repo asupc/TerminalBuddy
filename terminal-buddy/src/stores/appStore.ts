@@ -432,6 +432,8 @@ export interface AppState {
 	/** 会话式聊天的输入草稿：按标签 key 保存。聊天页在切换标签时会被整页卸载
 	 * （容器用 key 强制重挂载），草稿必须留在 store 里才不会丢。 */
 	agentDrafts: Record<string, string>;
+	agentDraftSelections: Record<string, import("../services/tauri").AgentSelection[]>;
+	setAgentDraftSelections: (key: string, selections: import("../services/tauri").AgentSelection[]) => void;
 	setAgentDraft: (key: string, text: string) => void;
 	/** 输入框上方待发送的图片：与文本草稿同生命周期保存，切换标签不丢图。 */
 	agentDraftImages: Record<string, AgentDraftImage[]>;

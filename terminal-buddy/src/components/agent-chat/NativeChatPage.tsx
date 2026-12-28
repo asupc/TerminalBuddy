@@ -44,6 +44,7 @@ import {
   type AiCatalog,
   type AnswerAiApproval,
   type SlashCatalog,
+  type AgentSelection,
 } from '../../services/tauri';
 import { useAppStore, type AgentDraftImage, type NativeAgentTab } from '../../stores/appStore';
 import { useDiffReviewStore } from '../../stores/diffReviewStore';
@@ -65,6 +66,8 @@ import { detectPreviewFileKind, isPreviewableFilePath, resolveSessionFilePath, t
 import { resolveChatFileTarget } from './chatFileOpen';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatComposer, type DraftFileAttachment } from './ChatComposer';
+import { reconcileAgentSelections, replaceAgentSelection, selectionsForSend } from './agentSelection';
+import { formatUserFileReference, formatUserInlineAttachment, parseUserMessageContent } from './userMessageRich';
 import { UsagePanel } from './UsagePanel';
 import { parseToolMessageId } from './toolGrouping';
 import { extractTurnChanges } from './TurnDiffCard';
@@ -85,6 +88,7 @@ import {
 } from './agentDispatchDraft';
 
 let mentionCatalogCache: AiCatalog | null = null;
+const EMPTY_AGENT_SELECTIONS: AgentSelection[] = [];
 import { downloadSessionMarkdown } from './ChatExport';
 import { isSessionMuted, playApprovalSound, playTurnCompleteSound, toggleSessionMute } from './ChatSound';
 import { QuotaBadge } from './QuotaBadge';
@@ -323,50 +327,15 @@ function fileBaseName(filePath: string): string {
  *   - 其余段落保留为草稿正文
  */
 function parseSentMessageForEdit(rawText: string): { draftText: string; files: DraftFileAttachment[] } {
-  const files: DraftFileAttachment[] = [];
-  const inlineRegex = /\[附件:\s*([^\]]+)\]\r?\n```\r?\n([\s\S]*?)\r?\n```/g;
-  const withoutInline = rawText.replace(inlineRegex, (_match, rawName: string, content: string) => {
-    const name = rawName.trim();
-    if (name) {
-      files.push({
-        id: crypto.randomUUID(),
-        name,
-        path: name,
-        inlineText: content,
-      });
-    }
-    return '';
-  });
-
-  const paragraphs = withoutInline
-    .split(/\r?\n\r?\n/)
-    .map(part => part.trim())
-    .filter(Boolean);
-
-  const keptParagraphs: string[] = [];
-  const seenPaths = new Set<string>();
-  for (const para of paragraphs) {
-    // 仅识别整段都由 `@path` token 组成的附件行，保留正文里穿插的 `@path` 文本。
-    if (/^(?:@\S+)(?:\s+@\S+)*$/.test(para)) {
-      const tokens = para.split(/\s+/);
-      for (const token of tokens) {
-        const path = token.slice(1);
-        if (!path || seenPaths.has(path)) continue;
-        seenPaths.add(path);
-        files.push({
-          id: crypto.randomUUID(),
-          name: fileBaseName(path),
-          path,
-        });
-      }
-      continue;
-    }
-    keptParagraphs.push(para);
-  }
-
+  const parsed = parseUserMessageContent(rawText, undefined, { preserveBodyMarkers: true });
   return {
-    draftText: keptParagraphs.join('\n\n'),
-    files,
+    draftText: parsed.bodyText,
+    files: parsed.files.map(file => ({
+      id: crypto.randomUUID(),
+      name: file.name,
+      path: file.path + (file.line ? `:L${file.line}` : ''),
+      inlineText: file.inlineText,
+    })),
   };
 }
 
@@ -498,6 +467,13 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const draft = useAppStore(state => state.agentDrafts[tab.key] ?? '');
   const setAgentDraft = useAppStore(state => state.setAgentDraft);
   const setDraft = useCallback((text: string) => setAgentDraft(tab.key, text), [setAgentDraft, tab.key]);
+  const agentSelections = useAppStore(state => state.agentDraftSelections[tab.key]) ?? EMPTY_AGENT_SELECTIONS;
+  const setAgentDraftSelections = useAppStore(state => state.setAgentDraftSelections);
+  const setAgentSelections = useCallback((items: AgentSelection[]) => setAgentDraftSelections(tab.key, items), [setAgentDraftSelections, tab.key]);
+  useEffect(() => {
+    const next = reconcileAgentSelections(draft, agentSelections);
+    if (next.length !== agentSelections.length) setAgentSelections(next);
+  }, [draft, agentSelections, setAgentSelections]);
   const [sending, setSending] = useState(false);
   const [replyTo, setReplyTo] = useState<{ id: string; preview: string } | null>(null);
   const [editingMessage, setEditingMessage] = useState<{ id: string; preview: string } | null>(null);
@@ -517,7 +493,6 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const [dispatchTemplates, setDispatchTemplates] = useState<DispatchTemplate[]>(() => [...BUILTIN_DISPATCH_TEMPLATES]);
   const [textMentionOnly, setTextMentionOnly] = useState(false);
   const [forceInlineMention, setForceInlineMention] = useState(false);
-  const [pickedHandoffMeta, setPickedHandoffMeta] = useState<{ agent: 'claude' | 'codex' | 'antigravity'; providerId?: string; model?: string } | null>(null);
   const [probingModels, setProbingModels] = useState(false);
   const probedSessionRef = useRef<string | null>(null);
   const warmedSessionRef = useRef<string | null>(null);
@@ -623,56 +598,155 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const selectedRef = useRef<typeof selected>(null);
   const sessionRef = useRef<AiSession | null>(null);
   const lastEventAtRef = useRef(0);
+  const mountedRef = useRef(true);
+  const hydratedSessionIdRef = useRef<string | null>(null);
+  const pendingFramesRef = useRef<AiSessionUpdateFrame[]>([]);
+  const pendingFramesOverflowRef = useRef(false);
+  const sendingRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const isTabStillOpen = useCallback(
+    () => mountedRef.current && useAppStore.getState().agentTabs.some(item => item.key === tab.key),
+    [tab.key],
+  );
+  const activeProvider: NativeAgentTab['provider'] = (session?.provider as NativeAgentTab['provider'] | undefined) ?? tab.provider;
 
   useEffect(() => {
     let disposed = false;
+    let resyncTimer: number | null = null;
     // 同会话重连时保留当前已渲染消息，避免闪烁或白屏；切换会话时才清空。
     if (loadedSessionIdRef.current !== tab.sessionId) {
       loadedSessionIdRef.current = tab.sessionId;
+      hydratedSessionIdRef.current = null;
+      pendingFramesRef.current = [];
+      pendingFramesOverflowRef.current = false;
       answeredApprovalsRef.current.clear();
       previousStatus.current = null;
       restoreFocus.current = null;
       setSession(null);
       setSelected(null);
       setReplyTo(null);
+      setEditingMessage(null);
+      previousComposerRef.current = null;
+      setSessionGitChanges(null);
+      setPreviewTarget(null);
       setAttachedFiles([]);
       setActiveSlash(null);
       setActiveMention(null);
       setMentionItems([]);
       setTextMentionOnly(false);
       setForceInlineMention(false);
-      setPickedHandoffMeta(null);
       historyIndexRef.current = -1;
     }
     setError(null);
     lastEventAtRef.current = 0;
-    aiSessionGet(tab.sessionId)
-      .then(value => {
+
+    const hydrateFromFullSnapshot = (value: AiSession) => {
+      if (disposed || value.id !== tab.sessionId) return;
+      hydratedSessionIdRef.current = tab.sessionId;
+      const buffered = pendingFramesRef.current;
+      const overflowed = pendingFramesOverflowRef.current;
+      pendingFramesRef.current = [];
+      pendingFramesOverflowRef.current = false;
+      setSession(previous => {
+        let base = adoptSessionSnapshot(previous, stripAnswered(value));
+        if (previous && previous.id === value.id && value.revision >= previous.revision) {
+          base = stripAnswered(value);
+        }
+        for (const frame of buffered) {
+          if (frame.session.id === tab.sessionId && frame.session.revision >= base.revision) {
+            base = stripAnswered(mergeSession(base, frame));
+          }
+        }
+        return base;
+      });
+      if (overflowed) {
+        aiSessionGet(tab.sessionId)
+          .then(fresh => {
+            if (disposed || fresh.id !== tab.sessionId) return;
+            setSession(previous => adoptSessionSnapshot(previous, stripAnswered(fresh)));
+          })
+          .catch(() => {});
+      }
+    };
+
+    const scheduleResync = () => {
+      if (disposed) return;
+      if (resyncTimer !== null) window.clearTimeout(resyncTimer);
+      resyncTimer = window.setTimeout(() => {
+        resyncTimer = null;
         if (disposed) return;
-        setSession(previous => adoptSessionSnapshot(previous, stripAnswered(value)));
-      })
+        aiSessionGet(tab.sessionId)
+          .then(fresh => {
+            if (disposed || fresh.id !== tab.sessionId) return;
+            hydratedSessionIdRef.current = tab.sessionId;
+            setSession(previous => {
+              const cleaned = stripAnswered(fresh);
+              if (!previous || previous.id !== cleaned.id || cleaned.revision >= previous.revision) {
+                return cleaned;
+              }
+              // 若 Lagged 后已收到更高 revision 的增量帧但中间缺消息，用全量快照补齐缺失历史并保留更新尾部。
+              const existingIds = new Set(previous.messages.map(m => m.id));
+              if (cleaned.messages.some(m => !existingIds.has(m.id))) {
+                const byId = new Map(previous.messages.map(m => [m.id, m]));
+                const merged = cleaned.messages.map(m => byId.get(m.id) ?? m);
+                for (const m of previous.messages) {
+                  if (!cleaned.messages.some(item => item.id === m.id)) merged.push(m);
+                }
+                return { ...previous, messages: merged };
+              }
+              return previous;
+            });
+          })
+          .catch(() => {});
+      }, 200);
+    };
+
+    aiSessionGet(tab.sessionId)
+      .then(hydrateFromFullSnapshot)
       .catch(reason => { if (!disposed) setError(String(reason)); });
     const unlisten = listenTauri<AiSessionUpdateFrame>(AI_SESSION_UPDATE_EVENT, frame => {
       if (disposed || frame.session.id !== tab.sessionId) return;
       lastEventAtRef.current = Date.now();
+      if (hydratedSessionIdRef.current !== tab.sessionId) {
+        if (pendingFramesRef.current.length < 128) {
+          pendingFramesRef.current.push(frame);
+        } else {
+          pendingFramesOverflowRef.current = true;
+        }
+        return;
+      }
       setSession(previous => stripAnswered(mergeSession(previous, frame)));
     });
+    const unlistenResync = listenTauri('web-resync', scheduleResync);
+    const unlistenConnected = listenTauri('web-connected', scheduleResync);
     // 其他客户端删除会话时同步关闭标签。
     const unlistenRemoved = listenTauri<string>(AI_SESSION_REMOVED_EVENT, id => {
+      if (disposed) return;
       if (id === tab.sessionId) closeAgentTab(tab.key);
     });
     return () => {
       disposed = true;
-      void unlisten.then(off => off());
-      void unlistenRemoved.then(off => off());
+      if (resyncTimer !== null) window.clearTimeout(resyncTimer);
+      void unlisten.then(off => off()).catch(() => {});
+      void unlistenResync.then(off => off()).catch(() => {});
+      void unlistenConnected.then(off => off()).catch(() => {});
+      void unlistenRemoved.then(off => off()).catch(() => {});
     };
   }, [tab.sessionId, tab.key, closeAgentTab]);
 
-  // 标题与状态回写标签栏，标签始终反映会话当前状态。
+  // 标题、引擎与状态回写标签栏，标签始终反映会话当前状态。
   useEffect(() => {
     if (!session) return;
-    updateAgentTab(tab.key, { title: session.title, status: session.status, model: session.model });
-  }, [session?.title, session?.status, session?.model, tab.key, updateAgentTab]);
+    updateAgentTab(tab.key, {
+      title: session.title,
+      status: session.status,
+      model: session.model,
+      provider: session.provider as NativeAgentTab['provider'],
+    });
+  }, [session?.title, session?.status, session?.model, session?.provider, tab.key, updateAgentTab]);
 
   // 回合结束后重新拉取全量快照：/clear、/compact、/model 等命令不产生正文，
   // 只靠增量帧会让本地消息或模型显示滞后。
@@ -708,16 +782,20 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
 
   // 新会话的 CLI 还没启动时没有 system/init：先用本项目缓存或最近一次同项目会话的清单补全。
   const [fallbackCatalog, setFallbackCatalog] = useState<SlashCatalog | null>(
-    () => readCachedCatalog(tab.provider, tab.projectPath),
+    () => readCachedCatalog(activeProvider, tab.projectPath),
   );
   const cachedCatalogJson = useRef<string | null>(null);
+  useEffect(() => {
+    cachedCatalogJson.current = null;
+    setFallbackCatalog(readCachedCatalog(activeProvider, tab.projectPath));
+  }, [activeProvider, tab.projectPath]);
   useEffect(() => {
     const own = session?.slashCatalog;
     if (own) {
       const json = JSON.stringify(own);
       if (json !== cachedCatalogJson.current) {
         cachedCatalogJson.current = json;
-        writeCachedCatalog(tab.provider, tab.projectPath, own);
+        writeCachedCatalog(activeProvider, tab.projectPath, own);
       }
       setFallbackCatalog(previous => (previous === own ? previous : own));
       return;
@@ -727,7 +805,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     aiSessionList()
       .then(list => {
         if (disposed) return;
-        const catalogs = list.filter(item => item.provider === tab.provider && item.slashCatalog);
+        const catalogs = list.filter(item => item.provider === activeProvider && item.slashCatalog);
         // 优先同项目：项目级 skill 随 cwd 变化，跨项目借用会显示错误的清单。
         const recent = catalogs.find(item => item.projectPath === tab.projectPath)
           ?? catalogs.sort((a, b) => b.updatedAt - a.updatedAt)[0];
@@ -735,10 +813,10 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       })
       .catch(() => {});
     return () => { disposed = true; };
-  }, [session?.slashCatalog, tab.provider, tab.projectPath, fallbackCatalog]);
+  }, [session?.slashCatalog, activeProvider, tab.projectPath, fallbackCatalog]);
   const slashCatalog = useMemo(
-    () => mergeSlashCatalogs(session?.slashCatalog ?? fallbackCatalog, DEFAULT_SLASH_CATALOGS[tab.provider]),
-    [session?.slashCatalog, fallbackCatalog, tab.provider],
+    () => mergeSlashCatalogs(session?.slashCatalog ?? fallbackCatalog, DEFAULT_SLASH_CATALOGS[activeProvider]),
+    [session?.slashCatalog, fallbackCatalog, activeProvider],
   );
 
   // 子代理 chip 与正文 Task 组头共用同一个抽屉：点击同一个已选中的 chip 关闭。
@@ -1135,12 +1213,11 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     setActiveMention(null);
     setMentionItems([]);
     setReplyTo(null);
-    setEditingMessage(null);
-    previousComposerRef.current = null;
     historyIndexRef.current = -1;
 
     if (message.images && message.images.length > 0) {
       const { restored, failedNames } = await restoreAiImagesToDraft(message.images);
+      if (!isTabStillOpen()) return;
       setDraftImages(restored);
       if (failedNames.length > 0) {
         setError(`部分原图片已无法读取，未能回填：${failedNames.join('、')}`);
@@ -1272,10 +1349,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     const isAtStart = draft.slice(0, activeMention.start).trim() === '';
     let mentionToken: string;
     if (item.kind === 'file') {
-      mentionToken = `@${item.file.path} `;
+      mentionToken = `${formatUserFileReference(item.file.path)} `;
     } else if (isAtStart && !forceInlineMention) {
       mentionToken = `@${item.agent}${item.model ? `:${item.model}` : ''} `;
-      setPickedHandoffMeta({ agent: item.agent, providerId: item.providerId, model: item.model });
       setTextMentionOnly(false);
     } else {
       mentionToken = `agent:${item.agent}${item.model ? `/${item.model}` : ''} `;
@@ -1283,6 +1359,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     const nextDraft = `${draft.slice(0, activeMention.start)}${mentionToken}${draft.slice(activeMention.end)}`;
     const nextCursor = activeMention.start + mentionToken.length;
     setDraft(nextDraft);
+    if (item.kind === 'agent') setAgentSelections([...agentSelections.filter(s => s.agent !== item.agent), { agent: item.agent, providerId: item.providerId, model: item.model }]);
     setActiveMention(null);
     setMentionItems([]);
     window.requestAnimationFrame(() => {
@@ -1292,7 +1369,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         el.setSelectionRange(nextCursor, nextCursor);
       }
     });
-  }, [activeMention, draft, forceInlineMention, setDraft]);
+  }, [activeMention, draft, forceInlineMention, setDraft, agentSelections, setAgentSelections]);
 
   const triggerAtMention = useCallback(() => {
     const el = inputRef.current;
@@ -1313,17 +1390,19 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   }, [draft, setDraft]);
 
   const probeConfigOptions = useCallback(async (force = false) => {
-    if (tab.provider !== 'antigravity' || probingModels) return;
+    if (activeProvider !== 'antigravity' || probingModels) return;
     setProbingModels(true);
     try {
       const snapshot = await aiSessionProbeConfigOptions(tab.sessionId, force);
-      setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
+      if (snapshot.id === tab.sessionId) {
+        setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
+      }
     } catch {
       // 探测失败不打断聊天，首条消息启动 ACP 后仍会自动下发 configOptions。
     } finally {
       setProbingModels(false);
     }
-  }, [tab.provider, tab.sessionId, probingModels, stripAnswered]);
+  }, [activeProvider, tab.sessionId, probingModels, stripAnswered]);
 
   // 原生会话 UI 渲染后立即在后台线程预热 CLI 进程（agy / codex / claude），
   // 用户思考和输入首条消息期间并发完成进程拉起与会话握手，避免发送时才卡顿等待。
@@ -1337,12 +1416,12 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   // 新建的 Antigravity 会话尚无 configOptions 时，优先从持久化缓存补齐；
   // 真实模型列表也会由后台预热的 agy acp 握手完成后自动回写。
   useEffect(() => {
-    if (tab.provider !== 'antigravity' || !session) return;
+    if (activeProvider !== 'antigravity' || !session) return;
     if ((session.configOptions?.length ?? 0) > 0) return;
     if (probedSessionRef.current === tab.sessionId) return;
     probedSessionRef.current = tab.sessionId;
     void probeConfigOptions(false);
-  }, [tab.provider, tab.sessionId, session?.id, session?.configOptions?.length, probeConfigOptions]);
+  }, [activeProvider, tab.sessionId, session?.id, session?.configOptions?.length, probeConfigOptions]);
 
   const send = useCallback(async (steer = false) => {
     const rawText = (matchDispatchTemplateSlash(draft, dispatchTemplates) ?? draft).trim();
@@ -1353,35 +1432,44 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     const activeEditing = editingMessage;
     const savedPrevComposer = previousComposerRef.current;
     const activeDraftMode = parseDraftAgentMode(draft, forceInlineMention, textMentionOnly);
-    const handoffTarget = activeDraftMode?.mode === 'handoff' ? activeDraftMode.target : null;
+    const handoffTarget = activeDraftMode?.mode === 'handoff' && parseLeadingHandoff(draft)?.body ? activeDraftMode.target : null;
     const handoffLeading = handoffTarget ? parseLeadingHandoff(draft) : null;
     const bodyDraft = handoffLeading && handoffLeading.body ? handoffLeading.body : rawText;
     const targetHandoff = handoffTarget
       ? {
           agent: handoffTarget.agent,
-          providerId: pickedHandoffMeta?.agent === handoffTarget.agent ? pickedHandoffMeta.providerId : undefined,
+          providerId: agentSelections.find(s => s.agent === handoffTarget.agent)?.providerId,
           model: handoffTarget.model,
+          useDefaultSelection: agentSelections.some(s => s.agent === handoffTarget.agent),
         }
       : undefined;
+    let dispatchSelections: AgentSelection[];
+    try { dispatchSelections = targetHandoff ? [] : (selectionsForSend as (d: string, s: AgentSelection[], t: boolean, f?: boolean) => AgentSelection[])(draft, agentSelections, textMentionOnly, forceInlineMention); }
+    catch (reason) { setError(String(reason)); return; }
+    const savedAgentSelections = agentSelections;
     const parts: string[] = [];
     if (activeReply) parts.push(`> ${activeReply.preview}`);
-    const refPaths = files.filter(f => !f.inlineText).map(f => `@${f.path}`);
+    const refPaths = files.filter(f => f.inlineText == null).map(f => formatUserFileReference(f.path));
     if (refPaths.length > 0) parts.push(refPaths.join(' '));
     const inlineFiles = files.filter(f => f.inlineText != null);
     for (const file of inlineFiles) {
-      parts.push(`[附件: ${file.name}]\n\`\`\`\n${file.inlineText}\n\`\`\``);
+      parts.push(formatUserInlineAttachment(file.name, file.inlineText ?? ''));
     }
     if (bodyDraft) parts.push(bodyDraft);
     const text = parts.join('\n\n');
+    sendingRef.current = true;
     setSending(true);
     setError(null);
     setDraft('');
+    setAgentSelections([]);
     setDraftImages([]);
     setAttachedFiles([]);
     setActiveSlash(null);
     setActiveMention(null);
     setMentionItems([]);
     setReplyTo(null);
+    setEditingMessage(null);
+    previousComposerRef.current = null;
     historyIndexRef.current = -1;
     stickToBottom.current = true;
     const requestId = crypto.randomUUID();
@@ -1408,31 +1496,46 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         steer: steer || undefined,
         images: images.map(image => ({ data: image.data, mediaType: image.mediaType, name: image.name })),
         targetHandoff,
+        agentSelections: dispatchSelections,
       });
-      setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
-      if (targetHandoff) {
-        useAppStore.getState().updateAgentTab(tab.key, {
-          provider: snapshot.provider,
-          model: snapshot.model ?? undefined,
+      if (mountedRef.current && loadedSessionIdRef.current === tab.sessionId) {
+        setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
+        if (targetHandoff) {
+          useAppStore.getState().updateAgentTab(tab.key, {
+            provider: snapshot.provider as NativeAgentTab['provider'],
+            model: snapshot.model ?? undefined,
+          });
+        }
+        setTextMentionOnly(false);
+        setForceInlineMention(false);
+      }
+    } catch (reason) {
+      if (optimisticSnapshot && mountedRef.current && loadedSessionIdRef.current === tab.sessionId) {
+        setSession(previous => {
+          if (!previous || previous.id !== tab.sessionId) return previous;
+          const messages = previous.messages.filter(m => m.id !== requestId);
+          return {
+            ...previous,
+            status: previous.revision === optimisticSnapshot.revision ? optimisticSnapshot.status : previous.status,
+            messages,
+          };
         });
       }
-      setTextMentionOnly(false);
-      setForceInlineMention(false);
-    } catch (reason) {
-      if (optimisticSnapshot) {
-        setSession(previous => adoptSessionSnapshot(previous, optimisticSnapshot));
+      if (isTabStillOpen()) {
+        setError(String(reason));
+        setDraft(rawText);
+        setAgentSelections(savedAgentSelections);
+        setDraftImages(images);
+        setAttachedFiles(files);
+        setReplyTo(activeReply);
+        setEditingMessage(activeEditing);
+        previousComposerRef.current = savedPrevComposer;
       }
-      setError(String(reason));
-      setDraft(rawText);
-      setDraftImages(images);
-      setAttachedFiles(files);
-      setReplyTo(activeReply);
-      setEditingMessage(activeEditing);
-      previousComposerRef.current = savedPrevComposer;
     } finally {
-      setSending(false);
+      sendingRef.current = false;
+      if (mountedRef.current) setSending(false);
     }
-  }, [draft, draftImages, attachedFiles, replyTo, editingMessage, sending, session, tab.sessionId, tab.key, forceInlineMention, textMentionOnly, pickedHandoffMeta, dispatchTemplates, setDraft, setDraftImages, stripAnswered]);
+  }, [draft, draftImages, attachedFiles, replyTo, editingMessage, sending, session, tab.sessionId, tab.key, forceInlineMention, textMentionOnly, agentSelections, setAgentSelections, dispatchTemplates, setDraft, setDraftImages, stripAnswered]);
 
   const flushAll = useCallback(() => {
     void aiSessionFlushAll(tab.sessionId)
@@ -1499,7 +1602,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   }, [tab.sessionId]);
 
   const onKeyDown = useCallback((event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (composing.current || event.nativeEvent.isComposing) return;
+    if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (slashItems.length > 0) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
@@ -1596,21 +1699,28 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   useEffect(() => {
     setThinkingSince(previous => busy ? (previous ?? Date.now()) : null);
   }, [busy]);
-  // 事件通道丢帧时兜底拉一次快照：若近期刚收到事件或窗口隐藏则跳过，版本号未严格前进时不触发重渲染。
+  // 事件通道丢帧时兜底拉一次快照：若近期刚收到事件、窗口隐藏或正在发送乐观消息则跳过，版本号未严格前进时不触发重渲染。
   useEffect(() => {
     if (!busy) return;
+    let cancelled = false;
     const timer = window.setInterval(() => {
-      if (document.hidden || Date.now() - lastEventAtRef.current < 5000) return;
+      if (cancelled || document.hidden || sendingRef.current || Date.now() - lastEventAtRef.current < 5000) return;
       aiSessionGet(tab.sessionId)
-        .then(fresh => setSession(previous => {
-          if (previous && (previous.id !== fresh.id || fresh.revision < previous.revision)) return previous;
-          if (previous && fresh.revision === previous.revision && fresh.status === previous.status) return previous;
-          return stripAnswered(fresh);
-        }))
+        .then(fresh => {
+          if (cancelled || sendingRef.current || fresh.id !== tab.sessionId || hydratedSessionIdRef.current !== tab.sessionId) return;
+          setSession(previous => {
+            if (previous && (previous.id !== fresh.id || fresh.revision < previous.revision)) return previous;
+            if (previous && fresh.revision === previous.revision && fresh.status === previous.status) return previous;
+            return stripAnswered(fresh);
+          });
+        })
         .catch(() => {});
     }, 6000);
-    return () => window.clearInterval(timer);
-  }, [busy, tab.sessionId]);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [busy, tab.sessionId, stripAnswered]);
   // 已等待秒数由 AgentMessageList 内部的 ElapsedBadge 自行计时渲染（V-16）：
   // clock 状态住在父组件时，busy 期间每秒整页重渲染。
   const busyText = session?.status === 'stopping'
@@ -1773,7 +1883,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     if (session?.configOptions && session.configOptions.length > 0) {
       return session.configOptions;
     }
-    if (tab.provider === 'codex') {
+    if (activeProvider === 'codex') {
       return [{
         id: 'reasoning_effort',
         name: '思考等级',
@@ -1792,7 +1902,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         ],
       }];
     }
-    if (tab.provider === 'claude') {
+    if (activeProvider === 'claude') {
       return [{
         id: 'reasoning_effort',
         name: '思考等级',
@@ -1809,7 +1919,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       }];
     }
     return session?.configOptions;
-  }, [tab.provider, session?.configOptions, session?.reasoningEffort]);
+  }, [activeProvider, session?.configOptions, session?.reasoningEffort]);
 
   const usageEffortLabel = useMemo(() => {
     const opt = effectiveConfigOptions?.find(item =>
@@ -1898,6 +2008,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     };
     const nextFiles: DraftFileAttachment[] = [];
     const nextImages: AgentDraftImage[] = [];
+    const existingImageCount = (useAppStore.getState().agentDraftImages[tab.key] ?? []).length;
+    let remainingSlots = Math.max(0, MAX_DRAFT_IMAGES - existingImageCount);
+    let droppedWarning: string | null = null;
     for (const raw of paths) {
       const normalized = raw.trim().replace(/\\/g, '/');
       if (!normalized) continue;
@@ -1905,8 +2018,17 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       const dot = baseName.lastIndexOf('.');
       const ext = dot > 0 ? baseName.slice(dot + 1).toLowerCase() : '';
       if (imageExts.has(ext)) {
+        if (remainingSlots <= 0) {
+          droppedWarning = `单条消息最多附带 ${MAX_DRAFT_IMAGES} 张图片，超出部分已忽略`;
+          continue;
+        }
         try {
           const b64 = await readFileBase64(raw);
+          const estimatedBytes = Math.floor((b64.length * 3) / 4);
+          if (estimatedBytes > MAX_DRAFT_IMAGE_BYTES) {
+            droppedWarning = `图片「${baseName}」超过 10MB 上限，未能附加`;
+            continue;
+          }
           const mediaType = mimeByExt[ext] || 'image/png';
           const dataUrl = `data:${mediaType};base64,${b64}`;
           nextImages.push({
@@ -1916,6 +2038,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
             data: b64,
             dataUrl,
           });
+          remainingSlots -= 1;
           continue;
         } catch {
           // 图片读取失败时退回按路径引用。
@@ -1931,9 +2054,11 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         path: displayPath,
       });
     }
+    if (!isTabStillOpen()) return;
+    if (droppedWarning) setError(droppedWarning);
     if (nextImages.length > 0) {
       const existingImages = useAppStore.getState().agentDraftImages[tab.key] ?? [];
-      setDraftImages([...existingImages, ...nextImages]);
+      setDraftImages([...existingImages, ...nextImages].slice(0, MAX_DRAFT_IMAGES));
     }
     if (nextFiles.length > 0) {
       setAttachedFiles(prev => {
@@ -2407,7 +2532,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       },
       ...sessionSwitches,
     ];
-  }, [busy, handleExportMarkdown, muted, runSessionCommand, session, tab.sessionId, toggleMute, togglePlanMode, triggerAtMention]);
+  }, [busy, handleExportMarkdown, muted, paletteOpen, runSessionCommand, session, tab.sessionId, toggleMute, togglePlanMode, triggerAtMention]);
 
   return (
     <div
@@ -2420,7 +2545,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     >
       <header className="agent-chat-header">
         <div className="agent-chat-heading">
-          <AgentIcon provider={tab.provider} className="agent-chat-icon" />
+          <AgentIcon provider={activeProvider} className="agent-chat-icon" />
           <div className="agent-chat-title" title={session?.title ?? tab.title}>
             {session?.title ?? tab.title}
           </div>
@@ -2647,7 +2772,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         <AgentMessageList
           ref={listRef}
           sessionId={tab.sessionId}
-          provider={tab.provider}
+          provider={activeProvider}
           blocks={blocks}
           approvals={EMPTY_APPROVALS}
           sessionError={session?.error ?? null}
@@ -2710,7 +2835,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         model={session?.model}
         configOptions={effectiveConfigOptions}
         probingModels={probingModels}
-        onProbeModels={tab.provider === 'antigravity' ? (force?: boolean) => { void probeConfigOptions(Boolean(force)); } : undefined}
+        onProbeModels={activeProvider === 'antigravity' ? (force?: boolean) => { void probeConfigOptions(Boolean(force)); } : undefined}
         onSetConfigOption={(configId, value) => { void setConfigOption(configId, value); }}
         onSwitchModel={(providerId, model) => { void switchModel(providerId, model); }}
         onHandoffProvider={(targetAgent, providerId, model) => { void handoffProvider(targetAgent, providerId, model); }}
@@ -2726,14 +2851,29 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         onResumeQueue={() => { void aiSessionFlush(tab.sessionId).catch(reason => setError(String(reason))); }}
         onFlushAll={flushAll}
         onEditPending={editPending}
-        onFlushPending={requestId => { void aiSessionFlush(tab.sessionId, requestId).catch(reason => setError(String(reason))); }}
-        onDeletePending={requestId => { void aiSessionPendingDelete(tab.sessionId, requestId).catch(reason => setError(String(reason))); }}
+        onFlushPending={requestId => aiSessionFlush(tab.sessionId, requestId).catch(reason => setError(String(reason)))}
+        onDeletePending={requestId => aiSessionPendingDelete(tab.sessionId, requestId)
+          .then(snapshot => {
+            if (snapshot && snapshot.id === tab.sessionId) {
+              setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
+            }
+          })
+          .catch(reason => setError(String(reason)))}
         replyTo={replyTo}
         onJumpToReply={jumpToNode}
         onClearReply={() => setReplyTo(null)}
         editingMessage={editingMessage}
         onJumpToEditing={jumpToNode}
         onCancelEdit={cancelEditMessage}
+        agentSelections={agentSelections}
+        agentCatalog={mentionCatalog}
+        onLoadAgentCatalog={() => { void aiCatalog().then(catalog => { mentionCatalogCache = catalog; setMentionCatalog(catalog); }).catch(reason => setError(String(reason))); }}
+        onAgentSelectionChange={(selection, mode) => {
+          setDraft(replaceAgentSelection(draft, selection, mode));
+          setAgentSelections([...agentSelections.filter(s => s.agent !== selection.agent), selection]);
+          setTextMentionOnly(false); setForceInlineMention(mode === 'delegate');
+        }}
+        slashCatalog={slashCatalog}
         slashItems={slashItems}
         slashIndex={slashIndex}
         onPickSlash={pickSlash}

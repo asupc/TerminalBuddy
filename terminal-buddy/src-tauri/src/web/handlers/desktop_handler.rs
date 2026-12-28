@@ -293,6 +293,11 @@ fn is_long_operation(command: &str) -> bool {
             "claude_history_rescan"
                 | "codex_history_rescan"
                 | "antigravity_history_rescan"
+                | "ai_session_create"
+                | "ai_session_send"
+                | "ai_session_worktree_merge"
+                | "ai_session_rewind"
+                | "ai_session_probe_config_options"
         )
 }
 
@@ -684,11 +689,11 @@ pub async fn events(ws: WebSocketUpgrade, State(state): State<AppState>, Query(q
             tokio::select! {
                 changed = sessions.recv() => {
                     if matches!(changed, Err(tokio::sync::broadcast::error::RecvError::Closed)) { break; }
-                    if socket.send(Message::Text(json!({"event":"web-resync", "payload":null}).to_string().into())).await.is_err() { break; }
+                    if !matches!(tokio::time::timeout(std::time::Duration::from_secs(15), socket.send(Message::Text(json!({"event":"web-resync", "payload":null}).to_string().into()))).await, Ok(Ok(()))) { break; }
                 }
                 _ = heartbeat.tick() => {
                     if chrono::Utc::now().timestamp() >= claims.exp as i64 || last_activity.elapsed().as_secs() > 30 { break; }
-                    if socket.send(Message::Ping(Vec::new().into())).await.is_err() { break; }
+                    if !matches!(tokio::time::timeout(std::time::Duration::from_secs(15), socket.send(Message::Ping(Vec::new().into()))).await, Ok(Ok(()))) { break; }
                 }
                 received = socket.recv() => match received {
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
@@ -696,7 +701,7 @@ pub async fn events(ws: WebSocketUpgrade, State(state): State<AppState>, Query(q
                 },
                 event = events.recv() => {
                     let event = match event { Ok(event) => event, Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        let _ = socket.send(Message::Text(json!({"event":"web-resync", "payload":null}).to_string().into())).await;
+                        if !matches!(tokio::time::timeout(std::time::Duration::from_secs(15), socket.send(Message::Text(json!({"event":"web-resync", "payload":null}).to_string().into()))).await, Ok(Ok(()))) { break; }
                         continue;
                     }, Err(_) => break };
                     if event.event.starts_with("terminal_output_") { continue; }
@@ -709,7 +714,7 @@ pub async fn events(ws: WebSocketUpgrade, State(state): State<AppState>, Query(q
                             known.insert(id.to_string());
                         }
                     }
-                    if socket.send(Message::Text(serde_json::to_string(&event).unwrap_or_default().into())).await.is_err() { break; }
+                    if !matches!(tokio::time::timeout(std::time::Duration::from_secs(15), socket.send(Message::Text(serde_json::to_string(&event).unwrap_or_default().into()))).await, Ok(Ok(()))) { break; }
                 }
             }
         }

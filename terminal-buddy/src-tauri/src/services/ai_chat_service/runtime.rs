@@ -758,34 +758,101 @@ impl Drop for Process {
         }
     }
 }
+/// 使用明确的批处理路径交给 Rust 标准库转义；不能手工拼接 cmd.exe /C，
+/// 否则空格路径、引号和编排提示中的 < > 会被当作 shell 语法。
+fn resolve_cli_path(path: &Path, search_dirs: &[PathBuf]) -> PathBuf {
+    let names = if cfg!(windows) && path.extension().is_none() {
+        vec![path.with_extension("exe"), path.with_extension("cmd"), path.with_extension("bat"), path.to_path_buf()]
+    } else { vec![path.to_path_buf()] };
+    if path.components().count() > 1 || path.is_absolute() {
+        return names.into_iter().find(|candidate| candidate.is_file())
+            .map(|candidate| std::path::absolute(&candidate).unwrap_or(candidate)).unwrap_or_else(|| path.to_path_buf());
+    }
+    for dir in search_dirs {
+        if let Some(candidate) = names.iter().map(|name| dir.join(name)).find(|candidate| candidate.is_file()) {
+            return std::path::absolute(&candidate).unwrap_or(candidate);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn cli_command_for_path(path: &Path) -> Command {
+    #[cfg(windows)]
+    let program = {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let batch = path.extension().and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+        let mut encoded = Vec::new();
+        for unit in path.as_os_str().encode_wide() {
+            // Rust 会保护批处理参数中的 %，但不会保护脚本路径。
+            // 与其参数转义规则一致：插入空的动态变量展开，阻止 %PATH% 等被替换。
+            if batch && unit == b'%' as u16 { encoded.extend("%%cd:~,%".encode_utf16()); }
+            else { encoded.push(unit); }
+        }
+        std::ffi::OsString::from_wide(&encoded)
+    };
+    #[cfg(not(windows))]
+    let program = path;
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    #[cfg(unix)]
+    { use std::os::unix::process::CommandExt; command.process_group(0); }
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+}
+
 fn cli_command(provider: &str) -> Command {
     let (env_key, bin_name) = match provider {
         "claude" => ("TERMINAL_BUDDY_CLAUDE_BIN", "claude"),
         "antigravity" => ("TERMINAL_BUDDY_ANTIGRAVITY_BIN", "agy"),
         _ => ("TERMINAL_BUDDY_CODEX_BIN", "codex"),
     };
-    let configured = std::env::var_os(env_key);
-    let mut path = configured.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(bin_name));
-    if path.components().count() == 1 {
-        if let Some(home) = dirs::home_dir() {
-            let candidate = home.join(".local/bin").join(if cfg!(windows) { format!("{bin_name}.exe") } else { bin_name.into() });
-            if candidate.is_file() { path = candidate; }
-        }
-    }
-    #[cfg(windows)]
-    let mut command = {
-        use std::os::windows::process::CommandExt;
-        let mut command = if path.extension().is_some_and(|ext| ext == "exe") { Command::new(&path) }
-        else { let mut command = Command::new("cmd.exe"); command.args(["/D", "/C"]).arg(&path); command };
-        command.creation_flags(0x0800_0000); command
-    };
-    #[cfg(not(windows))]
-    let mut command = Command::new(path);
-    #[cfg(unix)]
-    { use std::os::unix::process::CommandExt; command.process_group(0); }
-    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    command
+    let path = std::env::var_os(env_key).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(bin_name));
+    let mut search_dirs = Vec::new();
+    if let Some(home) = dirs::home_dir() { search_dirs.push(home.join(".local/bin")); }
+    if let Some(path) = std::env::var_os("PATH") { search_dirs.extend(std::env::split_paths(&path)); }
+    cli_command_for_path(&resolve_cli_path(&path, &search_dirs))
 }
+
+const CLI_STDERR_CAP: usize = 16 * 1024;
+
+fn append_cli_stderr(bytes: &mut Vec<u8>, chunk: &[u8]) {
+    bytes.extend_from_slice(chunk);
+    if bytes.len() <= CLI_STDERR_CAP { return; }
+    let mut cut = bytes.len() - CLI_STDERR_CAP;
+    let utf8 = match std::str::from_utf8(bytes) {
+        Ok(_) => true,
+        Err(error) => error.error_len().is_none(),
+    };
+    if utf8 {
+        // 最后一字符可以尚未读完，但截断位置不能切开已收到的 UTF-8 字符。
+        while cut < bytes.len() && bytes[cut] & 0xc0 == 0x80 { cut += 1; }
+    } else if cfg!(windows) {
+        // GBK 的尾字节也可能像首字节，必须从头扫描到下一个完整字符边界。
+        let mut boundary = 0;
+        while boundary < cut {
+            let paired = (0x81..=0xfe).contains(&bytes[boundary])
+                && bytes.get(boundary + 1).is_some_and(|b| (0x40..=0xfe).contains(b) && *b != 0x7f);
+            boundary += if paired { 2 } else { 1 };
+        }
+        cut = boundary;
+    }
+    bytes.drain(..cut);
+}
+
+fn decode_cli_stderr(bytes: &[u8]) -> String {
+    // 先保留原始字节再解码，避免一次 read 恰好切开 UTF-8 / GBK 字符。
+    if let Ok(text) = std::str::from_utf8(bytes) { return text.to_owned(); }
+    #[cfg(windows)]
+    { encoding_rs::GBK.decode(bytes).0.into_owned() }
+    #[cfg(not(windows))]
+    { String::from_utf8_lossy(bytes).into_owned() }
+}
+
 fn write_json(stdin: &mut impl Write, value: Value) -> Result<()> {
     serde_json::to_writer(&mut *stdin, &value).map_err(|e| e.to_string())?;
     stdin.write_all(b"\n").and_then(|_| stdin.flush()).map_err(|e| format!("AI 输入通道已关闭：{e}"))
@@ -814,24 +881,35 @@ fn write_claude_user(stdin: &mut impl Write, session_id: &str, text: &str, image
 }
 /// 当前回合任务全部结束后，把队首消息直接写入同一个 Claude 进程。
 fn take_pending_for_claude(cell: &Cell, stdin: &mut impl Write) -> Result<Option<()>> {
-    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-    if data.status != "idle" || data.pending_inputs.is_empty() || data.queue_paused { return Ok(None); }
-    let before = data.clone();
-    let next = begin_pending_turn(&mut data).ok_or("没有排队中的消息")?;
-    let session_id = data.thread_id.clone().unwrap_or_default();
-    if let Err(error) = persist_data(cell, &data) { *data = before; return Err(error); }
+    let (before, next, session_id) = {
+        let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if !matches!(data.status.as_str(), "idle" | "background") || data.pending_inputs.is_empty() || data.queue_paused {
+            return Ok(None);
+        }
+        let before = data.clone();
+        let next = begin_pending_turn(&mut data).ok_or("没有排队中的消息")?;
+        let session_id = data.thread_id.clone().unwrap_or_default();
+        if let Err(error) = persist_data(cell, &data) {
+            *data = before;
+            return Err(error);
+        }
+        (before, next, session_id)
+    };
     if let Err(error) = write_claude_user(stdin, &session_id, &next.text, &next.images) {
-        *data = before;
-        let _ = persist_data(cell, &data);
+        if let Ok(mut data) = cell.data.lock() {
+            *data = before;
+            let _ = persist_data(cell, &data);
+        }
         return Err(error);
     }
+    emit_update(cell);
     Ok(Some(()))
 }
 /// Claude `--append-system-prompt` 入参：Windows 下 CLI 常为 .cmd，经 `cmd.exe /D /C` 转发时
 /// 参数内换行会被当作命令结束符，导致提示词被截断、后续 `--resume` 等参数整段丢失；因此压成单行。
 fn claude_append_system_prompt_arg() -> String {
     #[cfg(windows)]
-    { crate::services::ai_orchestrator_mcp::TB_ORCHESTRATION_INSTRUCTIONS.replace('\n', " ") }
+    { crate::services::ai_orchestrator_mcp::TB_ORCHESTRATION_INSTRUCTIONS.replace("\r\n", " ").replace(['\r', '\n'], " ") }
     #[cfg(not(windows))]
     { crate::services::ai_orchestrator_mcp::TB_ORCHESTRATION_INSTRUCTIONS.to_string() }
 }
@@ -998,27 +1076,21 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
     signal.check()?;
     let mut process_guard = process.lock().map_err(|_| "AI 进程状态不可用")?;
     let child = process_guard.0.as_mut().ok_or("AI 进程不可用")?;
-    let mut stdin = child.stdin.take().ok_or("AI 输入通道不可用")?;
+    let stdin = child.stdin.take().ok_or("AI 输入通道不可用")?;
     let stdout = child.stdout.take().ok_or("AI 输出通道不可用")?;
     let stderr = child.stderr.take().ok_or("AI 错误通道不可用")?;
     drop(process_guard);
     let errors = Arc::new(Mutex::new(String::new()));
     let error_buffer = errors.clone();
+    let (stderr_done, stderr_drained) = mpsc::channel();
     thread::spawn(move || {
         let mut reader = BufReader::new(stderr); let mut buffer = [0; 2048];
+        let mut bytes = Vec::new();
         while let Ok(size) = reader.read(&mut buffer) { if size == 0 { break; }
-            if let Ok(mut text) = error_buffer.lock() {
-                text.push_str(&String::from_utf8_lossy(&buffer[..size]));
-                // stderr 只用于错误提示，长期运行的 CLI 可能持续输出；按字节上限
-                // 保留尾部，避免缓冲无界增长。
-                const STDERR_CAP: usize = 16 * 1024;
-                if text.len() > STDERR_CAP {
-                    let mut cut = text.len() - STDERR_CAP;
-                    while cut < text.len() && !text.is_char_boundary(cut) { cut += 1; }
-                    text.drain(..cut);
-                }
-            }
+            append_cli_stderr(&mut bytes, &buffer[..size]);
+            if let Ok(mut text) = error_buffer.lock() { *text = decode_cli_stderr(&bytes); }
         }
+        let _ = stderr_done.send(());
     });
     let (tx, output) = mpsc::sync_channel(64);
     thread::spawn(move || {
@@ -1034,7 +1106,10 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
                 Err(error) => { let _ = tx.send(Err(format!("读取 AI 输出失败：{error}"))); break; }
             }
         }
+        // stdout EOF 常早于错误线程完成；短暂等待，避免立即退出时丢掉真正报错。
+        let _ = stderr_drained.recv_timeout(Duration::from_millis(100));
     });
+    let mut stdin = AsyncStdinWriter::new(stdin);
     if session.provider == "claude" {
         let initial_pending_results = if let Some(prompt) = prompt {
             write_claude_user(&mut stdin, session.thread_id.as_deref().unwrap_or(""), &prompt.text, &prompt.images)?;
@@ -1049,6 +1124,40 @@ fn run_turn(cell: &Cell, prompt: Option<&PendingInput>, controls: mpsc::Receiver
     } else {
         write_json(&mut stdin, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"terminal_buddy_native","version":"1.0.0"},"capabilities":{"experimentalApi":true}}}))?;
         run_codex(cell, &session, prompt, &permissions, &mut stdin, controls, output, errors, worker_id, signal)
+    }
+}
+
+/// 独立后台线程写子进程 stdin：防止大块图片/消息在 OS 管道缓冲满时阻塞 worker 消费 stdout `sync_channel(64)` 形成环路死锁。
+struct AsyncStdinWriter {
+    tx: mpsc::Sender<Vec<u8>>,
+    buf: Vec<u8>,
+}
+
+impl AsyncStdinWriter {
+    fn new(mut inner: ChildStdin) -> Self {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let _ = thread::Builder::new().name("ai-stdin-writer".into()).spawn(move || {
+            while let Ok(chunk) = rx.recv() {
+                if inner.write_all(&chunk).is_err() || inner.flush().is_err() {
+                    break;
+                }
+            }
+        });
+        Self { tx, buf: Vec::new() }
+    }
+}
+
+impl Write for AsyncStdinWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let chunk = std::mem::take(&mut self.buf);
+        self.tx.send(chunk).map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "CLI 输入通道已关闭"))
     }
 }
 fn next_output(output: &mpsc::Receiver<Result<Value>>, errors: &Mutex<String>) -> Result<Option<Value>> {

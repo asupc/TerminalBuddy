@@ -5,6 +5,8 @@ type Callback = (event: { event: string; id: number; payload: unknown }) => void
 const listeners = new Map<string, Set<Callback>>();
 let socket: WebSocket | null = null;
 let retry: ReturnType<typeof setTimeout> | undefined;
+let retryDelayMs = 1500;
+const MAX_REMOTE_EVENT_RETRY_MS = 15000;
 
 export function emitRemoteEvent(event: string, payload: unknown): void {
   listeners.get(event)?.forEach(callback => callback({ event, id: 0, payload }));
@@ -15,10 +17,13 @@ function connect(): void {
   const current = new WebSocket(remoteSocketUrl('/ws/events'));
   socket = current;
   current.onopen = () => {
+    if (socket !== current) return;
+    retryDelayMs = 1500;
     emitRemoteEvent('web-connected', null);
     emitRemoteEvent('web-resync', null);
   };
   current.onmessage = event => {
+    if (socket !== current) return;
     try {
       const message = JSON.parse(String(event.data)) as { event: string; payload: unknown };
       // 终端尺寸与输出保持同一 WebSocket 顺序，不从事件连接抢跑。
@@ -31,7 +36,11 @@ function connect(): void {
   current.onclose = () => {
     if (socket !== current) return;
     socket = null;
-    if (listeners.size > 0) retry = setTimeout(connect, 1500);
+    if (listeners.size > 0) {
+      const delay = retryDelayMs;
+      retryDelayMs = Math.min(MAX_REMOTE_EVENT_RETRY_MS, retryDelayMs * 2);
+      retry = setTimeout(connect, delay);
+    }
   };
 }
 
@@ -54,9 +63,15 @@ export async function listen<T>(event: string, callback: (event: { event: string
     if (callbacks?.size === 0) listeners.delete(event);
     if (listeners.size === 0) {
       clearTimeout(retry);
+      retryDelayMs = 1500;
       const current = socket;
       socket = null;
-      current?.close();
+      if (current) {
+        current.onopen = null;
+        current.onmessage = null;
+        current.onclose = null;
+        current.close();
+      }
     }
   };
 }

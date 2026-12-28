@@ -1,0 +1,98 @@
+"""隔离 Chromium 回归；需要 Python Playwright 与本机 Chromium，不连接后端或调用模型。"""
+from pathlib import Path
+import subprocess
+import tempfile
+from playwright.sync_api import sync_playwright, expect
+
+root = Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory(prefix="tb-native-composer-browser-") as directory:
+    subprocess.run(["node", "scripts/test-native-composer-boundaries.mjs", "--browser-fixture", directory], cwd=root, check=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 900, "height": 1000})
+        failures = []
+        page.on("pageerror", lambda error: failures.append(str(error)))
+        page.goto((Path(directory) / "index.html").as_uri())
+        editor = page.get_by_role("textbox", name="消息输入")
+        editor.wait_for()
+        assert page.locator(".agent-draft-token.kind-goal").inner_text() == "/goal"
+        assert page.locator(".agent-draft-token.kind-skill").inner_text() == "/code-skeleton"
+        editor.fill("1. 第一条")
+        editor.press("End")
+        editor.press("Shift+Enter")
+        assert editor.input_value() == "1. 第一条\n2. "
+        editor.press("Shift+Enter")
+        assert editor.input_value() == "1. 第一条\n"
+        editor.fill("<script>window.injected=true</script> /goal @src/中文.ts")
+        assert page.evaluate("window.injected === undefined")
+        editor.press("Enter")
+        assert page.evaluate("window.sent.length") == 1
+        editor.dispatch_event("compositionstart")
+        editor.press("Enter")
+        assert page.evaluate("window.sent.length") == 1
+        assert editor.evaluate("el=>getComputedStyle(el).color") != "rgba(0, 0, 0, 0)"
+        editor.dispatch_event("compositionend")
+        text = "1. /goal 多行折行😀 " * 40 + "\n" + "\n".join(f"{n}. @src/中文文件.ts 内容" for n in range(2, 35))
+        editor.fill(text)
+        page.wait_for_timeout(50)
+        for width in [320, 600]:
+            page.locator("#root").evaluate("(el,width)=>el.style.width=width+'px'", width)
+            page.wait_for_timeout(50)
+            geometry = editor.evaluate("""el=>{
+                const overlay=document.querySelector('.agent-composer-highlight');
+                const a=getComputedStyle(el),b=getComputedStyle(overlay);
+                return {a:[a.fontFamily,a.fontSize,a.lineHeight,a.paddingLeft,a.paddingTop], b:[b.fontFamily,b.fontSize,b.lineHeight,b.paddingLeft,b.paddingTop],
+                  inputHeight:el.getBoundingClientRect().height,overlayHeight:overlay.getBoundingClientRect().height,
+                  textWidth:el.clientWidth-parseFloat(a.paddingLeft)-parseFloat(a.paddingRight),overlayTextWidth:overlay.firstElementChild.getBoundingClientRect().width};
+            }""")
+            assert geometry["a"] == geometry["b"], geometry
+            assert abs(geometry["inputHeight"] - geometry["overlayHeight"]) < 1, geometry
+            assert abs(geometry["textWidth"] - geometry["overlayTextWidth"]) < 1, geometry
+        editor.evaluate("el=>{el.scrollTop=el.scrollHeight;el.dispatchEvent(new Event('scroll',{bubbles:true}))}")
+        assert editor.evaluate("el=>Math.abs(el.scrollTop-document.querySelector('.agent-composer-highlight').scrollTop)<1")
+        page.emulate_media(forced_colors="active")
+        assert page.locator(".agent-composer-highlight").evaluate("el=>getComputedStyle(el).display") == "none"
+        assert editor.evaluate("el=>getComputedStyle(el).color") != "rgba(0, 0, 0, 0)"
+        assert not failures, failures
+        page.emulate_media(forced_colors="none")
+        # PC 和手机浏览器均实际点击词元/配置标签，修改供应商与同名模型，并检查发送绑定。
+        for mobile in [False, True]:
+            context = browser.new_context(viewport={"width": 390 if mobile else 900, "height": 844}, is_mobile=mobile, has_touch=mobile)
+            target = context.new_page()
+            target.on("pageerror", lambda error: failures.append(str(error)))
+            target.goto((Path(directory) / "index.html").as_uri())
+            field = target.get_by_role("textbox", name="消息输入")
+            field.fill("@codex 审核这项任务")
+            if mobile:
+                field.tap(position={"x": 280, "y": 15})
+                assert target.get_by_role("dialog").count() == 0, "点击行尾空白不能误打开 Agent 设置"
+                field.tap(position={"x": 23, "y": 15})
+            else:
+                target.get_by_role("button", name="配置 Codex", exact=True).click()
+            dialog = target.get_by_role("dialog")
+            dialog.wait_for()
+            box = dialog.bounding_box()
+            assert box["x"] >= 0 and box["x"] + box["width"] <= (390 if mobile else 900), box
+            target.get_by_label("执行方式", exact=True).select_option("delegate")
+            target.get_by_label("派发供应商", exact=True).select_option("codex:b")
+            target.get_by_label("派发模型", exact=True).select_option("shared")
+            target.get_by_label("派发思考强度", exact=True).select_option("high")
+            target.get_by_role("button", name="应用到此消息").click()
+            assert field.input_value() == "agent:codex/shared 审核这项任务"
+            assert target.get_by_role("button", name="配置 Codex", exact=True).inner_text().find("供应商 B") >= 0
+            expect(field).to_be_focused()
+            # 取消设置不能改变已选供应商。
+            target.get_by_role("button", name="配置 Codex", exact=True).click()
+            target.get_by_label("派发供应商", exact=True).select_option("codex:a")
+            target.get_by_role("button", name="取消", exact=True).click()
+            field.press("End")
+            field.press("Enter")
+            assert target.evaluate("window.sentRequests.at(-1).agentSelections") == [{"agent": "codex", "providerId": "codex:b", "model": "shared", "reasoningEffort": "high"}]
+            field.fill("不再派发")
+            assert target.get_by_role("button", name="配置 Codex", exact=True).count() == 0
+            field.fill("agent:codex/shared 新任务")
+            assert "默认供应商" in target.get_by_role("button", name="配置 Codex", exact=True).inner_text()
+            context.close()
+        assert not failures, failures
+        browser.close()
+print("PASS: PC/手机浏览器 Agent 点击设置、同名模型供应商绑定、思考强度、取消/删除与发送；Chromium 编号续写/结束、中文组合输入、HTML 纯文本、发送、窄屏折行、滚动与高对比度")

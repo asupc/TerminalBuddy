@@ -87,7 +87,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/ai/sessions/{id}/approvals", post(handlers::ai_chat_handler::answer))
         .route("/ws/ai", get(handlers::ai_chat_handler::notifications_socket))
         .route("/ws/ai/{id}", get(handlers::ai_chat_handler::socket))
-        .layer(DefaultBodyLimit::disable());
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024));
     // 浏览器文件下载：大文件 / 大目录 ZIP 的响应头准备可能超过普通 API 的
     // 30 秒请求超时，且流式响应体不应受该超时约束；与 AI 路由一样在超时层之后合并。
     let download_router = Router::new()
@@ -419,6 +419,16 @@ async fn compress_response(
         .and_then(|s| s.parse::<usize>().ok())
     {
         if len < GZIP_MIN_BYTES || len > GZIP_MAX_BYTES {
+            return response;
+        }
+    }
+    // Axum Json 响应不写 Content-Length header，需通过 Body::size_hint 提前判断，防止 >32MB 被 to_bytes 截成 HTTP 200 空体。
+    {
+        use axum::body::HttpBody as _;
+        let hint = response.body().size_hint();
+        if hint.lower() > GZIP_MAX_BYTES as u64
+            || hint.exact().is_some_and(|n| (n as usize) < GZIP_MIN_BYTES || (n as usize) > GZIP_MAX_BYTES)
+        {
             return response;
         }
     }

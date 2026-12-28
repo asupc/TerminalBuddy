@@ -38,6 +38,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -263,6 +268,12 @@ private fun AiConversation(
     }
     val latestMessage = session.conversationMessages.lastOrNull()
     val showAgentProviderBadge = remember(session.messages) { shouldShowAgentProviderBadge(session.messages) }
+    val effectiveSlashCatalog = remember(session.slashCatalog, ui.slashCatalogFallback, session.provider) {
+        mergeSlashCatalogs(
+            mergeSlashCatalogs(session.slashCatalog, ui.slashCatalogFallback),
+            defaultSlashCatalogForProvider(session.provider),
+        )
+    }
     val assistantOutput = latestMessage?.let { it.role == "assistant" && it.text.isNotBlank() } == true
     val showReplyIndicator = !ui.loadingSession && session.running &&
         (session.status == "approval" || session.status == "background" || session.status == "stopping" || (!assistantOutput && !renderedAssistantOutput && !revealing))
@@ -352,6 +363,7 @@ private fun AiConversation(
                                                 } else null,
                                                 speaking = speaker.speakingMessageId == msg.id,
                                                 showAgentProviderBadge = showAgentProviderBadge,
+                                                slashCatalog = effectiveSlashCatalog,
                                             )
                                             if (isUser && turnCollapsed && hiddenCount > 0) {
                                                 Surface(
@@ -509,7 +521,7 @@ private fun AiConversation(
                     expanded = usageExpanded, onExpandedChange = { usageExpanded = it },
                     modifier = if (tabletLandscape) Modifier.fillMaxWidth() else Modifier.widthIn(max = 760.dp).fillMaxWidth())
             }
-            AiComposer(ui, session, vm, { scroll.following = true; vm.send() }, vm::stop, vm::draft)
+            AiComposer(ui, session, vm, effectiveSlashCatalog, { scroll.following = true; vm.send() }, vm::stop, vm::draft)
         }
     }
     val drawerAgent = selectedAgentTaskId?.let { tid -> session.agents.find { it.taskId == tid } }
@@ -674,8 +686,11 @@ private fun AiQueuedMessages(
 /** 发送后仍可编辑下一条消息，发送进度随待确认的消息展示。 */
 @Composable
 private fun AiComposer(
-    ui: AiUiState, session: AiSession, vm: AiViewModel, send: () -> Unit, stop: () -> Unit, draft: (String) -> Unit,
+    ui: AiUiState, session: AiSession, vm: AiViewModel, slashCatalog: AiSlashCatalog?, send: () -> Unit, stop: () -> Unit, draft: (String) -> Unit,
 ) {
+    var editingAgent by remember(session.id) { mutableStateOf<AiAgentMentionSpan?>(null) }
+    editingAgent?.let { mention -> AiAgentSelectionDialog(mention, ui.draft, ui.agentSelections.find { it.agent == mention.agent }, ui.providers,
+        onDismiss = { editingAgent = null }, onApply = { selection, handoff -> vm.configureAgent(selection, handoff); editingAgent = null }) }
     // 回复中输入了草稿或图片就显示发送（按发送方式排队等待或原生插话）；两者都空才显示中断。
     val hasInput = ui.draft.isNotBlank() || ui.attachments.isNotEmpty()
     val showStop = session.running && !hasInput
@@ -698,6 +713,7 @@ private fun AiComposer(
             else -> "发送消息"
         },
         showStop = showStop,
+        slashCatalog = slashCatalog,
         slashItems = slashItems, onPickSlash = { draft("/$it ") },
         attachments = ui.attachments,
         onPickImages = {
@@ -707,9 +723,18 @@ private fun AiComposer(
         replyTo = ui.replyTo,
         onClearReply = vm::clearReplyTo,
         agentMentionsEnabled = true,
+        onAgentClick = { editingAgent = it },
         topContent = {
+            agentMentionSpans(ui.draft).distinctBy { it.agent }.forEach { mention ->
+                val selection = ui.agentSelections.find { it.agent == mention.agent }
+                val supplier = ui.providers.find { it.id == selection?.providerId }?.name
+                    ?: if (selection?.providerId == null) "默认供应商" else "所选供应商"
+                OutlinedButton(onClick = { editingAgent = mention }, modifier = Modifier.fillMaxWidth()) {
+                    Text("${agentProviderLabel(mention.agent)} · $supplier · ${selection?.model ?: mention.model ?: "默认模型"}" + selection?.reasoningEffort?.let { " · $it" }.orEmpty(), maxLines = 2)
+                }
+            }
             val handoff = remember(ui.draft) { parseLineStartHandoff(ui.draft) }
-            if (handoff != null && !ui.handoffTextOnly) {
+            if (handoff != null && !ui.handoffTextOnly && agentMentionSpans(ui.draft).size == 1) {
                 AiHandoffBanner(
                     handoff = handoff,
                     onTextOnly = { vm.setHandoffTextOnly(true) },
@@ -884,13 +909,19 @@ internal fun AiMessageComposer(
     value: String, onValueChange: (String) -> Unit, placeholder: String,
     enabled: Boolean, actionEnabled: Boolean, onAction: () -> Unit, actionLabel: String,
     showStop: Boolean = false,
+    slashCatalog: AiSlashCatalog? = null,
     slashItems: List<AiSlashItem> = emptyList(), onPickSlash: (String) -> Unit = {},
     attachments: List<AiDraftImage> = emptyList(),
     onPickImages: (() -> Unit)? = null, onRemoveImage: (String) -> Unit = {},
     replyTo: AiReplyTarget? = null, onClearReply: () -> Unit = {},
     agentMentionsEnabled: Boolean = false,
+    onAgentClick: ((AiAgentMentionSpan) -> Unit)? = null,
     topContent: (@Composable () -> Unit)? = null,
 ) {
+    val palette = rememberRichTagPalette()
+    val visualTransform = remember(slashCatalog, agentMentionsEnabled, palette) {
+        composerRichVisualTransformation(slashCatalog, agentMentionsEnabled, palette)
+    }
     val tabletLandscape = isTabletLandscape()
     var textFieldValue by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     LaunchedEffect(value) {
@@ -981,9 +1012,32 @@ internal fun AiMessageComposer(
                         BasicTextField(
                             value = textFieldValue,
                             onValueChange = { next ->
-                                textFieldValue = next
-                                if (next.text != value) onValueChange(next.text)
+                                val prev = textFieldValue
+                                val wholeDeleted = if (
+                                    prev.selection.collapsed && prev.composition == null &&
+                                    next.selection.collapsed && next.composition == null
+                                ) {
+                                    deleteComposerKeywordOnBackspace(
+                                        prevText = prev.text,
+                                        prevCursor = prev.selection.start,
+                                        nextText = next.text,
+                                        nextCursor = next.selection.start,
+                                        catalog = slashCatalog,
+                                    )
+                                } else null
+                                if (wholeDeleted != null) {
+                                    val (deletedText, deletedCursor) = wholeDeleted
+                                    textFieldValue = TextFieldValue(deletedText, TextRange(deletedCursor))
+                                    if (deletedText != value) onValueChange(deletedText)
+                                } else {
+                                    textFieldValue = next
+                                    if (next.text != value) onValueChange(next.text)
+                                    else if (next.selection.collapsed && next.composition == null) {
+                                        agentMentionSpans(next.text).find { next.selection.start in it.start until it.end }?.let { onAgentClick?.invoke(it) }
+                                    }
+                                }
                             },
+                            visualTransformation = visualTransform,
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                 .padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp)
                                 .semantics { contentDescription = "消息输入框" },
@@ -1051,6 +1105,7 @@ internal fun AiMessageBubble(
     onSpeak: (() -> Unit)? = null,
     speaking: Boolean = false,
     showAgentProviderBadge: Boolean = false,
+    slashCatalog: AiSlashCatalog? = null,
 ) {
     val mine = message.role == "user"
     val entrance by animateFloatAsState(
@@ -1062,7 +1117,24 @@ internal fun AiMessageBubble(
         alpha = entrance
         translationY = if (mine) (1f - entrance) * 10.dp.toPx() else 0f
     }
+    if (mine && !message.skillName.isNullOrBlank()) {
+        val skillName = message.skillName!!
+        val skillDesc = remember(skillName, slashCatalog) {
+            resolveSlashOrSkillInfo(skillName, forceSkill = true, catalog = slashCatalog).description
+        }
+        AiSkillEntryCard(
+            name = skillName,
+            text = message.text,
+            description = skillDesc,
+            modifier = animated,
+        )
+        return
+    }
     if (mine) {
+        val palette = rememberRichTagPalette()
+        val hasGoal = remember(message.text, slashCatalog) {
+            parseUserMessageContent(message.text, slashCatalog).goalInfo != null
+        }
         Row(animated, horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
             // 保留气泡左侧的状态位置，确认后隐藏菊花，避免挤动气泡正文。
             Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) {
@@ -1073,27 +1145,16 @@ internal fun AiMessageBubble(
             Surface(
                 Modifier.weight(1f, fill = false).widthIn(max = 600.dp).animateContentSize(tween(160, easing = LinearOutSlowInEasing)),
                 color = TbColors.Accent.copy(alpha = .14f),
+                border = if (hasGoal) BorderStroke(1.dp, palette.goalBorder) else null,
                 shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomEnd = 3.dp, bottomStart = 12.dp),
             ) {
-                Column(
-                    Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    // 图片在文字上方：本地占位是 data: URL，服务端确认后换成落盘路径。
-                    if (message.images.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            message.images.forEach { image ->
-                                AiImageThumb(imageUrl(image.path), Modifier.size(160.dp))
-                            }
-                        }
-                    }
-                    if (message.text.isNotEmpty()) SelectionContainer {
-                        Text(
-                            message.text,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
-                        )
-                    }
-                }
+                AiUserRichBubbleContent(
+                    text = message.text,
+                    images = message.images,
+                    slashCatalog = slashCatalog,
+                    imageUrl = imageUrl,
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                )
             }
         }
         if (!sending && (onCopy != null || onReply != null || onToggleTurn != null || onRewind != null)) {

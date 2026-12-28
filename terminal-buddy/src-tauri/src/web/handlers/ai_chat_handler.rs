@@ -11,7 +11,7 @@ use crate::{models::{ai_chat::*, session_history::{SessionHistoryItem, SessionHi
 const AI_WS_MAX_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 
 fn service_error(error: String) -> ApiError {
-    if error.contains("不存在") { ApiError::NotFound(error) }
+    if error == "AI 会话不存在" || error.starts_with("AI 会话不存在") { ApiError::NotFound(error) }
     else if error.contains("正在") { ApiError::Conflict(error) }
     else { ApiError::BadRequest(error) }
 }
@@ -110,7 +110,13 @@ pub async fn get(claims: ClaimsFromRequest, Path(id): Path<String>, Query(query)
 pub async fn send(claims: ClaimsFromRequest, Path(id): Path<String>, Query(query): Query<SessionQuery>, Json(input): Json<SendAiMessage>) -> Result<Json<SendAiMessageResult>, ApiError> {
     tokio::task::spawn_blocking(move || {
         let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
-        super::ensure_project_scope(&session.project_path)?;
+        ensure_agent_project(&session.project_path, &session.provider)?;
+        if let Some(ref target) = input.target_handoff {
+            ensure_agent_project(&session.project_path, &target.agent)?;
+        }
+        for sel in &input.agent_selections {
+            ensure_agent_project(&session.project_path, &sel.agent)?;
+        }
         service::send_result(&id, &claims.0.sub, input, query.compact).map(Json).map_err(service_error)
     }).await.map_err(|e| ApiError::Internal(e.to_string()))?
 }
@@ -163,15 +169,19 @@ pub struct SwitchAiModel {
     pub model: String,
 }
 
-/// 空闲时切换供应商与模型（仅 Claude）：常驻进程退出，下一条消息以新配置续接。
+/// 空闲时切换供应商与模型：常驻进程退出或热切，下一条消息以新配置续接。
 pub async fn switch_model(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<SwitchAiModel>) -> Result<Json<AiSession>, ApiError> {
-    blocking(move || service::switch_model(&id, &claims.0.sub, &input.provider_id, &input.model)).await
+    tokio::task::spawn_blocking(move || {
+        let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
+        ensure_agent_project(&session.project_path, &session.provider)?;
+        service::switch_model(&id, &claims.0.sub, &input.provider_id, &input.model).map(Json).map_err(service_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
 }
 /// Android / Web 直接调用的跨引擎交接（与桌面 `ai_session_handoff` 行为一致）。
 pub async fn handoff(claims: ClaimsFromRequest, Path(id): Path<String>, Json(target): Json<TurnHandoffTarget>) -> Result<Json<AiSession>, ApiError> {
     tokio::task::spawn_blocking(move || {
         let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
-        super::ensure_project_scope(&session.project_path)?;
+        ensure_agent_project(&session.project_path, &target.agent)?;
         service::handoff_provider(&id, &claims.0.sub, &target.agent, target.provider_id.as_deref().unwrap_or(""), target.model.as_deref().unwrap_or(""))
             .map(Json).map_err(service_error)
     }).await.map_err(|e| ApiError::Internal(e.to_string()))?
@@ -229,8 +239,17 @@ pub async fn answer(claims: ClaimsFromRequest, Path(id): Path<String>, Json(inpu
     }).await.map_err(|e| ApiError::Internal(e.to_string()))?
 }
 pub async fn delete(claims: ClaimsFromRequest, Path(id): Path<String>) -> Result<Json<()>, ApiError> {
-    blocking(move || service::delete(&id, &claims.0.sub)).await
+    tokio::task::spawn_blocking(move || {
+        let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
+        if session.worktree.is_some() {
+            super::ensure_project_scope(&session.project_path)?;
+        }
+        service::delete(&id, &claims.0.sub).map(Json).map_err(service_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
 }
+const AI_WS_SEND_TIMEOUT: Duration = Duration::from_secs(30);
+const AI_WS_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(60);
+
 pub async fn socket(ws: WebSocketUpgrade, State(state): State<AppState>, Path(id): Path<String>, Query(params): Query<HashMap<String, String>>) -> Result<impl IntoResponse, ApiError> {
     let token = params.get("token").cloned().ok_or_else(|| ApiError::Unauthorized("请先登录".into()))?;
     let claims = verify_token(&token, &state.jwt_secret).map_err(|_| ApiError::Unauthorized("登录已过期，请重新登录".into()))?;
@@ -239,8 +258,11 @@ pub async fn socket(ws: WebSocketUpgrade, State(state): State<AppState>, Path(id
         message: "连接数已达上限，请稍后重试".to_string(),
         retry_after_secs: 5,
     })?;
-    let initial = { let id = id.clone(); let owner = owner.clone(); blocking(move || service::get(&id, &owner)).await?.0 };
-    let mut session_changes = service::subscribe_session_changes(&id);
+    let normalized_id = uuid::Uuid::parse_str(&id).map(|u| u.to_string()).unwrap_or(id);
+    // 先订阅变化通道再取初始快照，消除快照与订阅窗口之间的丢帧竞态。
+    let mut session_changes = service::subscribe_session_changes(&normalized_id);
+    let initial = { let id = normalized_id.clone(); let owner = owner.clone(); blocking(move || service::get(&id, &owner)).await?.0 };
+    let id = initial.id.clone();
     Ok(ws.max_message_size(AI_WS_MAX_MESSAGE_SIZE).max_frame_size(AI_WS_MAX_MESSAGE_SIZE).on_upgrade(move |socket| async move {
         let _slot = slot;
         let (mut sender, mut receiver) = socket.split();
@@ -252,7 +274,7 @@ pub async fn socket(ws: WebSocketUpgrade, State(state): State<AppState>, Path(id
                 .map(|m| (m.id.clone(), service::message_fingerprint(m)))
                 .collect();
             let first = json!({"type":"session","session":initial}).to_string();
-            if sender.send(Message::Text(first.into())).await.is_err() { return; }
+            if !matches!(tokio::time::timeout(AI_WS_SEND_TIMEOUT, sender.send(Message::Text(first.into()))).await, Ok(Ok(()))) { return; }
             // 服务端每次真实更新会唤醒这里，避免每 300ms 克隆完整会话做无变化轮询。
             // 20 秒兜底检查只用于事件丢失或进程恢复，不参与正常流式更新节奏。
             let mut fallback = tokio::time::interval(Duration::from_secs(20));
@@ -266,7 +288,7 @@ pub async fn socket(ws: WebSocketUpgrade, State(state): State<AppState>, Path(id
                     _ = fallback.tick() => {}
                 }
                 if heartbeat.elapsed() > Duration::from_secs(10) {
-                    if sender.send(Message::Ping(Vec::new().into())).await.is_err() { break; }
+                    if !matches!(tokio::time::timeout(AI_WS_SEND_TIMEOUT, sender.send(Message::Ping(Vec::new().into()))).await, Ok(Ok(()))) { break; }
                     heartbeat = tokio::time::Instant::now();
                 }
                 // 读取 revision 与完整快照放在同一个阻塞任务中，避免“读到新版本、随后读取旧快照”
@@ -288,20 +310,22 @@ pub async fn socket(ws: WebSocketUpgrade, State(state): State<AppState>, Path(id
                 // 实时帧只带子代理摘要预览，完整快照仍由首帧 / GET 提供。
                 metadata.trim_realtime_payload();
                 let body = json!({"type":"update","session":metadata,"messages":changed,"removedMessageIds":removed}).to_string();
-                if sender.send(Message::Text(body.into())).await.is_err() { break; }
+                if !matches!(tokio::time::timeout(AI_WS_SEND_TIMEOUT, sender.send(Message::Text(body.into()))).await, Ok(Ok(()))) { break; }
             }
         };
-        // 独立读取与复核鉴权，大消息发送等待不会阻塞令牌和服务开关检查。
+        // 独立读取、心跳存活超时与复核鉴权，防止半开移动连接长期占用全局 WsConnectionSlot。
         let watch_connection = async {
             let mut interval = tokio::time::interval(Duration::from_secs(10));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_activity = tokio::time::Instant::now();
             loop {
                 tokio::select! {
                     message = receiver.next() => match message {
                         Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                        Some(Ok(_)) => {},
+                        Some(Ok(_)) => { last_activity = tokio::time::Instant::now(); },
                     },
                     _ = interval.tick() => {
+                        if last_activity.elapsed() > AI_WS_HEARTBEAT_TIMEOUT { break; }
                         if verify_token(&token, &state.jwt_secret).is_err() || !SettingsService::get_settings().web_api_enabled { break; }
                     }
                 }

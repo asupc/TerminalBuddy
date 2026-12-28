@@ -57,7 +57,8 @@ function dedupeBases(bases: Array<string | undefined | null>): string[] {
   for (const raw of bases) {
     const trimmed = (raw || '').trim();
     if (!trimmed || !isAbsoluteFsPath(trimmed)) continue;
-    const norm = normalizeFsPath(trimmed).replace(/\/+$/, '');
+    const normalized = normalizeFsPath(trimmed);
+    const norm = normalized === '/' ? '/' : normalized.replace(/\/+$/, '');
     if (!norm || seen.has(norm.toLowerCase())) continue;
     seen.add(norm.toLowerCase());
     out.push(norm);

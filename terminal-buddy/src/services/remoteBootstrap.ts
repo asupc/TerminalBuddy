@@ -111,6 +111,14 @@ export function createRemoteBootstrapController(transport?: BatchTransport) {
   const cache = new Map<string, CacheEntry>();
   const inFlight = new Map<string, Promise<unknown>>();
   const batchWaiters = new Map<string, Promise<void>>();
+  const keyEpochs = new Map<string, number>();
+  let globalEpoch = 0;
+  const epochOf = (key: string): number => (keyEpochs.get(key) ?? 0) + globalEpoch;
+  const invalidateKey = (key: string): void => {
+    cache.delete(key);
+    inFlight.delete(key);
+    keyEpochs.set(key, (keyEpochs.get(key) ?? 0) + 1);
+  };
   let startupPrefetchPromise: Promise<void> | null = null;
   let secondaryPrefetchPromise: Promise<void> | null = null;
 
@@ -191,6 +199,7 @@ export function createRemoteBootstrapController(transport?: BatchTransport) {
     options: { startupOnly?: boolean; ttlMs?: number } = {},
   ): Promise<void> => {
     const keys = calls.map(call => makeCommandCacheKey(call.command, call.args ?? {}));
+    const startEpochs = keys.map(epochOf);
     let task!: Promise<void>;
     task = (async () => {
       try {
@@ -201,6 +210,7 @@ export function createRemoteBootstrapController(transport?: BatchTransport) {
           if (!item || !item.ok) continue;
           const call = calls[i];
           const key = keys[i];
+          if (epochOf(key) !== startEpochs[i]) continue;
           const ttl = Math.max(options.ttlMs ?? STARTUP_CACHE_TTL_MS, ttlForCommand(call.command));
           cache.set(key, {
             value: item.value,
@@ -245,51 +255,53 @@ export function createRemoteBootstrapController(transport?: BatchTransport) {
   const invalidateForMutation = (command: string, args: Record<string, unknown>): void => {
     const normalized = normalizeArgsForKey(command, args);
     if (command === 'write_client_data') {
-      cache.delete(`read_client_data:${String(normalized.key ?? '')}`);
+      invalidateKey(`read_client_data:${String(normalized.key ?? '')}`);
       return;
     }
     if (command === 'create_profile' || command === 'update_profile' || command === 'delete_profile' || command === 'update_profile_last_used') {
-      cache.delete('get_all_profiles');
+      invalidateKey('get_all_profiles');
       return;
     }
     if (command === 'save_projects') {
-      cache.delete('get_projects');
+      invalidateKey('get_projects');
       return;
     }
     if (command === 'start_terminal' || command === 'start_blank_terminal' || command === 'close_terminal' || command === 'update_terminal_display_name' || command === 'report_session_directory') {
-      cache.delete('list_terminals');
+      invalidateKey('list_terminals');
       return;
     }
     if (command.startsWith('ai_session_') && command !== 'ai_session_list' && command !== 'ai_session_get' && command !== 'ai_session_history') {
-      cache.delete('ai_session_list');
+      invalidateKey('ai_session_list');
       if (typeof normalized.id === 'string') {
-        cache.delete(`ai_session_get:${normalized.id}`);
+        invalidateKey(`ai_session_get:${normalized.id}`);
       }
       return;
     }
     if (command.startsWith('save_')) {
-      cache.delete('get_app_settings');
-      cache.delete('get_web_api_status');
-      cache.delete('ai_catalog');
+      invalidateKey('get_app_settings');
+      invalidateKey('get_web_api_status');
+      invalidateKey('ai_catalog');
       return;
     }
     if (command.includes('llm_provider') || command.includes('codex_provider') || command.includes('antigravity_account')) {
-      cache.delete('list_claude_launch_targets');
-      cache.delete('get_codex_provider_state');
-      cache.delete('get_antigravity_account_state');
-      cache.delete('ai_catalog');
+      invalidateKey('list_claude_launch_targets');
+      invalidateKey('get_codex_provider_state');
+      invalidateKey('get_antigravity_account_state');
+      invalidateKey('ai_catalog');
       return;
     }
     if (command.startsWith('scheduled_task_') && command !== 'scheduled_task_list') {
-      cache.delete('scheduled_task_list');
+      invalidateKey('scheduled_task_list');
       return;
     }
     if (command === 'answer_claude_hook_decision' || command === 'continue_claude_hook_in_terminal') {
-      cache.delete('get_pending_claude_hook_decisions');
+      invalidateKey('get_pending_claude_hook_decisions');
       return;
     }
     if (command === 'import_all_data') {
       cache.clear();
+      inFlight.clear();
+      globalEpoch += 1;
     }
   };
 
@@ -345,10 +357,11 @@ export function createRemoteBootstrapController(transport?: BatchTransport) {
       return existing as Promise<T>;
     }
 
+    const startEpoch = epochOf(key);
     const promise = executeSingle()
       .then((value) => {
         const ttl = ttlForCommand(command);
-        if (ttl > 0) {
+        if (ttl > 0 && epochOf(key) === startEpoch) {
           cache.set(key, { value, expiresAt: Date.now() + ttl });
         }
         return value;

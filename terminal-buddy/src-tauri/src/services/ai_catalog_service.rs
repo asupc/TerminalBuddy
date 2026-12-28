@@ -102,7 +102,7 @@ pub fn selection(agent: &str, id: Option<&str>, model: Option<&str>) -> Result<O
     let target = find_target(&providers, agent, id).ok_or("所选供应商已不存在，请刷新后重新选择")?;
     // ACP Agent（如 Antigravity）的模型列表由会话启动后通过 configOptions 动态下发，
     // 目录中只有默认空模型占位；允许携带具体模型 ID 以便后续透传给 ACP。
-    if agent != "antigravity" && !target.models.iter().any(|candidate| candidate.id == model.unwrap_or_default()) {
+    if agent != "antigravity" && !target.models.iter().chain(target.model_variants.iter()).any(|candidate| candidate.id == model.unwrap_or_default()) {
         return Err("所选模型已被移除或停用，请刷新后重新选择".into());
     }
     Ok(Some((target.id.clone(), target.name.clone())))
@@ -146,7 +146,7 @@ impl Drop for NativeLaunch {
 
 pub fn session_selection(input: &CreateAiSession) -> Result<Option<(String, String)>> {
     let selection = selection(&input.provider, input.provider_id.as_deref(), input.model.as_deref())?;
-    if let Some(effort) = input.reasoning_effort.as_deref().filter(|e| !e.trim().is_empty()) {
+    if let Some(effort) = input.reasoning_effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
         if input.provider == "codex" {
             if let Some(id) = selection.as_ref().and_then(|(id, _)| id.strip_prefix("codex:")) {
                 codex_provider_service::validate_launch_effort(id, input.model.as_deref().unwrap_or_default(), effort)?;
@@ -293,13 +293,35 @@ fn user_settings_context_window() -> Option<u64> {
         .filter(|n| *n > 0 && *n <= i64::MAX as u64)
 }
 
-/// 创建会话时即可确定的上下文窗口。复用 `prepare()` 的完整优先级
-/// （供应商模型配置 → 供应商 settings 的 env → 用户级 settings / 进程环境变量），
-/// 与真正启动 CLI 时的取值保持一致，不必等第一份用量报告。
+/// 创建会话时即可确定的上下文窗口：纯内存/配置只读解析，不调用 `prepare()`、不写临时凭据文件、不物化 OAuth 隔离目录。
 pub(crate) fn configured_context_window(agent: &str, provider_id: Option<&str>, model: Option<&str>) -> Option<u64> {
-    prepare(agent, provider_id, model, None)
-        .ok()
-        .and_then(|launch| launch.context_window)
+    if agent == "antigravity" {
+        return None;
+    }
+    let is_default = provider_id.is_none() || provider_id == Some(format!("default:{agent}").as_str());
+    if is_default {
+        return inherited_context_window(agent);
+    }
+    let (source, id) = provider_id?.split_once(':')?;
+    match (source, agent) {
+        ("codex", "codex") => {
+            let args = codex_provider_service::native_session_args(id, model.unwrap_or_default(), None).ok()?;
+            args.iter().find_map(|arg| arg.strip_prefix("model_context_window=")?.parse::<u64>().ok()).filter(|n| *n > 0)
+        }
+        ("llm", "claude") => {
+            let settings = llm_provider_service::native_session_settings(id, model.unwrap_or_default()).ok()?;
+            settings.pointer("/env/CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+                .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok())).filter(|n| *n > 0)
+                .or_else(|| inherited_context_window(agent))
+        }
+        ("claude", "claude") => {
+            let settings = claude_provider_service::native_session_settings(id, model.unwrap_or_default()).ok()?;
+            settings.pointer("/env/CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+                .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok())).filter(|n| *n > 0)
+                .or_else(|| inherited_context_window(agent))
+        }
+        _ => inherited_context_window(agent),
+    }
 }
 
 /// 供应商为该模型配置的默认思考等级，用于会话尚未显式覆盖时在界面上展示实际生效档位。

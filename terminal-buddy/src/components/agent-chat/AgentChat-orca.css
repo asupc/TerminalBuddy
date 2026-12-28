@@ -357,7 +357,8 @@
   padding: 8px 10px 0;
 }
 
-.agent-composer-card .agent-input {
+.agent-composer-card .agent-input,
+.agent-composer-card .agent-composer-highlight {
   border: 0;
   border-radius: 14px 14px 0 0;
   background: transparent;
@@ -366,6 +367,10 @@
   max-height: 200px;
   font-size: 13px;
   line-height: 1.55;
+}
+
+.agent-composer-card .agent-composer-highlight {
+  max-height: none;
 }
 
 .agent-composer-card .agent-input:focus {
@@ -1695,7 +1700,8 @@
   font-size: inherit;
 }
 
-.agent-chat-page.native .agent-composer-card .agent-input {
+.agent-chat-page.native .agent-composer-card .agent-input,
+.agent-chat-page.native .agent-composer-card .agent-composer-highlight {
   font-size: calc(var(--native-chat-font-size, 14px) - 1px);
 }
 

@@ -46,12 +46,26 @@
 - `GET /api/notifications/decisions` 获取待决策快照；`POST /api/notifications/decisions/{id}/answer` 提交 `{answers}`。`/ws/notifications` 首帧为 `snapshot`（`decisions`），后续是 `event` 或 `heartbeat`，断线后以快照重新同步。见 [app_notification_handler.rs](../../terminal-buddy/src-tauri/src/web/handlers/app_notification_handler.rs)。
 - WebSocket 掉线不等于任务停止。Android 用前台连接与 WorkManager 补偿，诊断从 `notifications/AiTaskMonitorService.kt`、`AiTaskSyncWorker.kt`、`AiNotificationDiagnostics.kt` 入手。
 
+## 输入框中的 Agent 配置
+
+桌面、手机完整网页和 Android 原生对话均可点击 Agent 提及或输入框中的 Agent 配置按钮，选择执行方式、供应商和模型；子任务的思考档位按供应商目录提供的可用档位展示。每个引擎在一条消息内共用一份配置，多个不同引擎独立设置。配置跟随草稿，切换会话不丢失；删除提及或手动改写模型时清理失效绑定。
+
+- **交接**仅适用于行首单个 Agent；从配置面板明确选择默认项时使用该引擎/供应商默认配置，不回填旧线程曾使用的模型。未显式配置的旧式行首提及仍兼容原有的选择恢复规则。
+- **派发**保留主会话。客户端随消息提交结构化 `agentSelections`，后端在接纳消息前校验并固定供应商、模型和思考档位，不能仅靠提示词表达选择。`tb_capabilities` 返回当前消息的 `requestedTargets`；`tb_delegate_task` 可省略这些字段以使用用户选择，但不得替换为其他引擎、供应商、模型或档位。无绑定的旧客户端保持原有行为。
+- 配置按请求隔离并随排队落盘，插话/出队后才成为当前执行配置；失败重试按请求标识去重。编辑队列正文保留已选配置，删除队列项清理绑定。合并排队消息时，同一引擎配置冲突会拒绝合并，原队列不变，可分别发送。
+- 未指定供应商时优先目录中的默认项，再取该引擎第一项；Claude/Codex 未指定模型时使用所选供应商首个默认模型，Antigravity 留空交给 ACP 默认。已删除/停用的显式选择报错，不自动改用其他供应商。
+
+结构权威：[Rust 消息类型](../../terminal-buddy/src-tauri/src/models/ai_chat.rs)、[派发选择校验](../../terminal-buddy/src-tauri/src/services/ai_chat_service/agent_selection.rs)、[React 输入配置](../../terminal-buddy/src/components/agent-chat/AgentSelectionEditor.tsx)、[Android 输入配置](../../android/app/src/main/java/com/terminalbuddy/android/ui/AiAgentSelectionEditor.kt)。
+
 ## 回归测试
 
 原生 Agent 的范围以服务端目录为准，目前为 Claude、Codex、Antigravity。验证分两层，不能用协议夹具代替真实模型调用：
 
 - `src-tauri/src/services/ai_chat_service/` 的测试覆盖结构化事件、预热/恢复、用量与任务投影，以及三种 Agent 共用的排队、去重、编辑/删除队列、插话、审批答复、停止/强制结束、旧 worker 隔离、权限归属、重启恢复、Plan 模式、清空上下文和分叉/回溯的数据投影。分叉/回溯的投影测试不等于验证模型侧上下文或 Git 文件恢复。
 - `scripts/test-native-ai-session.mjs` 验证三种 Agent 的前端命令参数和流式消息合并（旧版本丢弃、重复帧、正文保留、尾部与非尾部消息更新）；配合现有 `test-session-history.mjs`、`test-subagent-drawer.mjs`、`test-tool-grouping.mjs` 等脚本使用。
+- `scripts/test-agent-selection.mjs` 验证配置词元、交接/派发切换、同名模型的供应商隔离、多引擎独立配置与手动编辑失效；Android 的 `AiAgentSelectionTest` 验证相同语义和 JSON 兼容。
+- `scripts/test-native-composer-boundaries.mjs` 覆盖输入中富标签的无损展示、Shift+Enter 列表续号、中文组合输入和快捷键优先级，以及带空格/括号/引号的文件引用、空附件、嵌套代码围栏与编辑回填。可选执行 `python scripts/test-native-composer-browser.py`（需本机 Python Playwright 与 Chromium），用隔离夹具验证真实浏览器的窄屏折行、滚动同步、组合输入与高对比度显示；不连接后端、不调用模型。
+- `src-tauri/src/services/ai_chat_service/cli_launch_tests.rs` 用本地子进程夹具验证 Windows `.exe` / `.cmd` / `.bat` 启动、特殊路径与参数、消息经 stdin/JSON 无损传递，以及 UTF-8/GBK 错误输出的分块读取与有界截断；不启动真实 Agent CLI。
 - `scripts/smoke-ai-session-sync.mjs` 使用同样的本机隔离服务和密码文件，只需 `--url`、`--username`、`--workspace`、`--password-file` 参数；通过 Plan 模式生成消息后回溯，验证被动 WS 客户端无需重连即可删除旧消息并与完整快照一致，不启动 CLI、不消耗模型额度。
 - `scripts/smoke-ai-chat.mjs` 是显式启用的真实 HTTP/WS 联调：预热后首条消息、请求去重、精简响应、流式增量、断线继续执行、重连完整快照、强制结束后新 worker 恢复上下文、普通中断、删除和 404。脚本使用随机标记检验模型是否保留上下文，同时只读隔离数据目录中的会话文件，确认原生 thread ID 保持不变且没有经 HTTP 泄漏。它不点击桌面或 Android 界面，不验证所有模型/账号组合，也不发起真实工具审批、子代理任务或 Git 文件回滚。
 

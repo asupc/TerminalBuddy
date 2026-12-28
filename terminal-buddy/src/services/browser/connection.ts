@@ -7,6 +7,8 @@ const callbacks = new Map<string, Set<EventCallback>>();
 let token = localStorage.getItem('terminalBuddy.webToken') ?? '';
 let eventSocket: WebSocket | null = null;
 let retry: ReturnType<typeof setTimeout> | undefined;
+let retryDelayMs = 1500;
+const MAX_EVENT_RETRY_MS = 15000;
 export let serverPlatform = 'windows';
 export let windowsBuildNumber: number | null = null;
 export let dockerRuntime = false;
@@ -22,9 +24,15 @@ export function setToken(value: string): void {
   if (value) localStorage.setItem('terminalBuddy.webToken', value);
   else localStorage.removeItem('terminalBuddy.webToken');
   clearTimeout(retry);
+  retryDelayMs = 1500;
   const previous = eventSocket;
   eventSocket = null;
-  previous?.close();
+  if (previous) {
+    previous.onopen = null;
+    previous.onmessage = null;
+    previous.onclose = null;
+    previous.close();
+  }
 }
 
 // 免密快速访问：URL 带 ?token=<jwt> 时（PC 端生成的二维码 / 快捷链接携带）直接
@@ -75,10 +83,13 @@ function connectEvents(): void {
   // 只有连接（重新）建立时才可能是服务端/容器重启，页签恢复只认这个信号；
   // 终端增删引发的 web-resync 只做对账，否则关闭最后一个会话会立刻把它重建出来。
   socket.onopen = () => {
+    if (eventSocket !== socket) return;
+    retryDelayMs = 1500;
     emitLocal('web-connected', null);
     emitLocal('web-resync', null);
   };
   socket.onmessage = event => {
+    if (eventSocket !== socket) return;
     try {
       const message = JSON.parse(String(event.data)) as { event: string; payload: unknown };
       // 尺寸事件由终端自己的 WS 按输出顺序投递，避免跨连接迟到的事件抢回宽度。
@@ -89,7 +100,11 @@ function connectEvents(): void {
   socket.onclose = () => {
     if (eventSocket !== socket) return;
     eventSocket = null;
-    if (token && callbacks.size) retry = setTimeout(connectEvents, 1500);
+    if (token && callbacks.size) {
+      const delay = retryDelayMs;
+      retryDelayMs = Math.min(MAX_EVENT_RETRY_MS, retryDelayMs * 2);
+      retry = setTimeout(connectEvents, delay);
+    }
   };
 }
 

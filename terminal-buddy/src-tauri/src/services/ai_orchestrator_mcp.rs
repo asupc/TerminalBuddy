@@ -17,7 +17,7 @@ pub const MAX_DELEGATION_DEPTH: u32 = 2;
 pub const WAKE_INLINE_MAX_BYTES: usize = 16_000;
 
 /// 精简编排指令模板（< 1,800 UTF-8 字节，远低于 Codex developer_instructions 上限）。
-pub const TB_ORCHESTRATION_INSTRUCTIONS: &str = "你是多引擎编排主控。普通单引擎编码无需编排工具；同引擎轻量探索用原生子代理。\n用户用 agent:<引擎>(/<模型>)? 或点名 Claude / Codex / Antigravity 执行阶段任务时：\n1. 本会话首次派发前先调 tb_capabilities 确认可用模型，禁止静默换引擎或编造模型。\n2. 调 tb_delegate_task 派发，task 须自包含（子会话不继承父历史，写清目标、方案、涉及文件与验收标准），默认 mode=\"async\"。\n3. 严禁轮询 tb_task_status 或 sleep 等待；按返回 next 直接结束本回合，子任务完成后系统会自动唤醒本会话。\n4. 审核用 role=\"review\" 新建任务；让原实施子会话返工用 tb_session_send 向 childSessionId 续发。\n5. 若你已是委托子会话，专注完成当前任务，不得再次派发子任务（深度限制会自动拦截）。";
+pub const TB_ORCHESTRATION_INSTRUCTIONS: &str = "你是多引擎编排主控。普通单引擎编码无需编排工具；同引擎轻量探索用原生子代理。\n用户用 agent:<引擎>(/<模型>)? 或点名 Claude / Codex / Antigravity 执行阶段任务时：\n1. 每次派发前先调 tb_capabilities，严格遵守 requestedTargets 中用户固定的引擎、供应商、模型和思考强度，禁止替换；未指定时按可用目录选择。\n2. 调 tb_delegate_task 派发，task 须自包含（子会话不继承父历史，写清目标、方案、涉及文件与验收标准），默认 mode=\"async\"。\n3. 严禁轮询 tb_task_status 或 sleep 等待；按返回 next 直接结束本回合，子任务完成后系统会自动唤醒本会话。\n4. 审核用 role=\"review\" 新建任务；让原实施子会话返工用 tb_session_send 向 childSessionId 续发。\n5. 若你已是委托子会话，专注完成当前任务，不得再次派发子任务（深度限制会自动拦截）。";
 
 static MCP_PORT: AtomicU16 = AtomicU16::new(0);
 
@@ -126,6 +126,9 @@ pub fn assert_non_escalating(
     }
     let parent_rank = permission_rank(parent_permission_mode);
     if let Some(req) = requested_permission_mode.map(str::trim).filter(|s| !s.is_empty()) {
+        if !matches!(req, "default" | "acceptEdits" | "auto" | "bypassPermissions") {
+            return Err(format!("不支持的子任务权限模式：{req}（仅允许 default / acceptEdits / auto / bypassPermissions）"));
+        }
         if permission_rank(Some(req)) > parent_rank {
             return Err(format!("子任务权限模式 {req} 高于父会话权限，已拒绝提权派发"));
         }
@@ -345,7 +348,7 @@ pub fn execute_tool(grant: &McpSessionGrant, name: &str, args: &Value) -> (Value
                     })
                 })
                 .collect();
-            ok_tool(json!({ "providers": providers }))
+            ok_tool(json!({ "providers": providers, "requestedTargets": crate::services::ai_chat_service::requested_agent_selections(&grant.session_id, &grant.owner).unwrap_or_default() }))
         }
         "tb_delegate_task" => handle_delegate_task(grant, args),
         "tb_task_status" => {
@@ -425,8 +428,12 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
         "wait" => "wait",
         _ => "async",
     };
-    let provider_id = target["providerId"].as_str().unwrap_or("");
-    let model = target["model"].as_str().unwrap_or("");
+    let requested = match crate::services::ai_chat_service::requested_agent_selections(&grant.session_id, &grant.owner) {
+        Ok(items) => items, Err(e) => return err_tool("session_unavailable", e),
+    };
+    let (provider_id, model, bound_effort) = match crate::services::ai_chat_service::enforce_agent_selection(
+        &requested, &agent, target["providerId"].as_str().unwrap_or(""), target["model"].as_str().unwrap_or(""), target["reasoningEffort"].as_str(),
+    ) { Ok(value) => value, Err(e) => return err_tool("target_selection_mismatch", e) };
     let permission_mode = args["permissionMode"].as_str();
 
     let parent = match crate::services::ai_chat_service::delegated_session_core(&grant.session_id, &grant.owner) {
@@ -438,9 +445,16 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
         Err(e) => return err_tool("permission_escalation_forbidden", e),
     };
     let (resolved_provider_id, resolved_model) = match crate::services::ai_chat_service::resolve_handoff_selection(
-        &agent, provider_id, model, None,
+        &agent, &provider_id, &model, None,
     ) {
-        Ok((pid, model_opt, _)) => (pid, model_opt),
+        Ok((pid, model_opt, _)) => {
+            let canonical = crate::services::ai_catalog_service::selection(&agent, Some(&pid), model_opt.as_deref())
+                .ok()
+                .flatten()
+                .map(|(id, _)| id)
+                .unwrap_or(pid);
+            (canonical, model_opt)
+        }
         Err(e) => return err_tool("target_unavailable", e),
     };
     let client_request_id = args["clientRequestId"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
@@ -457,14 +471,10 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
         }
     }
 
-    // 账号级并发限流保护（默认每个供应商最多 3 个同时运行的委托子会话）。
+    // 账号级并发限流保护（默认每个供应商最多 3 个同时运行的委托子会话），在 create_lock 内原子校验。
     let max_concurrency: usize = std::env::var("TERMINAL_BUDDY_DELEGATE_MAX_CONCURRENCY")
         .ok().and_then(|v| v.parse().ok()).filter(|n| *n >= 1).unwrap_or(3);
-    let active_count = crate::services::ai_chat_service::count_active_delegated_for_provider(&grant.owner, &agent, &resolved_provider_id);
-    if active_count >= max_concurrency {
-        return err_tool("delegation_concurrency_limit", format!("该引擎供应商同时运行的委托子任务已达上限（{max_concurrency}），请稍后重试或改用其他供应商"));
-    }
-    let effort = target["reasoningEffort"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let effort = bound_effort.filter(|s| !s.trim().is_empty());
 
     let created = match crate::services::ai_chat_service::create_delegated_child(
         &grant.owner,
@@ -481,9 +491,13 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
             permission_mode: requested_perm,
             use_worktree: isolation == "worktree",
             client_request_id,
+            max_concurrency: Some(max_concurrency),
         },
     ) {
         Ok(v) => v,
+        Err(e) if e.starts_with("CONCURRENCY_LIMIT:") => {
+            return err_tool("delegation_concurrency_limit", e.trim_start_matches("CONCURRENCY_LIMIT:").to_string());
+        }
         Err(e) => return err_tool("delegate_create_failed", e),
     };
     let (task_id, child_id) = (created.0, created.1);
@@ -561,8 +575,18 @@ fn handle_session_read(grant: &McpSessionGrant, args: &Value) -> (Value, bool) {
     };
     let norm = |p: &str| crate::services::PathService::normalize_child_process_path_str(p);
     let same_project = norm(&target.project_path) == norm(&grant.project_path);
-    let same_lineage = target.delegated_from.as_ref().is_some_and(|o| o.parent_session_id == grant.session_id)
-        || session_id == grant.session_id;
+    let mut same_lineage = session_id == grant.session_id;
+    if !same_lineage {
+        let mut cursor = target.delegated_from.as_ref().map(|o| o.parent_session_id.clone());
+        for _ in 0..=MAX_DELEGATION_DEPTH {
+            let Some(pid) = cursor else { break; };
+            if pid == grant.session_id {
+                same_lineage = true;
+                break;
+            }
+            cursor = crate::services::ai_chat_service::delegated_parent_id_of(&pid, &grant.owner).ok().flatten();
+        }
+    }
     if !same_project && !same_lineage {
         return err_tool("session_forbidden", "仅允许读取同一项目目录或同一委托谱系下的会话");
     }
@@ -570,7 +594,7 @@ fn handle_session_read(grant: &McpSessionGrant, args: &Value) -> (Value, bool) {
         Ok(v) => v,
         Err(e) => return err_tool("read_failed", e),
     };
-    // 单条正文截断 4,000 字符，且整体序列化严格控制在 8,000 字节以内。
+    // 单条正文截断 4,000 字符，且整体序列化严格控制在 8,000 字节以内；仅剩 1 条时按字符缩减而非弹出空数组。
     let mut items: Vec<Value> = messages.into_iter().map(|m| json!({
         "role": m.role,
         "text": truncate_chars(&m.text, 4_000),
@@ -579,7 +603,15 @@ fn handle_session_read(grant: &McpSessionGrant, args: &Value) -> (Value, bool) {
     loop {
         let bytes = serde_json::to_vec(&json!({ "sessionId": session_id, "total": total, "messages": items })).map(|v| v.len()).unwrap_or(0);
         if bytes < 7_800 || items.is_empty() { break; }
-        items.pop();
+        if items.len() > 1 {
+            items.pop();
+        } else {
+            let cur_text = items[0]["text"].as_str().unwrap_or("");
+            let cur_chars = cur_text.chars().count();
+            if cur_chars <= 64 { break; }
+            let next_chars = (cur_chars * 2) / 3;
+            items[0]["text"] = json!(truncate_chars(cur_text, next_chars));
+        }
     }
     ok_tool(json!({ "sessionId": session_id, "total": total, "messages": items }))
 }
@@ -598,21 +630,27 @@ fn handle_session_send(grant: &McpSessionGrant, args: &Value) -> (Value, bool) {
         return err_tool("session_forbidden", "仅允许向当前父会话派生的委托子会话续发指令");
     };
     let task_id = origin.task_id.clone();
-    if let Err(e) = crate::services::ai_chat_service::delegate_rearm_wake(session_id, &grant.owner) {
-        return err_tool("rearm_failed", e);
+    if child.status == "approval" || !child.approvals.is_empty() {
+        return err_tool("child_waiting_approval", "子会话当前正在等待用户审批或结构化提问作答，普通续发消息无法解除审批阻塞；请提醒用户在顶部看板或抽屉内点击「去审批」处理。");
     }
+    // 必须先 send() 让子会话进入 running 态，再重新打开 result_acked=false，避免旧 idle 态立刻误唤醒父会话。
     match crate::services::ai_chat_service::send(session_id, &grant.owner, crate::models::ai_chat::SendAiMessage {
         text: text.to_string(),
         request_id: Uuid::new_v4().to_string(),
         steer: true,
         images: Vec::new(),
-        target_handoff: None,
+        target_handoff: None, agent_selections: Vec::new(),
     }) {
-        Ok(snap) => ok_tool(json!({
-            "taskId": task_id,
-            "status": snap.status,
-            "next": "已发送续跑指令并重新挂载完成唤醒，完成后将自动唤醒本会话，请勿轮询。",
-        })),
+        Ok(snap) => {
+            if let Err(e) = crate::services::ai_chat_service::delegate_rearm_wake(session_id, &grant.owner) {
+                return err_tool("rearm_failed", e);
+            }
+            ok_tool(json!({
+                "taskId": task_id,
+                "status": snap.status,
+                "next": "已发送续跑指令并重新挂载完成唤醒，完成后将自动唤醒本会话，请勿轮询。",
+            }))
+        }
         Err(e) => err_tool("send_failed", e),
     }
 }

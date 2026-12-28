@@ -201,7 +201,7 @@ fn cell() -> Cell {
         "model": null, "status": "running", "messages": [], "approvals": [], "error": null,
         "updatedAt": 0, "revision": 0,
     })).unwrap();
-    Cell { data: Mutex::new(data), control: Mutex::new(None), retire_after_turn: AtomicBool::new(false), summary: Mutex::default(), emitted: Mutex::default(), emit_gate: Mutex::default(), weak_self: OnceLock::new(), deleted: AtomicBool::new(false), last_access: AtomicU64::new(0), path: PathBuf::new() }
+    Cell { data: Mutex::new(data), control: Mutex::new(None), retire_after_turn: AtomicBool::new(false), summary: Mutex::default(), emitted: Mutex::default(), emit_gate: Mutex::default(), emit_serial: Mutex::new(()), weak_self: OnceLock::new(), deleted: AtomicBool::new(false), last_access: AtomicU64::new(0), path: PathBuf::new() }
 }
 struct SavedCell(Cell);
 impl SavedCell {
@@ -1489,7 +1489,7 @@ fn send_with_target_handoff_switches_atomically_and_rejects_when_busy() {
     }
     let busy_err = send(&id, owner, SendAiMessage {
         text: "执行".into(), request_id: Uuid::new_v4().to_string(), steer: false, images: Vec::new(),
-        target_handoff: Some(TurnHandoffTarget { agent: "antigravity".into(), provider_id: None, model: None }),
+        target_handoff: Some(TurnHandoffTarget { agent: "antigravity".into(), provider_id: None, model: None, use_default_selection: false }), agent_selections: Vec::new(),
     }).err().expect("运行中应拒绝交接");
     assert!(busy_err.contains("当前回合仍在运行"), "{busy_err}");
     assert_eq!(get(&id, owner).unwrap().provider, "claude");
@@ -1501,7 +1501,7 @@ fn send_with_target_handoff_switches_atomically_and_rejects_when_busy() {
     // 空闲：原子切换 + 正文投递。
     let sent = send(&id, owner, SendAiMessage {
         text: "按方案实施".into(), request_id: Uuid::new_v4().to_string(), steer: false, images: Vec::new(),
-        target_handoff: Some(TurnHandoffTarget { agent: "antigravity".into(), provider_id: None, model: None }),
+        target_handoff: Some(TurnHandoffTarget { agent: "antigravity".into(), provider_id: None, model: None, use_default_selection: false }), agent_selections: Vec::new(),
     }).unwrap();
     assert_eq!(sent.provider, "antigravity");
     assert!(sent.messages.iter().any(|m| m.role == "user" && m.text == "按方案实施"), "{:?}", sent.messages.iter().map(|m| (&m.role, &m.text)).collect::<Vec<_>>());

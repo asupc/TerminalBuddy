@@ -18,13 +18,13 @@ pub fn replay_page(agent: &str, session_id: &str, offset: usize, limit: usize) -
     }
 }
 
+static RESUME_HISTORY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 从 CLI 历史会话恢复为原生 AI 会话：绑定历史线程并预填最近消息，之后的发送
 /// 走各 Agent 已有的续接通道（Claude `--resume`、Codex `thread/resume`）。
 fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> Result<AiSession> {
-    // 恢复全程持锁（审查 M-16，对齐 codex 侧 RESUME_LOCK）：find_by_thread 与落盘
-    // 注册之间存在窗口，重复点击/双端同时恢复会各自新建一个绑定同一线程的会话。
-    static RESUME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = RESUME_LOCK.lock().map_err(|_| "历史会话恢复锁不可用")?;
+    // 恢复全程持锁：find_by_thread 与落盘注册之间存在窗口，重复点击/双端同时恢复会各自新建绑定同一线程的会话。
+    let _guard = RESUME_HISTORY_LOCK.lock().map_err(|_| "历史会话恢复锁不可用")?;
     let provider = input.provider.as_str();
     let initial_permission = normalize_permission_mode(input.permission_mode.as_deref())?;
     // 第一页只取元数据：标题、项目目录与消息总数均来自历史索引。
@@ -70,7 +70,8 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
                     data.messages = fresh;
                     // 消息被整段替换后按新历史回填清单，否则会留下上一版预填的幽灵条目。
                     data.todos = todos_from_messages(&data.messages);
-                    // 只落盘消息，不动 updated_at / revision / 标题，避免最近列表重排与在途实时流被打扰。
+                    // 保持 updated_at 不变以防最近列表重排，但递增 revision 使实时推送与条件读取能感知消息更新。
+                    data.revision = data.revision.saturating_add(1);
                     if persist_data(&cell, &data).is_err() { *data = before; }
                 }
             }
@@ -115,7 +116,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         status: "idle".into(), messages, approvals: Vec::new(), error: None,
         usage: Some(initial_usage), usage_checkpoint: None,
         created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
-        owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), pending_inputs: Vec::new(),
+        owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), agent_selection_requests: Default::default(), pending_inputs: Vec::new(),
         slash_catalog, todos, agents: Vec::new(), thinking: None, prompt_suggestion: None, compactions: 0, desktop_open: false, config_options: resume_config_options, queue_paused: false,
         plan_mode: input.plan_mode, permission_mode: initial_permission, pending_handoff_context: None, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false, };
     seed_context_window(&mut data);
@@ -240,8 +241,7 @@ fn history_messages(session_id: &str, history: &crate::models::session_history::
 pub fn resume_codex_history(owner: &str, session_id: &str, project_path: String, input: ResumeCodexHistory,
     history: crate::models::session_history::SessionReplayPage) -> Result<AiSession> {
     Uuid::parse_str(session_id).map_err(|_| "Codex 历史会话标识无效")?;
-    static RESUME_LOCK: Mutex<()> = Mutex::new(());
-    let _guard = RESUME_LOCK.lock().map_err(|_| "历史会话恢复锁不可用")?;
+    let _guard = RESUME_HISTORY_LOCK.lock().map_err(|_| "历史会话恢复锁不可用")?;
     let mut data = new_session(owner, CreateAiSession { provider: "codex".into(), provider_id: input.provider_id,
         project_path, model: input.model, reasoning_effort: input.reasoning_effort, resume_session_id: None,
         plan_mode: false, use_worktree: false, worktree_branch: None, permission_mode: None })?;
@@ -276,23 +276,26 @@ pub fn resume_codex_history(owner: &str, session_id: &str, project_path: String,
     save_new_session(data)
 }
 pub fn delete(id: &str, owner: &str) -> Result<()> {
-    cascade_stop_children_of(id, owner, true);
     let cell = load(id, owner)?;
-    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
-    let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-    if control.is_some() && !matches!(data.status.as_str(), "idle" | "forceStopped") {
-        return Err("会话正在执行，请先中断再删除".into());
+    {
+        let _cold_guard = cold_io_lock().lock().map_err(|_| "AI 会话状态不可用")?;
+        let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+        let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if control.is_some() && !matches!(data.status.as_str(), "idle" | "forceStopped") {
+            return Err("会话正在执行，请先中断再删除".into());
+        }
+        if let Some(ref wt) = data.worktree {
+            ensure_worktree_clean_and_remove(wt)?;
+        }
+        fs::remove_file(&cell.path).map_err(|e| format!("删除 AI 会话失败：{e}"))?;
+        cell.deleted.store(true, Ordering::Release);
+        // 空闲会话仍保留常驻 CLI 进程；删除时退出，但不能再执行普通收尾把文件写回来。
+        if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
+        drop(data);
+        registry().lock().map_err(|_| "AI 会话状态不可用")?.remove(&cell.path);
+        invalidate_meta_cache(&cell.path);
     }
-    if let Some(ref wt) = data.worktree {
-        ensure_worktree_clean_and_remove(wt)?;
-    }
-    fs::remove_file(&cell.path).map_err(|e| format!("删除 AI 会话失败：{e}"))?;
-    cell.deleted.store(true, Ordering::Release);
-    // 空闲会话仍保留常驻 CLI 进程；删除时退出，但不能再执行普通收尾把文件写回来。
-    if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
-    drop(data);
-    registry().lock().map_err(|_| "AI 会话状态不可用")?.remove(&cell.path);
-    invalidate_meta_cache(&cell.path);
+    cascade_stop_children_of(id, owner, true);
     if let Ok(mut changes) = session_change_registry().lock() {
         changes.remove(id);
     }
@@ -303,21 +306,28 @@ pub fn delete(id: &str, owner: &str) -> Result<()> {
 pub fn stop(id: &str, owner: &str) -> Result<()> {
     let cell = load(id, owner)?;
     let control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    let mut stopped = false;
     if let Some(worker) = control.as_ref() {
         {
             let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+            if !matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping") {
+                return Ok(());
+            }
             data.status = "stopping".into();
             settle_agents(&mut data, "stopped");
             usage::end_turn(&mut data);
             touch(&mut data);
+            stopped = true;
         }
         // 先置状态再杀进程，worker 收尾可优先看到中断原因；不等待队列消费或 stdin 写入。
         worker.signal.stop();
         let _ = worker.tx.send(Control::Stop);
     }
     drop(control);
-    emit_update(&cell);
-    cascade_stop_children_of(id, owner, false);
+    if stopped {
+        emit_update(&cell);
+        cascade_stop_children_of(id, owner, false);
+    }
     Ok(())
 }
 
@@ -344,6 +354,7 @@ pub fn force_stop_response(id: &str, owner: &str, compact: bool) -> Result<AiSes
     data.approvals.clear();
     data.pending_inputs.clear();
     data.queue_paused = false;
+    for item in data.messages.iter_mut() { item.tool_running = false; }
     data.status = "forceStopped".into();
     // 强制结束是用户主动确认的终态，不借用 error 字段，避免手机页显示成执行故障。
     data.error = None;
@@ -492,26 +503,57 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
         && data.provider_id.as_deref() == Some(to_provider.as_str());
     let is_idle_now = data.status == "idle" && data.pending_inputs.is_empty();
     let before = data.clone();
+    let mut agy_bg_refresh: Option<(String, Option<String>)> = None;
+    let mut agy_hot_config: Option<(String, String)> = None;
     if same_agy_account {
         if let Some(ref m) = model_opt {
             if let Some(opt) = data.config_options.iter_mut().find(|item| item.category.as_deref() == Some("model") || item.id == "model") {
                 opt.current_value = m.clone();
             }
+            let model_config_id = data.config_options.iter()
+                .find(|item| item.category.as_deref() == Some("model") || item.id == "model")
+                .map(|item| item.id.clone())
+                .unwrap_or_else(|| "model".into());
+            agy_hot_config = Some((model_config_id, m.clone()));
+        }
+    } else if data.provider == "antigravity" {
+        let (mut cached, needs_refresh) = cached_acp_config_options_with_status(Some(&to_provider));
+        align_model_config_options(&mut cached, model_opt.as_deref());
+        data.config_options = cached;
+        if needs_refresh {
+            agy_bg_refresh = Some((data.project_path.clone(), Some(to_provider.clone())));
+        }
+    }
+    push_model_switch_divider(&mut data, &before, Some(to_name.clone()), model_opt.clone());
+    data.provider_id = Some(to_provider);
+    data.provider_name = Some(to_name);
+    data.model = model_opt.clone();
+    let default_effort = super::ai_catalog_service::configured_default_effort(
+        &data.provider, data.provider_id.as_deref(), data.model.as_deref());
+    if data.provider == "codex" {
+        // 切换 Codex 供应商或模型后清空会话级推理档位覆盖，回落到新模型自身配置。
+        data.reasoning_effort = None;
+        data.config_options = vec![codex_reasoning_config_option(None, default_effort.as_deref())];
+    } else if data.provider == "claude" {
+        data.config_options = vec![claude_reasoning_config_option(data.reasoning_effort.as_deref(), default_effort.as_deref())];
+    }
+    clear_configured_window(&mut data);
+    seed_context_window(&mut data);
+    touch(&mut data);
+    if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    if same_agy_account {
+        if let Some((model_config_id, m)) = agy_hot_config {
             if let Some(worker) = control.as_ref() {
-                let model_config_id = data.config_options.iter()
-                    .find(|item| item.category.as_deref() == Some("model") || item.id == "model")
-                    .map(|item| item.id.clone())
-                    .unwrap_or_else(|| "model".into());
                 let _ = worker.tx.send(Control::SetConfigOption {
                     config_id: model_config_id,
-                    value: m.clone(),
+                    value: m,
                 });
             }
         }
     } else if same_claude_provider {
         // 同一 Claude 供应商内换模型：通过 set_model 控制请求热切，不杀掉常驻进程。
         // 若常驻进程不存在或热切换随后被 CLI 拒绝，由 worker 标记 retire_after_turn 回退重启。
-        let hot_value = model_opt.clone().unwrap_or_else(|| "default".into());
+        let hot_value = model_opt.unwrap_or_else(|| "default".into());
         let sent = control.as_ref().is_some_and(|worker| worker.tx.send(Control::SetConfigOption {
             config_id: "model".into(), value: hot_value,
         }).is_ok());
@@ -531,32 +573,6 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
         // 运行中允许修改配置，但不打断当前回合：标记当前回合结束后再退休旧进程，下一次新消息生效。
         cell.retire_after_turn.store(true, Ordering::Release);
     }
-    let mut agy_bg_refresh: Option<(String, Option<String>)> = None;
-    if data.provider == "antigravity" && !same_agy_account {
-        let (mut cached, needs_refresh) = cached_acp_config_options_with_status(Some(&to_provider));
-        align_model_config_options(&mut cached, model_opt.as_deref());
-        data.config_options = cached;
-        if needs_refresh {
-            agy_bg_refresh = Some((data.project_path.clone(), Some(to_provider.clone())));
-        }
-    }
-    push_model_switch_divider(&mut data, &before, Some(to_name.clone()), model_opt.clone());
-    data.provider_id = Some(to_provider);
-    data.provider_name = Some(to_name);
-    data.model = model_opt;
-    let default_effort = super::ai_catalog_service::configured_default_effort(
-        &data.provider, data.provider_id.as_deref(), data.model.as_deref());
-    if data.provider == "codex" {
-        // 切换 Codex 供应商或模型后清空会话级推理档位覆盖，回落到新模型自身配置。
-        data.reasoning_effort = None;
-        data.config_options = vec![codex_reasoning_config_option(None, default_effort.as_deref())];
-    } else if data.provider == "claude" {
-        data.config_options = vec![claude_reasoning_config_option(data.reasoning_effort.as_deref(), default_effort.as_deref())];
-    }
-    clear_configured_window(&mut data);
-    seed_context_window(&mut data);
-    touch(&mut data);
-    if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
     let snapshot = data.clone();
     drop(data);
     drop(control);
@@ -856,21 +872,22 @@ pub fn answer(id: &str, owner: &str, input: AnswerAiApproval) -> Result<()> {
         pending.clone()
     };
     let receipt = build_approval_receipt(&pending, &input);
-    let mode_override = input.mode_override.clone();
-    if input.decision == "accept" {
-        if let Some(mode) = mode_override.as_deref().map(str::trim).filter(|m| approval::is_valid_permission_mode_value(m)) {
-            let mode = mode.to_string();
-            update(&cell, |data| {
-                if mode == "plan" { data.plan_mode = true; }
-                else { data.plan_mode = false; data.permission_mode = Some(mode); }
-            });
-        }
-    }
+    let mode_override = if input.decision == "accept" {
+        input.mode_override.as_deref().map(str::trim)
+            .filter(|m| approval::is_valid_permission_mode_value(m))
+            .map(str::to_string)
+    } else {
+        None
+    };
     if pending.method == approval::CLAUDE_HOOK_METHOD {
         if input.decision == "accept" {
             super::ClaudeHookService::answer_all(&input.approval_id, approval::claude_hook_answers(&pending, &input)?)?;
         } else { super::ClaudeHookService::decline(&input.approval_id)?; }
         update(&cell, |data| {
+            if let Some(mode) = mode_override {
+                if mode == "plan" { data.plan_mode = true; }
+                else { data.plan_mode = false; data.permission_mode = Some(mode); }
+            }
             data.approvals.retain(|item| item.id != input.approval_id);
             append_approval_receipt(data, receipt);
             if data.status == "approval" && data.approvals.is_empty() { data.status = "running".into(); }
@@ -880,7 +897,13 @@ pub fn answer(id: &str, owner: &str, input: AnswerAiApproval) -> Result<()> {
     let result = cell.control.lock().map_err(|_| "AI 会话状态不可用")?.as_ref().ok_or("执行已经结束")?
         .tx.send(Control::Approval(input)).map_err(|_| "执行已经结束".to_string());
     if result.is_ok() {
-        update(&cell, |data| append_approval_receipt(data, receipt));
+        update(&cell, |data| {
+            if let Some(mode) = mode_override {
+                if mode == "plan" { data.plan_mode = true; }
+                else { data.plan_mode = false; data.permission_mode = Some(mode); }
+            }
+            append_approval_receipt(data, receipt);
+        });
     }
     result
 }
@@ -966,13 +989,11 @@ fn codex_user_input(text: &str, images: &[AiImage]) -> Value {
 }
 
 /// 安卓显式请求精简确认；旧客户端继续接收完整会话。
-pub fn send_result(id: &str, owner: &str, mut input: SendAiMessage, compact: bool) -> Result<SendAiMessageResult> {
-    if let Some(target) = input.target_handoff.take() {
-        apply_turn_handoff(id, owner, &target)?;
-    }
+pub fn send_result(id: &str, owner: &str, input: SendAiMessage, compact: bool) -> Result<SendAiMessageResult> {
+    if input.target_handoff.is_some() && !input.agent_selections.is_empty() { return Err("同一条消息不能同时交接和配置派发目标".into()); }
     let cell = load(id, owner)?;
     let request_id = input.request_id.clone();
-    let outcome = send_locked(&cell, input, compact);
+    let outcome = send_locked(id, owner, &cell, input, compact);
     emit_update(&cell);
     outcome.map(|session| SendAiMessageResult { session, request_id })
 }
@@ -988,6 +1009,7 @@ pub fn warmup(id: &str, owner: &str) -> Result<()> {
     if !matches!(data.provider.as_str(), "claude" | "codex" | "antigravity")
         || data.status != "idle"
         || !data.pending_inputs.is_empty()
+        || data.pending_handoff_context.is_some()
     {
         return Ok(());
     }
@@ -1006,40 +1028,49 @@ fn apply_turn_handoff(id: &str, owner: &str, target: &TurnHandoffTarget) -> Resu
     drop(cell);
     let provider_id = target.provider_id.as_deref().unwrap_or("");
     let model = target.model.as_deref().unwrap_or("");
-    handoff_provider(id, owner, &target.agent, provider_id, model)?;
+    handoff_provider_configured(id, owner, &target.agent, provider_id, model, !target.use_default_selection)?;
     Ok(())
 }
 
 /// 兼容桌面 Tauri 命令与旧调用方：返回完整快照的既有语义不变。
-pub fn send(id: &str, owner: &str, mut input: SendAiMessage) -> Result<AiSession> {
-    if let Some(target) = input.target_handoff.take() {
-        apply_turn_handoff(id, owner, &target)?;
-    }
+pub fn send(id: &str, owner: &str, input: SendAiMessage) -> Result<AiSession> {
+    if input.target_handoff.is_some() && !input.agent_selections.is_empty() { return Err("同一条消息不能同时交接和配置派发目标".into()); }
     let cell = load(id, owner)?;
-    let outcome = send_locked(&cell, input, false);
+    let outcome = send_locked(id, owner, &cell, input, false);
     emit_update(&cell);
     outcome
 }
-fn send_locked(cell: &Arc<Cell>, input: SendAiMessage, compact: bool) -> Result<AiSession> {
-    let SendAiMessage { text, request_id, steer, images: draft_images, .. } = input;
+fn send_locked(id: &str, owner: &str, cell: &Arc<Cell>, input: SendAiMessage, compact: bool) -> Result<AiSession> {
+    let SendAiMessage { text, request_id, steer, agent_selections, images: draft_images, target_handoff } = input;
     if text.trim().is_empty() && draft_images.is_empty() { return Err("消息不能为空".into()); }
     Uuid::parse_str(&request_id).map_err(|_| "消息请求标识无效")?;
+    // 幂等检查必须在 target_handoff 之前执行，避免网络重试二次交接或在运行态误报拒绝。
+    {
+        let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if !cell.path.is_file() { return Err("AI 会话不存在".into()); }
+        if data.request_ids.contains(&request_id) { return Ok(response_snapshot(&data, compact)); }
+    }
+    let agent_selections = normalize_agent_selections(agent_selections)?;
+    // 先校验并落盘图片，避免无效输入已触发不可回滚交接。
+    let images = save_send_images(&draft_images)?;
+    if let Some(target) = target_handoff {
+        apply_turn_handoff(id, owner, &target)?;
+    }
     let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
     let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
     if !cell.path.is_file() { return Err("AI 会话不存在".into()); }
     if data.request_ids.contains(&request_id) { return Ok(response_snapshot(&data, compact)); }
-    // 幂等检查通过后再落盘，重试同一请求不会重复写文件。
-    let images = save_send_images(&draft_images)?;
     // 原生插话，或会话空闲且没有排队消息时，直接把消息交给当前 CLI 进程。
     // 插话由 CLI 自己决定在合适节点消费；排队则等当前回合任务完全结束后再写入同一个进程。
     let idle_delivery = matches!(data.status.as_str(), "idle" | "forceStopped") && data.pending_inputs.is_empty();
     if let Some(worker) = control.as_ref().filter(|_| data.status != "stopping" && (steer || idle_delivery)) {
         // forceStopped 只是给客户端看的终止结果；旧 worker 已被摘除，这里不会命中。
-        return deliver_now(&cell, &mut data, &worker.tx, request_id, text, images, compact);
+        return deliver_now(&cell, &mut data, &worker.tx, request_id, text, images, agent_selections, compact);
     }
     if control.is_some() {
         // 执行期间只入队，当前回合结束后由 worker 直接写入同一个 CLI 进程，不需要 --resume。
         let before = data.clone();
+        bind_agent_selections(&mut data, &request_id, agent_selections);
         data.request_ids.push(request_id.clone());
         data.pending_inputs.push(PendingInput { text, request_id, images });
         touch(&mut data);
@@ -1048,6 +1079,7 @@ fn send_locked(cell: &Arc<Cell>, input: SendAiMessage, compact: bool) -> Result<
         return Ok(snapshot);
     }
     let before = data.clone();
+    bind_agent_selections(&mut data, &request_id, agent_selections);
     data.request_ids.push(request_id.clone());
     // 新消息进队尾，先启动队首：中断/出错后保留的排队消息仍按用户发送顺序执行。
     data.pending_inputs.push(PendingInput { text, request_id, images });
@@ -1131,9 +1163,11 @@ fn flush_all_locked(cell: &Arc<Cell>, compact: bool) -> Result<AiSession> {
     if !cell.path.is_file() { return Err("AI 会话不存在".into()); }
     if data.status == "stopping" || data.status == "forceStopped" { return Err("请发送新消息后再操作排队消息".into()); }
     if data.pending_inputs.is_empty() { return Err("没有排队中的消息".into()); }
+    let selections = merged_agent_selections(&data)?;
     let before = data.clone();
     let drained: Vec<PendingInput> = data.pending_inputs.drain(..).collect();
     let request_id = if drained.len() == 1 { drained[0].request_id.clone() } else { Uuid::new_v4().to_string() };
+    bind_agent_selections(&mut data, &request_id, selections);
     let text = drained.iter()
         .map(|item| item.text.trim())
         .filter(|s| !s.is_empty())
@@ -1171,12 +1205,22 @@ fn flush_all_locked(cell: &Arc<Cell>, compact: bool) -> Result<AiSession> {
 /// 直接交付给运行中的 CLI：消息立即进入聊天记录并置为执行中，
 /// 由 worker 决定是插话到当前回合还是开始新回合。
 fn deliver_now(cell: &Cell, data: &mut AiSession, control: &mpsc::Sender<Control>,
-    request_id: String, text: String, images: Vec<AiImage>, compact: bool) -> Result<AiSession> {
+    request_id: String, text: String, images: Vec<AiImage>, agent_selections: Vec<AgentSelection>, compact: bool) -> Result<AiSession> {
     let before = data.clone();
+    let new_turn = matches!(data.status.as_str(), "idle" | "forceStopped");
+    bind_agent_selections(data, &request_id, agent_selections);
+    let wire_text = if new_turn {
+        match data.pending_handoff_context.take() {
+            Some(ctx) => format!("{ctx}\n\n---\n\n{text}"),
+            None => text.clone(),
+        }
+    } else {
+        text.clone()
+    };
     accept_input(data, &request_id, &text, &images);
     let snapshot = response_snapshot(data, compact);
     if let Err(error) = persist_data(cell, data) { *data = before; return Err(error); }
-    if control.send(Control::Message { text, request_id, images }).is_err() {
+    if control.send(Control::Message { text: wire_text, request_id, images }).is_err() {
         *data = before;
         persist_data(cell, data)?;
         return Err("服务端进程已退出，请再次发送消息".into());
@@ -1194,12 +1238,31 @@ fn input_title(text: &str, images: &[AiImage]) -> String {
 fn accept_input(data: &mut AiSession, request_id: &str, text: &str, images: &[AiImage]) {
     // 空闲态直达的消息开启新回合：上一轮的任务清单与子代理不再适用，清空以免残留。
     // forceStopped 只是给客户端看的终止结果，下一条消息仍开启新的续接回合。
-    let new_turn = matches!(data.status.as_str(), "idle" | "forceStopped");
+    let new_turn = matches!(data.status.as_str(), "idle" | "forceStopped" | "interrupted" | "error");
     if !data.request_ids.iter().any(|id| id == request_id) { data.request_ids.push(request_id.to_string()); }
+    if new_turn {
+        if let Some(tree_hash) = capture_git_tree_checkpoint(&data.project_path) {
+            if data.turn_checkpoints.len() >= 50 {
+                if let Some(oldest_key) = data.turn_checkpoints.keys().next().cloned() {
+                    data.turn_checkpoints.remove(&oldest_key);
+                }
+            }
+            data.turn_checkpoints.insert(request_id.to_string(), tree_hash);
+        }
+    }
     data.messages.push(AiMessage { tool_running: false, id: request_id.to_string(), role: "user".into(), text: text.into(),
         created_at: chrono::Utc::now().timestamp_millis(), skill_name: None, model_switch: None, subagent_key: None, subagent: None,
         images: images.to_vec(), todo: false, system_notice: None, agent_provider: None, });
-    if new_turn { reset_todos_for_new_turn(&mut data.todos); data.agents.retain(|a| a.origin.as_deref() == Some("delegated")); }
+    if new_turn {
+        reset_todos_for_new_turn(&mut data.todos);
+        data.agents.retain(|a| a.origin.as_deref() == Some("delegated"));
+        data.thinking = None;
+        data.prompt_suggestion = None;
+        data.result_revision = 0;
+        data.queue_paused = false;
+    } else {
+        data.prompt_suggestion = None;
+    }
     if data.title == "新对话" { data.title = input_title(text, images); }
     // 等待确认时保留 approval 状态，让决策卡片继续显示；其余情况视为执行中。
     if data.approvals.is_empty() { data.status = "running".into(); }
@@ -1242,6 +1305,7 @@ fn change_pending_input_with_response(cell: &Cell, request_id: &str, text: Optio
         Some(text) => data.pending_inputs[index].text = text,
         None => {
             data.pending_inputs.remove(index);
+            data.agent_selection_requests.remove(request_id);
             if data.pending_inputs.is_empty() {
                 data.queue_paused = false;
             }
@@ -1308,7 +1372,7 @@ fn create_session_worktree(project_path: &str, session_id: &str, requested_branc
         })
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("tb/{short_id}"));
-    let wt_root = PathBuf::from(&origin_repo).join(".terminal-buddy").join("worktrees");
+    let wt_root = PathBuf::from(project_path).join(".terminal-buddy").join("worktrees");
     fs::create_dir_all(&wt_root).map_err(|e| format!("创建 worktree 目录失败：{e}"))?;
     let wt_path = wt_root.join(&short_id);
     let wt_path_str = PathService::normalize_child_process_path_str(&wt_path.to_string_lossy());
@@ -1356,6 +1420,27 @@ fn ensure_worktree_clean_and_remove(wt: &AiWorktreeInfo) -> Result<()> {
     Ok(())
 }
 
+/// 推导 Claude 热切有效权限模式：沿用全局默认（None）时解析全局基础命令，若无法无损热切则返回 None 走退休重建。
+fn claude_effective_hot_permission_mode(permission_mode: Option<&str>) -> Option<String> {
+    if let Some(mode) = permission_mode {
+        return Some(mode.to_string());
+    }
+    let perms = super::ai_permission_service::for_agent("claude").ok()?;
+    let has_tool_filter = perms.claude_args.iter().any(|arg| {
+        matches!(arg.as_str(), "--allowedTools" | "--allowed-tools" | "--disallowedTools" | "--disallowed-tools" | "--tools")
+    });
+    if has_tool_filter {
+        return None;
+    }
+    if let Some(mode) = perms.claude_args.windows(2).rfind(|pair| pair[0] == "--permission-mode").map(|pair| pair[1].as_str()) {
+        return Some(mode.to_string());
+    }
+    if perms.claude_bypasses_permissions() {
+        return Some("bypassPermissions".into());
+    }
+    Some("default".into())
+}
+
 /// 切换会话 Plan 只读规划模式：ACP 会话尝试热切 mode 配置项；Claude/Codex 空闲时退休常驻进程并在下轮生效。
 pub fn set_plan_mode(id: &str, owner: &str, enabled: bool) -> Result<AiSession> {
     let cell = load(id, owner)?;
@@ -1366,6 +1451,7 @@ pub fn set_plan_mode(id: &str, owner: &str, enabled: bool) -> Result<AiSession> 
     }
     let before = data.clone();
     data.plan_mode = enabled;
+    let mut agy_hot_config: Option<(String, String)> = None;
     if data.provider == "antigravity" {
         if let Some(opt) = data.config_options.iter_mut().find(|item| item.category.as_deref() == Some("mode") || item.id == "mode") {
             let target = opt.options.iter().find(|c| {
@@ -1374,32 +1460,9 @@ pub fn set_plan_mode(id: &str, owner: &str, enabled: bool) -> Result<AiSession> 
             }).map(|c| c.value.clone());
             if let Some(val) = target {
                 opt.current_value = val.clone();
-                let cfg_id = opt.id.clone();
-                if let Some(worker) = control.as_ref() {
-                    let _ = worker.tx.send(Control::SetConfigOption { config_id: cfg_id, value: val });
-                }
+                agy_hot_config = Some((opt.id.clone(), val));
             }
         }
-    } else if data.provider == "claude" {
-        let target_mode = if enabled { "plan".to_string() } else { data.permission_mode.clone().unwrap_or_else(|| "default".into()) };
-        let hot_sent = control.as_ref().is_some_and(|worker| worker.tx.send(Control::SetConfigOption {
-            config_id: "permission_mode".into(), value: target_mode,
-        }).is_ok());
-        if !hot_sent {
-            if matches!(data.status.as_str(), "idle" | "forceStopped") {
-                cell.retire_after_turn.store(false, Ordering::Release);
-                if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
-            } else {
-                cell.retire_after_turn.store(true, Ordering::Release);
-            }
-        }
-    } else if matches!(data.status.as_str(), "idle" | "forceStopped") {
-        cell.retire_after_turn.store(false, Ordering::Release);
-        if let Some(worker) = control.take() {
-            let _ = worker.tx.send(Control::Retire);
-        }
-    } else {
-        cell.retire_after_turn.store(true, Ordering::Release);
     }
     data.messages.push(AiMessage { tool_running: false,
         id: format!("sys-plan-{}", Uuid::new_v4()),
@@ -1417,6 +1480,35 @@ pub fn set_plan_mode(id: &str, owner: &str, enabled: bool) -> Result<AiSession> 
     });
     touch(&mut data);
     if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    if data.provider == "antigravity" {
+        if let Some((cfg_id, val)) = agy_hot_config {
+            if let Some(worker) = control.as_ref() {
+                let _ = worker.tx.send(Control::SetConfigOption { config_id: cfg_id, value: val });
+            }
+        }
+    } else if data.provider == "claude" {
+        let hot_target = if enabled { Some("plan".to_string()) } else { claude_effective_hot_permission_mode(data.permission_mode.as_deref()) };
+        let hot_sent = hot_target.is_some_and(|target_mode| {
+            control.as_ref().is_some_and(|worker| worker.tx.send(Control::SetConfigOption {
+                config_id: "permission_mode".into(), value: target_mode,
+            }).is_ok())
+        });
+        if !hot_sent {
+            if matches!(data.status.as_str(), "idle" | "forceStopped") {
+                cell.retire_after_turn.store(false, Ordering::Release);
+                if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
+            } else {
+                cell.retire_after_turn.store(true, Ordering::Release);
+            }
+        }
+    } else if matches!(data.status.as_str(), "idle" | "forceStopped") {
+        cell.retire_after_turn.store(false, Ordering::Release);
+        if let Some(worker) = control.take() {
+            let _ = worker.tx.send(Control::Retire);
+        }
+    } else {
+        cell.retire_after_turn.store(true, Ordering::Release);
+    }
     let snapshot = data.clone();
     drop(data);
     drop(control);
@@ -1428,28 +1520,31 @@ pub fn set_plan_mode(id: &str, owner: &str, enabled: bool) -> Result<AiSession> 
 pub fn run_command(id: &str, owner: &str, command: &str) -> Result<AiSession> {
     match command.trim().to_ascii_lowercase().as_str() {
         "compact" => {
-            let probe = load(id, owner)?;
-            let is_codex = probe.data.lock().map(|d| d.provider == "codex").unwrap_or(false);
-            drop(probe);
+            // Codex 不把 "/compact" 当文本 prompt 解析：在持锁下判断当前引擎避免并发交接 TOCTOU。
+            let cell = load(id, owner)?;
+            let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+            let is_codex = {
+                let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+                if data.provider != "codex" {
+                    false
+                } else {
+                    if matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping") || !data.pending_inputs.is_empty() {
+                        return Err("会话正在执行或仍有排队消息，请等待空闲后再压缩上下文".into());
+                    }
+                    if data.thread_id.is_none() {
+                        return Err("会话尚未开始对话，暂无上下文可压缩".into());
+                    }
+                    true
+                }
+            };
             if !is_codex {
+                drop(control);
                 return send(id, owner, SendAiMessage {
                     text: "/compact".into(),
                     request_id: Uuid::new_v4().to_string(),
                     steer: false,
-                    images: Vec::new(), target_handoff: None,
+                    images: Vec::new(), target_handoff: None, agent_selections: Vec::new(),
                 });
-            }
-            // Codex 不把 "/compact" 当文本 prompt 解析：必须调用原生 thread/compact/start RPC。
-            let cell = load(id, owner)?;
-            let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
-            {
-                let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-                if matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping") || !data.pending_inputs.is_empty() {
-                    return Err("会话正在执行或仍有排队消息，请等待空闲后再压缩上下文".into());
-                }
-                if data.thread_id.is_none() {
-                    return Err("会话尚未开始对话，暂无上下文可压缩".into());
-                }
             }
             let mut sent = control.as_ref().is_some_and(|worker| worker.tx.send(Control::Compact).is_ok());
             if !sent {
@@ -1476,11 +1571,10 @@ pub fn run_command(id: &str, owner: &str, command: &str) -> Result<AiSession> {
                 return Err("会话正在执行，请先停止后再清空上下文".into());
             }
             let before = data.clone();
-            if let Some(worker) = control.take() {
-                let _ = worker.tx.send(Control::Retire);
-            }
             data.thread_id = None;
             data.fork_from_thread_id = None;
+            data.pending_handoff_context = None;
+            data.prompt_suggestion = None;
             data.provider_threads.clear();
             data.todos.clear();
             data.agents.clear();
@@ -1488,6 +1582,8 @@ pub fn run_command(id: &str, owner: &str, command: &str) -> Result<AiSession> {
             data.approvals.clear();
             data.pending_inputs.clear();
             data.queue_paused = false;
+            data.status = "idle".into();
+            data.error = None;
             if let Some(usage) = data.usage.as_mut() {
                 usage.context = AiContextUsage::default();
             }
@@ -1508,6 +1604,9 @@ pub fn run_command(id: &str, owner: &str, command: &str) -> Result<AiSession> {
             });
             touch(&mut data);
             if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+            if let Some(worker) = control.take() {
+                let _ = worker.tx.send(Control::Retire);
+            }
             let snapshot = data.clone();
             drop(data);
             drop(control);
@@ -1532,31 +1631,47 @@ pub fn rewind(id: &str, owner: &str, message_id: &str, revert_files: bool) -> Re
     let mut files_reverted = false;
     if revert_files {
         if let Some(tree_hash) = data.turn_checkpoints.get(message_id).cloned() {
-            let read_ok = git_command()
+            let temp_index = std::env::temp_dir().join(format!("tb-rewind-index-{}", Uuid::new_v4()));
+            let read_out = git_command()
+                .env("GIT_INDEX_FILE", &temp_index)
                 .args(["-C", &data.project_path, "read-tree", &tree_hash])
                 .output()
-                .is_ok_and(|o| o.status.success());
-            if read_ok {
-                let checkout_ok = git_command()
-                    .args(["-C", &data.project_path, "checkout-index", "-a", "-f"])
-                    .output()
-                    .is_ok_and(|o| o.status.success());
-                files_reverted = checkout_ok;
+                .map_err(|e| format!("恢复文件快照失败：{e}"))?;
+            if !read_out.status.success() {
+                let _ = fs::remove_file(&temp_index);
+                let stderr = String::from_utf8_lossy(&read_out.stderr).trim().to_string();
+                return Err(format!("恢复文件快照失败：{stderr}"));
             }
+            let checkout_out = git_command()
+                .env("GIT_INDEX_FILE", &temp_index)
+                .args(["-C", &data.project_path, "checkout-index", "-a", "-f"])
+                .output()
+                .map_err(|e| { let _ = fs::remove_file(&temp_index); format!("恢复文件快照失败：{e}") })?;
+            let _ = fs::remove_file(&temp_index);
+            if !checkout_out.status.success() {
+                let stderr = String::from_utf8_lossy(&checkout_out.stderr).trim().to_string();
+                return Err(format!("恢复文件快照失败：{stderr}"));
+            }
+            files_reverted = true;
         }
     }
-    if let Some(worker) = control.take() {
-        let _ = worker.tx.send(Control::Retire);
-    }
     data.messages.truncate(idx);
+    let kept_ids: HashSet<String> = data.messages.iter().map(|m| m.id.clone()).collect();
+    data.turn_checkpoints.retain(|k, _| kept_ids.contains(k));
     data.todos = todos_from_messages(&data.messages);
     data.agents.clear();
     data.thinking = None;
+    data.prompt_suggestion = None;
+    data.pending_handoff_context = None;
     data.approvals.clear();
     data.pending_inputs.clear();
     data.queue_paused = false;
     data.status = "idle".into();
     data.error = None;
+    if let Some(usage) = data.usage.as_mut() {
+        usage.context = AiContextUsage::default();
+    }
+    seed_context_window(&mut data);
     // 回溯后 CLI 底层会话已落后于裁剪点，清空 thread_id 以防继续携带被裁剪的上下文。
     data.thread_id = None;
     data.fork_from_thread_id = None;
@@ -1577,6 +1692,9 @@ pub fn rewind(id: &str, owner: &str, message_id: &str, revert_files: bool) -> Re
     });
     touch(&mut data);
     if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    if let Some(worker) = control.take() {
+        let _ = worker.tx.send(Control::Retire);
+    }
     let snapshot = data.clone();
     drop(data);
     drop(control);
@@ -1599,7 +1717,14 @@ pub fn fork(id: &str, owner: &str, up_to_message_id: &str) -> Result<AiSession> 
     } else {
         format!("{} (分叉)", parent.title)
     };
-    let fork_from_thread_id = if parent.provider == "claude" { parent.thread_id.clone() } else { None };
+    let is_tail_fork = idx + 1 == parent.messages.len();
+    let fork_from_thread_id = if parent.provider == "claude" && is_tail_fork { parent.thread_id.clone() } else { None };
+    let pending_handoff_context = if fork_from_thread_id.is_none() && !cloned_messages.is_empty() {
+        let scope: Vec<&AiMessage> = cloned_messages.iter().collect();
+        build_handoff_slice(&parent, &parent.provider, &scope, true)
+    } else {
+        None
+    };
     let forked = AiSession {
         id: new_id,
         title: fork_title,
@@ -1621,7 +1746,7 @@ pub fn fork(id: &str, owner: &str, up_to_message_id: &str) -> Result<AiSession> 
         usage_checkpoint: None,
         owner: owner.into(),
         thread_id: None,
-        request_ids: Vec::new(),
+        request_ids: Vec::new(), agent_selection_requests: Default::default(),
         pending_inputs: Vec::new(),
         queue_paused: false,
         slash_catalog: parent.slash_catalog.clone(),
@@ -1634,7 +1759,7 @@ pub fn fork(id: &str, owner: &str, up_to_message_id: &str) -> Result<AiSession> 
         config_options: parent.config_options.clone(),
         plan_mode: parent.plan_mode,
         permission_mode: parent.permission_mode.clone(),
-        pending_handoff_context: None,
+        pending_handoff_context,
         forked_from: Some(AiForkOrigin {
             session_id: parent.id.clone(),
             session_title: Some(parent.title.clone()),
@@ -1675,27 +1800,6 @@ pub fn set_permission_mode(id: &str, owner: &str, mode: Option<String>) -> Resul
     }
     let before = data.clone();
     data.permission_mode = normalized.clone();
-    if data.provider == "claude" {
-        let hot_value = normalized.clone().unwrap_or_else(|| "default".into());
-        let hot_sent = control.as_ref().is_some_and(|worker| worker.tx.send(Control::SetConfigOption {
-            config_id: "permission_mode".into(), value: hot_value,
-        }).is_ok());
-        if !hot_sent {
-            if matches!(data.status.as_str(), "idle" | "forceStopped") {
-                cell.retire_after_turn.store(false, Ordering::Release);
-                if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
-            } else {
-                cell.retire_after_turn.store(true, Ordering::Release);
-            }
-        }
-    } else if matches!(data.status.as_str(), "idle" | "forceStopped") {
-        cell.retire_after_turn.store(false, Ordering::Release);
-        if let Some(worker) = control.take() {
-            let _ = worker.tx.send(Control::Retire);
-        }
-    } else {
-        cell.retire_after_turn.store(true, Ordering::Release);
-    }
     let label = match normalized.as_deref() {
         None => "沿用全局默认权限",
         Some("default") => "每次询问确认",
@@ -1721,6 +1825,32 @@ pub fn set_permission_mode(id: &str, owner: &str, mode: Option<String>) -> Resul
     });
     touch(&mut data);
     if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    // Plan 只读模式下修改常规执行权限仅落盘，不热发权限切换击穿只读态；退出 Plan 后自动生效。
+    if !data.plan_mode {
+        if data.provider == "claude" {
+            let hot_target = claude_effective_hot_permission_mode(normalized.as_deref());
+            let hot_sent = hot_target.is_some_and(|hot_value| {
+                control.as_ref().is_some_and(|worker| worker.tx.send(Control::SetConfigOption {
+                    config_id: "permission_mode".into(), value: hot_value,
+                }).is_ok())
+            });
+            if !hot_sent {
+                if matches!(data.status.as_str(), "idle" | "forceStopped") {
+                    cell.retire_after_turn.store(false, Ordering::Release);
+                    if let Some(worker) = control.take() { let _ = worker.tx.send(Control::Retire); }
+                } else {
+                    cell.retire_after_turn.store(true, Ordering::Release);
+                }
+            }
+        } else if matches!(data.status.as_str(), "idle" | "forceStopped") {
+            cell.retire_after_turn.store(false, Ordering::Release);
+            if let Some(worker) = control.take() {
+                let _ = worker.tx.send(Control::Retire);
+            }
+        } else {
+            cell.retire_after_turn.store(true, Ordering::Release);
+        }
+    }
     let snapshot = data.clone();
     drop(data);
     drop(control);
@@ -1837,15 +1967,17 @@ fn build_handoff_slice(data: &AiSession, target_agent: &str, scope: &[&AiMessage
     for msg in &dialogue[recent_start..] {
         let role = if msg.role == "user" { "用户" } else { "助手" };
         let snippet = truncate_chars(msg.text.trim(), 1200);
-        if total_chars + snippet.len() > MAX_TOTAL_CHARS { break; }
-        total_chars += snippet.len();
+        let snippet_chars = snippet.chars().count();
+        if total_chars + snippet_chars > MAX_TOTAL_CHARS { break; }
+        total_chars += snippet_chars;
         lines.push(format!("- **{role}**：{snippet}"));
     }
     if !tool_lines.is_empty() {
         let mut section = String::from("### 近期工具操作摘要");
         for action in &tool_lines {
-            if total_chars + action.len() > MAX_TOTAL_CHARS { break; }
-            total_chars += action.len();
+            let action_chars = action.chars().count();
+            if total_chars + action_chars > MAX_TOTAL_CHARS { break; }
+            total_chars += action_chars;
             section.push_str(&format!("\n- {action}"));
         }
         lines.push(section);
@@ -1868,7 +2000,7 @@ pub fn resolve_handoff_selection(
     }
     if pid.is_empty() {
         if let Ok(cat) = super::ai_catalog_service::catalog() {
-            if let Some(p) = cat.providers.iter().find(|p| p.agent == target) {
+            if let Some(p) = cat.providers.iter().find(|p| p.agent == target && p.is_default).or_else(|| cat.providers.iter().find(|p| p.agent == target)) {
                 pid = p.id.clone();
             }
         }
@@ -1876,13 +2008,18 @@ pub fn resolve_handoff_selection(
     }
     let mut model_str = model.trim().to_string();
     if model_str.is_empty() {
-        if let Some(saved_m) = saved.and_then(|s| s.model.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(saved_m) = saved.filter(|s| s.provider_id.as_deref() == Some(pid.as_str())).and_then(|s| s.model.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
             model_str = saved_m.to_string();
         }
     }
     if model_str.is_empty() && target != "antigravity" {
         if let Ok(cat) = super::ai_catalog_service::catalog() {
-            if let Some(p) = cat.providers.iter().find(|p| p.id == pid) {
+            let canonical = super::ai_catalog_service::selection(target, Some(&pid), None)
+                .ok()
+                .flatten()
+                .map(|(id, _)| id);
+            let lookup_id = canonical.as_deref().unwrap_or(pid.as_str());
+            if let Some(p) = cat.providers.iter().find(|p| p.id == lookup_id) {
                 if let Some(m) = p.models.first() { model_str = m.id.clone(); }
             }
         }
@@ -1900,6 +2037,10 @@ pub fn handoff_provider(
     provider_id: &str,
     model: &str,
 ) -> Result<AiSession> {
+    handoff_provider_configured(id, owner, target_agent, provider_id, model, true)
+}
+
+fn handoff_provider_configured(id: &str, owner: &str, target_agent: &str, provider_id: &str, model: &str, restore_saved_selection: bool) -> Result<AiSession> {
     let target = target_agent.trim().to_ascii_lowercase();
     if !matches!(target.as_str(), "claude" | "codex" | "antigravity") {
         return Err(format!("不支持的目标引擎：{target_agent}"));
@@ -1912,13 +2053,15 @@ pub fn handoff_provider(
             return Err("请等待当前回合结束或停止任务后再进行跨引擎交接".into());
         }
         if data.provider == target {
+            let current = ProviderThreadState { thread_id: data.thread_id.clone(), provider_id: data.provider_id.clone(), model: data.model.clone(), last_seen_msg_count: data.messages.len() };
             drop(data);
-            return switch_model(id, owner, provider_id, model);
+            let (pid, _, selected_model) = resolve_handoff_selection(&target, provider_id, model, if restore_saved_selection { Some(&current) } else { None })?;
+            return switch_model(id, owner, &pid, &selected_model);
         }
         saved_target = data.provider_threads.get(&target).cloned();
     }
     let (effective_provider_id, model_opt, normalized_model) =
-        resolve_handoff_selection(&target, provider_id, model, saved_target.as_ref())?;
+        resolve_handoff_selection(&target, provider_id, model, if restore_saved_selection { saved_target.as_ref() } else { None })?;
     let selection = super::ai_catalog_service::selection(&target, Some(effective_provider_id.as_str()), Some(normalized_model.as_str()))?;
     let (to_provider, to_name) = selection.ok_or("所选目标引擎供应商无效，请刷新后重试")?;
 
@@ -1928,6 +2071,12 @@ pub fn handoff_provider(
     if !matches!(data.status.as_str(), "idle" | "forceStopped" | "interrupted" | "error") {
         return Err("请等待当前回合结束或停止任务后再进行跨引擎交接".into());
     }
+    if data.provider == target {
+        drop(data);
+        drop(control);
+        return switch_model(id, owner, &to_provider, &normalized_model);
+    }
+    let fresh_saved_target = data.provider_threads.get(&target).cloned();
     let before = data.clone();
 
     // 1) 切离旧引擎前存档原生线程与游标。
@@ -1943,21 +2092,16 @@ pub fn handoff_provider(
         );
     }
 
-    cell.retire_after_turn.store(false, Ordering::Release);
-    if let Some(worker) = control.take() {
-        let _ = worker.tx.send(Control::Retire);
-    }
-
     // 2) 若目标引擎已有可复用原生线程，恢复 thread_id 并仅打包增量上下文。
-    let restored_thread_id = saved_target.as_ref()
+    let restored_thread_id = fresh_saved_target.as_ref()
         .and_then(|s| s.thread_id.as_ref())
         .filter(|tid| !tid.trim().is_empty())
-        .filter(|_| saved_target.as_ref().is_some_and(|s| s.last_seen_msg_count <= data.messages.len()))
+        .filter(|_| fresh_saved_target.as_ref().is_some_and(|s| s.last_seen_msg_count <= data.messages.len()))
         .cloned();
     if let Some(tid) = restored_thread_id {
         data.thread_id = Some(tid);
         data.fork_from_thread_id = None;
-        data.pending_handoff_context = build_delta_handoff_context(&data, &target, saved_target.as_ref().map(|s| s.last_seen_msg_count).unwrap_or(0));
+        data.pending_handoff_context = build_delta_handoff_context(&data, &target, fresh_saved_target.as_ref().map(|s| s.last_seen_msg_count).unwrap_or(0));
     } else {
         data.thread_id = None;
         data.fork_from_thread_id = None;
@@ -2011,6 +2155,10 @@ pub fn handoff_provider(
     seed_context_window(&mut data);
     touch(&mut data);
     if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    cell.retire_after_turn.store(false, Ordering::Release);
+    if let Some(worker) = control.take() {
+        let _ = worker.tx.send(Control::Retire);
+    }
     let snapshot = data.clone();
     drop(data);
     drop(control);

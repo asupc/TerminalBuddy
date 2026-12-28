@@ -310,6 +310,8 @@ pub struct AiSession {
     pub thread_id: Option<String>,
     #[serde(default, skip_serializing)]
     pub request_ids: Vec<String>,
+    #[serde(default, skip_serializing)]
+    pub agent_selection_requests: std::collections::HashMap<String, Vec<AgentSelection>>,
     /// 排队待发消息（非空时对客户端可见，手机端据此显示「N 条排队中」）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_inputs: Vec<PendingInput>,
@@ -398,6 +400,21 @@ pub struct TurnHandoffTarget {
     pub provider_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default)]
+    pub use_default_selection: bool,
+}
+
+/// 单条消息中按引擎绑定的派发配置；同一引擎的提及共用此选择。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSelection {
+    pub agent: String,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 }
 
 /// 委托子会话的父子谱系信息。
@@ -482,7 +499,7 @@ impl AiSession {
             created_at: self.created_at,
             updated_at: self.updated_at, revision: self.revision, result_revision: self.result_revision,
             usage: self.usage.clone(), usage_checkpoint: None, owner: self.owner.clone(),
-            thread_id: None, request_ids: Vec::new(),
+            thread_id: None, request_ids: Vec::new(), agent_selection_requests: Default::default(),
             // 排队消息是客户端可见的元数据：实时帧需要它来刷新「N 条排队中」。
             pending_inputs: self.pending_inputs.clone(), queue_paused: self.queue_paused,
             slash_catalog: self.slash_catalog.clone(),
@@ -552,6 +569,8 @@ pub struct SendAiMessage {
     /// 模式 A：行首 `@agent` 触发时随消息原子附带的跨引擎接力目标。
     #[serde(default)]
     pub target_handoff: Option<TurnHandoffTarget>,
+    #[serde(default)]
+    pub agent_selections: Vec<AgentSelection>,
 }
 
 /// 发送确认：精简模式仅携带会话元数据与请求标识，正文通过 WS 与 GET 同步。

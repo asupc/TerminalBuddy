@@ -211,6 +211,7 @@ impl ClaudeUsageTracker {
                 invalidate_context(data);
                 self.compacted = true;
                 self.latest_main = None;
+                self.current.remove("");
                 return true;
             }
         }
@@ -350,7 +351,13 @@ impl CodexUsageTracker {
         let reported = &value["params"]["tokenUsage"];
         if !reported.is_object() { return false; }
         let raw = codex_tokens(&reported["total"]);
-        if raw.reported() {
+        let is_zero_placeholder = raw.input_tokens.unwrap_or(0) == 0
+            && raw.output_tokens.unwrap_or(0) == 0
+            && raw.cache_read_input_tokens.unwrap_or(0) == 0
+            && raw.cache_creation_input_tokens.unwrap_or(0) == 0;
+        let has_nonzero_base = self.raw_base.as_ref().is_some_and(|b| b.input_tokens.unwrap_or(0) > 0 || b.output_tokens.unwrap_or(0) > 0)
+            || data.usage_checkpoint.as_ref().is_some_and(|b| b.input_tokens.unwrap_or(0) > 0 || b.output_tokens.unwrap_or(0) > 0);
+        if raw.reported() && !(is_zero_placeholder && has_nonzero_base) {
             if !self.started {
                 // 恢复通知可能补齐上轮退出前遗漏的累计，只补到会话，不算作本轮消耗。
                 if data.usage_checkpoint.is_some() {
@@ -422,7 +429,7 @@ mod tests {
             provider_id: None, provider_name: None, project_path: "/tmp".into(), model: None, reasoning_effort: None,
             status: "idle".into(), messages: Vec::new(), approvals: Vec::new(), error: None,
             created_at: 0, updated_at: 0, revision: 1, result_revision: 0, usage: Some(initial()),
-            usage_checkpoint: None, owner: "o".into(), thread_id: None, request_ids: Vec::new(),
+            usage_checkpoint: None, owner: "o".into(), thread_id: None, request_ids: Vec::new(), agent_selection_requests: Default::default(),
             pending_inputs: Vec::new(), queue_paused: false, slash_catalog: None, todos: Vec::new(), agents: Vec::new(), thinking: None,
             prompt_suggestion: None, compactions: 0, desktop_open: false,
             config_options: Vec::new(),

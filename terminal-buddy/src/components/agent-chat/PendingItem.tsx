@@ -17,16 +17,19 @@ interface Props {
   item: PendingInput;
   /** 保存编辑后的文本；返回 false 表示失败（失败时保持编辑态，用户可继续改）。 */
   onSave: (requestId: string, text: string) => Promise<boolean>;
-  onFlush: (requestId: string) => void;
-  onDelete: (requestId: string) => void;
+  onFlush: (requestId: string) => void | Promise<unknown>;
+  onDelete: (requestId: string) => void | Promise<unknown>;
 }
 
 export const PendingItem = memo(function PendingItem({ item, onSave, onFlush, onDelete }: Props) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.text);
   const [saving, setSaving] = useState(false);
+  const [acting, setActing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const savingRef = useRef(false);
+  const actingRef = useRef(false);
   // 编辑期间服务端可能因别的客户端改动而推送新文本；只在非编辑态同步，
   // 否则用户正在打的字会被远端覆盖。
   useEffect(() => {
@@ -54,17 +57,37 @@ export const PendingItem = memo(function PendingItem({ item, onSave, onFlush, on
   }, []);
 
   const save = useCallback(async () => {
+    if (savingRef.current) return;
     const text = draft.trim();
     if (!text) { setError('消息不能为空'); return; }
     // 没改动就直接退出编辑，避免无意义的请求与一次多余的会话版本自增。
     if (text === item.text) { setEditing(false); return; }
+    savingRef.current = true;
     setSaving(true);
     setError(null);
-    const ok = await onSave(item.requestId, text);
-    setSaving(false);
-    if (ok) setEditing(false);
-    else setError('保存失败，请重试');
+    try {
+      const ok = await onSave(item.requestId, text);
+      if (ok) setEditing(false);
+      else setError('保存失败，请重试');
+    } catch {
+      setError('保存失败，请重试');
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   }, [draft, item.requestId, item.text, onSave]);
+
+  const runAction = useCallback(async (action: (requestId: string) => void | Promise<unknown>) => {
+    if (actingRef.current) return;
+    actingRef.current = true;
+    setActing(true);
+    try {
+      await action(item.requestId);
+    } finally {
+      actingRef.current = false;
+      setActing(false);
+    }
+  }, [item.requestId]);
 
   const onKeyDown = useCallback((event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;
@@ -110,13 +133,13 @@ export const PendingItem = memo(function PendingItem({ item, onSave, onFlush, on
   return (
     <div className="agent-pending-item">
       <span className="agent-pending-text" title={item.text}>{item.text}</span>
-      <button className="agent-btn small" title="编辑这条排队消息" aria-label="编辑排队消息" onClick={startEdit}>
+      <button className="agent-btn small" title="编辑这条排队消息" aria-label="编辑排队消息" disabled={acting} onClick={startEdit}>
         <Pencil aria-hidden="true" />
       </button>
-      <button className="agent-btn small" title="立即插话" onClick={() => onFlush(item.requestId)}>
+      <button className="agent-btn small" title="立即插话" disabled={acting} onClick={() => { void runAction(onFlush); }}>
         <Zap aria-hidden="true" />插话
       </button>
-      <button className="agent-btn small" title="移出队列" aria-label="移出队列" onClick={() => onDelete(item.requestId)}>
+      <button className="agent-btn small" title="移出队列" aria-label="移出队列" disabled={acting} onClick={() => { void runAction(onDelete); }}>
         <Trash2 aria-hidden="true" />
       </button>
     </div>

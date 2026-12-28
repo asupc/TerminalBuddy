@@ -51,7 +51,7 @@ fun parseLineStartHandoff(draft: String): AiLineStartHandoff? {
  * - 其余情况（含剩余正文为空）：原样发送草稿、不附带 targetHandoff。
  */
 fun resolveHandoffForSend(draft: String, textOnlyMention: Boolean): Pair<String, AiTurnHandoffTarget?> {
-    if (textOnlyMention) return draft to null
+    if (textOnlyMention || agentMentionSpans(draft).any { !it.handoff }) return draft to null
     val handoff = parseLineStartHandoff(draft) ?: return draft to null
     if (!handoff.canHandoff) return draft to null
     val target = AiTurnHandoffTarget(agent = handoff.agent, model = handoff.model)

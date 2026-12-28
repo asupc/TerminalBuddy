@@ -73,8 +73,9 @@ export function ModelSwitcher({
   useEffect(() => {
     if (!open || catalog) return;
     let disposed = false;
+    setError(null);
     aiCatalog()
-      .then(value => { if (!disposed) setCatalog(value); })
+      .then(value => { if (!disposed) { setError(null); setCatalog(value); } })
       .catch(reason => { if (!disposed) setError(String(reason)); });
     return () => { disposed = true; };
   }, [open, catalog]);
@@ -300,11 +301,13 @@ export function ModelSwitcher({
               </div>
             )
           ) : (
-            providers.map(provider => (
+            providers.map(provider => {
+              const currentProvider = providerId || `default:${viewingAgent}`;
+              return (
               <div key={provider.id} className="agent-model-group">
                 <div className="agent-model-group-title">{provider.name}{provider.isDefault ? '（默认）' : ''}</div>
                 {provider.models.map(item => {
-                  const active = !isCrossEngine && provider.id === providerId && (item.id || '') === (model || '');
+                  const active = !isCrossEngine && provider.id === currentProvider && (item.id || '') === (model || '');
                   return (
                     <button
                       key={`${provider.id}:${item.id || 'default'}`}
@@ -323,7 +326,8 @@ export function ModelSwitcher({
                   );
                 })}
               </div>
-            ))
+              );
+            })
           )}
         </div>,
         document.body,

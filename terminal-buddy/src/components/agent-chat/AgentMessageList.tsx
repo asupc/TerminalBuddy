@@ -710,9 +710,16 @@ export const AgentMessageList = memo(function AgentMessageList({
       return next;
     });
   }, []);
+  // 切换会话时重置虚拟化、展开与预览状态，防止沿用旧会话高度缓存或折叠态。
   useEffect(() => {
     setCollapsedTurns(new Set());
+    setExpandedWorkTurns(new Set());
     setExpandedUserMessages(new Set());
+    setPreview(null);
+    setHighlight(null);
+    seededRef.current = false;
+    heights.current.clear();
+    previousLengthRef.current = 0;
   }, [sessionId]);
   const toggleTurnCollapse = useCallback((turnId: string) => {
     setCollapsedTurns(prev => {
@@ -861,7 +868,11 @@ export const AgentMessageList = memo(function AgentMessageList({
   const [preview, setPreview] = useState<{ images: AiChatImage[]; index: number } | null>(null);
   const openPreview = useCallback((images: AiChatImage[], index: number) => setPreview({ images, index }), []);
   const previewImages = useMemo(
-    () => preview?.images.map(image => ({ url: convertFileSrc(image.path), name: image.name })) ?? [],
+    () => preview?.images.map(image => {
+      let url = '';
+      try { url = convertFileSrc(image.path); } catch { url = ''; }
+      return { url, name: image.name };
+    }) ?? [],
     [preview],
   );
 
@@ -958,7 +969,11 @@ export const AgentMessageList = memo(function AgentMessageList({
       heights.current.clear();
       itemRefs.current.length = renderBlocks.length;
     }
-    if (seededRef.current || renderBlocks.length === 0) return;
+    if (renderBlocks.length === 0) {
+      seededRef.current = false;
+      return;
+    }
+    if (seededRef.current) return;
     seededRef.current = true;
     setRange([Math.max(0, renderBlocks.length - INITIAL_TAIL), renderBlocks.length]);
     // 尾部真身渲染完成后校准一次滚动位置：占位高度是估算值，直接落底可能差一截。
@@ -976,6 +991,10 @@ export const AgentMessageList = memo(function AgentMessageList({
   const stickRafRef = useRef<{ raf1: number; raf2: number }>({ raf1: 0, raf2: 0 });
   const stickPendingRef = useRef(false);
   useEffect(() => () => {
+    if (frameRef.current) {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = 0;
+    }
     cancelAnimationFrame(stickRafRef.current.raf1);
     cancelAnimationFrame(stickRafRef.current.raf2);
   }, []);
@@ -1009,19 +1028,54 @@ export const AgentMessageList = memo(function AgentMessageList({
     return () => observer.disconnect();
   }, []);
 
-  // 折叠/展开轮次后重新计算可视窗口，避免非贴底态出现未渲染空白占位。
+  // 折叠/展开轮次或工作步骤后重新计算可视窗口，避免非贴底态出现未渲染空白占位。
   useEffect(() => {
     const raf = requestAnimationFrame(() => recomputeRef.current());
     return () => cancelAnimationFrame(raf);
-  }, [collapsedTurns]);
+  }, [collapsedTurns, expandedWorkTurns]);
 
   // 高亮定位用最新 renderBlocks 的只读视图（不进 effect 依赖，审查 V-2）。
   const blocksRef = useRef(renderBlocks);
   blocksRef.current = renderBlocks;
+  const rawBlocksRef = useRef(blocks);
+  rawBlocksRef.current = blocks;
+  const highlightSeqRef = useRef(0);
+  const [highlightSeq, setHighlightSeq] = useState(0);
 
   const jumpTo = useCallback((messageId: string) => {
-    const index = blocksRef.current.findIndex(block => block.kind === 'message' && block.message.id === messageId);
-    if (index < 0) return;
+    let index = blocksRef.current.findIndex(block => block.kind === 'message' && block.message.id === messageId);
+    if (index < 0) {
+      // 目标消息位于已折叠轮次或默认收起的工作步骤中：先找到所属轮次并自动展开。
+      let ownerTurnId: string | null = null;
+      for (const bk of rawBlocksRef.current) {
+        if (bk.kind === 'message' && bk.message.role === 'user' && !bk.message.skillName) {
+          ownerTurnId = bk.message.id;
+        }
+        if (bk.kind === 'message' && bk.message.id === messageId) {
+          break;
+        }
+      }
+      if (!ownerTurnId) return;
+      const turnToOpen = ownerTurnId;
+      setCollapsedTurns(prev => {
+        if (!prev.has(turnToOpen)) return prev;
+        const next = new Set(prev);
+        next.delete(turnToOpen);
+        return next;
+      });
+      setExpandedWorkTurns(prev => {
+        if (prev.has(turnToOpen)) return prev;
+        const next = new Set(prev);
+        next.add(turnToOpen);
+        return next;
+      });
+      stickRef.current = false;
+      reportAtBottom(false);
+      highlightSeqRef.current += 1;
+      setHighlightSeq(highlightSeqRef.current);
+      setHighlight(messageId);
+      return;
+    }
     // 用户主动跳离底部：解除贴底跟随，否则流式贴底 effect 会立刻把视口
     // 拽回底部（审查 N-8）。
     stickRef.current = false;
@@ -1029,6 +1083,8 @@ export const AgentMessageList = memo(function AgentMessageList({
     // 以目标为中心开窗（审查 V-1）：旧实现用新旧窗口并集，长会话一次跳转
     // 会把两点之间全部块挂载，直接击穿虚拟化。
     setRange([Math.max(0, index - ITEM_OVERSCAN), Math.min(blocksRef.current.length, index + 1 + ITEM_OVERSCAN)]);
+    highlightSeqRef.current += 1;
+    setHighlightSeq(highlightSeqRef.current);
     setHighlight(messageId);
   }, [reportAtBottom, stickRef]);
 
@@ -1066,7 +1122,7 @@ export const AgentMessageList = memo(function AgentMessageList({
     raf = requestAnimationFrame(tryScroll);
     const timer = window.setTimeout(() => setHighlight(null), 1800);
     return () => { cancelAnimationFrame(raf); window.clearTimeout(timer); };
-  }, [highlight]);
+  }, [highlight, highlightSeq]);
 
   // 流式尾块豁免截断（审查 V-3）：正在增长的最后一条 assistant 消息若也被
   // 字符上限截断，贴底观看时正文冻结、只剩计数在跳。
@@ -1186,9 +1242,10 @@ export const AgentMessageList = memo(function AgentMessageList({
                   {block.kind === 'tools'
                     ? (
                       <PairedToolList
+                        sessionId={sessionId}
                         messages={block.messages}
                         projectPath={projectPath}
-                        isTailRunning={busy}
+                        isTailRunning={busy && index === renderBlocks.length - 1}
                         renderSubagent={renderSubagentCard}
                       />
                     )

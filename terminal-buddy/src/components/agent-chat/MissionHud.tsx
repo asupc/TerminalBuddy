@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, ChevronDown, ChevronUp, GitBranch, Timer, Wrench } from 'lucide-react';
 import { aiSessionWorktreeDiff, aiSessionWorktreeMerge, type AiAgent, type AiTodo, type AiWorktreeDiffResult } from '../../services/tauri';
 import { AgentIcon } from './AgentIcon';
@@ -90,6 +90,7 @@ export function MissionHud({
   const [confirmMergeTaskId, setConfirmMergeTaskId] = useState<string | null>(null);
   const [mergingTaskId, setMergingTaskId] = useState<string | null>(null);
   const [mergeNotice, setMergeNotice] = useState<string | null>(null);
+  const diffReqSeqRef = useRef(0);
 
   const anyActive = delegated.some(a => delegatedVisualStatus(a) === 'running' || delegatedVisualStatus(a) === 'approval')
     || sessionStatus === 'running' || sessionStatus === 'approval';
@@ -115,11 +116,13 @@ export function MissionHud({
 
   const leadStatus: VisualStatus = sessionStatus === 'approval'
     ? 'approval'
-    : sessionStatus === 'running'
+    : (sessionStatus === 'running' || sessionStatus === 'background' || sessionStatus === 'stopping')
       ? 'running'
-      : delegated.length > 0 && delegated.every(a => delegatedVisualStatus(a) === 'done')
-        ? 'done'
-        : 'running';
+      : sessionStatus === 'error'
+        ? 'failed'
+        : sessionStatus === 'idle'
+          ? 'done'
+          : (delegated.length > 0 && delegated.every(a => delegatedVisualStatus(a) === 'done') ? 'done' : 'pending');
   const leadLabel = LEAD_NAMES[provider] ?? '主控';
 
   const todoOwnerAgent = (owner?: string | null): AiAgent | undefined => {
@@ -229,10 +232,17 @@ export function MissionHud({
                             className="agent-mission-card-btn"
                             onClick={() => {
                               const cid = agent.childSessionId!;
+                              const reqSeq = ++diffReqSeqRef.current;
                               setDiffPanel({ title: `${agent.name}`, loading: true });
                               aiSessionWorktreeDiff(cid)
-                                .then(data => setDiffPanel({ title: `${data.branch} → ${data.baseBranch ?? ''}`, loading: false, data }))
-                                .catch(err => setDiffPanel({ title: agent.name, loading: false, error: String(err) }));
+                                .then(data => {
+                                  if (diffReqSeqRef.current !== reqSeq) return;
+                                  setDiffPanel({ title: `${data.branch} → ${data.baseBranch ?? ''}`, loading: false, data });
+                                })
+                                .catch(err => {
+                                  if (diffReqSeqRef.current !== reqSeq) return;
+                                  setDiffPanel({ title: agent.name, loading: false, error: String(err) });
+                                });
                             }}
                           >
                             分支 Diff
@@ -240,7 +250,7 @@ export function MissionHud({
                           <button
                             type="button"
                             className={`agent-mission-card-btn${confirmMergeTaskId === agent.taskId ? ' warn' : ''}`}
-                            disabled={mergingTaskId === agent.taskId || st === 'running' || st === 'approval'}
+                            disabled={mergingTaskId !== null || st === 'running' || st === 'approval'}
                             title="将该 Worktree 分支合并回基线分支（需无未提交修改且主仓库在基线分支）"
                             onClick={() => {
                               const cid = agent.childSessionId!;
@@ -279,10 +289,18 @@ export function MissionHud({
           {(diffPanel || mergeNotice) && (
             <div className="agent-mission-wt-panel">
               <div className="agent-mission-wt-panel-head">
-                <span>{mergeNotice || `分支 Diff：${diffPanel?.title ?? ''}`}</span>
-                {diffPanel && (
-                  <button type="button" className="agent-mission-card-btn" onClick={() => setDiffPanel(null)}>关闭</button>
-                )}
+                <span>{diffPanel ? `分支 Diff：${diffPanel.title}` : 'Worktree 合并结果'}</span>
+                <button
+                  type="button"
+                  className="agent-mission-card-btn"
+                  onClick={() => {
+                    diffReqSeqRef.current += 1;
+                    setDiffPanel(null);
+                    setMergeNotice(null);
+                  }}
+                >
+                  关闭
+                </button>
               </div>
               {mergeNotice && (
                 <div className="agent-mission-wt-merge-note">{mergeNotice}</div>

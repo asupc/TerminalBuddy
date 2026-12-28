@@ -33,11 +33,12 @@ fn session_change_registry() -> &'static Mutex<HashMap<String, watch::Sender<u64
 
 /// 订阅一个会话的变化；注册表由会话服务持有，因此 receiver 的生命周期独立于单次 WS 请求。
 pub fn subscribe_session_changes(id: &str) -> watch::Receiver<u64> {
+    let normalized = Uuid::parse_str(id).map(|u| u.to_string()).unwrap_or_else(|_| id.to_string());
     let mut changes = session_change_registry().lock().unwrap_or_else(|e| e.into_inner());
     if changes.len() >= 64 {
-        changes.retain(|key, sender| key == id || sender.receiver_count() > 0);
+        changes.retain(|key, sender| key == &normalized || sender.receiver_count() > 0);
     }
-    let sender = changes.entry(id.to_string()).or_insert_with(|| watch::channel(0).0);
+    let sender = changes.entry(normalized).or_insert_with(|| watch::channel(0).0);
     sender.subscribe()
 }
 
@@ -136,7 +137,7 @@ pub fn set_app_handle(app: crate::runtime::AppHandle) {
     let _ = APP.set(app);
 }
 
-pub(crate) type MessageFingerprint = (u64, usize, bool);
+pub(crate) type MessageFingerprint = (u64, usize, bool, bool);
 
 pub(crate) fn message_fingerprint(message: &AiMessage) -> MessageFingerprint {
     let mut hasher = DefaultHasher::new();
@@ -144,7 +145,17 @@ pub(crate) fn message_fingerprint(message: &AiMessage) -> MessageFingerprint {
     message.subagent.hash(&mut hasher);
     message.subagent_key.hash(&mut hasher);
     message.todo.hash(&mut hasher);
-    (hasher.finish(), message.text.len(), message.todo)
+    message.tool_running.hash(&mut hasher);
+    message.skill_name.hash(&mut hasher);
+    message.agent_provider.hash(&mut hasher);
+    if let Some(notice) = &message.system_notice {
+        notice.kind.hash(&mut hasher);
+        notice.title.hash(&mut hasher);
+        notice.detail.hash(&mut hasher);
+        notice.decision.hash(&mut hasher);
+        notice.child_session_id.hash(&mut hasher);
+    }
+    (hasher.finish(), message.text.len(), message.todo, message.tool_running)
 }
 
 /// Compute changed bodies and explicit removals from the same snapshot for every transport.
@@ -266,6 +277,7 @@ struct Cell {
     summary: Mutex<SessionSummaryTracker>,
     emitted: Mutex<Emitted>,
     emit_gate: Mutex<EmitGate>,
+    emit_serial: Mutex<()>,
     /// 节流尾帧需要拿回 Arc 才能在统一调度线程里安全延迟推送；
     /// 单元测试直接构造 Cell 时为空，退化为立即推送。
     weak_self: OnceLock<Weak<Cell>>,
@@ -283,6 +295,7 @@ impl Cell {
             summary: Mutex::default(),
             emitted: Mutex::default(),
             emit_gate: Mutex::default(),
+            emit_serial: Mutex::new(()),
             weak_self: OnceLock::new(),
             deleted: AtomicBool::new(false),
             retire_after_turn: AtomicBool::new(false),
@@ -300,6 +313,11 @@ impl Cell {
 fn registry() -> &'static Mutex<HashMap<PathBuf, Arc<Cell>>> {
     static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Arc<Cell>>>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+/// 串行化冷会话读盘迁移回写与删除/首次加载，避免 list() 覆盖热会话或复活已删文件。
+fn cold_io_lock() -> &'static Mutex<()> {
+    static COLD_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    COLD_IO_LOCK.get_or_init(|| Mutex::new(()))
 }
 struct CachedMetaEntry {
     mtime: SystemTime,
@@ -387,6 +405,11 @@ fn emit_update_immediate(cell: &Cell) {
 fn emit_update_now(cell: &Cell) {
     if cell.deleted.load(Ordering::Acquire) { return; }
     let Some(app) = APP.get() else { return; };
+    let _serial = match cell.emit_serial.lock() {
+        Ok(guard) => guard,
+        Err(error) => error.into_inner(),
+    };
+    if cell.deleted.load(Ordering::Acquire) { return; }
     cell.touch_access();
     let data = match cell.data.lock() { Ok(data) => data, Err(_) => return };
     let mut emitted = match cell.emitted.lock() { Ok(emitted) => emitted, Err(_) => return };
@@ -442,6 +465,7 @@ struct PersistedAiSession<'a> {
     owner: &'a str,
     thread_id: &'a Option<String>,
     request_ids: &'a [String],
+    agent_selection_requests: &'a HashMap<String, Vec<AgentSelection>>,
     pending_inputs: &'a [PendingInput],
     #[serde(skip_serializing_if = "is_false_ref")]
     queue_paused: bool,
@@ -500,6 +524,7 @@ impl<'a> From<&'a AiSession> for PersistedAiSession<'a> {
             owner: &data.owner,
             thread_id: &data.thread_id,
             request_ids: &data.request_ids,
+            agent_selection_requests: &data.agent_selection_requests,
             pending_inputs: &data.pending_inputs,
             queue_paused: data.queue_paused,
             slash_catalog: &data.slash_catalog,
@@ -554,7 +579,14 @@ fn normalize_loaded_session(data: &mut AiSession) -> (bool, bool) {
             acp_hydrated = true;
         }
     }
-    let content_migrated = data.messages.len() != previous_count || data.agents.len() != before_agents || acp_hydrated;
+    let mut cleared_tool_running = false;
+    for item in data.messages.iter_mut() {
+        if item.tool_running {
+            item.tool_running = false;
+            cleared_tool_running = true;
+        }
+    }
+    let content_migrated = data.messages.len() != previous_count || data.agents.len() != before_agents || acp_hydrated || cleared_tool_running;
     let migrated = content_migrated || project_path_migrated;
     if content_migrated { touch(data); }
     let interrupted = matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping");
@@ -602,27 +634,42 @@ fn load(id: &str, owner: &str) -> Result<Arc<Cell>> {
     let cell = if let Some(cell) = existing {
         cell
     } else {
-        let bytes = fs::read(&path).map_err(|_| "AI 会话不存在")?;
-        let mut data: AiSession = serde_json::from_slice(&bytes).map_err(|_| "AI 会话文件损坏")?;
-        if data.owner != owner { return Err("AI 会话不存在".into()); }
-        let (migrated, interrupted) = normalize_loaded_session(&mut data);
-        let candidate = Cell::new(data, path.clone());
-        if interrupted || migrated {
-            persist(&candidate)?;
-            if interrupted && candidate.data.lock().ok().is_some_and(|d| d.delegated_from.is_some()) {
-                on_delegated_session_event(&candidate);
-            }
-        }
-        let mut registry = registry().lock().map_err(|_| "AI 会话状态不可用")?;
-        let cell = match registry.entry(path.clone()) {
-            std::collections::hash_map::Entry::Occupied(entry) => Arc::clone(entry.get()),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(Arc::clone(&candidate));
-                candidate
-            }
+        let _cold_guard = cold_io_lock().lock().map_err(|_| "AI 会话状态不可用")?;
+        let existing_after_lock = {
+            let registry = registry().lock().map_err(|_| "AI 会话状态不可用")?;
+            registry.get(&path).cloned()
         };
-        evict_idle_registry_entries(&mut registry, &path);
-        cell
+        if let Some(cell) = existing_after_lock {
+            cell
+        } else {
+            let bytes = fs::read(&path).map_err(|_| "AI 会话不存在")?;
+            let mut data: AiSession = serde_json::from_slice(&bytes).map_err(|_| "AI 会话文件损坏")?;
+            if data.owner != owner { return Err("AI 会话不存在".into()); }
+            let (migrated, interrupted) = normalize_loaded_session(&mut data);
+            let candidate = Cell::new(data, path.clone());
+            let mut notify_delegated = false;
+            if interrupted || migrated {
+                persist(&candidate)?;
+                notify_delegated = interrupted && candidate.data.lock().ok().is_some_and(|d| d.delegated_from.is_some());
+            }
+            let cell = {
+                let mut registry = registry().lock().map_err(|_| "AI 会话状态不可用")?;
+                let cell = match registry.entry(path.clone()) {
+                    std::collections::hash_map::Entry::Occupied(entry) => Arc::clone(entry.get()),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(Arc::clone(&candidate));
+                        candidate
+                    }
+                };
+                evict_idle_registry_entries(&mut registry, &path);
+                cell
+            };
+            drop(_cold_guard);
+            if notify_delegated {
+                on_delegated_session_event(&cell);
+            }
+            cell
+        }
     };
     cell.touch_access();
     if cell.data.lock().map_err(|_| "AI 会话状态不可用")?.owner != owner { return Err("AI 会话不存在".into()); }
@@ -680,6 +727,7 @@ fn heal_orphaned_running(cell: &Cell) {
     data.approvals.clear();
     data.pending_inputs.clear();
     data.queue_paused = false;
+    for item in data.messages.iter_mut() { item.tool_running = false; }
     usage::finish_turn(&mut data);
     settle_agents(&mut data, "stopped");
     thinking_clear(&mut data);
@@ -694,6 +742,7 @@ fn heal_orphaned_running(cell: &Cell) {
 /// 实时推送只读取当前 revision；没有变化时不必锁会话、克隆正文。
 pub fn revision(id: &str, owner: &str) -> Result<u64> {
     let cell = load(id, owner)?;
+    heal_orphaned_running(&cell);
     cell.data.lock().map(|data| data.revision).map_err(|_| "AI 会话状态不可用".into())
 }
 pub fn list(owner: &str) -> Result<Vec<AiSession>> {
@@ -771,6 +820,26 @@ pub fn list(owner: &str) -> Result<Vec<AiSession>> {
         }
         let (migrated, interrupted) = normalize_loaded_session(&mut data);
         let (final_mtime, final_size) = if interrupted || migrated {
+            let Ok(_cold_guard) = cold_io_lock().lock() else { continue; };
+            let became_active = registry().lock().ok().and_then(|reg| reg.get(&path).cloned());
+            if let Some(cell) = became_active {
+                drop(_cold_guard);
+                let owned = cell.data.lock().is_ok_and(|d| d.owner == owner);
+                if owned {
+                    heal_orphaned_running(&cell);
+                    refresh_title(&cell, false);
+                    if let Ok(d) = cell.data.lock() {
+                        if d.owner == owner {
+                            let mut meta = d.metadata();
+                            meta.desktop_open = is_desktop_open(&meta.id);
+                            meta.trim_realtime_payload();
+                            sessions.push(meta);
+                        }
+                    }
+                }
+                continue;
+            }
+            if !path.is_file() { continue; }
             if let Ok(serialized) = serialize_persisted_session(&data) {
                 if atomic_write_private(&path, &serialized).is_ok() {
                     if let Ok(updated_meta) = fs::metadata(&path) {
@@ -849,7 +918,7 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
         project_path: effective_project_path, model: initial_model, reasoning_effort: input.reasoning_effort,
         status: "idle".into(), messages: Vec::new(), approvals: Vec::new(), error: None,
         usage: Some(usage::initial()), usage_checkpoint: None,
-        created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), pending_inputs: Vec::new(), queue_paused: false,
+        created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), agent_selection_requests: Default::default(), pending_inputs: Vec::new(), queue_paused: false,
         slash_catalog, todos: Vec::new(), agents: Vec::new(), thinking: None, prompt_suggestion: None, compactions: 0, desktop_open: false, config_options: initial_config_options,
         plan_mode: input.plan_mode, permission_mode, pending_handoff_context: None, forked_from: None, worktree: worktree_info, fork_from_thread_id: None, turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false, };
     Ok(data)
@@ -957,6 +1026,7 @@ pub fn list_history(agent: &str, include_archived: bool, project_dir: Option<&st
 
 include!("session_ops.rs");
 include!("delegation.rs");
+include!("agent_selection.rs");
 include!("runtime.rs");
 include!("stream_events.rs");
 include!("providers.rs");
@@ -975,3 +1045,6 @@ mod interrupt_notice_tests;
 mod lifecycle_tests;
 #[cfg(test)]
 mod upgrade_protocol_tests;
+
+#[cfg(test)]
+mod cli_launch_tests;

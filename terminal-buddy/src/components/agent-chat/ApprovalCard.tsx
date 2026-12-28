@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, ShieldQuestion, Wrench } from 'lucide-react';
 import type { AiApproval, AnswerAiApproval } from '../../services/tauri';
 
@@ -82,55 +82,70 @@ export function ApprovalCard({ approval, onAnswer, keyboardActive = true }: {
     });
   };
 
+  const feedbackInputRef = useRef<HTMLTextAreaElement>(null);
+  const toolName = typeof details.toolName === 'string' && details.toolName.trim()
+    ? details.toolName
+    : (typeof details.title === 'string' ? details.title : '');
+  const command = typeof details.command === 'string'
+    ? details.command
+    : (typeof details.parsedCmd === 'string' ? details.parsedCmd : '');
+  const filePath = typeof details.filePath === 'string'
+    ? details.filePath
+    : (typeof details.path === 'string' ? details.path : '');
+  const reason = typeof details.reason === 'string' ? details.reason : '';
+  const isPlanApproval = toolName === 'ExitPlanMode' || approval.method.toLowerCase().includes('plan');
+
   // 键盘数字快捷键：焦点不在文本输入框时，1..9 快速选择选项或允许/拒绝，Enter 提交已答完的问题。
-  useEffect(() => {
-    if (!keyboardActive) return;
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (busy || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
-        return;
-      }
-      if (questions.length === 0) {
+  const keyHandlerRef = useRef<(event: globalThis.KeyboardEvent) => void>(() => {});
+  keyHandlerRef.current = (event: globalThis.KeyboardEvent) => {
+    if (busy || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+    const target = event.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+      return;
+    }
+    if (questions.length === 0) {
+      if (isPlanApproval) {
         if (event.key === '1') {
           event.preventDefault();
-          submit({ approvalId: approval.id, decision: 'accept' });
+          submit({ approvalId: approval.id, decision: 'accept', modeOverride: 'acceptEdits' });
         } else if (event.key === '2') {
           event.preventDefault();
-          submit({ approvalId: approval.id, decision: 'decline' });
+          submit({ approvalId: approval.id, decision: 'accept', modeOverride: 'default' });
         }
         return;
       }
-      if (event.key >= '1' && event.key <= '9') {
-        const idx = Number(event.key) - 1;
-        const targetQuestion = questions.find(q => selectionOf(q).length === 0 && !customOf(q).trim()) ?? questions[0];
-        if (!targetQuestion) return;
-        const opts = questionOptions(targetQuestion);
-        if (idx < opts.length) {
-          event.preventDefault();
-          toggle(targetQuestion, opts[idx].label);
-        }
-      } else if (event.key === 'Enter' && allAnswered) {
+      if (event.key === '1') {
         event.preventDefault();
-        submitAnswers();
+        submit({ approvalId: approval.id, decision: 'accept' });
+      } else if (event.key === '2') {
+        event.preventDefault();
+        submit({ approvalId: approval.id, decision: 'decline' });
       }
-    };
+      return;
+    }
+    if (event.key >= '1' && event.key <= '9') {
+      const idx = Number(event.key) - 1;
+      const targetQuestion = questions.find(q => selectionOf(q).length === 0 && !customOf(q).trim()) ?? questions[0];
+      if (!targetQuestion) return;
+      const opts = questionOptions(targetQuestion);
+      if (idx < opts.length) {
+        event.preventDefault();
+        toggle(targetQuestion, opts[idx].label);
+      }
+    } else if (event.key === 'Enter' && allAnswered) {
+      event.preventDefault();
+      submitAnswers();
+    }
+  };
+
+  useEffect(() => {
+    if (!keyboardActive) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => keyHandlerRef.current(event);
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  });
+  }, [keyboardActive]);
 
   if (questions.length === 0) {
-    const toolName = typeof details.toolName === 'string' && details.toolName.trim()
-      ? details.toolName
-      : (typeof details.title === 'string' ? details.title : '');
-    const command = typeof details.command === 'string'
-      ? details.command
-      : (typeof details.parsedCmd === 'string' ? details.parsedCmd : '');
-    const filePath = typeof details.filePath === 'string'
-      ? details.filePath
-      : (typeof details.path === 'string' ? details.path : '');
-    const reason = typeof details.reason === 'string' ? details.reason : '';
-    const isPlanApproval = toolName === 'ExitPlanMode' || approval.method.toLowerCase().includes('plan');
     const declineWithFeedback = () => {
       submit({
         approvalId: approval.id,
@@ -161,7 +176,10 @@ export function ApprovalCard({ approval, onAnswer, keyboardActive = true }: {
               {keyboardActive && <kbd className="agent-approval-keycap">2</kbd>}批准并逐步审批
             </button>
             <button className="agent-btn" disabled={busy}
-              onClick={() => setShowFeedback(true)}>
+              onClick={() => {
+                setShowFeedback(true);
+                window.requestAnimationFrame(() => feedbackInputRef.current?.focus());
+              }}>
               提出修改意见
             </button>
           </div>
@@ -184,6 +202,7 @@ export function ApprovalCard({ approval, onAnswer, keyboardActive = true }: {
         {(showFeedback || isPlanApproval) && (
           <div className="agent-approval-feedback">
             <textarea
+              ref={feedbackInputRef}
               className="agent-approval-feedback-input"
               rows={2}
               value={feedback}
@@ -253,6 +272,7 @@ export function ApprovalCard({ approval, onAnswer, keyboardActive = true }: {
                   const checked = values.includes(option.label);
                   return (
                     <button key={option.label} type="button"
+                      disabled={busy}
                       className={`agent-approval-option${checked ? ' selected' : ''}`}
                       aria-pressed={checked}
                       onClick={() => toggle(question, option.label)}>
@@ -273,6 +293,7 @@ export function ApprovalCard({ approval, onAnswer, keyboardActive = true }: {
               <span>{options.length > 0 ? '其他回答' : '你的回答'}</span>
               <input
                 className="agent-approval-custom"
+                disabled={busy}
                 value={customOf(question)}
                 autoFocus={questionIndex === 0 && options.length === 0}
                 placeholder={question.multiSelect && options.length > 0

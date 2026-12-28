@@ -128,23 +128,49 @@ function DelegatedChildBody({ childSessionId, projectPath }: { childSessionId: s
   const [actionError, setActionError] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
+  const composingRef = useRef(false);
+  const activeIdRef = useRef(childSessionId);
+  const mountedRef = useRef(true);
+  activeIdRef.current = childSessionId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     let disposed = false;
+    let resyncTimer: number | null = null;
     stickRef.current = true;
     setChild(null);
     setActionError(null);
     setDraft('');
-    aiSessionGet(childSessionId)
-      .then(snap => { if (!disposed) setChild(prev => adoptAiSessionSnapshot(prev, snap)); })
-      .catch(reason => { if (!disposed) setActionError(String(reason)); });
+    const fetchChild = () => {
+      aiSessionGet(childSessionId)
+        .then(snap => { if (!disposed && snap.id === childSessionId) setChild(prev => adoptAiSessionSnapshot(prev, snap)); })
+        .catch(reason => { if (!disposed) setActionError(String(reason)); });
+    };
+    const scheduleResync = () => {
+      if (disposed) return;
+      if (resyncTimer !== null) window.clearTimeout(resyncTimer);
+      resyncTimer = window.setTimeout(() => {
+        resyncTimer = null;
+        if (!disposed) fetchChild();
+      }, 200);
+    };
+    fetchChild();
     const unlisten = listenTauri<AiSessionUpdateFrame>(AI_SESSION_UPDATE_EVENT, frame => {
       if (disposed || frame.session.id !== childSessionId) return;
       setChild(prev => mergeAiSessionUpdate(prev, frame));
     });
+    const unlistenResync = listenTauri('web-resync', scheduleResync);
+    const unlistenConnected = listenTauri('web-connected', scheduleResync);
     return () => {
       disposed = true;
-      void unlisten.then(off => off());
+      if (resyncTimer !== null) window.clearTimeout(resyncTimer);
+      void unlisten.then(off => off()).catch(() => {});
+      void unlistenResync.then(off => off()).catch(() => {});
+      void unlistenConnected.then(off => off()).catch(() => {});
     };
   }, [childSessionId]);
 
@@ -173,13 +199,15 @@ function DelegatedChildBody({ childSessionId, projectPath }: { childSessionId: s
   const isChildRunning = child?.status === 'running' || child?.status === 'background' || child?.status === 'stopping';
 
   const handleAnswer = useCallback(async (input: AnswerAiApproval): Promise<boolean> => {
+    const targetId = childSessionId;
     try {
       setActionError(null);
-      await aiSessionAnswer(childSessionId, input);
-      setChild(prev => prev ? { ...prev, approvals: prev.approvals.filter(item => item.id !== input.approvalId) } : prev);
+      await aiSessionAnswer(targetId, input);
+      if (!mountedRef.current || activeIdRef.current !== targetId) return true;
+      setChild(prev => prev && prev.id === targetId ? { ...prev, approvals: prev.approvals.filter(item => item.id !== input.approvalId) } : prev);
       return true;
     } catch (reason) {
-      setActionError(String(reason));
+      if (mountedRef.current && activeIdRef.current === targetId) setActionError(String(reason));
       return false;
     }
   }, [childSessionId]);
@@ -187,21 +215,23 @@ function DelegatedChildBody({ childSessionId, projectPath }: { childSessionId: s
   const handleSend = useCallback(async () => {
     const text = draft.trim();
     if (!text || sending) return;
+    const targetId = childSessionId;
     setSending(true);
     setActionError(null);
     try {
-      const snap = await aiSessionSend(childSessionId, {
+      const snap = await aiSessionSend(targetId, {
         text,
         requestId: crypto.randomUUID(),
         steer: true,
       });
+      if (!mountedRef.current || activeIdRef.current !== targetId) return;
       setChild(prev => adoptAiSessionSnapshot(prev, snap));
       setDraft('');
       stickRef.current = true;
     } catch (reason) {
-      setActionError(String(reason));
+      if (mountedRef.current && activeIdRef.current === targetId) setActionError(String(reason));
     } finally {
-      setSending(false);
+      if (mountedRef.current && activeIdRef.current === targetId) setSending(false);
     }
   }, [childSessionId, draft, sending]);
 
@@ -272,13 +302,20 @@ function DelegatedChildBody({ childSessionId, projectPath }: { childSessionId: s
           rows={1}
           placeholder="向该子会话插话或下达返工指令…（Enter 发送，Shift+Enter 换行）"
           aria-label="向子会话发送指令"
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={() => { composingRef.current = false; }}
           onChange={event => setDraft(event.target.value)}
           onKeyDown={event => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            const isIme = composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229;
+            if (event.key === 'Enter' && !event.shiftKey && !isIme) {
               event.preventDefault();
               void handleSend();
             }
-            if (event.key === 'Escape') event.stopPropagation();
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              event.nativeEvent.stopPropagation();
+              (event.currentTarget as HTMLTextAreaElement).blur();
+            }
           }}
         />
         <button type="button" className="agent-drawer-deleg-send" disabled={sending || !draft.trim()} onClick={() => { void handleSend(); }} title="发送给子会话">
@@ -407,10 +444,12 @@ export const AgentDrawer = memo(function AgentDrawer({
     window.addEventListener('blur', cleanup);
   }, [minWidth, width]);
 
-  // Esc 关闭。监听挂在 document 上：焦点可能落在抽屉内的任意元素。
+  // Esc 关闭。监听挂在 document 上：焦点在输入框内时仅交由输入框处理，避免误关抽屉丢草稿。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT')) return;
       event.stopPropagation();
       onClose();
     };
@@ -574,7 +613,7 @@ export const AgentDrawer = memo(function AgentDrawer({
             </div>
           )}
           {agent.origin === 'delegated' && agent.childSessionId ? (
-            <DelegatedChildBody childSessionId={agent.childSessionId} projectPath={projectPath} />
+            <DelegatedChildBody key={agent.childSessionId} childSessionId={agent.childSessionId} projectPath={projectPath} />
           ) : (
             <>
           {isRunning && (
