@@ -262,7 +262,10 @@ internal fun AiUserRichBubbleContent(
     modifier: Modifier = Modifier,
 ) {
     val palette = rememberRichTagPalette()
-    val parsed = remember(text, slashCatalog) { parseUserMessageContent(text, slashCatalog) }
+    val delegationParts = remember(text) { parseDelegationMessage(text) }
+    val parsed = remember(text, slashCatalog, delegationParts) {
+        parseUserMessageContent(if (delegationParts != null) "" else text, slashCatalog)
+    }
     var textExpanded by remember(text) { mutableStateOf(false) }
     var textOverflows by remember(text) { mutableStateOf(false) }
     var expandedInlineKeys by remember(text) { mutableStateOf(setOf<String>()) }
@@ -490,8 +493,12 @@ internal fun AiUserRichBubbleContent(
             }
         }
 
+        if (delegationParts != null) AiDelegationResultContent(delegationParts)
+
         // 5. 富文本正文（Skill / Goal / Command / Agent / File 内联标签 + 3 行折叠）
-        if (parsed.bodyText.isNotEmpty()) {
+        if (parsed.bodyText.isNotEmpty() && hasMarkdownFormatting(parsed.bodyText)) {
+            AiUserMarkdownBody(parsed.bodyText)
+        } else if (parsed.bodyText.isNotEmpty()) {
             val segments = remember(parsed.bodyText, slashCatalog) {
                 tokenizeUserBodyText(parsed.bodyText, slashCatalog)
             }

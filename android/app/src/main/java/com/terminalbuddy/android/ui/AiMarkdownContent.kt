@@ -54,7 +54,7 @@ import org.intellij.markdown.IElementType
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.ast.ASTNode
 
-/** 只渲染 AI 正文；用户输入和工具执行记录继续使用原文。 */
+/** 渲染 AI 正文及用户消息中的 Markdown/委派报告；工具执行记录继续使用原文。 */
 @Composable
 internal fun AiMarkdownContent(message: AiAnimatedMessage, style: TextStyle, modifier: Modifier = Modifier) {
     val cache = message.markdown
