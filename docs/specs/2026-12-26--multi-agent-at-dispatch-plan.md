@@ -283,7 +283,7 @@ pub struct AiDelegationOrigin {
 | `tb_task_status` | `{ taskId: string }` | `{ taskId, childSessionId, status, summary?, hasPendingApproval, next? }` | 读取到终态（`completed`/`failed`/`stopped`）时自动将 `result_acked = true` |
 | `tb_task_cancel` | `{ taskId: string, reason?: string }` | `{ taskId, status: "stopped" }` | 停止子会话并级联停止其名下活跃子任务 |
 | `tb_session_read` | `{ sessionId: string, offset?: number, limit?: number }` | `{ sessionId, total, messages: [{ role, text, createdAt }] }` | **安全校验**：仅允许读取同一 `owner` 且同 `project_path` 或同谱系的会话；单条正文截断至 `4,000` 字符（总返回 `< 8,000` 字节） |
-| `tb_session_send` | `{ sessionId: string, text: string }` | `{ taskId, status, next }` | 仅允许向属于当前父会话的委托子会话发送续跑指令（拒绝原生只读子代理），重置 `result_acked = false` 重新挂载完成唤醒 |
+| `tb_session_send` | `{ sessionId: string, text: string }` | `{ taskId, status, next }` | 仅允许向属于当前父会话的运行中委托子会话补充信息；后续阶段新建子代理，错误码与边界见[主控职责](../guides/原生AI会话API.md#多代理编排的主控职责) |
 
 #### 权限单调不升级硬校验（`assert_non_escalating`）
 
@@ -309,21 +309,14 @@ fn permission_rank(mode: Option<&str>) -> u8 {
 
 #### 精简编排指令模板（`< 1,800` 字节，确保 Codex `< 4,000` 字节限制下绝不截断）
 
-核心规则写入共享常量 `TB_ORCHESTRATION_INSTRUCTIONS`：
-- 普通单引擎编码任务无需调用编排工具；同引擎轻量探索使用各自原生子代理。
-- 当用户在消息中通过 `agent:<provider>/<model>` 或明确点名要求其他引擎（如 Antigravity / Codex / Claude）执行阶段任务时：
-  1. 本会话首次派发前先调一次 `tb_capabilities` 确认可用模型，禁止静默换引擎或编造不存在的模型。
-  2. 调用 `tb_delegate_task` 传入自包含的 `task` 任务书（子会话不继承父历史，需写清目标、方案、涉及文件与验收标准），默认 `mode: "async"`。
-  3. 严禁轮询 `tb_task_status` 或 `sleep` 等待；遵循返回的 `next` 指示直接结束本回合，子任务完成后系统会自动唤醒本会话。
-  4. 审核/复核默认新建 `tb_delegate_task(role: "review")`；需要让原实施子会话返工时，使用 `tb_session_send` 向其 `childSessionId` 续发。
-  5. 若当前已是委托子会话，专注自己完成任务，不得再次派发子任务。
+主控和执行子会话分别使用 `TB_ORCHESTRATION_INSTRUCTIONS` / `TB_DELEGATED_EXECUTOR_INSTRUCTIONS`，由会话的 `delegated_from` 选择；主控只调度，后续阶段新建子代理。现行职责、交接格式、停止条件及续发边界统一维护在[原生 AI 会话 API：多代理编排的主控职责](../guides/原生AI会话API.md#多代理编排的主控职责)。
 
 #### 各引擎注入细节
 
 | 引擎 | 注入点 | 做法 | 清理与防护 |
 | --- | --- | --- | --- |
-| **Claude** | `runtime.rs` 启动分支 | ① 在临时目录生成 `tb-mcp-<session-id>-<worker-id>.json`（内容：`{"mcpServers":{"tb-orchestrator":{"type":"http","url":"http://127.0.0.1:<port>/mcp/orchestrator","headers":{"Authorization":"Bearer <token>"}}}}`），追加 `--mcp-config <path>`；② 追加 `--append-system-prompt <TB_ORCHESTRATION_INSTRUCTIONS>` | 进程退出时用 RAII guard 删除临时 JSON 文件 |
-| **Codex** | `runtime.rs` 启动分支 | 追加 `-c mcp_servers.tb_orchestrator.url="http://127.0.0.1:<port>/mcp/orchestrator"`、`-c mcp_servers.tb_orchestrator.http_headers.Authorization="Bearer <token>"`、`-c developer_instructions=<TB_ORCHESTRATION_INSTRUCTIONS>` | 全程命令行覆盖，不改写用户 `~/.codex/config.toml` |
+| **Claude** | `runtime.rs` 启动分支 | ① 在临时目录生成 `tb-mcp-<session-id>-<worker-id>.json`（内容：`{"mcpServers":{"tb-orchestrator":{"type":"http","url":"http://127.0.0.1:<port>/mcp/orchestrator","headers":{"Authorization":"Bearer <token>"}}}}`），追加 `--mcp-config <path>`；② 追加 `--append-system-prompt <所选角色指令>` | 进程退出时用 RAII guard 删除临时 JSON 文件 |
+| **Codex** | `runtime.rs` 启动分支 | 追加 `-c mcp_servers.tb_orchestrator.url="http://127.0.0.1:<port>/mcp/orchestrator"`、`-c mcp_servers.tb_orchestrator.http_headers.Authorization="Bearer <token>"`、`-c developer_instructions=<所选角色指令>` | 全程命令行覆盖，不改写用户 `~/.codex/config.toml` |
 | **Antigravity (`agy acp`)** | `ai_chat_acp.rs::session_new_request` & `session_resume_request` + `runtime.rs` | ① 将 `mcpServers` 参数从 `[]` 改为传入 `[{ "type": "http", "name": "tb-orchestrator", "url": "...", "headers": [{ "name": "Authorization", "value": "Bearer ..." }] }]`；② 首轮 prompt 封装为 `<user_request>\n{prompt}\n</user_request>\n\n<tb_orchestration_instructions>\n{instructions}\n\n[TB {sha256_16}]\n</tb_orchestration_instructions>`（**`<user_request>` 必须前置**，因为 Antigravity 压缩只保留消息开头） | ① 前端/回放侧新增 `strip_tb_prompt_envelope()` 按 `[TB <sha256_16>]` 签名剥离信封；② 若实测某版本 `agy` 不支持 HTTP MCP，预留 `TERMINAL_BUDDY_ACP_MCP_BRIDGE` 开关回退本机 stdio 桥或 CLI 调用 |
 
 ---
@@ -416,8 +409,8 @@ UI 视觉与交互完全以 [`design/multi-agent-dispatch/index.html`](../../des
 
 Phase 1 + Phase 2 完整跑通并稳定运行后，再推进以下增强：
 1. **子任务 Git Worktree 隔离（`isolation: "worktree"`）**：复用现有 `CreateAiSession.use_worktree` 与 `AiWorktreeInfo` 逻辑，为委托子会话创建 `<project>/.terminal-buddy/worktrees/sub-<short-id>`，并在父会话汇总卡片中展示子分支 Diff 与一键合并入口。
-2. **账号级并发限流调度**：按 `(provider, provider_id)` 限制同时运行的委托子会话并发数（默认上限 3），捕获 429/overloaded 自动退避排队，防止并行派发打爆订阅配额。
-3. **子会话提问主动上浮给主控 Agent**：当子会话等待非权限类业务澄清问题时，可选先唤醒父会话尝试从原需求代答，无法推断时再转交人工。
+2. **账号级并发限流调度**：按 `(provider, provider_id)` 限制同时运行的委托子会话并发数（默认上限 30，可通过 `TERMINAL_BUDDY_DELEGATE_MAX_CONCURRENCY` 覆盖），捕获 429/overloaded 自动退避排队，防止并行派发打爆订阅配额。
+3. **子会话提问主动上浮给主控 Agent**：当子会话等待非权限类业务澄清问题时，同步父会话跟踪并提醒用户处理原有提问卡片。
 4. **快捷多 Agent 编排模板**：内置 `/plan-impl-review` 等可定制 Slash 模板，一键填入“Claude 规划 → 人工确认 → Antigravity 实施 → Codex 审核”标准提示词。
 
 ---
