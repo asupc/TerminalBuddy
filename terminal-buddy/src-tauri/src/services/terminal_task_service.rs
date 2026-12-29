@@ -728,7 +728,6 @@ enum CachedRegistry {
     #[default]
     Empty,
     Shared(std::sync::Arc<HashMap<String, String>>),
-    Owned(HashMap<String, String>),
 }
 
 impl CachedRegistry {
@@ -736,7 +735,6 @@ impl CachedRegistry {
         match self {
             Self::Empty => None,
             Self::Shared(map) => map.get(id),
-            Self::Owned(map) => map.get(id),
         }
     }
 }
@@ -796,7 +794,7 @@ fn resolve_title(
             .cloned(),
         "antigravity" => registries
             .entry(("antigravity".to_string(), root.clone()))
-            .or_insert_with(|| CachedRegistry::Owned(antigravity_history_service::summary_titles(root)))
+            .or_insert_with(|| CachedRegistry::Shared(antigravity_history_service::summary_titles(root)))
             .get(&id)
             .cloned()
             .and_then(|value| compact_title(&value)),
@@ -874,7 +872,7 @@ impl SessionSummaryTracker {
             }
         }
         let db_conn = DatabaseService::open().ok();
-        let summary = resolve_title(&mut self.tracked, &mut HashMap::new(), db_conn.as_ref()).map(|task| task.summary);
+        let summary = resolve_title(&mut self.tracked, &mut HashMap::new(), db_conn.as_deref()).map(|task| task.summary);
         self.last_refresh = Some(Instant::now());
         summary
     }
@@ -964,7 +962,7 @@ pub(crate) fn summaries_with_live_agents(
             tracked.transcript = Some(path.clone());
         }
         if let Some(id) = claude_sessions.get(&terminal_id) { bind(tracked, "claude", id); }
-        if let Some(summary) = resolve_title(tracked, &mut registries, db_conn.as_ref()) {
+        if let Some(summary) = resolve_title(tracked, &mut registries, db_conn.as_deref()) {
             result.insert(terminal_id, summary);
         }
     }

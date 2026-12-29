@@ -97,7 +97,7 @@ export type ChatBlock =
   | { kind: 'subagent'; name: string; messages: AiMessage[] };
 
 type RenderBlock =
-  | (ChatBlock & { turnChanges?: TurnFileChange[] })
+  | (ChatBlock & { turnChanges?: TurnFileChange[]; turnChangedFiles?: GitChangedFile[] })
   | { kind: 'collapsedTurn'; turnId: string; count: number }
   | { kind: 'workSummary'; turnId: string; durationMs: number; stepCount: number; expanded: boolean };
 
@@ -169,9 +169,13 @@ interface Props {
   forkedFrom?: AiForkOrigin | null;
   onOpenParentSession?: (sessionId: string) => void;
   /** 会话结束后的 Git 工作区变更文件汇总（Orca 风格卡片）。 */
-  sessionChangedFiles?: { repoRoot: string; files: GitChangedFile[] } | null;
+  sessionChangedFiles?: { repoRoot: string; branch?: string; files: GitChangedFile[] } | null;
   /** 点击修改文件时直接打开 Git Diff 对比。 */
   onOpenGitDiff?: (filePath: string) => void;
+  /** 会话内 Commit / Push 后通知父组件刷新 Git 变更状态。 */
+  onGitMutated?: () => void;
+  /** 会话标题（用作一键提交的默认 commit message 建议）。 */
+  sessionTitle?: string;
   /** 最近一轮耗时信息（与 Orca 工作时长对齐）。 */
   lastTurnUsage?: AiUsage['lastTurn'] | null;
 }
@@ -680,6 +684,8 @@ export const AgentMessageList = memo(function AgentMessageList({
   onOpenParentSession,
   sessionChangedFiles,
   onOpenGitDiff,
+  onGitMutated,
+  sessionTitle,
   lastTurnUsage,
 }: Props & { ref?: React.Ref<AgentMessageListHandle> }) {
   const effectiveRepoRoot = sessionChangedFiles?.repoRoot || projectPath || '';
@@ -865,17 +871,23 @@ export const AgentMessageList = memo(function AgentMessageList({
                 result.push(blocks[k]);
               }
             }
+            const turnChangedFiles = isTurnComplete && changes.length > 0
+              ? buildTurnChangedFiles(changes, effectiveRepoRoot, projectPath, sessionGitByKey)
+              : undefined;
             for (let k = finalAssistantIdx; k < j; k++) {
               if (k === j - 1 && isTurnComplete && changes.length > 0) {
-                result.push({ ...blocks[k], turnChanges: changes });
+                result.push({ ...blocks[k], turnChanges: changes, turnChangedFiles });
               } else {
                 result.push(blocks[k]);
               }
             }
           } else {
+            const turnChangedFiles = isTurnComplete && changes.length > 0
+              ? buildTurnChangedFiles(changes, effectiveRepoRoot, projectPath, sessionGitByKey)
+              : undefined;
             for (let k = i + 1; k < j; k++) {
               if (k === j - 1 && isTurnComplete && changes.length > 0) {
-                result.push({ ...blocks[k], turnChanges: changes });
+                result.push({ ...blocks[k], turnChanges: changes, turnChangedFiles });
               } else {
                 result.push(blocks[k]);
               }
@@ -889,7 +901,7 @@ export const AgentMessageList = memo(function AgentMessageList({
       i++;
     }
     return { renderBlocks: result, turnHasResponse: hasResp };
-  }, [blocks, busy, collapsedTurns, expandedWorkTurns, lastTurnUsage, projectPath, subagentToolsById]);
+  }, [blocks, busy, collapsedTurns, effectiveRepoRoot, expandedWorkTurns, lastTurnUsage, projectPath, sessionGitByKey, subagentToolsById]);
   // 图片预览：记录被点击的那组图片与下标，点击缩略图时打开弹窗而不是新开标签页。
   const [preview, setPreview] = useState<{ images: AiChatImage[]; index: number } | null>(null);
   const openPreview = useCallback((images: AiChatImage[], index: number) => setPreview({ images, index }), []);
@@ -1338,9 +1350,12 @@ export const AgentMessageList = memo(function AgentMessageList({
                     onOpenGitDiff ? (
                       <SessionChangedFilesCard
                         repoRoot={effectiveRepoRoot}
-                        files={buildTurnChangedFiles(block.turnChanges, effectiveRepoRoot, projectPath, sessionGitByKey)}
+                        branch={sessionChangedFiles?.branch}
+                        files={block.turnChangedFiles ?? []}
+                        sessionTitle={sessionTitle}
                         onOpenGitDiff={onOpenGitDiff}
                         onPreviewFile={onPreviewFile}
+                        onGitMutated={onGitMutated}
                       />
                     ) : (
                       <TurnDiffCard changes={block.turnChanges} onOpenGitDiff={onOpenGitDiff} />
@@ -1390,9 +1405,12 @@ export const AgentMessageList = memo(function AgentMessageList({
         return (
           <SessionChangedFilesCard
             repoRoot={sessionChangedFiles.repoRoot}
+            branch={sessionChangedFiles.branch}
             files={sessionChangedFiles.files}
+            sessionTitle={sessionTitle}
             onOpenGitDiff={onOpenGitDiff}
             onPreviewFile={onPreviewFile}
+            onGitMutated={onGitMutated}
           />
         );
       })()}

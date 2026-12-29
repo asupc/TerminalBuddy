@@ -4,6 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use super::{atomic_write_private, decrypt_string, encrypt_string, DatabaseService};
+use super::database_service::PooledConnection;
 use super::claude_hook_settings::{claude_settings_write_lock, resolve_claude_config_dir};
 
 #[derive(Debug)]
@@ -203,7 +204,7 @@ fn write_settings_and_commit(transaction: rusqlite::Transaction<'_>, path: &Path
     Ok(())
 }
 
-struct Store { connection: Connection, settings_path: PathBuf }
+struct Store { connection: PooledConnection, settings_path: PathBuf }
 impl Store {
     fn list(&self) -> Result<ProviderList> {
         let (_, root) = read_settings(&self.settings_path)?;

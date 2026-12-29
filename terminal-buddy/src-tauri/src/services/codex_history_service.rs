@@ -464,7 +464,7 @@ pub fn scan_and_index(app: &AppHandle) -> Result<SessionHistoryScanResult, Strin
     Ok(result)
 }
 
-fn spawn_backfill(app: AppHandle, conn: Connection, root: PathBuf) {
+fn spawn_backfill(app: AppHandle, conn: super::database_service::PooledConnection, root: PathBuf) {
     static BACKFILLING: AtomicBool = AtomicBool::new(false);
     if BACKFILLING.swap(true, Ordering::SeqCst) {
         return;
@@ -520,7 +520,7 @@ pub fn list_sessions(
 ) -> Result<Vec<SessionHistoryItem>, String> {
     let root = super::codex_provider_service::resolve_config_dir()?;
     list_in(
-        &DatabaseService::open()?,
+        &*DatabaseService::open()?,
         &thread_names(&root),
         include_archived,
         project_dir,
@@ -539,7 +539,7 @@ fn search_in(
 pub fn search(query: &str, project_dir: Option<&str>) -> Result<Vec<SessionSearchHit>, String> {
     let root = super::codex_provider_service::resolve_config_dir()?;
     search_in(
-        &DatabaseService::open()?,
+        &*DatabaseService::open()?,
         &thread_names(&root),
         query,
         project_dir,
@@ -602,11 +602,11 @@ pub fn get_replay(
     limit: usize,
 ) -> Result<SessionReplayPage, String> {
     let root = super::codex_provider_service::resolve_config_dir()?;
-    get_replay_with(&DatabaseService::open()?, &root, session_id, offset, limit, index_session_in_root)
+    get_replay_with(&*DatabaseService::open()?, &root, session_id, offset, limit, index_session_in_root)
 }
 
 pub fn rename_session(session_id: &str, title: &str) -> Result<(), String> {
-    STORE.rename(&DatabaseService::open()?, session_id, title)
+    STORE.rename(&*DatabaseService::open()?, session_id, title)
 }
 
 pub fn set_flags(
@@ -614,7 +614,7 @@ pub fn set_flags(
     starred: Option<bool>,
     archived: Option<bool>,
 ) -> Result<(), String> {
-    STORE.set_flags(&DatabaseService::open()?, session_id, starred, archived)
+    STORE.set_flags(&*DatabaseService::open()?, session_id, starred, archived)
 }
 
 fn delete_rows(conn: &Connection, session_id: &str, metadata: bool) -> Result<(), String> {
@@ -667,7 +667,7 @@ pub fn delete_sessions(session_ids: &[String]) -> Result<(), String> {
     let trash = PathService::require_data_dir()?
         .join("Trash")
         .join("codex-sessions");
-    delete_in(&mut DatabaseService::open()?, &root, &trash, session_ids)
+    delete_in(&mut *DatabaseService::open()?, &root, &trash, session_ids)
 }
 
 pub fn delete_session(session_id: &str) -> Result<(), String> {
@@ -676,7 +676,7 @@ pub fn delete_session(session_id: &str) -> Result<(), String> {
 
 pub fn export_session(session_id: &str, format: &str, dest_path: &str) -> Result<(), String> {
     let root = super::codex_provider_service::resolve_config_dir()?;
-    let item = item_in(&DatabaseService::open()?, &thread_names(&root), session_id)?;
+    let item = item_in(&*DatabaseService::open()?, &thread_names(&root), session_id)?;
     STORE.export(&item, format, dest_path, || {
         get_replay(session_id, 0, usize::MAX)
     })

@@ -319,11 +319,14 @@ fn cold_io_lock() -> &'static Mutex<()> {
     static COLD_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     COLD_IO_LOCK.get_or_init(|| Mutex::new(()))
 }
+static META_CACHE_CLOCK: AtomicU64 = AtomicU64::new(1);
+
 struct CachedMetaEntry {
     mtime: SystemTime,
     size: u64,
     owner: String,
     meta: AiSession,
+    last_access: u64,
 }
 fn meta_cache() -> &'static Mutex<HashMap<PathBuf, CachedMetaEntry>> {
     static META_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedMetaEntry>>> = OnceLock::new();
@@ -550,18 +553,42 @@ impl<'a> From<&'a AiSession> for PersistedAiSession<'a> {
 fn serialize_persisted_session(data: &AiSession) -> Result<Vec<u8>> {
     serde_json::to_vec(&PersistedAiSession::from(data)).map_err(|e| e.to_string())
 }
-fn persist(cell: &Cell) -> Result<()> {
-    let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-    persist_data(cell, &data)
-}
-fn persist_data(cell: &Cell, data: &AiSession) -> Result<()> {
+fn persist_bytes(cell: &Cell, bytes: &[u8]) -> Result<()> {
     if cell.deleted.load(Ordering::Acquire) { return Err("AI 会话不存在".into()); }
-    let bytes = serialize_persisted_session(data)?;
-    atomic_write_private(&cell.path, &bytes)
+    atomic_write_private(&cell.path, bytes)
         .map_err(|e| format!("保存 AI 会话失败：{e}"))?;
     invalidate_meta_cache(&cell.path);
     cell.touch_access();
     Ok(())
+}
+fn persist(cell: &Cell) -> Result<()> {
+    let bytes = {
+        let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if cell.deleted.load(Ordering::Acquire) { return Err("AI 会话不存在".into()); }
+        serialize_persisted_session(&data)?
+    };
+    persist_bytes(cell, &bytes)
+}
+fn persist_if_changed(cell: &Cell, persisted_revision: &mut u64) -> Result<()> {
+    let snapshot = {
+        let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if data.revision == *persisted_revision {
+            None
+        } else {
+            if cell.deleted.load(Ordering::Acquire) { return Err("AI 会话不存在".into()); }
+            Some((data.revision, serialize_persisted_session(&data)?))
+        }
+    };
+    if let Some((revision, bytes)) = snapshot {
+        persist_bytes(cell, &bytes)?;
+        *persisted_revision = revision;
+    }
+    Ok(())
+}
+fn persist_data(cell: &Cell, data: &AiSession) -> Result<()> {
+    if cell.deleted.load(Ordering::Acquire) { return Err("AI 会话不存在".into()); }
+    let bytes = serialize_persisted_session(data)?;
+    persist_bytes(cell, &bytes)
 }
 fn normalize_loaded_session(data: &mut AiSession) -> (bool, bool) {
     let normalized_project_path = PathService::normalize_child_process_path_str(&data.project_path);
@@ -785,9 +812,10 @@ pub fn list(owner: &str) -> Result<Vec<AiSession>> {
         let Ok(file_meta) = fs::metadata(&path) else { continue; };
         let mtime = file_meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         let size = file_meta.len();
-        if let Ok(cache) = meta_cache().lock() {
-            if let Some(cached) = cache.get(&path) {
+        if let Ok(mut cache) = meta_cache().lock() {
+            if let Some(cached) = cache.get_mut(&path) {
                 if cached.mtime == mtime && cached.size == size {
+                    cached.last_access = META_CACHE_CLOCK.fetch_add(1, Ordering::Relaxed);
                     if cached.owner == owner {
                         let mut meta = cached.meta.clone();
                         meta.desktop_open = is_desktop_open(&meta.id);
@@ -862,14 +890,23 @@ pub fn list(owner: &str) -> Result<Vec<AiSession>> {
         meta.trim_realtime_payload();
         let entry_owner = data.owner.clone();
         if let Ok(mut cache) = meta_cache().lock() {
-            if cache.len() >= MAX_META_CACHE_ENTRIES {
-                cache.clear();
+            if cache.len() >= MAX_META_CACHE_ENTRIES && !cache.contains_key(&path) {
+                let evict_count = (MAX_META_CACHE_ENTRIES / 8).max(1);
+                let mut victims: Vec<(u64, PathBuf)> = cache
+                    .iter()
+                    .map(|(k, v)| (v.last_access, k.clone()))
+                    .collect();
+                victims.sort_unstable_by_key(|(access, _)| *access);
+                for (_, victim) in victims.into_iter().take(evict_count) {
+                    cache.remove(&victim);
+                }
             }
             cache.insert(path, CachedMetaEntry {
                 mtime: final_mtime,
                 size: final_size,
                 owner: entry_owner.clone(),
                 meta: meta.clone(),
+                last_access: META_CACHE_CLOCK.fetch_add(1, Ordering::Relaxed),
             });
         }
         if entry_owner == owner {

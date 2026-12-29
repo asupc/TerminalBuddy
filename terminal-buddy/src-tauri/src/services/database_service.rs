@@ -1,11 +1,69 @@
 use crate::services::PathService;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+
+const MAX_IDLE_CONNS_PER_DB: usize = 4;
+
+fn conn_pool() -> &'static Mutex<HashMap<PathBuf, Vec<Connection>>> {
+    static POOL: OnceLock<Mutex<HashMap<PathBuf, Vec<Connection>>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) struct PooledConnection {
+    path: PathBuf,
+    conn: Option<Connection>,
+}
+
+impl PooledConnection {
+    fn new(path: PathBuf, conn: Connection) -> Self {
+        Self { path, conn: Some(conn) }
+    }
+
+    fn discard(mut self) {
+        self.conn.take();
+    }
+}
+
+impl Deref for PooledConnection {
+    type Target = Connection;
+    fn deref(&self) -> &Self::Target {
+        self.conn.as_ref().expect("PooledConnection already taken")
+    }
+}
+
+impl DerefMut for PooledConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.conn.as_mut().expect("PooledConnection already taken")
+    }
+}
+
+impl Drop for PooledConnection {
+    fn drop(&mut self) {
+        let Some(conn) = self.conn.take() else { return; };
+        // 仅在不在事务中时归还连接池，避免把异常中断的事务状态带给下一次调用。
+        if !conn.is_autocommit() {
+            return;
+        }
+        if let Ok(mut pool) = conn_pool().lock() {
+            let bucket = pool.entry(self.path.clone()).or_default();
+            if bucket.len() < MAX_IDLE_CONNS_PER_DB {
+                bucket.push(conn);
+            }
+        }
+    }
+}
+
+fn drain_pool(db_path: &std::path::Path) {
+    if let Ok(mut pool) = conn_pool().lock() {
+        pool.remove(db_path);
+    }
+}
 
 fn migrated_dbs() -> &'static Mutex<HashSet<PathBuf>> {
     static MIGRATED_DBS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
@@ -22,13 +80,19 @@ pub struct DatabaseService;
 impl DatabaseService {
     /// 把 WAL 合并回主库（迁移数据目录前调用），减少 db 与 -wal 非同一快照的窗口。
     pub(crate) fn checkpoint() -> Result<(), String> {
-        let connection = Self::open()?;
-        connection
+        let data_dir = PathService::require_data_dir()?;
+        let db_path = data_dir.join("terminal_buddy.db");
+        // 先清空该库的空闲连接池，避免 Windows 迁移数据目录时残留未关闭句柄。
+        drain_pool(&db_path);
+        let connection = Self::open_at(&data_dir)?;
+        let result = connection
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-            .map_err(|error| format!("SQLite checkpoint 失败: {}", error))
+            .map_err(|error| format!("SQLite checkpoint 失败: {}", error));
+        connection.discard();
+        result
     }
 
-    pub(crate) fn open() -> Result<Connection, String> {
+    pub(crate) fn open() -> Result<PooledConnection, String> {
         // 数据库是持久写入方，必须走 require：自定义目录不可用时显式失败，
         // 绝不能在默认目录另开一个数据库。
         let data_dir = PathService::require_data_dir()?;
@@ -36,13 +100,20 @@ impl DatabaseService {
     }
 
     /// 在指定数据目录打开数据库（导入到默认目录时不能沿用当前自定义目录）。
-    pub(crate) fn open_at(data_dir: &std::path::Path) -> Result<Connection, String> {
+    pub(crate) fn open_at(data_dir: &std::path::Path) -> Result<PooledConnection, String> {
         let db_path = data_dir.join("terminal_buddy.db");
         let fast_migrated = migrated_dbs()
             .lock()
             .map(|set| set.contains(&db_path))
             .unwrap_or(false)
             && db_path.exists();
+        if fast_migrated {
+            if let Ok(mut pool) = conn_pool().lock() {
+                if let Some(conn) = pool.get_mut(&db_path).and_then(Vec::pop) {
+                    return Ok(PooledConnection::new(db_path, conn));
+                }
+            }
+        }
         if !fast_migrated {
             fs::create_dir_all(data_dir).map_err(|error| format!("创建数据库目录失败: {}", error))?;
         }
@@ -60,7 +131,7 @@ impl DatabaseService {
                      PRAGMA cache_size = -4000;",
                 )
                 .map_err(|error| format!("配置 SQLite 连接失败: {}", error))?;
-            return Ok(connection);
+            return Ok(PooledConnection::new(db_path, connection));
         }
         let _migration_guard = migration_lock()
             .lock()
@@ -79,7 +150,7 @@ impl DatabaseService {
                      PRAGMA cache_size = -4000;",
                 )
                 .map_err(|error| format!("配置 SQLite 连接失败: {}", error))?;
-            return Ok(connection);
+            return Ok(PooledConnection::new(db_path, connection));
         }
         connection
             .execute_batch(
@@ -104,9 +175,9 @@ impl DatabaseService {
             if set.len() >= 16 {
                 set.clear();
             }
-            set.insert(db_path);
+            set.insert(db_path.clone());
         }
-        Ok(connection)
+        Ok(PooledConnection::new(db_path, connection))
     }
 
     fn has_migration(connection: &Connection, name: &str) -> Result<bool, String> {

@@ -139,11 +139,7 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: impl Write, controls
         }
         // 正文持续入内存，每 5 秒合并一次原子落盘；空闲且没有变化时不重复写历史，回合结束/审批/退出会立即落盘。
         if checkpoint.elapsed() >= Duration::from_secs(5) {
-            let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-            if data.revision != persisted_revision {
-                persist_data(cell, &data)?;
-                persisted_revision = data.revision;
-            }
+            persist_if_changed(cell, &mut persisted_revision)?;
             checkpoint = Instant::now();
         }
         // 主进程已退出就立刻收尾，不等 output_closed。
@@ -217,17 +213,22 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: impl Write, controls
                 AGENT_STALL_TIMEOUT.as_secs() / 60));
         }
         if pending_results == 0 && tasks.tasks.is_empty() && pending.is_empty() && !waiting_for_hook {
-            let became_idle = {
+            let idle_snapshot = {
                 let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-                if data.status == "idle" { false } else {
+                if data.status == "idle" { None } else {
                     thinking_clear(&mut data);
                     for item in data.messages.iter_mut() { item.tool_running = false; }
                     data.status = "idle".into(); touch(&mut data); data.result_revision = data.revision;
-                    // 完成状态与最终正文一起落盘，通知连接读到 idle 时结果已经保存。
-                    persist_data(cell, &data)?;
-                    persisted_revision = data.revision;
-                    true
+                    Some((data.revision, serialize_persisted_session(&data)?))
                 }
+            };
+            let became_idle = if let Some((rev, bytes)) = idle_snapshot {
+                // 在释放内存锁后落盘，避免磁盘 I/O 阻塞 SSE 推送与并发快照读取。
+                persist_bytes(cell, &bytes)?;
+                persisted_revision = rev;
+                true
+            } else {
+                false
             };
             if became_idle {
                 // 先立即推送 idle 终态再扫描标题，避免磁盘 I/O 或节流窗口拖住前端退出「思考中」。
@@ -1014,8 +1015,7 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
             }
         }
         if checkpoint.elapsed() > Duration::from_secs(10) {
-            let revision = cell.data.lock().map_err(|_| "AI 会话状态不可用")?.revision;
-            if revision != last_persisted { persist(cell)?; last_persisted = revision; }
+            persist_if_changed(cell, &mut last_persisted)?;
             checkpoint = Instant::now();
         }
         // 子线程不一定向此连接广播状态，用只读查询补齐完成状态，避免后台标记停留。

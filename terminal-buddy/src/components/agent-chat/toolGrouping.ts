@@ -459,19 +459,6 @@ function buildSummary(
   };
 }
 
-function fullCommandFromInput(inputObj: Record<string, unknown> | null): string {
-  if (!inputObj) return '';
-  for (const key of ['command', 'cmd', 'commandLine']) {
-    const val = inputObj[key];
-    if (typeof val === 'string' && val.trim()) return val.trim();
-    if (Array.isArray(val)) {
-      const joined = val.filter((part): part is string => typeof part === 'string').join(' ');
-      if (joined.trim()) return joined.trim();
-    }
-  }
-  return '';
-}
-
 /** 解析 ACP `format_tool_call_text` 正文：`{title}（状态）\n$ 命令\n输出…`（含历史消息兼容）。 */
 function parseAcpToolText(rawToolName: string, rawInput: string): {
   title: string;

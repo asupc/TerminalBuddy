@@ -462,7 +462,7 @@ fn index_lock() -> Result<std::sync::MutexGuard<'static, ()>, String> {
 
 /// 后台分批补齐剩余会话，每批一个事务、一次广播，界面全程可用。
 /// 同一时刻只跑一个补齐任务：反复开关面板不会叠加扫描。
-fn spawn_backfill(app: AppHandle, conn: Connection, projects_dir: PathBuf) {
+fn spawn_backfill(app: AppHandle, conn: crate::services::database_service::PooledConnection, projects_dir: PathBuf) {
     static BACKFILLING: AtomicBool = AtomicBool::new(false);
     if BACKFILLING.swap(true, Ordering::SeqCst) {
         return;
@@ -822,11 +822,11 @@ pub fn get_replay(session_id: &str, offset: usize, limit: usize) -> Result<Claud
 }
 
 pub fn rename_session(session_id: &str, title: &str) -> Result<(), String> {
-    STORE.rename_meta(&DatabaseService::open()?, session_id, title)
+    STORE.rename_meta(&*DatabaseService::open()?, session_id, title)
 }
 
 pub fn set_flags(session_id: &str, starred: Option<bool>, archived: Option<bool>) -> Result<(), String> {
-    STORE.set_flags_meta(&DatabaseService::open()?, session_id, starred, archived)
+    STORE.set_flags_meta(&*DatabaseService::open()?, session_id, starred, archived)
 }
 
 /// 批量删除会话记录：所有索引表在一个 SQLite 事务内提交，JSONL 文件移入回收目录。

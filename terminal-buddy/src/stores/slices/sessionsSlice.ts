@@ -44,7 +44,12 @@ export function flushPendingSaveTabs(): Promise<void> {
 		_saveTabsTimer = null;
 	}
 	const { sessions, activeSessionId } = useAppStore.getState();
-	_saveTabsInFlight = _saveTabsInFlight.then(() => saveTabsToStorage(sessions, activeSessionId));
+	_saveTabsInFlight = _saveTabsInFlight
+		.catch(() => {})
+		.then(() => saveTabsToStorage(sessions, activeSessionId))
+		.catch(err => {
+			console.error('Failed to save tabs:', err);
+		});
 	return _saveTabsInFlight;
 }
 

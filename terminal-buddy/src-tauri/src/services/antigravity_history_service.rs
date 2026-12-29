@@ -19,8 +19,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const INDEXED_EVENT: &str = "antigravity-history-indexed";
 const BATCH_SIZE: usize = 40;
@@ -117,6 +117,18 @@ pub(super) fn resolve_antigravity_roots() -> Result<Vec<PathBuf>, String> {
 /// 从原生会话目录 (`ai_sessions/*.json`) 提取 Antigravity 会话的 `threadId -> (projectPath, title)`，
 /// 当 `antigravity-acp` 尚未写入 `conversation_summaries.db` 或缺少 workspace URI 时兜底补齐项目目录与标题，
 /// 避免按项目过滤历史会话时丢失原生 agy 对话。
+#[derive(Clone)]
+struct CachedNativeMeta {
+    mtime: SystemTime,
+    size: u64,
+    entry: Option<(String, String, String)>,
+}
+
+fn native_meta_cache() -> &'static Mutex<HashMap<PathBuf, CachedNativeMeta>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedNativeMeta>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn read_native_antigravity_meta() -> HashMap<String, (String, String)> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -133,16 +145,43 @@ fn read_native_antigravity_meta() -> HashMap<String, (String, String)> {
     let mut map = HashMap::new();
     let Ok(data_dir) = crate::services::PathService::require_data_dir() else { return map; };
     let Ok(entries) = fs::read_dir(data_dir.join("AiSessions")) else { return map; };
+    let mut seen_paths = HashSet::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.extension().is_some_and(|ext| ext == "json") { continue; }
-        let Ok(bytes) = fs::read(&path) else { continue; };
-        let Ok(header) = serde_json::from_slice::<NativeHeader>(&bytes) else { continue; };
-        if header.provider != "antigravity" { continue; }
-        let Some(tid) = header.thread_id.filter(|s| !s.trim().is_empty()) else { continue; };
-        if !header.project_path.trim().is_empty() {
-            map.insert(tid, (header.project_path, header.title));
+        let Ok(meta) = fs::metadata(&path) else { continue; };
+        let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+        let size = meta.len();
+        seen_paths.insert(path.clone());
+        if let Ok(cache) = native_meta_cache().lock() {
+            if let Some(cached) = cache.get(&path) {
+                if cached.mtime == mtime && cached.size == size {
+                    if let Some((tid, project_path, title)) = &cached.entry {
+                        map.insert(tid.clone(), (project_path.clone(), title.clone()));
+                    }
+                    continue;
+                }
+            }
         }
+        let parsed = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<NativeHeader>(&bytes).ok())
+            .and_then(|header| {
+                if header.provider != "antigravity" || header.project_path.trim().is_empty() {
+                    return None;
+                }
+                let tid = header.thread_id.filter(|s| !s.trim().is_empty())?;
+                Some((tid, header.project_path, header.title))
+            });
+        if let Some((ref tid, ref project_path, ref title)) = parsed {
+            map.insert(tid.clone(), (project_path.clone(), title.clone()));
+        }
+        if let Ok(mut cache) = native_meta_cache().lock() {
+            cache.insert(path, CachedNativeMeta { mtime, size, entry: parsed });
+        }
+    }
+    if let Ok(mut cache) = native_meta_cache().lock() {
+        cache.retain(|path, _| seen_paths.contains(path));
     }
     map
 }
@@ -337,15 +376,56 @@ fn read_summary_metadata(root: &Path) -> HashMap<String, SummaryMeta> {
     map
 }
 
-/// 供终端摘要读取只读会话标题，跳过空标题条目。
-pub(super) fn summary_titles(root: &Path) -> HashMap<String, String> {
-    read_summary_metadata(root)
-        .into_iter()
-        .filter_map(|(id, meta)| {
-            let trimmed = meta.title.trim();
-            (!trimmed.is_empty()).then(|| (id, trimmed.to_string()))
-        })
-        .collect()
+type FileStamp = Option<(SystemTime, u64)>;
+
+fn file_stamp(path: &Path) -> FileStamp {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().unwrap_or(UNIX_EPOCH), meta.len()))
+}
+
+struct CachedSummaryTitles {
+    stamps: (FileStamp, FileStamp, FileStamp),
+    titles: Arc<HashMap<String, String>>,
+}
+
+fn summary_titles_cache() -> &'static Mutex<HashMap<PathBuf, CachedSummaryTitles>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedSummaryTitles>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 供终端摘要读取只读会话标题，跳过空标题条目，并按数据库与缓存文件邮戳做内存复用。
+pub(super) fn summary_titles(root: &Path) -> Arc<HashMap<String, String>> {
+    let stamps = (
+        file_stamp(&root.join("conversation_summaries.db")),
+        file_stamp(&root.join("conversation_summaries.db-wal")),
+        file_stamp(&root.join("cache").join("conversation_metadata.json")),
+    );
+    if let Ok(cache) = summary_titles_cache().lock() {
+        if let Some(cached) = cache.get(root) {
+            if cached.stamps == stamps {
+                return Arc::clone(&cached.titles);
+            }
+        }
+    }
+    let titles: Arc<HashMap<String, String>> = Arc::new(
+        read_summary_metadata(root)
+            .into_iter()
+            .filter_map(|(id, meta)| {
+                let trimmed = meta.title.trim();
+                (!trimmed.is_empty()).then(|| (id, trimmed.to_string()))
+            })
+            .collect(),
+    );
+    if let Ok(mut cache) = summary_titles_cache().lock() {
+        if cache.len() >= 16 && !cache.contains_key(root) {
+            cache.clear();
+        }
+        cache.insert(root.to_path_buf(), CachedSummaryTitles {
+            stamps,
+            titles: Arc::clone(&titles),
+        });
+    }
+    titles
 }
 
 /// 收集子代理会话 ID，防止嵌套子代理抢走主会话的终端绑定。
@@ -756,7 +836,7 @@ pub fn scan_and_index(app: &AppHandle) -> Result<SessionHistoryScanResult, Strin
     Ok(result)
 }
 
-fn spawn_backfill(app: AppHandle, conn: Connection, roots: Vec<PathBuf>) {
+fn spawn_backfill(app: AppHandle, conn: super::database_service::PooledConnection, roots: Vec<PathBuf>) {
     static BACKFILLING: AtomicBool = AtomicBool::new(false);
     if BACKFILLING.swap(true, Ordering::SeqCst) {
         return;
@@ -808,7 +888,7 @@ pub fn list_sessions(
     include_archived: bool,
     project_dir: Option<&str>,
 ) -> Result<Vec<SessionHistoryItem>, String> {
-    list_in(&DatabaseService::open()?, include_archived, project_dir)
+    list_in(&*DatabaseService::open()?, include_archived, project_dir)
 }
 
 fn search_in(
@@ -820,7 +900,7 @@ fn search_in(
 }
 
 pub fn search(query: &str, project_dir: Option<&str>) -> Result<Vec<SessionSearchHit>, String> {
-    search_in(&DatabaseService::open()?, query, project_dir)
+    search_in(&*DatabaseService::open()?, query, project_dir)
 }
 
 fn item_in(conn: &Connection, session_id: &str) -> Result<SessionHistoryItem, String> {
@@ -884,7 +964,7 @@ pub fn get_replay(
     offset: usize,
     limit: usize,
 ) -> Result<SessionReplayPage, String> {
-    get_replay_in(&DatabaseService::open()?, session_id, offset, limit)
+    get_replay_in(&*DatabaseService::open()?, session_id, offset, limit)
 }
 
 fn rename_in(conn: &Connection, session_id: &str, title: &str) -> Result<(), String> {
@@ -892,7 +972,7 @@ fn rename_in(conn: &Connection, session_id: &str, title: &str) -> Result<(), Str
 }
 
 pub fn rename_session(session_id: &str, title: &str) -> Result<(), String> {
-    rename_in(&DatabaseService::open()?, session_id, title)
+    rename_in(&*DatabaseService::open()?, session_id, title)
 }
 
 fn set_flags_in(
@@ -909,7 +989,7 @@ pub fn set_flags(
     starred: Option<bool>,
     archived: Option<bool>,
 ) -> Result<(), String> {
-    set_flags_in(&DatabaseService::open()?, session_id, starred, archived)
+    set_flags_in(&*DatabaseService::open()?, session_id, starred, archived)
 }
 
 fn delete_rows(conn: &Connection, session_id: &str, metadata: bool) -> Result<(), String> {
@@ -986,7 +1066,7 @@ pub fn delete_sessions(session_ids: &[String]) -> Result<(), String> {
     let trash = PathService::require_data_dir()?
         .join("Trash")
         .join("antigravity-sessions");
-    delete_in(&mut DatabaseService::open()?, &root, &trash, session_ids)
+    delete_in(&mut *DatabaseService::open()?, &root, &trash, session_ids)
 }
 
 pub fn delete_session(session_id: &str) -> Result<(), String> {
@@ -1006,7 +1086,7 @@ fn export_in(
 }
 
 pub fn export_session(session_id: &str, format: &str, dest_path: &str) -> Result<(), String> {
-    export_in(&DatabaseService::open()?, session_id, format, dest_path)
+    export_in(&*DatabaseService::open()?, session_id, format, dest_path)
 }
 
 #[cfg(test)]

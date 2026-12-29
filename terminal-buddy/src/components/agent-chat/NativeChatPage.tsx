@@ -422,8 +422,9 @@ function readTextFileAttachment(file: File): Promise<DraftFileAttachment> {
     reader.readAsText(file);
   });
 }
-/** 无图片时复用同一空数组，避免每次取 store 都生成新引用触发重渲染。 */
+/** 无图片/消息时复用同一空数组，避免每次渲染生成新引用破坏下游 memo。 */
 const EMPTY_DRAFT_IMAGES: AgentDraftImage[] = [];
+const EMPTY_MESSAGES: AiMessage[] = [];
 
 function readDraftImage(file: File): Promise<AgentDraftImage> {
   return new Promise((resolve, reject) => {
@@ -500,6 +501,16 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const loadedSessionIdRef = useRef<string | null>(null);
   // 待发送图片与文本草稿同存 store：切换标签导致本页重挂载时不丢图。
   const draftImages = useAppStore(state => state.agentDraftImages[tab.key] ?? EMPTY_DRAFT_IMAGES);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const attachedFilesRef = useRef(attachedFiles);
+  attachedFilesRef.current = attachedFiles;
+  const draftImagesRef = useRef(draftImages);
+  draftImagesRef.current = draftImages;
+  const replyToRef = useRef(replyTo);
+  replyToRef.current = replyTo;
+  const editingMessageRef = useRef(editingMessage);
+  editingMessageRef.current = editingMessage;
   const setAgentDraftImages = useAppStore(state => state.setAgentDraftImages);
   const setDraftImages = useCallback((images: AgentDraftImage[]) => setAgentDraftImages(tab.key, images), [setAgentDraftImages, tab.key]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -776,7 +787,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     return () => cancelAnimationFrame(frame);
   }, [consumeAgentInputFocus, tab.key]);
 
-  const messages = session?.messages ?? [];
+  const messages = session?.messages ?? EMPTY_MESSAGES;
   const messageCount = messages.length;
   const running = session != null && ['running', 'approval', 'background', 'stopping'].includes(session.status);
 
@@ -1205,7 +1216,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     inputRef.current?.focus();
   }, []);
 
-  const restoreMessageToComposer = useCallback(async (message: AiMessage) => {
+  const restoreMessageToComposer = useCallback(async (message: AiMessage, preserveEditing = false) => {
     const parsed = parseSentMessageForEdit(message.text || '');
     setDraft(parsed.draftText);
     setAttachedFiles(parsed.files);
@@ -1213,6 +1224,10 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     setActiveMention(null);
     setMentionItems([]);
     setReplyTo(null);
+    if (!preserveEditing) {
+      setEditingMessage(null);
+      previousComposerRef.current = null;
+    }
     historyIndexRef.current = -1;
 
     if (message.images && message.images.length > 0) {
@@ -1241,12 +1256,12 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
 
   const handleEditMessage = useCallback(async (message: AiMessage) => {
     // 仅在首次进入编辑态时备份原未发送草稿，避免连续点击多条消息编辑时覆盖最初草稿。
-    if (!editingMessage) {
+    if (!editingMessageRef.current) {
       previousComposerRef.current = {
-        draft,
-        attachedFiles,
-        draftImages,
-        replyTo,
+        draft: draftRef.current,
+        attachedFiles: attachedFilesRef.current,
+        draftImages: draftImagesRef.current,
+        replyTo: replyToRef.current,
       };
     }
     const raw = (message.text || '').replace(/\s+/g, ' ').trim();
@@ -1254,8 +1269,12 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       ? (raw.length > 80 ? `${raw.slice(0, 80)}…` : raw)
       : (message.images && message.images.length > 0 ? `[${message.images.length} 张图片]` : '[附件消息]');
     setEditingMessage({ id: message.id, preview });
-    await restoreMessageToComposer(message);
-  }, [attachedFiles, draft, draftImages, editingMessage, replyTo, restoreMessageToComposer]);
+    await restoreMessageToComposer(message, true);
+  }, [restoreMessageToComposer]);
+
+  const handleEditMessageStable = useCallback((message: AiMessage) => {
+    void handleEditMessage(message);
+  }, [handleEditMessage]);
 
   const cancelEditMessage = useCallback(() => {
     setEditingMessage(null);
@@ -1372,12 +1391,13 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   }, [activeMention, draft, forceInlineMention, setDraft, agentSelections, setAgentSelections]);
 
   const triggerAtMention = useCallback(() => {
+    const currentDraft = draftRef.current;
     const el = inputRef.current;
-    const start = el?.selectionStart ?? draft.length;
-    const end = el?.selectionEnd ?? draft.length;
-    const needSpace = start > 0 && !/\s/.test(draft[start - 1]);
+    const start = el?.selectionStart ?? currentDraft.length;
+    const end = el?.selectionEnd ?? currentDraft.length;
+    const needSpace = start > 0 && !/\s/.test(currentDraft[start - 1]);
     const insert = needSpace ? ' @' : '@';
-    const nextDraft = `${draft.slice(0, start)}${insert}${draft.slice(end)}`;
+    const nextDraft = `${currentDraft.slice(0, start)}${insert}${currentDraft.slice(end)}`;
     const nextCursor = start + insert.length;
     setDraft(nextDraft);
     setActiveMention({ start: nextCursor - 1, end: nextCursor, query: '' });
@@ -1387,7 +1407,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         el.setSelectionRange(nextCursor, nextCursor);
       }
     });
-  }, [draft, setDraft]);
+  }, [setDraft]);
 
   const probeConfigOptions = useCallback(async (force = false) => {
     if (activeProvider !== 'antigravity' || probingModels) return;
@@ -2006,11 +2026,11 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       bmp: 'image/bmp',
       avif: 'image/avif',
     };
+    const existingImages = useAppStore.getState().agentDraftImages[tab.key] ?? EMPTY_DRAFT_IMAGES;
+    let remainingImageSlots = Math.max(0, MAX_DRAFT_IMAGES - existingImages.length);
     const nextFiles: DraftFileAttachment[] = [];
     const nextImages: AgentDraftImage[] = [];
-    const existingImageCount = (useAppStore.getState().agentDraftImages[tab.key] ?? []).length;
-    let remainingSlots = Math.max(0, MAX_DRAFT_IMAGES - existingImageCount);
-    let droppedWarning: string | null = null;
+    const dropErrors: string[] = [];
     for (const raw of paths) {
       const normalized = raw.trim().replace(/\\/g, '/');
       if (!normalized) continue;
@@ -2018,15 +2038,15 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       const dot = baseName.lastIndexOf('.');
       const ext = dot > 0 ? baseName.slice(dot + 1).toLowerCase() : '';
       if (imageExts.has(ext)) {
-        if (remainingSlots <= 0) {
-          droppedWarning = `单条消息最多附带 ${MAX_DRAFT_IMAGES} 张图片，超出部分已忽略`;
+        if (remainingImageSlots <= 0) {
+          dropErrors.push(`单条消息最多附带 ${MAX_DRAFT_IMAGES} 张图片`);
           continue;
         }
         try {
           const b64 = await readFileBase64(raw);
           const estimatedBytes = Math.floor((b64.length * 3) / 4);
           if (estimatedBytes > MAX_DRAFT_IMAGE_BYTES) {
-            droppedWarning = `图片「${baseName}」超过 10MB 上限，未能附加`;
+            dropErrors.push(`图片「${baseName}」超过 10MB 限制`);
             continue;
           }
           const mediaType = mimeByExt[ext] || 'image/png';
@@ -2038,7 +2058,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
             data: b64,
             dataUrl,
           });
-          remainingSlots -= 1;
+          remainingImageSlots -= 1;
           continue;
         } catch {
           // 图片读取失败时退回按路径引用。
@@ -2055,10 +2075,12 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       });
     }
     if (!isTabStillOpen()) return;
-    if (droppedWarning) setError(droppedWarning);
     if (nextImages.length > 0) {
-      const existingImages = useAppStore.getState().agentDraftImages[tab.key] ?? [];
-      setDraftImages([...existingImages, ...nextImages].slice(0, MAX_DRAFT_IMAGES));
+      const latestImages = useAppStore.getState().agentDraftImages[tab.key] ?? EMPTY_DRAFT_IMAGES;
+      setDraftImages([...latestImages, ...nextImages].slice(0, MAX_DRAFT_IMAGES));
+    }
+    if (dropErrors.length > 0) {
+      setError(Array.from(new Set(dropErrors)).join('；'));
     }
     if (nextFiles.length > 0) {
       setAttachedFiles(prev => {
@@ -2103,7 +2125,13 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     };
   }, []);
 
+  const hasDragPaths = useAppStore(state => state.dragPaths !== null);
+
   useEffect(() => {
+    if (!hasDragPaths) {
+      setInternalDragOver(false);
+      return;
+    }
     const el = pageRootRef.current;
     if (!el) return;
     const handleMouseMove = (event: MouseEvent) => {
@@ -2134,7 +2162,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       document.removeEventListener('mousemove', handleMouseMove);
       document.removeEventListener('mouseup', handleMouseUp);
     };
-  }, []);
+  }, [hasDragPaths]);
 
   const changePermissionMode = useCallback(async (mode: 'default' | 'acceptEdits' | 'bypassPermissions' | 'auto' | null) => {
     if (!session) return;
@@ -2245,6 +2273,8 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   }, []);
 
   const [sessionGitChanges, setSessionGitChanges] = useState<{ repoRoot: string; branch: string; files: GitChangedFile[] } | null>(null);
+  const [gitRefreshSeq, setGitRefreshSeq] = useState(0);
+  const handleGitMutated = useCallback(() => { setGitRefreshSeq(n => n + 1); }, []);
   const effectiveWorkDir = session?.worktree?.path || tab.projectPath;
   // 仅统计当前最新任务轮次（最后一条用户消息之后）中工具实际修改的文件，
   // 避免直接展示整个 Git 仓库所有未提交改动（含历史脏文件或外部修改）。
@@ -2352,7 +2382,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [busy, effectiveWorkDir, currentTurnChanges, currentTurnHasToolActivity]);
+  }, [busy, effectiveWorkDir, currentTurnChanges, currentTurnHasToolActivity, gitRefreshSeq]);
 
   const handleOpenFileLink = useCallback((relPath: string, line?: number) => {
     const bases = [effectiveWorkDir, tab.projectPath].filter(Boolean);
@@ -2461,6 +2491,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   // 全局 Ctrl+K / F1 打开命令面板
   useEffect(() => {
     const onGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (!isActiveNativeTabRef.current) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setPaletteOpen(v => !v);
@@ -2795,7 +2826,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           onAtBottomChange={setAtBottom}
           onOpenTask={openAgentByToolUseId}
           onReply={handleReply}
-          onEdit={message => { void handleEditMessage(message); }}
+          onEdit={handleEditMessageStable}
           onPickSuggestion={applyPromptSuggestion}
           onRewind={handleRewind}
           onFork={handleFork}
@@ -2807,6 +2838,8 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           onOpenParentSession={handleOpenParentSession}
           sessionChangedFiles={sessionGitChanges}
           onOpenGitDiff={handleOpenGitDiff}
+          onGitMutated={handleGitMutated}
+          sessionTitle={session?.title ?? tab.title}
           lastTurnUsage={session?.usage?.lastTurn}
         />
         {messageQuickJump && (
