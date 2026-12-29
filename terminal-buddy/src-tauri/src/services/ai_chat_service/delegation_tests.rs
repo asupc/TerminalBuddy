@@ -171,6 +171,263 @@ fn child_settlement_wakes_parent_once_and_respects_inline_cap() {
 }
 
 #[test]
+fn child_progress_updates_do_not_wake_or_feed_waiting_messages_to_parent() {
+    use crate::services::ai_orchestrator_mcp::{execute_tool, McpSessionGrant};
+    let (env, owner) = delegation_test_env("progress-no-wake");
+    let parent_id = create_idle_session(&owner, &env.dir, "codex");
+    let parent = load(&parent_id, &owner).unwrap();
+    let parent_rx = attach_fake_worker(&parent);
+    let child_id = make_child(&owner, &env.dir, &parent_id, "progress-task", "claude", "async", false);
+    let child = load(&child_id, &owner).unwrap();
+    let grant = McpSessionGrant {
+        token: String::new(), session_id: parent_id, owner: owner.clone(),
+        project_path: env.dir.to_string_lossy().into_owned(), depth: 0,
+    };
+    for (index, status) in ["running", "background", "approval", "running"].iter().enumerate() {
+        {
+            let mut data = child.data.lock().unwrap();
+            data.status = (*status).into();
+            data.approvals.clear();
+            if *status == "approval" {
+                data.approvals.push(AiApproval { id: "tool-approval".into(), method: "canUseTool".into(), details: json!({}) });
+            }
+            data.messages.push(AiMessage {
+                id: format!("progress-{index}"), role: "tool".into(), text: format!("实施进度 {index}"),
+                tool_running: true, created_at: index as i64, skill_name: None, subagent: None,
+                subagent_key: None, model_switch: None, images: Vec::new(), todo: false,
+                system_notice: None, agent_provider: Some("claude".into()),
+            });
+            touch(&mut data);
+            persist_data(&child, &data).unwrap();
+        }
+        emit_update(&child);
+        on_delegated_session_event(&child);
+        assert!(parent_rx.try_recv().is_err(), "子任务 {status} 的进度不得投递主控消息");
+        assert_eq!(parent.data.lock().unwrap().status, "idle");
+        assert!(!child.data.lock().unwrap().delegated_from.as_ref().unwrap().result_acked);
+        let (payload, is_err) = execute_tool(&grant, "tb_task_status", &json!({"taskId":"progress-task"}));
+        assert!(!is_err, "{payload}");
+        let next = payload["next"].as_str().unwrap();
+        assert!(next.contains("final 通道"), "{payload}");
+        assert!(next.contains("不能用 commentary"), "{payload}");
+        assert!(parent_rx.try_recv().is_err(), "读取运行中状态也不得唤醒主控");
+    }
+    assert!(!parent.data.lock().unwrap().messages.iter().any(|m|
+        m.system_notice.as_ref().is_some_and(|n| n.kind == "delegationWake")
+    ));
+    {
+        let mut data = child.data.lock().unwrap();
+        data.status = "idle".into();
+        for message in &mut data.messages { message.tool_running = false; }
+        touch(&mut data);
+        persist_data(&child, &data).unwrap();
+    }
+    emit_update(&child);
+    on_delegated_session_event(&child);
+    assert!(matches!(parent_rx.try_recv(), Ok(Control::Message { .. })), "终态才投递结果");
+    assert!(parent_rx.try_recv().is_err(), "完成结果只投递一次");
+    assert!(child.data.lock().unwrap().delegated_from.as_ref().unwrap().result_acked);
+    *parent.control.lock().unwrap() = None;
+}
+
+#[test]
+fn reading_inflight_child_with_out_of_range_offset_yields_without_waking_parent() {
+    use crate::services::ai_orchestrator_mcp::{execute_tool, McpSessionGrant};
+    let (env, owner) = delegation_test_env("read-no-poll");
+    let parent_id = create_idle_session(&owner, &env.dir, "codex");
+    let parent = load(&parent_id, &owner).unwrap();
+    let parent_rx = attach_fake_worker(&parent);
+    let child_id = make_child(&owner, &env.dir, &parent_id, "read-task", "claude", "async", false);
+    let child = load(&child_id, &owner).unwrap();
+    {
+        let mut data = child.data.lock().unwrap();
+        for index in 0..6 {
+            data.messages.push(AiMessage {
+                id: format!("tool-{index}"), role: "tool".into(), text: "进度\"\\\n".repeat(4_000),
+                tool_running: true, created_at: index, skill_name: None, subagent: None,
+                subagent_key: None, model_switch: None, images: Vec::new(), todo: false,
+                system_notice: None, agent_provider: Some("claude".into()),
+            });
+        }
+        persist_data(&child, &data).unwrap();
+    }
+    let grant = McpSessionGrant {
+        token: String::new(), session_id: parent_id, owner: owner.clone(),
+        project_path: env.dir.to_string_lossy().into_owned(), depth: 0,
+    };
+    // 复现现场：同一主控用 offset:9999/limit:1 只看 total，再不断播报等待。
+    for (offset, limit) in [(9_999, 1), (9_999, 1), (0, 100)] {
+        let (payload, is_err) = execute_tool(&grant, "tb_session_read", &json!({
+            "sessionId": child_id, "offset": offset, "limit": limit,
+        }));
+        assert!(!is_err, "{payload}");
+        assert_eq!(payload["total"], 6);
+        let next = payload["next"].as_str().expect("读取自己运行中的异步子任务必须提示交还回合");
+        for rule in ["final 通道", "不能用 commentary", "tb_session_read", "消息总数", "offset", "delegation_result"] {
+            assert!(next.contains(rule), "缺少防轮询提示：{rule}");
+        }
+        assert!(serde_json::to_vec(&payload).unwrap().len() < 8_000, "next 必须计入整体字节上限");
+        if offset == 9_999 {
+            assert!(payload["messages"].as_array().unwrap().is_empty());
+        } else {
+            assert!(!payload["messages"].as_array().unwrap().is_empty(), "保留按需读取正文的能力");
+        }
+        assert!(parent_rx.try_recv().is_err());
+        assert!(!child.data.lock().unwrap().delegated_from.as_ref().unwrap().result_acked);
+    }
+    for status in ["idle", "error", "interrupted", "forceStopped"] {
+        child.data.lock().unwrap().status = status.into();
+        let (payload, is_err) = execute_tool(&grant, "tb_session_read", &json!({"sessionId": child_id, "limit": 1}));
+        assert!(!is_err, "{payload}");
+        assert!(payload.get("next").is_none(), "已结束的 {status} 报告不应再指示等待结果");
+        assert!(!payload["messages"].as_array().unwrap().is_empty());
+    }
+    {
+        let mut data = child.data.lock().unwrap();
+        data.status = "running".into();
+        data.delegated_from.as_mut().unwrap().wake_mode = "wait".into();
+    }
+    let (payload, is_err) = execute_tool(&grant, "tb_session_read", &json!({"sessionId": child_id}));
+    assert!(!is_err, "{payload}");
+    assert!(payload.get("next").is_none(), "尚未升级 async 的 wait 任务不能承诺自动唤醒");
+    assert_eq!(parent.data.lock().unwrap().status, "idle");
+    assert!(parent_rx.try_recv().is_err());
+    *parent.control.lock().unwrap() = None;
+}
+
+#[test]
+fn codex_goal_wait_retires_main_before_automatic_continuation_without_stopping_child() {
+    for native_background in [false, true] {
+        let (env, owner) = delegation_test_env("goal-wait-retire");
+        let parent_id = create_idle_session(&owner, &env.dir, "codex");
+        let parent = load(&parent_id, &owner).unwrap();
+        let _parent_rx = attach_fake_worker(&parent);
+        let child_id = make_child(&owner, &env.dir, &parent_id, "goal-worker", "claude", "async", false);
+        let child = load(&child_id, &owner).unwrap();
+        let child_rx = attach_fake_worker(&child);
+        let prompt = PendingInput { text: "/goal 派发实现并独立验证".into(), request_id: "goal-input".into(), images: Vec::new() };
+        {
+            let mut data = parent.data.lock().unwrap();
+            accept_input(&mut data, &prompt.request_id, &prompt.text, &[]);
+            data.status = "running".into();
+            persist_data(&parent, &data).unwrap();
+        }
+        let (output_tx, output) = mpsc::channel();
+        output_tx.send(Ok(json!({"id":1,"result":{}}))).unwrap();
+        struct ScriptInput { bytes: Vec<u8>, output: mpsc::Sender<Result<Value>>, methods: Vec<String>, native_background: bool }
+        impl Write for ScriptInput {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> { self.bytes.extend_from_slice(bytes); Ok(bytes.len()) }
+            fn flush(&mut self) -> std::io::Result<()> {
+                let request: Value = serde_json::from_slice(&self.bytes).unwrap();
+                self.bytes.clear();
+                let method = request["method"].as_str().unwrap_or("");
+                self.methods.push(method.to_string());
+                let result = match method {
+                    "initialized" => return Ok(()),
+                    "skills/list" => json!({"skills":[]}),
+                    "config/read" => json!({"config":{}}),
+                    "thread/start" => json!({"thread":{"id":"goal-native-thread"}}),
+                    "turn/start" => {
+                        self.output.send(Ok(json!({"id":request["id"],"result":{"turn":{"id":"first-turn"}}}))).unwrap();
+                        let mut events = vec![json!({"method":"turn/started","params":{"threadId":"goal-native-thread","turn":{"id":"first-turn"}}})];
+                        if self.native_background {
+                            events.push(json!({"method":"item/started","params":{"threadId":"goal-native-thread","turnId":"first-turn","item":{"type":"commandExecution","id":"native-command","command":"isolated fixture","status":"inProgress"}}}));
+                        }
+                        events.push(json!({"method":"turn/completed","params":{"threadId":"goal-native-thread","turn":{"id":"first-turn","status":"completed","items":[{"type":"agentMessage","id":"yield","text":"已派发，结果回流后继续。","phase":"final_answer"}]}}}));
+                        if self.native_background {
+                            events.push(json!({"method":"item/completed","params":{"threadId":"goal-native-thread","turnId":"first-turn","item":{"type":"commandExecution","id":"native-command","status":"completed","aggregatedOutput":"原生后台任务已完整结束"}}}));
+                        }
+                        // 复现原生 /goal 在最终答复后立即调度下一轮，不依赖前端或重复唤醒。
+                        events.extend([
+                            json!({"method":"turn/started","params":{"threadId":"goal-native-thread","turn":{"id":"goal-auto-turn"}}}),
+                            json!({"method":"item/agentMessage/delta","params":{"threadId":"goal-native-thread","turnId":"goal-auto-turn","itemId":"loop","delta":"不应继续刷出的等待提示"}}),
+                        ]);
+                        for value in events { self.output.send(Ok(value)).unwrap(); }
+                        self.output.send(Err("不应消费原生目标自动续跑".into())).unwrap();
+                        return Ok(());
+                    }
+                    _ => panic!("不应发送请求：{request}"),
+                };
+                self.output.send(Ok(json!({"id":request["id"],"result":result}))).unwrap();
+                Ok(())
+            }
+        }
+        let session = parent.data.lock().unwrap().clone();
+        let signal = WorkerSignal::default();
+        let (_controls_tx, controls) = mpsc::channel();
+        let mut stdin = ScriptInput { bytes: Vec::new(), output: output_tx, methods: Vec::new(), native_background };
+        let result = run_codex(&parent, &session, Some(&prompt), &super::super::ai_permission_service::NativePermissions::default(),
+            &mut stdin, controls, output, Arc::new(Mutex::new(String::new())), 777, &signal);
+        assert!(matches!(result, Ok(WorkerExit::Retired)), "主控必须在原生目标自动续跑前回收");
+        assert!(!stdin.methods.iter().any(|method| method.starts_with("thread/goal/")), "不暂停、清空或改写原生目标");
+        assert!(!signal.stopped.load(Ordering::Acquire), "回收不是用户中断");
+        assert!(parent.control.lock().unwrap().is_none());
+        let data = parent.data.lock().unwrap();
+        assert_eq!(data.status, "idle");
+        assert_eq!(data.thread_id.as_deref(), Some("goal-native-thread"));
+        assert!(!data.messages.iter().any(|message| message.text.contains("不应继续刷出")));
+        if native_background {
+            assert!(data.messages.iter().any(|message| message.text.contains("原生后台任务已完整结束")), "后台命令尚未结束不能回收主控进程");
+        }
+        assert!(data.agents.iter().any(|agent| agent.task_id == "goal-worker" && agent.status == "running"));
+        drop(data);
+        assert_eq!(child.data.lock().unwrap().status, "running");
+        assert!(!child.data.lock().unwrap().delegated_from.as_ref().unwrap().result_acked);
+        assert!(child_rx.try_recv().is_err(), "不得停止子任务");
+        // 模拟结果到达时安装的下一代接收通道，确认原线程及正常回流契约仍保留。
+        let parent_rx = attach_fake_worker(&parent);
+        child.data.lock().unwrap().status = "idle".into();
+        on_delegated_session_event(&child);
+        assert!(matches!(parent_rx.try_recv(), Ok(Control::Message { .. })));
+        assert_eq!(parent.data.lock().unwrap().thread_id.as_deref(), Some("goal-native-thread"));
+        *parent.control.lock().unwrap() = None;
+        *child.control.lock().unwrap() = None;
+    }
+}
+
+#[test]
+fn delegation_wait_retirement_preserves_new_inputs_queued_results_and_inline_tasks() {
+    let (env, owner) = delegation_test_env("goal-retire-race");
+    let parent_id = create_idle_session(&owner, &env.dir, "codex");
+    let parent = load(&parent_id, &owner).unwrap();
+    let parent_rx = attach_fake_worker(&parent);
+    let child_id = make_child(&owner, &env.dir, &parent_id, "waiting-child", "claude", "async", false);
+    let child = load(&child_id, &owner).unwrap();
+    let signal = WorkerSignal::default();
+    {
+        let mut data = parent.data.lock().unwrap();
+        accept_input(&mut data, "original", "/goal 原始请求", &[]);
+        data.status = "running".into();
+        accept_input(&mut data, "new-input", "新接纳的用户消息或回流结果", &[]);
+    }
+    assert!(!retire_codex_for_delegation_wait(&parent, 777, Some("original"), &signal).unwrap());
+    {
+        let mut data = parent.data.lock().unwrap();
+        data.pending_inputs.push(PendingInput { text: "排队的结果回流".into(), request_id: "queued".into(), images: Vec::new() });
+    }
+    assert!(!retire_codex_for_delegation_wait(&parent, 777, Some("new-input"), &signal).unwrap());
+    parent.data.lock().unwrap().pending_inputs.clear();
+    for status in ["approval", "stopping", "forceStopped", "background"] {
+        parent.data.lock().unwrap().status = status.into();
+        assert!(!retire_codex_for_delegation_wait(&parent, 777, Some("new-input"), &signal).unwrap());
+    }
+    parent.data.lock().unwrap().status = "running".into();
+    child.data.lock().unwrap().delegated_from.as_mut().unwrap().wake_mode = "wait".into();
+    assert!(!retire_codex_for_delegation_wait(&parent, 777, Some("new-input"), &signal).unwrap());
+    {
+        let mut data = child.data.lock().unwrap();
+        let origin = data.delegated_from.as_mut().unwrap();
+        origin.wake_mode = "async".into();
+        origin.result_acked = true;
+    }
+    assert!(!retire_codex_for_delegation_wait(&parent, 777, Some("new-input"), &signal).unwrap());
+    assert!(parent.control.lock().unwrap().is_some());
+    assert!(parent_rx.try_recv().is_err());
+    assert!(!signal.stopped.load(Ordering::Acquire));
+    *parent.control.lock().unwrap() = None;
+}
+
+#[test]
 fn wake_prompts_delegate_followup_work_and_stop_when_done() {
     let origin = AiDelegationOrigin {
         parent_session_id: "parent".into(), parent_session_title: None, task_id: "previous-task".into(),
@@ -180,7 +437,7 @@ fn wake_prompts_delegate_followup_work_and_stop_when_done() {
         let (prompt, preview) = build_wake_prompt("previous-child", &origin, "前置阶段", status, "报告正文");
         assert_eq!(preview, "报告正文");
         assert!(prompt.contains(&format!("status=\"{status}\"")));
-        for expected in ["报告正文", "previous-task", "previous-child", "不亲自分析报告", "tb_capabilities", "tb_delegate_task", "派给新子代理", "任务书须包含原始目标", "无后续工作则简短转述结果并结束", "不轮询"] {
+        for expected in ["报告正文", "previous-task", "previous-child", "不亲自分析报告", "tb_capabilities", "tb_delegate_task", "派给新子代理", "任务书须包含原始目标", "无后续工作则简短转述结果并结束", "不轮询", "final 通道", "不能用 commentary", "不要连续发送等待提示"] {
             assert!(prompt.contains(expected), "回流缺少调度约束：{expected}");
         }
         assert!(!prompt.contains("tb_session_send"));
@@ -233,6 +490,7 @@ fn session_send_allows_inflight_context_but_not_approval_bypass() {
         "sessionId": child_id, "text": "补充当前任务的验收条件",
     }));
     assert!(!is_err, "{payload}");
+    assert!(payload["next"].as_str().unwrap().contains("final 通道"), "{payload}");
     match child_rx.try_recv().expect("运行中任务应收到补充信息") {
         Control::Message { text, .. } => assert_eq!(text, "补充当前任务的验收条件"),
         _ => panic!("应投递消息而不是控制信号"),
@@ -792,6 +1050,7 @@ fn mcp_reads_ancestors_siblings_and_normalized_worktrees_but_not_other_owners() 
     for id in [&parent, &sibling, &child] {
         let (value, error) = execute_tool(&grant, "tb_session_read", &json!({"sessionId": id}));
         assert!(!error, "{value}");
+        assert!(value.get("next").is_none(), "执行子代理读取祖先、同级或自身不能被要求结束执行");
     }
     let unrelated = create_idle_session(&owner, &env.dir, "codex");
     assert!(execute_tool(&grant, "tb_session_read", &json!({"sessionId": unrelated})).1);

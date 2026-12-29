@@ -352,6 +352,48 @@ pub fn delegated_child_snapshot(child_id: &str, owner: &str) -> Result<Delegated
     })
 }
 
+/// 已结束本轮、仅等待外部异步子任务时回收 Codex 主控进程，阻止原生 /goal 立即空转续跑。
+/// 不更改原生 goal 状态、不停止独立执行的子任务；结果回流经正常 send 重新恢复原线程。
+/// 调用方必须已确认主回合结束、无原生后台任务、在途 RPC 或本地待发消息。
+fn retire_codex_for_delegation_wait(cell: &Cell, worker_id: u64, request_id: Option<&str>, signal: &WorkerSignal) -> Result<bool> {
+    let (owner, children) = {
+        let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if data.provider != "codex" { return Ok(false); }
+        let children = data.agents.iter()
+            .filter(|agent| agent.origin.as_deref() == Some("delegated"))
+            .filter_map(|agent| agent.child_session_id.clone()).collect::<Vec<_>>();
+        (data.owner.clone(), children)
+    };
+    // 先释放父锁再读取子状态，遵守父子会话绝不嵌套锁的契约。
+    let waiting = children.iter().any(|id| delegated_child_snapshot(id, &owner).is_ok_and(|child|
+        child.wake_mode == "async" && !child.result_acked && child.status == "running"
+    ));
+    if !waiting { return Ok(false); }
+    let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
+    if !control.as_ref().is_some_and(|worker| worker.id == worker_id) { return Ok(true); }
+    let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    // 接纳新输入/回流与回收共享锁序：已送往旧通道的消息不能因摘除句柄而丢失。
+    if active_request_id(&data) != request_id || !data.pending_inputs.is_empty()
+        || !data.approvals.is_empty() || !matches!(data.status.as_str(), "running" | "idle")
+    { return Ok(false); }
+    let before = data.clone();
+    usage::finish_turn(&mut data);
+    thinking_clear(&mut data);
+    data.status = "idle".into();
+    data.error = None;
+    touch(&mut data);
+    data.result_revision = data.revision;
+    if let Err(error) = persist_data(cell, &data) { *data = before; return Err(error); }
+    // 先终止当前旧进程再开放新 worker 的创建窗口；不用 stop，不触发中断或级联停止子任务。
+    signal.terminate_process();
+    cell.retire_after_turn.store(false, Ordering::Release);
+    *control = None;
+    drop(data);
+    drop(control);
+    emit_update_immediate(cell);
+    Ok(true)
+}
+
 pub fn delegate_ack_result(child_id: &str, owner: &str, only_async: bool) -> Result<()> {
     let cell = load(child_id, owner)?;
     {
@@ -555,6 +597,7 @@ fn build_wake_prompt(child_id: &str, origin: &AiDelegationOrigin, child_title: &
         "<delegation_result task_id=\"{}\" child_session_id=\"{}\" status=\"{}\">\n委托子任务「{}」（{}）{}。以下为其最终报告：\n\n{}\n</delegation_result>\n\n你是只派发的主控：仅更新状态与判断下一阶段，不亲自分析报告、修改文件或执行验证。若仍需结果分析、整合、返工、审核或交付报告，先调 tb_capabilities，再用 tb_delegate_task 派给新子代理；任务书须包含原始目标、前置结果及上述 child_session_id，长报告由新子代理用 tb_session_read 读取。不得续跑已结束子会话，不得重复派发已完成且无需后续处理的任务；依赖未齐则结束回合等待，无后续工作则简短转述结果并结束，不得无限派发。派发后按 next 结束回合，不轮询、不 sleep；失败或待用户决策时如实报告阻塞。",
         origin.task_id, child_id, status_label, child_title, delegated_role_label(&origin.role), status_desc, body,
     );
+    let prompt = format!("{prompt}\n\n{}", crate::services::ai_orchestrator_mcp::async_delegation_next("若依赖未齐，不要在当前回合等待其他子任务。"));
     (prompt, detail_preview)
 }
 

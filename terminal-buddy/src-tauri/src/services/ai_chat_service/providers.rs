@@ -946,6 +946,16 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
             codex_status(cell, &state, &background, request_id.as_deref(), resume_request.is_some() || turn_request.is_some());
             persist(cell)?;
         }
+        // 原生 /goal 会在最终答复后自行发起新回合。等待外部异步子任务时不能只靠提示词，
+        // 必须在消费下一个自动 turn/started 前回收空闲主控；保留 goal 与 thread，结果回流后再恢复。
+        if thread_ready && state.finished && !background.running(&state) && pending.is_empty()
+            && queued_prompts.is_empty() && steer_requests.is_empty()
+            && resume_request.is_none() && turn_request.is_none()
+            && !compact_pending && compact_request.is_none() && !compact_turn_active
+            && retire_codex_for_delegation_wait(cell, worker_id, request_id.as_deref(), signal)?
+        {
+            return Ok(WorkerExit::Retired);
+        }
         // 原生上下文压缩（thread/compact/start）：不能作为普通文本 "/compact" 发给模型。
         if thread_ready && compact_pending && state.finished && queued_prompts.is_empty()
             && resume_request.is_none() && turn_request.is_none() && steer_requests.is_empty()

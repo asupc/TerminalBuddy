@@ -1610,6 +1610,19 @@
 }
 
 /* ── 多引擎消息徽章与用户消息 Agent 提及标签 ── */
+/* 多引擎文本标签共用配色；浅色主题使用深一档，保持品牌区分与可读性。 */
+:root {
+  --agent-label-claude: #d97757;
+  --agent-label-codex: #4ade80;
+  --agent-label-antigravity: #60a5fa;
+}
+
+[data-theme="light"] {
+  --agent-label-claude: #9a4328;
+  --agent-label-codex: #166534;
+  --agent-label-antigravity: #1e40af;
+}
+
 .agent-provider-badge {
   display: inline-flex;
   align-items: center;
@@ -1620,8 +1633,8 @@
   font-size: 11px;
   line-height: 18px;
   border: 1px solid var(--border, rgba(255,255,255,0.12));
-  background: color-mix(in srgb, var(--bg-3, rgba(255,255,255,0.06)) 70%, transparent);
-  color: var(--fg-2, inherit);
+  background: color-mix(in srgb, var(--bg-tertiary) 70%, transparent);
+  color: var(--text-secondary);
 }
 
 .agent-provider-badge .agent-logo {
@@ -1629,9 +1642,9 @@
   height: 13px;
 }
 
-.agent-provider-badge.provider-claude { color: #d97757; border-color: color-mix(in srgb, #d97757 35%, transparent); }
-.agent-provider-badge.provider-codex { color: #4ade80; border-color: color-mix(in srgb, #4ade80 35%, transparent); }
-.agent-provider-badge.provider-antigravity { color: #60a5fa; border-color: color-mix(in srgb, #60a5fa 35%, transparent); }
+.agent-provider-badge.provider-claude { color: var(--agent-label-claude); border-color: color-mix(in srgb, var(--agent-label-claude) 35%, transparent); }
+.agent-provider-badge.provider-codex { color: var(--agent-label-codex); border-color: color-mix(in srgb, var(--agent-label-codex) 35%, transparent); }
+.agent-provider-badge.provider-antigravity { color: var(--agent-label-antigravity); border-color: color-mix(in srgb, var(--agent-label-antigravity) 35%, transparent); }
 
 .agent-user-agent-tag {
   display: inline-flex;
@@ -1654,11 +1667,11 @@
 }
 
 .agent-user-agent-tag.agent-claude,
-.agent-draft-agent-slot.agent-claude { color: #d97757; }
+.agent-draft-agent-slot.agent-claude { color: var(--agent-label-claude); }
 .agent-user-agent-tag.agent-codex,
-.agent-draft-agent-slot.agent-codex { color: #4ade80; }
+.agent-draft-agent-slot.agent-codex { color: var(--agent-label-codex); }
 .agent-user-agent-tag.agent-antigravity,
-.agent-draft-agent-slot.agent-antigravity { color: #60a5fa; }
+.agent-draft-agent-slot.agent-antigravity { color: var(--agent-label-antigravity); }
 
 .agent-rich-hover-badge.kind-agent .agent-logo {
   width: 12px;

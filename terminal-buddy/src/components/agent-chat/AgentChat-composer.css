@@ -950,7 +950,7 @@
 .agent-mention-group-label {
   padding: 6px 10px 4px;
   font-size: 11px;
-  color: var(--fg-3, #8b949e);
+  color: var(--text-tertiary);
   font-weight: 500;
   user-select: none;
 }
@@ -977,7 +977,7 @@
   border: 1px solid color-mix(in srgb, var(--accent, #4f8cff) 35%, transparent);
   background: color-mix(in srgb, var(--accent, #4f8cff) 10%, transparent);
   font-size: 12px;
-  color: var(--fg-1, inherit);
+  color: var(--text-primary);
 }
 
 .agent-mode-banner.delegate {
@@ -1036,9 +1036,9 @@
   height: 12px;
 }
 
-.agent-mode-chip.agent-claude { color: #d97757; }
-.agent-mode-chip.agent-codex { color: #4ade80; }
-.agent-mode-chip.agent-antigravity { color: #60a5fa; }
+.agent-mode-chip.agent-claude { color: var(--agent-label-claude); }
+.agent-mode-chip.agent-codex { color: var(--agent-label-codex); }
+.agent-mode-chip.agent-antigravity { color: var(--agent-label-antigravity); }
 
 .agent-mode-banner-hint {
   font-size: 11px;
@@ -1068,10 +1068,10 @@
   width: 320px;
   max-height: 340px;
   overflow-y: auto;
-  background: var(--bg-2, #171b22);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
   border-radius: 10px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-menu);
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -1080,7 +1080,7 @@
 
 .agent-dispatch-template-head {
   font-size: 11px;
-  color: var(--fg-3, #8b949e);
+  color: var(--text-tertiary);
   padding: 4px 8px;
   font-weight: 600;
 }
@@ -1094,7 +1094,7 @@
   border: none;
   border-radius: 7px;
   background: transparent;
-  color: var(--fg-1, inherit);
+  color: var(--text-primary);
   text-align: left;
   cursor: pointer;
 }
@@ -1104,13 +1104,13 @@
 }
 
 .agent-dispatch-template-name { font-size: 12px; font-weight: 600; }
-.agent-dispatch-template-desc { font-size: 11px; color: var(--fg-3, #8b949e); }
+.agent-dispatch-template-desc { font-size: 11px; color: var(--text-tertiary); }
 
 .agent-dispatch-template-save {
   display: flex;
   gap: 5px;
   padding: 6px 4px 2px;
-  border-top: 1px solid var(--border-2, rgba(255, 255, 255, 0.08));
+  border-top: 1px solid var(--border-subtle);
   margin-top: 4px;
 }
 
@@ -1121,7 +1121,7 @@
   padding: 4px 6px;
   border-radius: 5px;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
-  background: var(--bg-1, #101318);
+  background: var(--bg-primary);
   color: inherit;
 }
 

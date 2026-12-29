@@ -22,7 +22,7 @@ pub const TB_ORCHESTRATION_INSTRUCTIONS: &str = r#"普通聊天和单引擎任�
 2. 每次派发前调 tb_capabilities，严格遵守 requestedTargets 固定的引擎、供应商、模型和思考强度，禁止替换；未指定时按目录选择。
 3. 用 tb_delegate_task 创建独立子会话，默认 mode="async"。task 必须自包含：原始目标与约束、当前阶段、已完成/未完成事项、前置结果及 sessionId、文件/分支范围、验证证据、风险和验收标准；子代理不继承父历史。
 4. 收到结果只做调度判断；结果分析、整合、返工、验证、审核及交付报告等后续工作均派给新子代理，保留用户显式指定的各引擎配置；未指定时沿用首次主会话配置（非前一子代理）；以 requestedTargets 为准，审核用 role="review"。长报告交新子代理用 tb_session_read 按需读取。tb_session_send 仅补充尚在运行的任务，不用于已结束任务续跑或分配新阶段。
-5. 不轮询 tb_task_status，不 sleep 等待；派发后按 next 结束回合，系统会自动回流状态。依赖未齐时等待，不重复派发；无需后续工作时简短转述结果并结束，禁止无限创建任务。失败或需用户决策时报告阻塞，不绕过审批。"#;
+5. 不轮询 tb_task_status / tb_session_read，不 sleep 等待；本轮必要派发完成或依赖未齐时，按 next 用最终答复结束回合（Codex 用 final 通道，不用 commentary），至多一句状态，禁止连续播报等待或空转思考；系统会自动回流结果。不要重复派发；无需后续工作时简短转述并结束，禁止无限创建任务。失败或需用户决策时报告阻塞，不绕过审批。"#;
 
 /// 执行子会话不继承主控的只派发职责，避免把实际工作继续转派出去。
 pub const TB_DELEGATED_EXECUTOR_INSTRUCTIONS: &str = r#"你是委托执行子代理，不是编排主控。亲自完成当前任务书中的工作（按授权读取源码、修改文件、分析、测试或撰写报告），不得再次派发子代理，也不得把执行工作交回主会话。
@@ -30,6 +30,21 @@ pub const TB_DELEGATED_EXECUTOR_INSTRUCTIONS: &str = r#"你是委托执行子代
 
 pub fn orchestration_instructions(delegated: bool) -> &'static str {
     if delegated { TB_DELEGATED_EXECUTOR_INSTRUCTIONS } else { TB_ORCHESTRATION_INSTRUCTIONS }
+}
+
+/// 异步工具返回的是交还回合的指令，不是让模型在同一回合持续播报进度。
+/// 显式区分 Codex 的 final 与 commentary；后者不会结束执行。
+pub(crate) fn async_delegation_next(context: &str) -> String {
+    format!("{context} 本轮必要派发完成或依赖未齐时，立即用最终答复结束当前回合（Codex 使用 final 通道，不能用 commentary 代替），最多回复一句状态；不要连续发送等待提示或空转思考。不得轮询消息或消息总数，不 sleep；子任务完成后系统自动唤醒。")
+}
+
+fn deduplicated_delegation_next(status: &str) -> String {
+    let context = "已存在相同 clientRequestId 的子任务，未重复创建。";
+    if is_terminal_child_status(status) {
+        format!("{context} 子任务已结束，无需等待或再次轮询。")
+    } else {
+        async_delegation_next(context)
+    }
 }
 
 static MCP_PORT: AtomicU16 = AtomicU16::new(0);
@@ -257,7 +272,7 @@ pub fn tools_list_value() -> Value {
             },
             {
                 "name": "tb_session_read",
-                "description": "读取同项目或同谱系会话的消息摘要",
+                "description": "按需读取同项目或同谱系会话的报告；不得轮询运行中子任务的消息或总数",
                 "inputSchema": {
                     "type": "object",
                     "required": ["sessionId"],
@@ -382,9 +397,9 @@ pub fn execute_tool(grant: &McpSessionGrant, name: &str, args: &Value) -> (Value
                             }
                         }
                         let next = if is_terminal_child_status(&snap.status) {
-                            "子任务已结束，无需再次轮询。"
+                            "子任务已结束，无需再次轮询。".to_string()
                         } else {
-                            "子任务仍在运行，完成后将自动唤醒本会话，请勿反复轮询。"
+                            async_delegation_next("子任务尚未结束。")
                         };
                         ok_tool(json!({
                             "taskId": task_id,
@@ -486,7 +501,7 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
                 return ok_tool(json!({
                     "taskId": task_id, "childSessionId": child_id, "status": snap.status,
                     "hasPendingApproval": snap.has_pending_approval, "deduplicated": true,
-                    "next": "已存在相同 clientRequestId 的子任务，未重复创建。",
+                    "next": deduplicated_delegation_next(&snap.status),
                 }));
             }
         }
@@ -528,7 +543,7 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
             return ok_tool(json!({
                 "taskId": task_id, "childSessionId": child_id, "status": snap.status,
                 "hasPendingApproval": snap.has_pending_approval, "deduplicated": true,
-                "next": "已存在相同 clientRequestId 的子任务，未重复创建。",
+                "next": deduplicated_delegation_next(&snap.status),
             }));
         }
     }
@@ -539,7 +554,7 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
             "childSessionId": child_id,
             "status": "running",
             "hasPendingApproval": false,
-            "next": "子任务完成后将自动唤醒本会话，请勿轮询，结束当前回合即可。",
+            "next": async_delegation_next("子任务已派发。"),
         }));
     }
 
@@ -556,7 +571,7 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
                         return ok_tool(json!({
                             "taskId": task_id, "childSessionId": child_id, "status": snap.status,
                             "hasPendingApproval": false,
-                            "next": "主会话执行上下文已变化，已改为独立异步回流；请按回流消息的 requestedTargets 派发后续新子代理，结束当前回合，不轮询。",
+                            "next": async_delegation_next("主会话执行上下文已变化，已改为独立异步回流；后续派发遵守回流消息的 requestedTargets。"),
                         }));
                     }
                     Err(error) => {
@@ -581,7 +596,7 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
                     "childSessionId": child_id,
                     "status": snap.status,
                     "hasPendingApproval": true,
-                    "next": "子任务正在等待审批，已升级为异步唤醒；用户批准并完成或结束后将自动唤醒本会话，请勿轮询。",
+                    "next": async_delegation_next("子任务正在等待审批，已升级为异步唤醒；请提醒用户处理审批。"),
                 }));
             }
         }
@@ -596,7 +611,7 @@ fn handle_delegate_task(grant: &McpSessionGrant, args: &Value) -> (Value, bool) 
         "childSessionId": child_id,
         "status": status,
         "hasPendingApproval": false,
-        "next": "wait 等待已超时，已升级为异步唤醒；子任务完成后将自动唤醒本会话，请勿轮询，结束当前回合即可。",
+        "next": async_delegation_next("wait 等待已超时，已升级为异步唤醒。"),
     }))
 }
 
@@ -641,14 +656,24 @@ fn handle_session_read(grant: &McpSessionGrant, args: &Value) -> (Value, bool) {
         Ok(v) => v,
         Err(e) => return err_tool("read_failed", e),
     };
-    // 单条正文截断 4,000 字符，且整体序列化严格控制在 8,000 字节以内；仅剩 1 条时按字符缩减而非弹出空数组。
-    let mut items: Vec<Value> = messages.into_iter().map(|m| json!({
+    let items: Vec<Value> = messages.into_iter().map(|m| json!({
         "role": m.role,
         "text": truncate_chars(&m.text, 4_000),
         "createdAt": m.created_at,
     })).collect();
+    let mut payload = json!({ "sessionId": session_id, "total": total, "messages": items });
+    // 主控曾通过 offset 超出消息范围反复探测 total，绕开仅针对 tb_task_status 的禁轮询指令。
+    // 只提示读取自身运行中异步子任务的主控交还回合；执行子代理读取祖先/同级报告不受影响。
+    if !is_terminal_child_status(&target.status) && target.delegated_from.as_ref().is_some_and(|origin|
+        origin.parent_session_id == grant.session_id && origin.wake_mode == "async" && !origin.result_acked
+    ) {
+        payload["next"] = json!(async_delegation_next("异步子任务尚未结束，消息总数或正文变化不代表完成。不要再用 tb_session_read 的 offset 探测进度，以系统回流的 delegation_result 为完成依据。"));
+    }
+    // 单条正文截断 4,000 字符，整体（包含 next）严格控制在 8,000 字节以内。
+    // 仅剩 1 条时按字符缩减而非弹出空数组。
     loop {
-        let bytes = serde_json::to_vec(&json!({ "sessionId": session_id, "total": total, "messages": items })).map(|v| v.len()).unwrap_or(0);
+        let bytes = serde_json::to_vec(&payload).map(|v| v.len()).unwrap_or(0);
+        let items = payload["messages"].as_array_mut().expect("messages 为数组");
         if bytes < 7_800 || items.is_empty() { break; }
         if items.len() > 1 {
             items.pop();
@@ -660,7 +685,7 @@ fn handle_session_read(grant: &McpSessionGrant, args: &Value) -> (Value, bool) {
             items[0]["text"] = json!(truncate_chars(cur_text, next_chars));
         }
     }
-    ok_tool(json!({ "sessionId": session_id, "total": total, "messages": items }))
+    ok_tool(payload)
 }
 
 fn handle_session_send(grant: &McpSessionGrant, args: &Value) -> (Value, bool) {
@@ -674,7 +699,7 @@ fn handle_session_send(grant: &McpSessionGrant, args: &Value) -> (Value, bool) {
         Ok((task_id, status)) => ok_tool(json!({
             "taskId": task_id,
             "status": status,
-            "next": "已向运行中任务补充信息，完成后将自动唤醒本会话，请勿轮询；后续阶段须另建子代理。",
+            "next": async_delegation_next("已向运行中任务补充信息；后续阶段须另建子代理。"),
         })),
         Err(DelegatedContextError::Forbidden(message)) => err_tool("session_forbidden", message),
         Err(DelegatedContextError::WaitingApproval) => err_tool("child_waiting_approval", "子会话当前正在等待用户审批或结构化提问作答，普通补充消息无法解除审批阻塞；请提醒用户在顶部看板或抽屉内点击「去审批」处理。"),
@@ -724,7 +749,7 @@ mod tests {
     fn orchestration_roles_keep_dispatch_and_execution_separate() {
         let dispatcher = orchestration_instructions(false);
         assert_eq!(dispatcher, TB_ORCHESTRATION_INSTRUCTIONS);
-        for rule in ["普通聊天和单引擎任务保持原行为", "继续已有委托任务", "主会话只负责", "不亲自读源码", "后续工作均派给新子代理", "requestedTargets", "不轮询", "禁止无限创建任务"] {
+        for rule in ["普通聊天和单引擎任务保持原行为", "继续已有委托任务", "主会话只负责", "不亲自读源码", "后续工作均派给新子代理", "requestedTargets", "不轮询", "禁止无限创建任务", "final 通道", "不用 commentary", "禁止连续播报等待"] {
             assert!(dispatcher.contains(rule), "缺少主控约束：{rule}");
         }
         let executor = orchestration_instructions(true);
@@ -734,6 +759,25 @@ mod tests {
         assert!(!executor.contains("主会话只负责"));
         for instructions in [dispatcher, executor] {
             assert!(instructions.len() < 1_800, "instructions 字节数 {}", instructions.len());
+        }
+    }
+
+    #[test]
+    fn pending_delegation_next_requires_a_final_reply_instead_of_waiting_commentary() {
+        let next = async_delegation_next("子任务已派发。");
+        assert!(next.starts_with("子任务已派发。"));
+        for rule in ["最终答复结束当前回合", "final 通道", "不能用 commentary", "最多回复一句", "不要连续发送等待提示", "轮询消息或消息总数", "自动唤醒"] {
+            assert!(next.contains(rule), "缺少异步交还约束：{rule}");
+        }
+        for status in ["running", "approval"] {
+            let next = deduplicated_delegation_next(status);
+            assert!(next.contains("未重复创建"));
+            assert!(next.contains("final 通道"));
+        }
+        for status in ["completed", "failed", "stopped"] {
+            let next = deduplicated_delegation_next(status);
+            assert!(next.contains("子任务已结束"));
+            assert!(!next.contains("自动唤醒"), "已结束任务不能再要求等待结果");
         }
     }
 
