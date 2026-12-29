@@ -361,19 +361,35 @@ fn explicit_agent_selection_cannot_be_changed_by_model_tool_arguments() {
 }
 
 #[test]
-fn merging_conflicting_agent_selections_is_rejected_without_losing_queue() {
+fn same_engine_multiple_models_are_normalized_and_enforced_by_model() {
+    let first = AgentSelection { agent: "antigravity".into(), provider_id: Some("default:antigravity".into()), model: Some("model-a".into()), reasoning_effort: Some("high".into()) };
+    let second = AgentSelection { agent: "antigravity".into(), provider_id: Some("default:antigravity".into()), model: Some("model-b".into()), reasoning_effort: Some("low".into()) };
+    let targets = normalize_agent_selections(vec![first.clone(), second.clone(), first.clone()]).unwrap();
+    assert_eq!(targets, vec![first.clone(), second.clone()]);
+    let ambiguous = enforce_agent_selection(&targets, "antigravity", "", "", None).err().unwrap();
+    assert!(ambiguous.contains("多项派发配置") && ambiguous.contains("model-a") && ambiguous.contains("model-b"));
+    assert_eq!(enforce_agent_selection(&targets, "antigravity", "", "model-a", None).unwrap(), ("default:antigravity".into(), "model-a".into(), Some("high".into())));
+    assert!(enforce_agent_selection(&targets, "antigravity", "", "model-b", Some("high")).is_err());
+    assert!(enforce_agent_selection(&targets, "antigravity", "", "model-c", None).is_err());
+    assert!(enforce_agent_selection(&targets, "claude", "", "", None).is_err());
+    assert_eq!(enforce_agent_selection(&[], "claude", "legacy", "model", None).unwrap(), ("legacy".into(), "model".into(), None));
+}
+
+#[test]
+fn same_engine_multiple_models_merge_from_queue_as_union() {
     let f = Fixture::new("codex");
-    for pid in ["codex:a", "codex:b"] {
+    let targets = [
+        AgentSelection { agent: "claude".into(), provider_id: Some("claude:a".into()), model: Some("model-a".into()), reasoning_effort: None },
+        AgentSelection { agent: "claude".into(), provider_id: Some("claude:b".into()), model: Some("model-b".into()), reasoning_effort: None },
+    ];
+    for (index, target) in targets.iter().enumerate() {
         let request = Uuid::new_v4().to_string();
-        f.send("agent:codex 审核", &request, false);
-        f.cell.data.lock().unwrap().agent_selection_requests.insert(request, vec![AgentSelection { agent: "codex".into(), provider_id: Some(pid.into()), model: Some("shared".into()), reasoning_effort: None }]);
+        f.send(&format!("agent:claude/model-{} 审核", if index == 0 { "a" } else { "b" }), &request, false);
+        f.cell.data.lock().unwrap().agent_selection_requests.insert(request, vec![target.clone()]);
     }
-    let before = f.cell.data.lock().unwrap().clone();
-    assert!(flush_all_locked(&f.cell, false).err().unwrap().contains("配置不同"));
-    assert_eq!(f.cell.data.lock().unwrap().pending_inputs.len(), before.pending_inputs.len());
-    let first = before.pending_inputs[0].request_id.clone();
-    delete_pending_input(&f.id(), OWNER, &first).unwrap();
-    assert!(!f.disk().agent_selection_requests.contains_key(&first));
+    flush_all_locked(&f.cell, false).unwrap();
+    assert!(f.disk().pending_inputs.is_empty());
+    assert_eq!(requested_agent_selections(&f.id(), OWNER).unwrap(), targets.to_vec());
 }
 
 #[test]

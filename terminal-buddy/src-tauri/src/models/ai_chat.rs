@@ -407,7 +407,7 @@ pub struct TurnHandoffTarget {
     pub use_default_selection: bool,
 }
 
-/// 单条消息中按引擎绑定的派发配置；同一引擎的提及共用此选择。
+/// 单条消息中的一组派发配置；同一引擎可有多个不同模型的配置并行派发，相同引擎和模型的提及共用一项。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSelection {

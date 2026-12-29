@@ -151,14 +151,10 @@ fn child_settlement_wakes_parent_once_and_respects_inline_cap() {
     }
 
     // 纯函数级 16KB 上限：超长结果转指针而非全文内联
-    let origin = AiDelegationOrigin {
-        parent_session_id: parent_id.clone(), parent_session_title: None, task_id: "task-big".into(),
-        role: "review".into(), wake_mode: "async".into(), result_acked: false, client_request_id: None,
-    };
     let big_tail = "TAIL-SHOULD-NOT-BE-INLINED";
     let mut big = "前".repeat(6_000);
     big.push_str(big_tail);
-    let (prompt, _) = build_wake_prompt("child-big", &origin, "大结果任务", "completed", &big);
+    let (prompt, _) = build_wake_prompt("child-big", "task-big", "completed", &big);
     assert!(prompt.len() < 8_000, "截断后的唤醒 prompt 应明显小于 16KB：{}", prompt.len());
     assert!(prompt.contains("tb_session_read"));
     assert!(prompt.contains("child-big") && prompt.contains("task-big"));
@@ -428,35 +424,17 @@ fn delegation_wait_retirement_preserves_new_inputs_queued_results_and_inline_tas
 }
 
 #[test]
-fn wake_prompts_report_status_and_task_specific_next_step() {
-    let origin = AiDelegationOrigin {
-        parent_session_id: "parent".into(), parent_session_title: None, task_id: "previous-task".into(),
-        role: "implementation".into(), wake_mode: "async".into(), result_acked: false, client_request_id: None,
-    };
-    let report = "登录接口已修改。\n下一步：验证过期令牌能否触发重新登录。";
-    for (status, label, action) in [
-        ("completed", "已完成", "验证过期令牌能否触发重新登录。"),
-        ("failed", "执行失败", "确认重试条件"),
-        ("stopped", "已中断", "确认是否恢复"),
-    ] {
-        let (prompt, preview) = build_wake_prompt("previous-child", &origin, "登录修复", status, report);
-        assert!(preview.contains("登录接口已修改"));
-        assert!(prompt.contains(&format!("status=\"{status}\"")));
-        let (result, progress) = prompt.split_once("</delegation_result>").unwrap();
-        for expected in ["登录接口已修改", "previous-task", "previous-child"] {
-            assert!(result.contains(expected), "{prompt}");
-        }
-        assert!(progress.contains(&format!("当前状态：实施任务「登录修复」{label}")));
-        assert!(progress.contains(action));
-        assert_eq!(prompt.matches("验证过期令牌").count(), 1);
-        assert_eq!(progress.contains("验证过期令牌"), status == "completed");
-        for rule in ["只派发的主控", "tb_capabilities", "tb_delegate_task", "final 通道", "requestedTargets"] {
-            assert!(!prompt.contains(rule), "回流不应重复调度规则：{rule}");
+fn wake_prompts_only_wrap_the_report_without_scheduling_instructions() {
+    // 旧版子会话的末行也属于原始报告，不能被提取为主会话指令。
+    for report in ["登录接口已修改。", "登录接口已修改。\n下一步：验证过期令牌能否触发重新登录。"] {
+        for status in ["completed", "failed", "stopped"] {
+            let (prompt, preview) = build_wake_prompt("previous-child", "previous-task", status, report);
+            assert_eq!(preview, report.replace('\n', " "));
+            assert_eq!(prompt, format!(
+                "<delegation_result task_id=\"previous-task\" child_session_id=\"previous-child\" status=\"{status}\">\n{report}\n</delegation_result>"
+            ));
         }
     }
-    assert!(wake_next_step("review", "completed", "报告正文").1.contains("审核"));
-    assert!(wake_next_step("test", "completed", "报告正文").1.contains("测试"));
-    assert!(wake_next_step("implementation", "completed", "报告正文\n下一步： ").1.contains("验证"));
 }
 
 #[test]
@@ -927,7 +905,8 @@ fn followup_wake_freezes_initial_main_target_even_after_main_switch_and_provider
     emit_update(&child);
     match parent_rx.try_recv().expect("即使原供应商目录失效，也不能丢弃完成通知") {
         Control::Message { text, .. } => {
-            assert!(text.contains("当前状态："));
+            assert!(text.contains("task_id=\"worker-task\""));
+            assert!(text.ends_with("</delegation_result>"));
             assert!(!text.contains("requestedTargets") && !text.contains("固定执行配置"));
         }
         _ => panic!("期望完成通知"),
@@ -1297,11 +1276,10 @@ fn wake_reports_close_truncated_backtick_and_tilde_fences() {
     assert_eq!(close_report_fence("```rs\nvalue"), "```rs\nvalue\n```");
     assert_eq!(close_report_fence("~~~~rs\nvalue"), "~~~~rs\nvalue\n~~~~");
     assert_eq!(close_report_fence("```rs\nvalue\n```"), "```rs\nvalue\n```");
-    let origin = AiDelegationOrigin { parent_session_id: "p".into(), parent_session_title: None, task_id: "t".into(), role: "implementation".into(), wake_mode: "async".into(), result_acked: false, client_request_id: None };
     let report = format!("```rs\n{}", "测".repeat(20_000));
-    let (prompt, _) = build_wake_prompt("c", &origin, "测试", "completed", &report);
+    let (prompt, _) = build_wake_prompt("c", "t", "completed", &report);
     assert!(prompt.contains("\n```\n\n（结果超过"));
-    assert!(prompt.contains("</delegation_result>"));
+    assert!(prompt.ends_with("</delegation_result>"));
 }
 
 #[test]

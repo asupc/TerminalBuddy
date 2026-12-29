@@ -1205,7 +1205,7 @@ fn flush_all_locked(cell: &Arc<Cell>, compact: bool) -> Result<AiSession> {
     if !cell.path.is_file() { return Err("AI 会话不存在".into()); }
     if data.status == "stopping" || data.status == "forceStopped" { return Err("请发送新消息后再操作排队消息".into()); }
     if data.pending_inputs.is_empty() { return Err("没有排队中的消息".into()); }
-    let selections = merged_agent_selections(&data)?;
+    let selections = merged_agent_selections(&data);
     let context = merged_delegation_context(&data)?;
     let before = data.clone();
     let drained: Vec<PendingInput> = data.pending_inputs.drain(..).collect();
