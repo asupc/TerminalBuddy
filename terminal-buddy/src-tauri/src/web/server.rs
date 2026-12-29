@@ -79,6 +79,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/ai/sessions/{id}/handoff", post(handlers::ai_chat_handler::handoff))
         .route("/api/ai/sessions/{id}/worktree-diff", post(handlers::ai_chat_handler::worktree_diff))
         .route("/api/ai/sessions/{id}/worktree-merge", post(handlers::ai_chat_handler::worktree_merge))
+        .route("/api/ai/sessions/{id}/dispatch-options", get(handlers::ai_chat_handler::dispatch_config_options))
         .route("/api/ai/sessions/{id}/config", post(handlers::ai_chat_handler::set_config_option))
         .route("/api/ai/sessions/{id}/plan-mode", post(handlers::ai_chat_handler::set_plan_mode))
         .route("/api/ai/sessions/{id}/command", post(handlers::ai_chat_handler::run_command))

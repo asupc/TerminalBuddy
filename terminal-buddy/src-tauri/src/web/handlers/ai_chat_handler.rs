@@ -203,6 +203,19 @@ pub async fn worktree_merge(claims: ClaimsFromRequest, Path(id): Path<String>) -
             .map(|message| json!({ "message": message })).map(Json).map_err(service_error)
     }).await.map_err(|e| ApiError::Internal(e.to_string()))?
 }
+pub(super) fn dispatch_options(id: &str, owner: &str, provider_id: &str, model: &str) -> Result<Vec<AiConfigOption>, ApiError> {
+    let session = service::metadata(id, owner).map_err(service_error)?;
+    ensure_agent_project(&session.project_path, "antigravity")?;
+    service::dispatch_config_options(id, owner, provider_id, model).map_err(service_error)
+}
+
+pub async fn dispatch_config_options(claims: ClaimsFromRequest, Path(id): Path<String>, Query(query): Query<HashMap<String, String>>) -> Result<Json<Vec<AiConfigOption>>, ApiError> {
+    let provider_id = query.get("providerId").cloned().unwrap_or_default();
+    let model = query.get("model").cloned().unwrap_or_default();
+    tokio::task::spawn_blocking(move || dispatch_options(&id, &claims.0.sub, &provider_id, &model))
+        .await.map_err(|e| ApiError::Internal(e.to_string()))?.map(Json)
+}
+
 /// ACP 会话动态配置热切换（模型、模式、推理强度等）。
 pub async fn set_config_option(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<SetAiConfigOption>) -> Result<Json<AiSession>, ApiError> {
     blocking(move || service::set_config_option(&id, &claims.0.sub, &input.config_id, &input.value)).await

@@ -163,12 +163,26 @@ fn save_summary_title(cell: &Cell, provider: &str, session_id: &str, title: Stri
     outcome
 }
 fn finish(cell: &Arc<Cell>, worker_id: u64, result: Result<()>) {
+    finish_with_starter(cell, worker_id, result, start_turn);
+}
+
+fn finish_with_starter(
+    cell: &Arc<Cell>, worker_id: u64, result: Result<()>,
+    start: impl FnOnce(&Arc<Cell>, PendingInput, &mut Option<WorkerHandle>) -> Result<()>,
+) {
     let succeeded = result.is_ok();
     let Ok(mut control) = cell.control.lock() else { return; };
     // 强制结束已经摘掉旧 worker；它迟到返回时不能再改状态、清错误或启动队列。
     if !control.as_ref().is_some_and(|worker| worker.id == worker_id) { return; }
     let Ok(mut data) = cell.data.lock() else { return; };
     let was_active = matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping");
+    // 回调先拿到锁时，子会话已确认投递，但失败的旧 worker 不会再出队。
+    // 只接续尚未消费的回流消息：原回合可能已经派发或执行过工具，不能重跑。
+    let resume_callback = !data.pending_inputs.is_empty()
+        && matches!(data.status.as_str(), "running" | "background")
+        && !data.queue_paused && data.approvals.is_empty()
+        && result.as_ref().is_err_and(|err| is_delegation_provider_outage(err))
+        && only_pending_delegation_results(&data);
     data.approvals.clear();
     usage::finish_turn(&mut data);
     // 进程已退出：不再会有 task_* 事件，仍在「执行中」的子代理就地置终态。
@@ -196,9 +210,9 @@ fn finish(cell: &Arc<Cell>, worker_id: u64, result: Result<()>) {
     *control = None;
     let settled = data.clone();
     // 收尾、出队、持久化与安装下一回合共用锁，其他发送不能插入交接窗口。
-    let next = if succeeded { begin_pending_turn(&mut data) } else { None };
+    let next = if succeeded || resume_callback { begin_pending_turn(&mut data) } else { None };
     let started = persist_data(cell, &data).and_then(|_| {
-        if let Some(next) = next { start_turn(cell, next, &mut control) } else { Ok(()) }
+        if let Some(next) = next { start(cell, next, &mut control) } else { Ok(()) }
     });
     if let Err(error) = started {
         // 保存或启动失败时还原队列，消息不会被提前移出或写入聊天记录。

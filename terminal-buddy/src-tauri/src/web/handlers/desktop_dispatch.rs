@@ -83,6 +83,12 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
                 crate::services::ai_chat_service::set_config_option(&id, &owner, &config_id, &value).map_err(ApiError::BadRequest)
             }).await
         }
+        "ai_dispatch_config_options" => {
+            let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
+            let provider_id = argument::<String>(&args, "providerId")?;
+            let model = args.get("model").and_then(Value::as_str).unwrap_or_default().to_owned();
+            run_api(move || super::super::ai_chat_handler::dispatch_options(&id, &owner, &provider_id, &model)).await
+        }
         "ai_session_probe_config_options" => {
             let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
             let force = args.get("force").and_then(serde_json::Value::as_bool).unwrap_or(false);

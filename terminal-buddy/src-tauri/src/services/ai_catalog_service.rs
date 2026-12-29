@@ -157,6 +157,11 @@ pub fn session_selection(input: &CreateAiSession) -> Result<Option<(String, Stri
             if !matches!(effort, "low" | "medium" | "high" | "xhigh" | "max") {
                 return Err(format!("不支持的 Claude 思考等级：{effort}"));
             }
+        } else if input.provider == "antigravity" {
+            // ACP 档位是账号和模型相关的动态值；在首条提示前按真实 configOptions 校验。
+            if effort.len() > 128 || effort.chars().any(char::is_control) {
+                return Err("Antigravity 思考强度无效".into());
+            }
         } else {
             return Err("当前会话类型不支持在创建时指定推理档位".into());
         }

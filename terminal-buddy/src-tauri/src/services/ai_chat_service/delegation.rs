@@ -185,13 +185,12 @@ pub fn create_delegated_child(owner: &str, parent_id: &str, mut spec: DelegatedC
         }
     }
 
-    let effort = if spec.agent == "antigravity" { None } else { spec.reasoning_effort.clone() };
     let mut child_data = new_session(owner, CreateAiSession {
         provider: spec.agent.clone(),
         provider_id: spec.provider_id.clone(),
         project_path: parent_meta.project_path.clone(),
         model: spec.model.clone(),
-        reasoning_effort: effort,
+        reasoning_effort: spec.reasoning_effort.clone(),
         resume_session_id: None,
         plan_mode: parent_meta.plan_mode,
         use_worktree: spec.use_worktree,
@@ -320,6 +319,10 @@ pub fn adopt_inline_delegation_result(child_id: &str, parent_id: &str, owner: &s
     let parent = load(parent_id, owner)?;
     {
         let mut data = parent.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        // wait 返回时原主控可能已因 503 退出，不能把无人接收的同步结果直接确认掉。
+        if data.status == "error" && data.error.as_deref().is_some_and(is_delegation_provider_outage) {
+            return Ok(false);
+        }
         let Some(request_id) = active_request_id(&data).map(str::to_string) else { return Ok(false) };
         let Some(saved) = data.delegation_contexts.get(&request_id) else { return Ok(false) };
         let original_id = |c: &AiDelegationContext| c.original_request.as_ref().map(|r| r.request_id.clone());
@@ -687,6 +690,9 @@ fn wake_parent_once(child_cell: &Cell, owner: &str, expected_origin: &AiDelegati
         return Err(err);
     }
 
+    // 回调成功入队不等于已恢复执行；有暂停的用户消息时不能误报已唤醒。
+    let paused = send_res.is_ok_and(|session| session.queue_paused);
+    let delivery = if paused { "结果已排队，等待手动继续" } else { "已唤醒主会话" };
     // 第三段：唤醒发送成功后向父会话时间线写入紧凑唤醒分隔条（不嵌套锁子会话）。
     let parent_cell = load(&parent_id, owner)?;
     {
@@ -702,7 +708,7 @@ fn wake_parent_once(child_cell: &Cell, owner: &str, expected_origin: &AiDelegati
                 images: Vec::new(), todo: false,
                 system_notice: Some(AiSystemNotice {
                     kind: "delegationWake".into(),
-                    title: format!("子任务「{child_title}」{}，已唤醒主会话", if status_label == "completed" { "已完成" } else { "已结束" }),
+                    title: format!("子任务「{child_title}」{}，{delivery}", if status_label == "completed" { "已完成" } else { "已结束" }),
                     detail: Some(detail_preview),
                     decision: None,
                     child_session_id: Some(child_id),
@@ -925,11 +931,45 @@ fn rate_retry_counts() -> &'static Mutex<HashMap<String, u32>> {
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+const RATE_LIMIT_SIGNALS: &[&str] = &[
+    "overloaded", "rate limit", "rate_limit", "too many requests", "负载过高", "限流",
+];
+
+/// 父会话仅由新结果接续，不重放失败的请求，不做定时重试。与子任务限流重试预算无关。
+fn is_delegation_provider_outage(error: &str) -> bool {
+    let msg = error.to_ascii_lowercase();
+    let tokens = || msg.split(|c: char| !c.is_ascii_alphanumeric());
+    // 网关错误也可能包含实际的鉴权或余额错误，这类问题需要人工处理。
+    if tokens().any(|t| matches!(t, "401" | "403" | "unauthorized" | "forbidden"))
+        || ["invalid api key", "invalid_api_key", "authentication failed", "insufficient_quota", "余额不足", "认证失败", "权限不足"]
+            .iter().any(|s| msg.contains(s))
+    {
+        return false;
+    }
+    let transport_failure = tokens().any(|t| matches!(t,
+        "408" | "429" | "500" | "502" | "503" | "504" | "520" | "522" | "524" | "529"
+        | "econnreset" | "econnrefused" | "etimedout"
+    ));
+    const OUTAGES: &[&str] = &[
+        "service unavailable", "bad gateway", "gateway timeout", "stream disconnected", "stream closed",
+        "connection reset", "connection refused", "connection closed", "connection timed out", "request timed out",
+        "error sending request for url", "upstream connect error", "socket hang up", "network error", "network timeout",
+        "服务不可用", "连接重置", "连接中断", "连接断开", "网络断开", "网络超时", "请求超时", "供应商断链",
+    ];
+    transport_failure || RATE_LIMIT_SIGNALS.iter().chain(OUTAGES).any(|s| msg.contains(s))
+}
+
+/// 以服务端私有交接快照识别回流，不信任用户可直接输入的 <delegation_result> 文本。
+/// 仅恢复纯回流队列，避免自动续发被失败暂停的用户输入或打乱 FIFO。
+fn only_pending_delegation_results(data: &AiSession) -> bool {
+    !data.pending_inputs.is_empty() && data.pending_inputs.iter().all(|input| {
+        data.delegation_contexts.get(&input.request_id).is_some_and(|ctx| !ctx.predecessor_session_ids.is_empty())
+    })
+}
+
 pub(crate) fn is_rate_limit_error(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
-    ["429", "overloaded", "rate limit", "rate_limit", "too many requests", "负载过高", "限流"]
-        .iter()
-        .any(|needle| lower.contains(needle))
+    lower.contains("429") || RATE_LIMIT_SIGNALS.iter().any(|needle| lower.contains(needle))
 }
 
 /// 尝试为遇到限流的子会话安排一次后台退避重试；返回 true 表示已安排（本轮暂缓唤醒父会话）。

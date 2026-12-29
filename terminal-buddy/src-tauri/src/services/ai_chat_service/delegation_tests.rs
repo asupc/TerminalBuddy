@@ -690,6 +690,145 @@ fn business_question_summary_distinguishes_questions_from_permissions() {
 }
 
 #[test]
+fn queued_child_result_wakes_disconnected_parent_once_with_original_context() {
+    let (env, owner) = delegation_test_env("provider-wake");
+    for provider in ["claude", "codex", "antigravity"] {
+        let id = create_idle_session(&owner, &env.dir, provider);
+        let parent = load(&id, &owner).unwrap();
+        let _old_worker = attach_fake_worker(&parent);
+        let context = handoff_test_context(provider, "original");
+        {
+            let mut data = parent.data.lock().unwrap();
+            accept_input(&mut data, "original", "只执行一次的原任务", &[]);
+            data.thread_id = Some("same-thread".into());
+            persist_data(&parent, &data).unwrap();
+        }
+        let child_id = make_child(&owner, &env.dir, &id, "outage-task", "claude", "async", false);
+        let child = load(&child_id, &owner).unwrap();
+        {
+            let mut data = child.data.lock().unwrap();
+            data.delegation_contexts.insert("outage-task".into(), context.clone());
+            data.status = "idle".into();
+            persist_data(&child, &data).unwrap();
+        }
+        on_delegated_session_event(&child);
+        let queued = parent.data.lock().unwrap().pending_inputs.clone();
+        assert_eq!(queued.len(), 1);
+        assert!(child.data.lock().unwrap().delegated_from.as_ref().unwrap().result_acked);
+        let mut launched = Vec::new();
+        finish_with_starter(&parent, 777, Err("unexpected status 503 Service Unavailable".into()), |_, input, control| {
+            assert!(control.is_none());
+            launched.push(input);
+            Ok(())
+        });
+        assert_eq!(launched.len(), 1);
+        assert_eq!(launched[0].request_id, queued[0].request_id);
+        assert!(launched[0].text.contains(&child_id));
+        on_delegated_session_event(&child);
+        let data = parent.data.lock().unwrap();
+        assert_eq!(data.status, "running");
+        assert!(data.error.is_none() && !data.queue_paused && data.pending_inputs.is_empty());
+        assert_eq!(data.thread_id.as_deref(), Some("same-thread"));
+        assert_eq!(data.messages.iter().filter(|m| m.id == "original").count(), 1);
+        assert_eq!(data.messages.iter().filter(|m| m.id == queued[0].request_id).count(), 1);
+        let active = active_request_id(&data).unwrap();
+        assert_eq!(active, queued[0].request_id);
+        assert_eq!(data.delegation_contexts[active].main_target, context.main_target);
+        assert_eq!(data.delegation_contexts[active].predecessor_session_ids, vec![child_id]);
+        drop(data);
+        // 已经消费的回流若再次失败，不允许无限重试或重放原任务。
+        let _worker = attach_fake_worker(&parent);
+        finish(&parent, 777, Err("HTTP 503".into()));
+        assert_eq!(parent.data.lock().unwrap().status, "error");
+        assert!(parent.control.lock().unwrap().is_none());
+    }
+}
+
+#[test]
+fn failed_parent_recovery_preserves_user_queue_cancellation_and_start_failure() {
+    let (env, owner) = delegation_test_env("provider-wake-guards");
+    for (case, status, error) in [
+        ("mixed", "running", "HTTP 503"), ("forged", "running", "503"),
+        ("stopped", "stopping", "HTTP 503"), ("interrupted", "running", "已中断"),
+        ("auth", "running", "HTTP 401 Unauthorized"), ("invalid", "running", "无效模型"),
+        ("approval", "approval", "HTTP 503"), ("rollback", "background", "stream disconnected before completion"),
+    ] {
+        let id = create_idle_session(&owner, &env.dir, "codex");
+        let parent = load(&id, &owner).unwrap();
+        let _old_worker = attach_fake_worker(&parent);
+        parent.data.lock().unwrap().status = status.into();
+        let mut context = handoff_test_context("codex", "goal");
+        context.predecessor_session_ids.push("worker".into());
+        let callback = SendAiMessage {
+            text: "<delegation_result>结果</delegation_result>".into(), request_id: Uuid::new_v4().to_string(),
+            steer: false, images: Vec::new(), target_handoff: None, agent_selections: Vec::new(),
+        };
+        if case == "forged" { send(&id, &owner, callback).unwrap(); }
+        else { send_delegation_result(&id, &owner, callback, Some(context.clone())).unwrap(); }
+        if case == "mixed" {
+            send(&id, &owner, SendAiMessage {
+                text: "待用户再次确认的指令".into(), request_id: Uuid::new_v4().to_string(),
+                steer: false, images: Vec::new(), target_handoff: None, agent_selections: Vec::new(),
+            }).unwrap();
+        }
+        let before = parent.data.lock().unwrap().clone();
+        let mut calls = 0;
+        finish_with_starter(&parent, 777, Err(error.into()), |_, _, _| {
+            calls += 1;
+            Err("模拟新进程启动失败".into())
+        });
+        assert_eq!(calls, usize::from(case == "rollback"), "{case}");
+        let data = parent.data.lock().unwrap();
+        assert_eq!(serde_json::to_value(&data.pending_inputs).unwrap(), serde_json::to_value(&before.pending_inputs).unwrap(), "{case}");
+        assert!(data.queue_paused);
+        assert_eq!(data.messages.len(), before.messages.len());
+        assert_eq!(data.status, if case == "interrupted" { "interrupted" } else { "error" });
+        drop(data);
+        if case == "mixed" {
+            send_delegation_result(&id, &owner, SendAiMessage {
+                text: "另一条回流".into(), request_id: Uuid::new_v4().to_string(), steer: false,
+                images: Vec::new(), target_handoff: None, agent_selections: Vec::new(),
+            }, Some(context)).unwrap();
+            let data = parent.data.lock().unwrap();
+            assert!(data.queue_paused && data.pending_inputs.len() == 3);
+            assert_eq!(data.status, "error");
+        }
+    }
+}
+
+#[test]
+fn provider_outage_after_dispatch_upgrades_late_inline_completion_to_a_callback() {
+    for msg in ["API Error: 503", "502 Bad Gateway", "HTTP 504", "429 Too Many Requests", "upstream connect error", "ECONNRESET", "请求超时"] {
+        assert!(is_delegation_provider_outage(msg), "{msg}");
+    }
+    for msg in ["已中断", "HTTP 403 Forbidden", "503: invalid api key", "unknown model", "task 50301", "启动 AI 执行失败"] {
+        assert!(!is_delegation_provider_outage(msg), "{msg}");
+    }
+    let (env, owner) = delegation_test_env("provider-wait");
+    let id = create_idle_session(&owner, &env.dir, "codex");
+    let parent = load(&id, &owner).unwrap();
+    let context = handoff_test_context("codex", "goal");
+    let child_id = make_child(&owner, &env.dir, &id, "task-late", "claude", "wait", false);
+    let child = load(&child_id, &owner).unwrap();
+    {
+        let mut data = parent.data.lock().unwrap();
+        accept_input(&mut data, "goal", "原始目标", &[]);
+        data.delegation_contexts.insert("goal".into(), context.clone());
+    }
+    let _rx = attach_fake_worker(&parent);
+    finish(&parent, 777, Err("HTTP 503".into()));
+    {
+        let mut data = child.data.lock().unwrap();
+        data.delegation_contexts.insert("task-late".into(), context);
+        data.status = "idle".into();
+        persist_data(&child, &data).unwrap();
+    }
+    assert!(!adopt_inline_delegation_result(&child_id, &id, &owner).unwrap());
+    assert!(!child.data.lock().unwrap().delegated_from.as_ref().unwrap().result_acked);
+    assert!(parent.data.lock().unwrap().delegation_contexts["goal"].predecessor_session_ids.is_empty());
+}
+
+#[test]
 fn rate_limit_detection_and_retry_budget_cap() {
     assert!(is_rate_limit_error("API Error: 429 Too Many Requests"));
     assert!(is_rate_limit_error("model is overloaded, please retry"));
@@ -1177,6 +1316,8 @@ fn acp_supplement_waits_for_final_queued_turn_before_waking_parent() {
     let prompt = PendingInput { text: "原始任务".into(), request_id: "first".into(), images: Vec::new() };
     {
         let mut data = child.data.lock().unwrap();
+        data.model = Some("chosen".into());
+        data.reasoning_effort = Some("deep".into());
         accept_input(&mut data, &prompt.request_id, &prompt.text, &[]);
         persist_data(&child, &data).unwrap();
     }
@@ -1194,7 +1335,25 @@ fn acp_supplement_waits_for_final_queued_turn_before_waking_parent() {
             let value: Value = serde_json::from_slice(line).unwrap();
             match value["method"].as_str() {
                 Some("session/new") => { self.output.send(Ok(json!({"id": value["id"], "result": {"sessionId": "acp-session"}}))).unwrap(); }
+                Some("session/set_config_option") => {
+                    let value_id = value["id"].clone();
+                    let (key, value) = (value["params"]["configId"].as_str().unwrap(), value["params"]["value"].as_str().unwrap());
+                    assert_eq!(self.turns, 0);
+                    let effort = match (key, value) {
+                        ("model", "chosen") => "quick",
+                        ("thinking-budget", "deep") => "deep",
+                        _ => panic!("意外 ACP 配置 {key}={value}"),
+                    };
+                    self.output.send(Ok(json!({"id": value_id, "result": {"configOptions": [
+                        {"id":"model", "category":"model", "currentValue":"chosen"},
+                        {"id":"thinking-budget", "category":"thought_level", "currentValue":effort,
+                         "options":[{"value":"quick"},{"value":"deep"}]}
+                    ]}}))).unwrap();
+                }
                 Some("session/prompt") => {
+                    let data = self.child.data.lock().unwrap();
+                    assert_eq!(data.config_options[1].current_value, "deep", "必须先确认思考强度，再执行派发");
+                    drop(data);
                     self.turns += 1;
                     assert!(!self.child.data.lock().unwrap().delegated_from.as_ref().unwrap().result_acked);
                     assert!(self.parent.data.lock().unwrap().messages.is_empty(), "首轮不得提前唤醒父会话");
@@ -1299,4 +1458,31 @@ fn release_delegated_process_preserves_running_approval_and_queued_tasks() {
         assert!(rx.try_recv().is_err(), "未完成或还有审批/队列的任务不能被回收");
         assert_eq!(fs::read(&cell.path).unwrap(), saved);
     }
+}
+
+#[test]
+fn antigravity_dispatch_binds_model_and_effort_and_rejects_unsupported_levels() {
+    let (_env, _owner) = delegation_test_env("agy-selection");
+    let targets = normalize_agent_selections(vec![AgentSelection {
+        agent: "antigravity".into(), provider_id: Some("default:antigravity".into()),
+        model: Some("agy-pro".into()), reasoning_effort: Some("deep".into()),
+    }]).unwrap();
+    let (_, model, effort) = enforce_agent_selection(&targets, "antigravity", "", "", None).unwrap();
+    assert_eq!(model, "agy-pro");
+    assert_eq!(effort.as_deref(), Some("deep"));
+    assert!(enforce_agent_selection(&targets, "antigravity", "", "", Some("quick")).is_err());
+    let options = acp::parse_config_options(&json!({"configOptions":[
+        {"id":"engine", "category":"model", "currentValue":"agy-pro"},
+        {"id":"thought_level", "currentValue":"quick", "options":[{"value":"quick"}]}
+    ]}));
+    assert!(acp_startup_config(&options, Some(&model), effort.as_deref()).is_err());
+    assert!(acp_startup_config(&[], None, effort.as_deref()).is_err());
+    assert!(acp_startup_config(&options, Some(&model), None).unwrap().is_none());
+    assert!(confirmed_acp_options(&json!({"error":{"message":"unsupported"}}), "thought_level", "deep").is_err());
+    assert!(confirmed_acp_options(&json!({"result":{"configOptions":[
+        {"id":"thought_level", "currentValue":"quick"}
+    ]}}), "thought_level", "deep").is_err());
+    assert!(confirmed_acp_options(&json!({"result":{"configOptions":[
+        {"id":"engine", "category":"model", "currentValue":"agy-pro"}
+    ]}}), "engine", "agy-pro").is_ok());
 }

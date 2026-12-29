@@ -1,3 +1,40 @@
+fn acp_effort_option(opt: &AiConfigOption) -> bool {
+    let id = opt.id.to_ascii_lowercase();
+    opt.category.as_deref() == Some("thought_level") || id == "thought_level" || id.contains("effort") || id.contains("reason")
+}
+
+// 模型切换可能改变可选档位，必须使用切换后的响应，不能用缓存里的 configId 或硬编码强度。
+fn acp_startup_config(options: &[AiConfigOption], model: Option<&str>, effort: Option<&str>) -> Result<Option<(String, String)>> {
+    if let Some(model) = model.filter(|m| !m.is_empty()) {
+        if acp::current_model_from_options(options).as_deref() != Some(model) {
+            let id = options.iter().find(|o| o.category.as_deref() == Some("model") || o.id == "model")
+                .map(|o| o.id.as_str()).unwrap_or("model");
+            return Ok(Some((id.into(), model.into())));
+        }
+    }
+    if let Some(effort) = effort.map(str::trim).filter(|s| !s.is_empty()) {
+        let opt = options.iter().find(|o| acp_effort_option(o)).ok_or("所选 Antigravity 模型未提供思考强度选项")?;
+        if opt.current_value != effort {
+            if !opt.options.iter().any(|choice| choice.value == effort) {
+                return Err(format!("所选 Antigravity 模型不支持思考强度 {effort}，请重新选择"));
+            }
+            return Ok(Some((opt.id.clone(), effort.into())));
+        }
+    }
+    Ok(None)
+}
+
+fn confirmed_acp_options(value: &Value, config_id: &str, expected: &str) -> Result<Vec<AiConfigOption>> {
+    if let Some(err) = value.get("error") {
+        return Err(format!("Antigravity 设置 {config_id} 失败：{}", err["message"].as_str().unwrap_or("ACP 拒绝了配置")));
+    }
+    let options = acp::parse_config_options(&value["result"]);
+    if !options.iter().any(|o| o.id == config_id && o.current_value == expected) {
+        return Err(format!("Antigravity 未确认配置 {config_id}={expected}，请重新选择"));
+    }
+    Ok(options)
+}
+
 /// ACP（Agent Client Protocol）v1 常驻会话循环：
 /// 完成 initialize → session/load（或 session/new）→ session/prompt，
 /// 回合结束后保持子进程存活，继续接收后续排队消息与 `session/set_config_option` 热切请求。
@@ -35,6 +72,9 @@ fn run_acp(
     let mut replaying_load = false;
     let mut load_fallback_new = false;
     let mut desired_model = session.model.clone();
+    // 请求 ID、动态配置 ID、期望值。握手完成前禁止发送派发文本。
+    let mut startup_config: Option<(u64, String, String)> = None;
+    let mut startup_steps = 0;
     let mut deferred_config_options: Vec<(String, String)> = Vec::new();
     let mut idle_since: Option<Instant> = None;
     let mut turn_progress = Instant::now();
@@ -82,7 +122,7 @@ fn run_acp(
                 Control::Compact => {}
                 Control::SetConfigOption { config_id, value } => {
                     if let Some(sid) = session_id.as_deref() {
-                        if prompt_request.is_none() {
+                        if prompt_request.is_none() && startup_config.is_none() {
                             let req_id = alloc_id();
                             write_json(stdin, acp::session_set_config_option_request(req_id, sid, &config_id, &value))?;
                         } else {
@@ -127,7 +167,7 @@ fn run_acp(
             }
         }
 
-        if session_id.is_some() && load_request.is_none() && resume_request.is_none() && new_request.is_none() && prompt_request.is_none() {
+        if session_id.is_some() && startup_config.is_none() && load_request.is_none() && resume_request.is_none() && new_request.is_none() && prompt_request.is_none() {
             if retire_for_config_change(cell, worker_id)? {
                 return Ok(WorkerExit::Retired);
             }
@@ -186,7 +226,7 @@ fn run_acp(
         }
 
         let Some(value) = next_output(&output, &errors)? else {
-            let idle_ready = session_id.is_some()
+            let idle_ready = session_id.is_some() && startup_config.is_none()
                 && load_request.is_none()
                 && resume_request.is_none()
                 && new_request.is_none()
@@ -243,12 +283,17 @@ fn run_acp(
                 continue;
             }
 
-            if Some(id) == load_request || Some(id) == resume_request {
+            let starting = Some(id) == load_request || Some(id) == resume_request || Some(id) == new_request;
+
+            let startup_options = if starting {
+                let is_new = Some(id) == new_request;
+                new_request = None;
                 let was_resume = resume_request.is_some();
                 load_request = None;
                 resume_request = None;
                 replaying_load = false;
-                if value.get("error").is_some() {
+                if let Some(err) = value.get("error") {
+                    if is_new { return Err(err["message"].as_str().unwrap_or("ACP session/new 失败").into()); }
                     if was_resume {
                         if let Some(existing_tid) = session.thread_id.as_deref().filter(|s| !s.trim().is_empty()) {
                             let req_id = alloc_id();
@@ -265,83 +310,38 @@ fn run_acp(
                     continue;
                 }
                 let sid = value["result"]["sessionId"].as_str().map(str::trim).filter(|s| !s.is_empty())
-                    .map(str::to_string).unwrap_or_else(|| session.thread_id.clone().unwrap_or_default());
+                    .or_else(|| (!is_new).then_some(session.thread_id.as_deref()).flatten())
+                    .ok_or("ACP Agent 未返回 sessionId")?.to_string();
                 let options = acp::parse_config_options(&value["result"]);
                 apply_acp_session_ready(cell, &sid, &options);
-                session_id = Some(sid.clone());
-                if let Some(ref model) = desired_model.take() {
-                    if acp::current_model_from_options(&options).as_deref() != Some(model.as_str()) {
-                        let model_cfg_id = options.iter()
-                            .find(|opt| opt.category.as_deref() == Some("model") || opt.id == "model")
-                            .map(|opt| opt.id.clone())
-                            .unwrap_or_else(|| "model".into());
-                        let cfg_req = alloc_id();
-                        let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, &model_cfg_id, model));
-                    }
-                }
-                if session.plan_mode {
+                if is_new { persist(cell)?; }
+                session_id = Some(sid);
+                Some(options)
+            } else if let Some((_, config_id, expected)) = startup_config.take_if(|(request, _, _)| *request == id) {
+                let options = confirmed_acp_options(&value, &config_id, &expected)?;
+                update(cell, |data| {
+                    if let Some(model) = acp::current_model_from_options(&options) { data.model = Some(model); }
+                    data.config_options = options.clone();
+                });
+                Some(options)
+            } else { None };
+            if let Some(options) = startup_options {
+                // new/load/resume 共用启动顺序。收到设置成功响应前，不允许队列发送首条任务。
+                let sid = session_id.as_deref().ok_or("ACP 会话尚未就绪")?;
+                let target = acp_startup_config(&options, desired_model.as_deref(), session.reasoning_effort.as_deref())?;
+                if let Some((key, val)) = target {
+                    // 强度变更若又重置模型，组合不可用，不重试循环也不回落到默认值。
+                    if startup_steps >= 2 { return Err("Antigravity 无法同时应用指定模型和思考强度".into()); }
+                    startup_steps += 1;
+                    let req = alloc_id();
+                    write_json(stdin, acp::session_set_config_option_request(req, sid, &key, &val))?;
+                    startup_config = Some((req, key, val));
+                } else if session.plan_mode {
                     update(cell, |d| { if !d.plan_mode { d.plan_mode = true; touch(d); } });
                     if let Some((cfg_id, plan_value)) = desired_plan_config(&options) {
                         let cfg_req = alloc_id();
-                        let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, &cfg_id, &plan_value));
+                        write_json(stdin, acp::session_set_config_option_request(cfg_req, sid, &cfg_id, &plan_value))?;
                     }
-                }
-                if let Some(pending) = queued_prompts.pop_front() {
-                    let req_id = alloc_id();
-                    write_json(stdin, acp::session_prompt_request(req_id, &sid, &wrap_first_prompt(&pending.text, &mut envelope_pending), &pending.images)?)?;
-                    prompt_request = Some(req_id);
-                    prompt_input_id = Some(pending.request_id.clone());
-                    idle_since = None;
-                    turn_progress = Instant::now();
-                }
-                continue;
-            }
-
-            if Some(id) == new_request {
-                new_request = None;
-                if let Some(err) = value.get("error") {
-                    return Err(err["message"].as_str().unwrap_or("ACP session/new 失败").into());
-                }
-                let sid = value["result"]["sessionId"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or("ACP Agent 未返回 sessionId")?
-                    .to_string();
-                let options = acp::parse_config_options(&value["result"]);
-                apply_acp_session_ready(cell, &sid, &options);
-                persist(cell)?;
-                session_id = Some(sid.clone());
-                if let Some(ref model) = desired_model.take() {
-                    if acp::current_model_from_options(&options).as_deref() != Some(model.as_str()) {
-                        let model_cfg_id = options.iter()
-                            .find(|opt| opt.category.as_deref() == Some("model") || opt.id == "model")
-                            .map(|opt| opt.id.clone())
-                            .unwrap_or_else(|| "model".into());
-                        let cfg_req = alloc_id();
-                        let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, &model_cfg_id, model));
-                    }
-                }
-                if session.plan_mode {
-                    update(cell, |d| { if !d.plan_mode { d.plan_mode = true; touch(d); } });
-                    if let Some((cfg_id, plan_value)) = desired_plan_config(&options) {
-                        let cfg_req = alloc_id();
-                        let _ = write_json(stdin, acp::session_set_config_option_request(cfg_req, &sid, &cfg_id, &plan_value));
-                    }
-                }
-                if let Some(pending) = queued_prompts.pop_front() {
-                    let prompt_text = if load_fallback_new {
-                        load_fallback_new = false;
-                        build_acp_handoff_prompt(cell, &pending)
-                    } else {
-                        pending.text.clone()
-                    };
-                    let req_id = alloc_id();
-                    let prompt_text = wrap_first_prompt(&prompt_text, &mut envelope_pending);
-                    write_json(stdin, acp::session_prompt_request(req_id, &sid, &prompt_text, &pending.images)?)?;
-                    prompt_request = Some(req_id);
-                    prompt_input_id = Some(pending.request_id.clone());
-                    idle_since = None;
-                    turn_progress = Instant::now();
                 }
                 continue;
             }
@@ -843,6 +843,7 @@ fn probe_acp_config_options_singleflight(
     project_path: &str,
     provider_id: Option<&str>,
     force: bool,
+    dispatch_model: Option<&str>,
 ) -> Result<Vec<AiConfigOption>> {
     let key = normalize_acp_cache_key(provider_id);
     let flight_lock = acp_probe_flight_lock(&key);
@@ -850,7 +851,13 @@ fn probe_acp_config_options_singleflight(
     let now_ms = chrono::Utc::now().timestamp_millis();
     if let Ok(guard) = acp_config_cache_state().lock() {
         if let Some(entry) = guard.entries.get(&key) {
-            if !entry.options.is_empty() && entry.slash_catalog.is_some() {
+            // 派发只需选项，不要求斜杠目录。切换模型后不能沿用旧模型的强度列表。
+            let usable = match dispatch_model {
+                Some("") => true,
+                Some(model) => acp::current_model_from_options(&entry.options).as_deref() == Some(model),
+                None => entry.slash_catalog.is_some(),
+            };
+            if !entry.options.is_empty() && usable {
                 let age_ms = now_ms.saturating_sub(entry.updated_at_ms);
                 if (!force && age_ms < ACP_CONFIG_CACHE_TTL_MS)
                     || (force && age_ms < ACP_PROBE_COALESCE_WINDOW_MS)
@@ -860,7 +867,7 @@ fn probe_acp_config_options_singleflight(
             }
         }
     }
-    probe_acp_config_options(project_path, provider_id)
+    probe_acp_config_options(project_path, provider_id, dispatch_model.filter(|m| !m.is_empty()))
 }
 
 /// 后台静默刷新过期的 Antigravity 模型缓存（Stale-While-Revalidate），不阻塞当前界面。
@@ -879,7 +886,7 @@ fn spawn_acp_config_background_refresh(
         }
     }
     thread::spawn(move || {
-        let probed = probe_acp_config_options_singleflight(&project_path, provider_id.as_deref(), true);
+        let probed = probe_acp_config_options_singleflight(&project_path, provider_id.as_deref(), true, None);
         if let Ok(mut set) = acp_bg_refresh_set().lock() {
             set.remove(&key);
         }
@@ -937,7 +944,7 @@ fn spawn_acp_config_background_refresh(
 /// 轻量探测 Antigravity ACP 动态配置项（模型、模式、思考强度）：
 /// 拉起临时 `agy acp` 完成 initialize → session/new 读取 `configOptions` 后立即回收，
 /// 供新建尚未发送首条消息的 AGY 会话提前展示模型下拉（借鉴 Orca ACP 探测机制）。
-fn probe_acp_config_options(project_path: &str, provider_id: Option<&str>) -> Result<Vec<AiConfigOption>> {
+fn probe_acp_config_options(project_path: &str, provider_id: Option<&str>, model: Option<&str>) -> Result<Vec<AiConfigOption>> {
     let launch = super::ai_catalog_service::prepare("antigravity", provider_id, None, None)?;
     let mut command = cli_command("antigravity");
     for (key, value) in &launch.env {
@@ -967,6 +974,7 @@ fn probe_acp_config_options(project_path: &str, provider_id: Option<&str>) -> Re
     write_json(&mut stdin, acp::initialize_request(1))?;
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut sent_new = false;
+    let mut model_request: Option<(String, String)> = None;
     let mut probed_catalog: Option<SlashCatalog> = None;
     let extract_cmd_catalog = |val: &Value| -> Option<SlashCatalog> {
         if val["method"].as_str() == Some("session/update")
@@ -994,11 +1002,23 @@ fn probe_acp_config_options(project_path: &str, provider_id: Option<&str>) -> Re
             write_json(&mut stdin, acp::session_new_request(2, project_path))?;
             continue;
         }
+        if resp_id == Some(3) {
+            if let Some((key, val)) = model_request.take() {
+                // 临时会话的模型专属强度不能覆盖账号默认配置。
+                return confirmed_acp_options(&value, &key, &val);
+            }
+        }
         if resp_id == Some(2) {
             if let Some(err) = value.get("error") {
                 return Err(err["message"].as_str().unwrap_or("ACP session/new 失败").into());
             }
             let options = acp::parse_config_options(&value["result"]);
+            if let Some((key, val)) = acp_startup_config(&options, model, None)? {
+                let sid = value["result"]["sessionId"].as_str().filter(|s| !s.is_empty()).ok_or("ACP 未返回探测会话 ID")?;
+                write_json(&mut stdin, acp::session_set_config_option_request(3, sid, &key, &val))?;
+                model_request = Some((key, val));
+                continue;
+            }
             // `agy acp` 在返回 session/new 响应后紧接着推送 available_commands_update（含 /goal 等全部内置命令与描述），
             // 短窗口顺带读取即可让新会话未发首条消息前也拥有完整斜杠命令清单。
             if probed_catalog.is_none() {

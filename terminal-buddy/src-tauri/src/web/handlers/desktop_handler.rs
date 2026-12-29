@@ -298,6 +298,7 @@ fn is_long_operation(command: &str) -> bool {
                 | "ai_session_worktree_merge"
                 | "ai_session_rewind"
                 | "ai_session_probe_config_options"
+                | "ai_dispatch_config_options"
         )
 }
 

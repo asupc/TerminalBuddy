@@ -73,6 +73,11 @@ pub async fn ai_session_probe_config_options(id: String, force: Option<bool>) ->
     claude_task(move || service::probe_config_options(&id, &desktop_owner(), force_refresh)).await
 }
 
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_dispatch_config_options(id: String, provider_id: String, model: Option<String>) -> Result<Vec<AiConfigOption>, String> {
+    claude_task(move || service::dispatch_config_options(&id, &desktop_owner(), &provider_id, model.as_deref().unwrap_or_default())).await
+}
+
 /// 后台预热原生会话 CLI 进程（不阻塞 UI 渲染）。
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ai_session_warmup(id: String) -> Result<(), String> {

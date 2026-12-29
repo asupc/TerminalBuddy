@@ -505,6 +505,7 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
     let before = data.clone();
     let mut agy_bg_refresh: Option<(String, Option<String>)> = None;
     let mut agy_hot_config: Option<(String, String)> = None;
+    if data.provider == "antigravity" { data.reasoning_effort = None; }
     if same_agy_account {
         if let Some(ref m) = model_opt {
             if let Some(opt) = data.config_options.iter_mut().find(|item| item.category.as_deref() == Some("model") || item.id == "model") {
@@ -652,13 +653,17 @@ pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) ->
     let before = data.clone();
     let mut is_model = config_id == "model";
     let mut is_mode = config_id == "mode";
+    let mut is_effort = false;
     if let Some(opt) = data.config_options.iter_mut().find(|item| item.id == config_id) {
         if opt.category.as_deref() == Some("model") { is_model = true; }
         if opt.category.as_deref() == Some("mode") { is_mode = true; }
+        is_effort = acp_effort_option(opt);
         opt.current_value = value.to_string();
     }
     if is_mode { data.plan_mode = value == "plan"; }
+    if is_effort { data.reasoning_effort = Some(value.into()); }
     if is_model && before.model.as_deref() != Some(value) {
+        data.reasoning_effort = None;
         let provider_name = data.provider_name.clone();
         push_model_switch_divider(&mut data, &before, provider_name, Some(value.to_string()));
         data.model = Some(value.to_string());
@@ -678,6 +683,19 @@ pub fn set_config_option(id: &str, owner: &str, config_id: &str, value: &str) ->
     drop(control);
     emit_update(&cell);
     Ok(snapshot)
+}
+
+/// 只探测派发目标，不能变更主会话的供应商、进程或动态配置。
+pub fn dispatch_config_options(id: &str, owner: &str, provider_id: &str, model: &str) -> Result<Vec<AiConfigOption>> {
+    if model.len() > 256 || model.chars().any(char::is_control) { return Err("Antigravity 模型 ID 无效".into()); }
+    let project = metadata(id, owner)?.project_path;
+    let (provider, _, _) = resolve_handoff_selection("antigravity", provider_id, "", None)?;
+    let (provider, _) = super::ai_catalog_service::selection("antigravity", Some(&provider), None)?
+        .ok_or("请选择有效的 Antigravity 账号")?;
+    // 不使用 cached_acp_config_options 的跨账号回退；未命中时复用会话探测的单飞锁。
+    let mut options = probe_acp_config_options_singleflight(&project, Some(&provider), false, Some(model.trim()))?;
+    options.retain(|opt| opt.category.as_deref() == Some("model") || opt.id == "model" || acp_effort_option(opt));
+    Ok(options)
 }
 
 /// 探测并填充 Antigravity 会话的 ACP 动态配置项（用于新建尚未发首条消息前展示真实模型列表）。
@@ -711,10 +729,10 @@ pub fn probe_config_options(id: &str, owner: &str, force: bool) -> Result<AiSess
             trigger_bg_refresh = needs_refresh;
             cached
         } else {
-            probe_acp_config_options_singleflight(&project_path, provider_id.as_deref(), false)?
+            probe_acp_config_options_singleflight(&project_path, provider_id.as_deref(), false, None)?
         }
     } else {
-        probe_acp_config_options_singleflight(&project_path, provider_id.as_deref(), true)?
+        probe_acp_config_options_singleflight(&project_path, provider_id.as_deref(), true, None)?
     };
     if options.is_empty() {
         return get(id, owner);
@@ -1085,8 +1103,12 @@ fn send_locked(id: &str, owner: &str, cell: &Arc<Cell>, input: SendAiMessage, co
         }
         return outcome;
     }
-    if control.is_some() {
-        // 执行期间只入队，当前回合结束后由 worker 直接写入同一个 CLI 进程，不需要 --resume。
+    // 先报错后回流时，没有 worker 的父会话走下方新回合分支。回调不能替用户解除普通消息的暂停。
+    let keep_paused = context.is_some() && data.queue_paused && !data.pending_inputs.is_empty()
+        && !(data.status == "error" && data.error.as_deref().is_some_and(is_delegation_provider_outage)
+            && only_pending_delegation_results(&data));
+    if control.is_some() || keep_paused {
+        // 执行期间或用户队列暂停期间只入队。
         let before = data.clone();
         if let Some(context) = context { data.delegation_contexts.insert(request_id.clone(), context); }
         bind_agent_selections(&mut data, &request_id, agent_selections);
