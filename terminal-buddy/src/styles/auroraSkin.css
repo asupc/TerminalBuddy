@@ -1081,15 +1081,14 @@
   }
 }
 
-/* 减少动态效果与低负载纯色下关闭一切发光呼吸与背景运动 */
+/* 关闭装饰动画；执行与审批灯仍使用 global.css 的低幅状态提示。 */
 @media (prefers-reduced-motion: reduce) {
-  :is([data-skin="aurora"], [data-skin="aurora-light"]) .uwn-status-dot,
   :is([data-skin="aurora"], [data-skin="aurora-light"]) .app-statusbar-dot {
     animation: none !important;
   }
 }
-:is([data-skin="aurora"], [data-skin="aurora-light"])[data-aurora-perf="low"] .uwn-status-dot {
-  animation: none !important;
+:is([data-skin="aurora"], [data-skin="aurora-light"])[data-aurora-perf="low"] .uwn-status-dot:is(.led-running, .led-attention) {
+  animation: led-reduced-pulse 2.4s ease-in-out infinite !important;
 }
 
 /* ---------- 15. 外观设置中 Aurora 专属色卡（全皮肤通用样式） ---------- */

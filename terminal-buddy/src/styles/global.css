@@ -450,7 +450,11 @@ textarea:focus-visible,
 }
 
 /* Shared panel titlebar (FileNav, ConfigNav, TabNav) */
-/* 会话活动指示灯（tab-nav-dot / terminal-tab-dot 共用，状态机见 utils/claudeIndicator.ts） */
+/* 会话活动指示灯（标签栏、工作区树与运行栏共用，状态机见 utils/claudeIndicator.ts） */
+.uwn-status-dot.led-running,
+.uwn-status-dot.led-attention,
+.wrb-status-dot.led-running,
+.wrb-status-dot.led-attention,
 .tab-nav-dot.led-running,
 .terminal-tab-dot.led-running,
 .tab-nav-dot.led-attention,
@@ -582,6 +586,10 @@ textarea:focus-visible,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .uwn-status-dot.led-running,
+  .uwn-status-dot.led-attention,
+  .wrb-status-dot.led-running,
+  .wrb-status-dot.led-attention,
   .tab-nav-dot.led-running,
   .terminal-tab-dot.led-running,
   .tab-nav-dot.led-attention,

@@ -1008,7 +1008,7 @@ export function ChatComposer({
           {editingAgent && onAgentSelectionChange && <AgentSelectionEditor key={`${editingAgent.agent}:${editingAgent.start}`} agent={editingAgent.agent}
             initial={agentSelections.find(s => s.agent === editingAgent.agent) ?? { agent: editingAgent.agent, model: editingAgent.model }}
             initialMode={mentions.length === 1 ? editingAgent.mode : 'delegate'} canHandoff={mentions.length === 1 && !draft.slice(0, editingAgent.start).trim()}
-            catalog={agentCatalog} onClose={closeAgentEditor} onApply={(selection, mode) => {
+            sessionId={sessionId} catalog={agentCatalog} onClose={closeAgentEditor} onApply={(selection, mode) => {
               onAgentSelectionChange(selection, mode); closeAgentEditor();
               window.requestAnimationFrame(() => { const input = inputRef.current; input?.focus({ preventScroll: true }); input?.setSelectionRange(input.value.length, input.value.length); });
             }} />}

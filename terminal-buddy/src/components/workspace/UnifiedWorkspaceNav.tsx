@@ -144,10 +144,15 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
   // 拉取并订阅隐藏的委托子会话元数据，用于左侧父会话下方的缩进子行与审批橙点聚合。
   useEffect(() => {
     let disposed = false;
+    // 列表和实时推送可能乱序。按版本合并，避免旧快照重新点亮已结束或删除的任务。
+    let changedDuringLoad: Map<string, number> | undefined = new Map();
     const upsert = (session: AiSession | undefined) => {
       if (!session?.id) return;
+      if ((changedDuringLoad?.get(session.id) ?? -1) > session.revision) return;
+      changedDuringLoad?.set(session.id, session.revision);
       useAppStore.getState().syncAgentSessionLineage([session]);
       setDelegatedMetaById(prev => {
+        if (prev[session.id]?.revision > session.revision) return prev;
         const keep = Boolean(session.hiddenInList && session.delegatedFrom?.parentSessionId);
         if (!keep && !(session.id in prev)) return prev;
         const next = { ...prev };
@@ -159,14 +164,19 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     aiSessionList()
       .then(list => {
         if (disposed) return;
-        useAppStore.getState().syncAgentSessionLineage(list);
-        const map: Record<string, AiSession> = {};
-        for (const s of list) {
-          if (s.hiddenInList && s.delegatedFrom?.parentSessionId) map[s.id] = s;
-        }
-        setDelegatedMetaById(map);
+        const snapshot = list.filter(s => (changedDuringLoad?.get(s.id) ?? -1) < s.revision);
+        useAppStore.getState().syncAgentSessionLineage(snapshot);
+        setDelegatedMetaById(prev => {
+          const next = { ...prev };
+          for (const s of snapshot) {
+            if (s.hiddenInList && s.delegatedFrom?.parentSessionId) next[s.id] = s;
+            else delete next[s.id];
+          }
+          return next;
+        });
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => { changedDuringLoad = undefined; });
     const unlistenUpdate = listenTauri<AiSessionUpdateFrame>(AI_SESSION_UPDATE_EVENT, frame => {
       if (!disposed && frame.session?.id) upsert(frame.session);
     });
@@ -175,6 +185,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
     });
     const unlistenRemoved = listenTauri<string>(AI_SESSION_REMOVED_EVENT, id => {
       if (disposed || !id) return;
+      changedDuringLoad?.set(id, Number.POSITIVE_INFINITY);
       setDelegatedMetaById(prev => {
         if (!(id in prev)) return prev;
         const next = { ...prev };
@@ -795,6 +806,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                               store.selectProfile(null);
                               setActiveAgentTab(tab.key);
                             }}
+                            onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
                             onAuxClick={(e) => {
                               if (e.button === 1) { e.preventDefault(); closeAgentTab(tab.key); }
                             }}
@@ -830,7 +842,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                           {childList.map(child => {
                             const childKey = nativeAgentTabKey(child.id);
                             const childActive = !isNavSelectionActive && activeSpecialTab === 'agent-chat' && activeAgentTabKey === childKey;
-                            const dotColor = child.status === 'running' ? '#4f8cff' : child.status === 'approval' ? '#f59e0b' : child.status === 'error' ? '#f14c4c' : child.status === 'idle' ? '#22c55e' : '#8b949e';
+                            const childLight = getNativeAgentLight(child.status);
                             return (
                               <div
                                 key={`child-${child.id}`}
@@ -841,13 +853,18 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                                   e.stopPropagation();
                                   openExistingAgentSession(child);
                                 }}
+                                onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
                                 onAuxClick={(e) => {
                                   e.preventDefault();
                                   if (e.button === 1) { e.stopPropagation(); closeAgentTab(childKey); }
                                 }}
                                 onContextMenu={(e) => e.preventDefault()}
                               >
-                                <span className="uwn-status-dot" style={{ background: dotColor }} aria-hidden="true" />
+                                <span
+                                  className={`uwn-status-dot${getIndicatorClassName(childLight)}`}
+                                  style={{ background: getIndicatorColor(childLight) }}
+                                  title={getIndicatorTitle(childLight, child.provider) || undefined}
+                                />
                                 <AgentIcon provider={child.provider} className="uwn-agent-icon" />
                                 <span className="uwn-session-title">{child.title}</span>
                                 {(child.approvals?.length ?? 0) > 0 && (
@@ -884,6 +901,7 @@ export const UnifiedWorkspaceNav: FC<UnifiedWorkspaceNavProps> = ({
                             className={`uwn-session-row${active ? ' active' : ''}${unread ? ' unread' : ''}`}
                             title={unread ? `${displayTitle}（任务已完成，点击查看）` : displayTitle}
                             onClick={() => activateTerminalSession(session.id)}
+                            onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
                             onAuxClick={(e) => {
                               if (e.button === 1) { e.preventDefault(); handleCloseTerminal(session.id); }
                             }}

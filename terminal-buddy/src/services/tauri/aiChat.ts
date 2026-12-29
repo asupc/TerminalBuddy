@@ -386,6 +386,9 @@ export const aiSessionSwitchModel = (id: string, providerId: string, model: stri
 export const aiSessionSetConfigOption = (id: string, configId: string, value: string) =>
   invoke<AiSession>('ai_session_set_config_option', { id, configId, value });
 
+export const aiDispatchConfigOptions = (id: string, providerId: string, model: string) =>
+  invoke<AiConfigOption[]>('ai_dispatch_config_options', { id, providerId, model });
+
 export const aiSessionProbeConfigOptions = (id: string, force = false) =>
   invoke<AiSession>('ai_session_probe_config_options', { id, force });
 export const aiSessionWarmup = (id: string) =>
