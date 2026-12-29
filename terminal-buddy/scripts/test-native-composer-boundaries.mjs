@@ -291,7 +291,7 @@ if (process.argv.includes('--browser-fixture')) {
         todos:[],pending:[],slashItems:[],mentionItems:[],draftImages:[],attachedFiles:[],atBottom:true,
         inputRef,fileInputRef:React.useRef(null),onDraftChange:next=>{setDraft(next);setAgentSelections(prev=>reconcileAgentSelections(next,prev))},
         agentSelections,agentCatalog:{providers:[{id:'codex:a',agent:'codex',name:'供应商 A',isDefault:true,models:[{id:'shared',label:'共享模型'}]},{id:'codex:b',agent:'codex',name:'供应商 B',models:[{id:'shared',label:'共享模型'},{id:'second',label:'第二模型'}],modelVariants:[{id:'shared',label:'共享模型',effort:'high'}]}]},
-        onLoadAgentCatalog:noop,onAgentSelectionChange:(selection,mode)=>{setDraft(replaceAgentSelection(draft,selection,mode));setAgentSelections(prev=>[...prev.filter(s=>s.agent!==selection.agent),selection]);window.lastSelection=selection},
+        onLoadAgentCatalog:noop,onAgentSelectionChange:(selection,mode,mention)=>{setDraft(replaceAgentSelection(draft,selection,mode,mention?.start));setAgentSelections(prev=>[...prev.filter(s=>!((mention?s.agent===mention.agent&&(s.model??'')===(mention.model??''):s.agent===selection.agent)||(s.agent===selection.agent&&(s.model??'')===(selection.model??'')))),selection]);window.lastSelection=selection},
         onCompositionStart:()=>{window.composing=true},onCompositionEnd:()=>{window.composing=false},
         onInputCursorChange:noop,onPaste:noop,onAddAttachments:noop,
         onKeyDown:e=>{if(e.key==='Enter'&&!e.shiftKey&&!window.composing&&!e.nativeEvent.isComposing&&e.nativeEvent.keyCode!==229){e.preventDefault();window.sent.push(e.currentTarget.value);window.sentRequests.push({text:e.currentTarget.value,agentSelections:selectionsForSend(e.currentTarget.value,agentSelections)})}},
