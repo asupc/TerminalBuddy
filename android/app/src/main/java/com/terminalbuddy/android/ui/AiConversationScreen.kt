@@ -702,6 +702,7 @@ private fun AiComposer(
 ) {
     var editingAgent by remember(session.id) { mutableStateOf<AiAgentMentionSpan?>(null) }
     editingAgent?.let { mention -> AiAgentSelectionDialog(mention, ui.draft, ui.agentSelections.find { it.agent == mention.agent }, ui.providers,
+        loadOptions = { providerId, model -> vm.repository.dispatchConfigOptions(session.id, providerId, model) },
         onDismiss = { editingAgent = null }, onApply = { selection, handoff -> vm.configureAgent(selection, handoff); editingAgent = null }) }
     // 回复中输入了草稿或图片就显示发送（按发送方式排队等待或原生插话）；两者都空才显示中断。
     val hasInput = ui.draft.isNotBlank() || ui.attachments.isNotEmpty()

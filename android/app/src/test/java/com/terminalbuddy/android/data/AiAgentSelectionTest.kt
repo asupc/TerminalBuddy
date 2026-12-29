@@ -7,6 +7,13 @@ import org.junit.Test
 
 class AiAgentSelectionTest {
     private val selected = AiAgentSelection("codex", "codex:b", "shared", "high")
+    @Test fun antigravityDispatchRetainsSelectedEffort() {
+        val target = AiAgentSelection("antigravity", "antigravity:work", "agy-pro", "deep")
+        val text = replaceAgentSelection("请 agent:agy 实施", target, false)
+        assertEquals("请 agent:antigravity/agy-pro 实施", text)
+        assertEquals(listOf(target), agentSelectionsForSend(text, listOf(target)))
+        assertTrue(reconcileAgentSelections("请 agent:agy/other 实施", listOf(target)).isEmpty())
+    }
     @Test fun parsesLeadingAndInlineReferencesWithoutFilenameNoise() {
         assertTrue(agentMentionSpans("  @codex:shared 做任务").single().handoff)
         assertEquals("shared", agentMentionSpans("请 agent:codex/shared 审核").single().model)

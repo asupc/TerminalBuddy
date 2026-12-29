@@ -332,6 +332,9 @@ class AiRepository(context: Context) {
         }
     }
 
+    suspend fun dispatchConfigOptions(id: String, providerId: String, model: String): List<AiConfigOption> =
+        ApiJson.decodeFromJsonElement(request("GET", listOf("ai", "sessions", id, "dispatch-options"), query = mapOf("providerId" to providerId, "model" to model)))
+
     suspend fun catalog(): AiCatalog = ApiJson.decodeFromJsonElement(request("GET", listOf("ai", "catalog")))
     suspend fun projects(): List<AiProject> = coroutineScope {
         val projects = async { ApiJson.decodeFromJsonElement<List<AiProject>>(request("GET", listOf("projects"))) }
