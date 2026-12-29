@@ -96,7 +96,7 @@ internal fun AiCodexHistoryScreen(ui: AiUiState, vm: AiViewModel) {
                 }
             }
             items(replay?.messages.orEmpty(), key = { "replay-${source.sessionId}-${it.seq}" }) { message ->
-                AiHistoryMessageBlock(source.sessionId, message)
+                AiHistoryMessageBlock(message)
             }
             if (replay != null && replay.messages.isEmpty() && !history.loadingReplay) item(key = "history-empty") {
                 Text("该会话暂时没有可回放的消息。", style = MaterialTheme.typography.bodySmall, color = TbColors.TextMuted)
@@ -141,24 +141,18 @@ internal fun AiCodexHistoryScreen(ui: AiUiState, vm: AiViewModel) {
 }
 
 @Composable
-private fun AiHistoryMessageBlock(sessionId: String, message: AiHistoryMessage) {
+private fun AiHistoryMessageBlock(message: AiHistoryMessage) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         val label = when (message.role) { "user" -> "你"; "tool" -> message.toolName ?: "工具记录"; else -> "Codex" }
         Text(label, style = MaterialTheme.typography.labelLarge,
             color = if (message.role == "user") TbColors.Accent else TbColors.TextMuted)
         if (message.text.isNotBlank()) {
-            if (message.role == "assistant") {
-                val animated = remember(sessionId, message.seq, message.text, message.skillName) {
-                    AiAnimatedMessage(
-                        AiMessage("history-$sessionId-${message.seq}", "assistant", message.text, message.timestamp ?: 0, skillName = message.skillName),
-                        animate = false,
-                    )
-                }
-                AiMarkdownContent(animated, MaterialTheme.typography.bodyMedium, Modifier.fillMaxWidth())
-            } else SelectionContainer {
-                Text(message.text, style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = if (message.role == "tool") FontFamily.Monospace else FontFamily.Default)
-            }
+            val style = MaterialTheme.typography.bodyMedium
+            AiMessageBodyContent(
+                message.role, message.text,
+                if (message.role == "tool") style.copy(fontFamily = FontFamily.Monospace) else style,
+                Modifier.fillMaxWidth(),
+            )
         }
         message.tools.forEach { tool ->
             SelectionContainer {

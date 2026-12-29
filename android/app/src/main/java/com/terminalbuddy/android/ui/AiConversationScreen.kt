@@ -1129,7 +1129,7 @@ internal fun AiMessageBubble(
         alpha = entrance
         translationY = if (mine) (1f - entrance) * 10.dp.toPx() else 0f
     }
-    if (mine && !message.skillName.isNullOrBlank()) {
+    if (mine && message.delegationParts == null && !message.skillName.isNullOrBlank()) {
         val skillName = message.skillName!!
         val skillDesc = remember(skillName, slashCatalog) {
             resolveSlashOrSkillInfo(skillName, forceSkill = true, catalog = slashCatalog).description
@@ -1144,8 +1144,8 @@ internal fun AiMessageBubble(
     }
     if (mine) {
         val palette = rememberRichTagPalette()
-        val hasGoal = remember(message.text, slashCatalog) {
-            val parts = parseDelegationMessage(message.text)
+        val parts = message.delegationParts
+        val hasGoal = remember(message.text, parts, slashCatalog) {
             if (parts == null) parseUserMessageContent(message.text, slashCatalog).goalInfo != null
             else parts.any { it is DelegationMessagePart.Markdown && parseUserMessageContent(it.text, slashCatalog).goalInfo != null }
         }
@@ -1165,6 +1165,7 @@ internal fun AiMessageBubble(
                 AiUserRichBubbleContent(
                     text = message.text,
                     images = message.images,
+                    delegationParts = parts,
                     slashCatalog = slashCatalog,
                     imageUrl = imageUrl,
                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
@@ -1205,12 +1206,12 @@ internal fun AiMessageBubble(
                         )
                     }
                 }
-                if (message.role == "assistant") {
+                val parts = message.delegationParts
+                if (message.role == "assistant" && parts == null) {
+                    // 流式正文由 snapshotFlow 消费，不让逐字更新触发整条气泡重组。
                     AiMarkdownContent(message, textStyle, Modifier.fillMaxWidth())
                 } else {
-                    SelectionContainer(Modifier.fillMaxWidth().aiMessageFirstLine(textStyle)) {
-                        Text(message.text, style = textStyle)
-                    }
+                    AiMessageBodyContent(message.role, message.text, textStyle, Modifier.fillMaxWidth(), parts)
                 }
                 if (message.role == "assistant" && !message.isRevealing && (onCopy != null || onReply != null || onFork != null || onSpeak != null)) {
                     AiMessageActionBar(onCopy = onCopy, onReply = onReply, onFork = onFork, onSpeak = onSpeak, speaking = speaking)

@@ -377,13 +377,6 @@ data class AiAgents(val claude: Boolean = true, val codex: Boolean = true, val a
 @Serializable
 data class AiProject(val name: String, val path: String, val enabledAgents: AiAgents = AiAgents())
 
-/** 快速开始的展示快照；与项目、供应商和模型选择一起按账号写入 SharedPreferences。 */
-@Serializable
-data class AiQuickStartCache(
-    val projects: List<AiProject>,
-    val providers: List<AiProvider>,
-)
-
 @Serializable
 data class AiCatalog(val providers: List<AiProvider> = emptyList())
 

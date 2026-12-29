@@ -1,6 +1,8 @@
 package com.terminalbuddy.android.data
 
 import android.content.Context
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
@@ -54,17 +56,6 @@ class AiRepository(context: Context) {
     val selectedProvider get() = preferences.getString(preferenceKey("provider"), "").orEmpty()
     val selectedModel get() = preferences.getString(preferenceKey("model"), "").orEmpty()
     val selectedModelEffort get() = preferences.getString(preferenceKey("model_effort"), null)
-
-    /** 冷启动同步恢复展示数据；缓存损坏时回退到服务端同步，不影响进入页面。 */
-    fun cachedQuickStart(): AiQuickStartCache? {
-        if (!store.loggedIn) return null
-        val key = preferenceKey("quick_start_v1")
-        val snapshot = preferences.getString(key, null) ?: return null
-        return runCatching { ApiJson.decodeFromString<AiQuickStartCache>(snapshot) }.getOrElse {
-            preferences.edit().remove(key).apply()
-            null
-        }
-    }
 
     /** 最近任务只缓存首页的两条摘要，不将完整对话写入 SharedPreferences。 */
     fun cachedRecentSessions(): List<AiSession> {
@@ -195,7 +186,7 @@ class AiRepository(context: Context) {
         set(value) { preferences.edit().putBoolean("ai_send_steer", value).apply() }
 
     fun saveSelection(
-        project: String, provider: String, model: String, effort: String?, agent: String?, quickStart: AiQuickStartCache? = null,
+        project: String, provider: String, model: String, effort: String?, agent: String?,
     ) {
         val edit = preferences.edit().putString(preferenceKey("project"), project)
             .putString(preferenceKey("provider"), provider).putString(preferenceKey("model"), model)
@@ -205,8 +196,6 @@ class AiRepository(context: Context) {
                 .putString(preferenceKey("model:$agent"), model)
                 .putString(preferenceKey("model_effort:$agent"), effort)
         }
-        // 选择与展示快照一次性更新内存，再异步落盘，下一次启动可直接还原整张配置卡。
-        if (quickStart != null) edit.putString(preferenceKey("quick_start_v1"), ApiJson.encodeToString(quickStart))
         edit.apply()
     }
 
@@ -259,6 +248,10 @@ class AiRepository(context: Context) {
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
         .callTimeout(40, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).build()
+
+    // Claude 上游可能依次尝试多个模型端点，超时比普通 CRUD 请求长。
+    private val providerFetchHttp = http.newBuilder()
+        .readTimeout(75, TimeUnit.SECONDS).callTimeout(80, TimeUnit.SECONDS).build()
 
     /**
      * AI 正文流不设整体超时，支持长时间执行与完整历史同步；
@@ -320,8 +313,31 @@ class AiRepository(context: Context) {
         ApiJson.decodeFromJsonElement(request("GET", listOf("ai", "sessions"),
             server = connection.server, token = connection.token, client = notificationHttp))
 
+    internal fun usageAnalytics(): AiUsageAnalytics {
+        // 页面退出或连接变更会取消查询；在途请求仍使用打开页面时的连接。
+        val server = store.server
+        val token = store.token
+        return AiUsageAnalytics { path, body ->
+            request("POST", path, body, server = server, token = token)
+        }
+    }
+
+    internal fun providerAdmin(): AiProviderAdmin {
+        // 所有操作绑定打开页面时的服务与令牌；页面随账号切换销毁。
+        val server = store.server
+        val token = store.token
+        return AiProviderAdmin { method, path, body ->
+            val client = if (path.lastOrNull() in setOf("fetch-models", "fetch_codex_provider_models")) providerFetchHttp else http
+            request(method, path, body, server = server, token = token, client = client)
+        }
+    }
+
     suspend fun catalog(): AiCatalog = ApiJson.decodeFromJsonElement(request("GET", listOf("ai", "catalog")))
-    suspend fun projects(): List<AiProject> = ApiJson.decodeFromJsonElement(request("GET", listOf("projects")))
+    suspend fun projects(): List<AiProject> = coroutineScope {
+        val projects = async { ApiJson.decodeFromJsonElement<List<AiProject>>(request("GET", listOf("projects"))) }
+        val visibility = loadProjectVisibility { path, body -> request("POST", path, body) }
+        visibility.projects(projects.await())
+    }
     /** 复用桌面端已有历史命令；重扫采用服务端的发起即返回、异步轮询协议。 */
     private suspend fun historyCommand(command: String, args: JsonObject = JsonObject(emptyMap())): JsonElement {
         val connection = AiConnection(store.server, store.username, store.token)

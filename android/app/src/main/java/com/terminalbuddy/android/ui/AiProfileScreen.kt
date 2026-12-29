@@ -43,7 +43,7 @@ import kotlin.math.roundToInt
 @Composable
 internal fun AiProfileScreen(
     ui: AiUiState, notifications: () -> Unit, sendMode: () -> Unit,
-    accounts: () -> Unit, serviceInfo: () -> Unit, onlineUpdate: () -> Unit, logout: () -> Unit,
+    accounts: () -> Unit, serviceInfo: () -> Unit, manageProviders: () -> Unit, usageAnalytics: () -> Unit, onlineUpdate: () -> Unit, logout: () -> Unit,
     simplified: Boolean = false, onSimplifiedChange: (Boolean) -> Unit = {},
 ) {
     var confirmLogout by remember(ui.activeAccountId) { mutableStateOf(false) }
@@ -96,6 +96,10 @@ internal fun AiProfileScreen(
                     AiSettingsRow(Icons.Outlined.ManageAccounts, "账号切换", "${ui.accounts.size} 个已保存账号", enabled, accounts)
                     AiDivider(Modifier.padding(start = 60.dp, end = 16.dp))
                     AiSettingsRow(Icons.Outlined.Dns, "服务信息", "连接地址、服务状态与应用版本", enabled, serviceInfo)
+                    AiDivider(Modifier.padding(start = 60.dp, end = 16.dp))
+                    AiSettingsRow(Icons.Outlined.DataUsage, "AI 用量统计", "查看当前服务的 Token、请求数和估算费用", enabled, usageAnalytics)
+                    AiDivider(Modifier.padding(start = 60.dp, end = 16.dp))
+                    AiSettingsRow(Icons.Outlined.Tune, "Agent 供应商与模型", "管理当前服务的 Claude 和 Codex 配置", enabled, manageProviders)
                     AiDivider(Modifier.padding(start = 60.dp, end = 16.dp))
                     AiSettingsRow(Icons.Outlined.SystemUpdate, "在线更新", "免登录连接更新服务，编译、下载并安装", click = onlineUpdate)
                 }

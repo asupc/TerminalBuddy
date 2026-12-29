@@ -337,9 +337,8 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun connectionState() = restoredConnectionState(mutable.value.connectionRevision + 1)
 
-    /** 首帧就使用当前账号的完整配置；有缓存时后台同步不会禁用控件或切换成占位内容。 */
+    /** 只恢复选择；项目可见性可能在其他端变化，服务端确认前不展示旧列表。 */
     private fun restoredConnectionState(revision: Long = 0): AiUiState {
-        val cached = repository.cachedQuickStart()
         val recent = repository.cachedRecentSessions()
         val viewed = repository.viewedRevisions()
         val unviewed = if (viewed == null) emptySet() else recent.filter { session ->
@@ -350,13 +349,10 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
             store.server, store.username, store.loggedIn,
             loading = store.loggedIn,
             recentSessions = recent, unviewedIds = unviewed,
-            projects = cached?.projects.orEmpty(),
-            providers = cached?.providers.orEmpty(),
             projectPath = repository.selectedProject,
             providerId = repository.selectedProvider,
             modelId = repository.selectedModel,
             modelEffort = repository.selectedModelEffort,
-            homeLoaded = cached != null,
             accounts = accounts.accounts, activeAccountId = accounts.activeId,
             serverName = accounts.accounts.find { it.id == accounts.activeId }?.name.orEmpty(),
             // 手机端打开记录只活在本进程内：切换账号/重连接时清空，避免沿用上一个账号的会话。
@@ -424,6 +420,14 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearError() {
         mutable.update { it.copy(error = null) }
+    }
+
+    internal fun refreshAfterProviderChange(connectionRevision: Long) {
+        if (mutable.value.connectionRevision != connectionRevision) return
+        // 不复用可能已读取旧 catalog 的在途首页刷新。
+        refreshJob?.cancel()
+        refreshJob = null
+        refresh()
     }
 
     /** 首页连接失败时持续退避重试，已有内容和有效选择保持可用。 */
@@ -545,7 +549,6 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         val ui = mutable.value
         repository.saveSelection(
             ui.projectPath, ui.providerId, ui.modelId, ui.modelEffort, ui.launchProvider?.agent,
-            quickStart = if (ui.homeLoaded) AiQuickStartCache(ui.projects, ui.providers) else null,
         )
     }
 

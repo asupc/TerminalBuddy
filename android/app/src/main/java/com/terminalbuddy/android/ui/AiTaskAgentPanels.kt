@@ -10,9 +10,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -415,14 +416,10 @@ internal fun AiAgentDrawerSheet(
                         }
                         if (promptExpanded) {
                             AiDivider()
-                            SelectionContainer {
-                                Text(
-                                    promptText,
-                                    Modifier.padding(10.dp),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TbColors.TextSoft,
-                                )
-                            }
+                            AiMessageBodyContent(
+                                "user", promptText, MaterialTheme.typography.bodySmall,
+                                Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState()).padding(10.dp),
+                            )
                         }
                     }
                 }
@@ -432,13 +429,18 @@ internal fun AiAgentDrawerSheet(
 
             // 5. 子代理消息流
             if (agentMessages.isEmpty()) {
-                Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        agent.summary?.takeIf(String::isNotBlank)
-                            ?: if (isRunning) "子代理正在运行，等待输出…" else "暂无详细输出记录。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TbColors.TextMuted,
-                    )
+                val summary = agent.summary?.takeIf(String::isNotBlank)
+                if (summary != null) {
+                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp)) {
+                        AiMessageBodyContent("assistant", summary, MaterialTheme.typography.bodySmall, Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            if (isRunning) "子代理正在运行，等待输出…" else "暂无详细输出记录。",
+                            style = MaterialTheme.typography.bodySmall, color = TbColors.TextMuted,
+                        )
+                    }
                 }
             } else {
                 LazyColumn(
@@ -458,16 +460,14 @@ internal fun AiAgentDrawerSheet(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (msg.role == "tool") TbColors.TextMuted else TbColors.Accent,
                                 )
-                                SelectionContainer {
-                                    Text(
-                                        msg.text,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = if (msg.role == "tool") FontFamily.Monospace else FontFamily.Default,
-                                            lineHeight = 18.sp,
-                                        ),
-                                        color = TbColors.Text,
-                                    )
-                                }
+                                AiMessageBodyContent(
+                                    msg.role, msg.text,
+                                    MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = if (msg.role == "tool") FontFamily.Monospace else FontFamily.Default,
+                                        lineHeight = 18.sp,
+                                    ),
+                                    Modifier.fillMaxWidth(),
+                                )
                             }
                         }
                     }
@@ -477,10 +477,45 @@ internal fun AiAgentDrawerSheet(
     }
 }
 
+/** 唤醒通知和委派报告是独立事件，不按相邻位置猜测对应关系。 */
+@Composable
+private fun DelegationWakeRow(notice: AiSystemNotice, fallbackText: String, modifier: Modifier) {
+    val detail = notice.detail?.takeIf(String::isNotBlank)
+    var expanded by rememberSaveable(notice.childSessionId, notice.title) { mutableStateOf(false) }
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().clickable(enabled = detail != null, role = Role.Button) { expanded = !expanded }
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            HorizontalDivider(Modifier.width(16.dp), color = TbColors.BorderSoft)
+            Text("⚡", style = MaterialTheme.typography.labelMedium)
+            Text(
+                notice.title.ifBlank { fallbackText }.ifBlank { "子任务已唤醒主会话" },
+                Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelSmall,
+                color = TbColors.Accent, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            if (detail != null) {
+                Icon(
+                    if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    if (expanded) "收起回调摘要" else "展开回调摘要", Modifier.size(16.dp), tint = TbColors.TextMuted,
+                )
+            }
+            HorizontalDivider(Modifier.width(16.dp), color = TbColors.BorderSoft)
+        }
+        if (expanded && detail != null) {
+            AiMarkdownContent(detail, MaterialTheme.typography.bodySmall, Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+        }
+    }
+}
+
 /** 系统事件渲染：上下文压缩居中分隔线、审批/问答回执卡。 */
 @Composable
 internal fun AiSystemNoticeRow(notice: AiSystemNotice, fallbackText: String, modifier: Modifier = Modifier) {
-    if (notice.kind == "approvalReceipt") {
+    if (notice.kind == "delegationWake") {
+        DelegationWakeRow(notice, fallbackText, modifier)
+    } else if (notice.kind == "approvalReceipt") {
         val accepted = notice.decision == "accept"
         val tint = if (accepted) STATUS_GREEN else STATUS_AMBER
         Surface(
@@ -521,9 +556,7 @@ internal fun AiSystemNoticeRow(notice: AiSystemNotice, fallbackText: String, mod
         ) {
             HorizontalDivider(Modifier.weight(1f), color = TbColors.BorderSoft)
             Text(
-                notice.title.ifBlank { fallbackText }.ifBlank {
-                    if (notice.kind == "delegationWake") "子任务已完成，已自动唤醒主会话" else ""
-                },
+                notice.title.ifBlank { fallbackText },
                 style = MaterialTheme.typography.labelSmall,
                 color = TbColors.TextMuted,
                 maxLines = 1,

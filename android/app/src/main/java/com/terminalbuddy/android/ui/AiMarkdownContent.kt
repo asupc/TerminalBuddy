@@ -65,7 +65,18 @@ internal fun AiMarkdownContent(message: AiAnimatedMessage, style: TextStyle, mod
             if (message.isRevealing) delay(48)
         }
     }
-    val snapshot = cache.snapshot
+    AiMarkdownSnapshotContent(cache.snapshot, style, modifier)
+}
+
+@Composable
+internal fun AiMarkdownContent(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val cache = remember { AiMarkdownState() }
+    LaunchedEffect(text) { cache.update(text) }
+    AiMarkdownSnapshotContent(cache.snapshot, style, modifier)
+}
+
+@Composable
+private fun AiMarkdownSnapshotContent(snapshot: AiMarkdownSnapshot?, style: TextStyle, modifier: Modifier) {
     val originalUriHandler = LocalUriHandler.current
     val uriHandler = remember(originalUriHandler) {
         object : UriHandler {

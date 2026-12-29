@@ -28,6 +28,18 @@ $body
         assertEquals("", (parseDelegationMessage(node("").replace('"', '\''))!![0] as DelegationMessagePart.Result).text)
     }
 
+    @Test fun callbacksShareDisplayRulesAcrossRolesButNeverConsumeToolLogs() {
+        val source = node("## 复验报告\n\n**已通过**：`检查项`。") + "\n\n请继续。"
+        val parts = requireNotNull(parseDelegationMessage(source))
+        for (role in listOf("user", "assistant", "system")) {
+            assertEquals(role, parts, messageDelegationParts(role, source))
+            assertNull(messageDelegationParts(role, "```xml\n$source\n```"))
+        }
+        assertNull(messageDelegationParts("tool", source))
+        val wrapped = "<user_request>\n$source\n</user_request>\n\n<tb_orchestration_instructions>\nrules\n\n[TB 0123456789abcdef]\n</tb_orchestration_instructions>"
+        assertEquals(parts, messageDelegationParts("user", wrapped))
+    }
+
     @Test fun malformedAndCodeExamplesFallBackToOriginal() {
         listOf(
             "普通消息", "<delegation_result task_id=\"x\">", node().replace("</delegation_result>", ""),

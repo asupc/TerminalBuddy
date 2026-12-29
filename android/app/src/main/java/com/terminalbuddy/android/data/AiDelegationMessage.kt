@@ -27,6 +27,12 @@ private fun fencedRanges(text: String, includeUnclosed: Boolean = true): List<In
     return ranges
 }
 
+/** 各消息入口共用。工具日志中的协议示例必须保持原文。 */
+internal fun messageDelegationParts(role: String, source: String): List<DelegationMessagePart>? {
+    if (role == "tool" || !source.contains("</delegation_result>")) return null
+    return parseDelegationMessage(if (role == "user") stripTbPromptEnvelope(source) else source)
+}
+
 internal fun parseDelegationMessage(text: String): List<DelegationMessagePart>? {
     if (!text.contains("<delegation_result")) return null
     val parts = mutableListOf<DelegationMessagePart>()

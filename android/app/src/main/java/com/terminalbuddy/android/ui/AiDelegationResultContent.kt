@@ -10,25 +10,41 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.terminalbuddy.android.data.AiMessage
 import com.terminalbuddy.android.data.DelegationMessagePart
 import com.terminalbuddy.android.data.delegationStatusLabel
+import com.terminalbuddy.android.data.messageDelegationParts
+
+/** 主会话非用户消息、历史回放和子代理详情共用。主会话用户气泡另保留附件和富标签。 */
+@Composable
+internal fun AiMessageBodyContent(
+    role: String, text: String, style: TextStyle, modifier: Modifier = Modifier,
+    parts: List<DelegationMessagePart>? = remember(role, text) { messageDelegationParts(role, text) },
+) {
+    when {
+        parts != null -> AiDelegationResultContent(parts, modifier.aiMessageFirstLine(style))
+        role == "tool" || role == "system" -> SelectionContainer(modifier.aiMessageFirstLine(style)) {
+            Text(text, style = style, color = TbColors.Text)
+        }
+        else -> AiMarkdownContent(text, style, modifier)
+    }
+}
 
 /** 复用现有 Markdown 安全链接策略与排版，不引入第二套渲染器。 */
 @Composable
 private fun StaticUserMarkdown(text: String, modifier: Modifier = Modifier) {
-    val message = remember(text) { AiAnimatedMessage(AiMessage("user-markdown", "user", text), animate = false) }
-    AiMarkdownContent(message, MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp), modifier)
+    AiMarkdownContent(text, MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp), modifier)
 }
 
 @Composable
@@ -57,14 +73,15 @@ internal fun AiUserMarkdownBody(text: String) {
 @Composable
 internal fun AiDelegationResultContent(
     parts: List<DelegationMessagePart>,
+    modifier: Modifier = Modifier,
     ordinaryContent: @Composable (String) -> Unit = { StaticUserMarkdown(it, Modifier.fillMaxWidth()) },
 ) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         parts.forEach { part ->
             when (part) {
                 is DelegationMessagePart.Markdown -> ordinaryContent(part.text)
                 is DelegationMessagePart.Result -> {
-                    var expanded by remember(part.taskId, part.childSessionId) { mutableStateOf(false) }
+                    var expanded by rememberSaveable(part.taskId, part.childSessionId) { mutableStateOf(false) }
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         color = TbColors.CanvasSoft,

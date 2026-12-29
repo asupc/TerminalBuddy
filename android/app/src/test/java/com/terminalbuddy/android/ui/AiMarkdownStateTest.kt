@@ -2,6 +2,8 @@ package com.terminalbuddy.android.ui
 
 import com.mikepenz.markdown.model.State as MarkdownRenderState
 import com.mikepenz.markdown.model.parseMarkdownFlow
+import com.terminalbuddy.android.data.AiMessage
+import com.terminalbuddy.android.data.DelegationMessagePart
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -21,6 +23,44 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AiMarkdownStateTest {
+    @Test
+    fun long_callback_renders_report_as_markdown_without_changing_original_message() = runBlocking {
+        val report = "委托子任务「审核」已完成。以下为其最终报告：\n\n" +
+            "## 第四阶段独立复验及最终验收报告\n\n### 一、结论摘要\n\n**验证通过**：`dev`\n\n" +
+            "- 检查已完成\n".repeat(120) + "\n```text\n</delegation_result>\n```"
+        val source = """<delegation_result task_id="deleg-900aa086740f" child_session_id="child-1" status="completed">
+$report
+</delegation_result>
+
+请继续。"""
+        val message = AiAnimatedMessage(AiMessage("wake", "user", source), animate = false)
+        val parts = requireNotNull(message.delegationParts)
+        val result = parts.first() as DelegationMessagePart.Result
+        assertEquals(report, result.text)
+        assertEquals("请继续。", (parts.last() as DelegationMessagePart.Markdown).text)
+        val state = AiMarkdownState()
+        state.update(result.text)
+        val ast = requireNotNull(state.snapshot?.parsed).node
+        for (type in listOf(MarkdownElementTypes.ATX_2, MarkdownElementTypes.ATX_3, MarkdownElementTypes.STRONG,
+            MarkdownElementTypes.CODE_SPAN, MarkdownElementTypes.CODE_FENCE)) {
+            assertTrue("报告缺少 $type", ast.containsType(type))
+        }
+        assertEquals(source, message.text)
+    }
+
+    @Test
+    fun callback_switches_to_a_card_only_when_complete_and_resets_on_replacement() {
+        val start = """<delegation_result task_id="deleg-1" child_session_id="child-1" status="completed">"""
+        val partial = AiMessage("stream", "assistant", "$start\n## 结果")
+        val message = AiAnimatedMessage(partial, animate = false)
+        assertNull(message.delegationParts)
+        message.update(partial.copy(text = partial.text + "\n</delegation_result>"), animate = true)
+        while (message.isRevealing) message.revealNext()
+        assertEquals("## 结果", (message.delegationParts!!.single() as DelegationMessagePart.Result).text)
+        message.update(partial.copy(text = "替换为普通消息"), animate = false)
+        assertNull(message.delegationParts)
+    }
+
     @Test
     fun headings_emphasis_lists_code_and_tables_are_parsed() = runBlocking {
         val source = """

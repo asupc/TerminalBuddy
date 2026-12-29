@@ -29,7 +29,7 @@ import com.terminalbuddy.android.AiUiState
 import com.terminalbuddy.android.AiViewModel
 import com.terminalbuddy.android.data.AiSession
 
-private enum class AiPage { Home, Profile, Accounts, Connection, ServiceInfo, AppUpdate }
+private enum class AiPage { Home, Profile, Accounts, Connection, ServiceInfo, Providers, UsageAnalytics, AppUpdate }
 
 /** 一级入口共用底部导航，账号、服务信息和对话保留独立的二级页面。 */
 @Composable
@@ -77,7 +77,11 @@ fun AiScreen(
     val openAccounts: () -> Unit = { page = AiPage.Accounts; vm.clearError() }
     val back: () -> Unit = {
         vm.cancelAuthentication()
-        page = if (page == AiPage.Connection) connectionReturnPage else AiPage.Home
+        page = when (page) {
+            AiPage.Connection -> connectionReturnPage
+            AiPage.Providers, AiPage.UsageAnalytics -> if (simplified) AiPage.Profile else AiPage.Home
+            else -> AiPage.Home
+        }
     }
     /** 退出 Agent 会话宿主：清 Agent 选中态并刷新列表；终端页签曾打开时一并退出终端查看。 */
     val leaveAgentSession: () -> Unit = {
@@ -164,6 +168,20 @@ fun AiScreen(
         AiServiceInfoScreen(ui, back) { openConnection(ui.activeAccountId, false, false) }
         return
     }
+    if (page == AiPage.Providers) {
+        key(ui.activeAccountId, ui.connectionRevision) {
+            val admin = remember(vm) { vm.repository.providerAdmin() }
+            AiProviderManagementScreen(admin, ui.providers, back) { vm.refreshAfterProviderChange(ui.connectionRevision) }
+        }
+        return
+    }
+    if (page == AiPage.UsageAnalytics) {
+        key(ui.activeAccountId, ui.connectionRevision) {
+            val analytics = remember(vm) { vm.repository.usageAnalytics() }
+            AiUsageAnalyticsScreen(analytics, back)
+        }
+        return
+    }
     if (simplified && page == AiPage.Profile) {
         Column(Modifier.fillMaxSize()) {
             AiSubpageHeader("我的", back)
@@ -173,6 +191,8 @@ fun AiScreen(
                     notifications = { notificationSettings = true },
                     sendMode = { sendModeSheet = true }, accounts = openAccounts,
                     serviceInfo = { page = AiPage.ServiceInfo },
+                    manageProviders = { page = AiPage.Providers },
+                    usageAnalytics = { page = AiPage.UsageAnalytics },
                     onlineUpdate = { page = AiPage.AppUpdate }, logout = vm::logout,
                     simplified = true, onSimplifiedChange = changeMode)
             }
@@ -236,6 +256,8 @@ fun AiScreen(
                                 notifications = { notificationSettings = true },
                                 sendMode = { sendModeSheet = true }, accounts = openAccounts,
                                 serviceInfo = { page = AiPage.ServiceInfo },
+                                manageProviders = { page = AiPage.Providers },
+                                usageAnalytics = { page = AiPage.UsageAnalytics },
                                 onlineUpdate = { page = AiPage.AppUpdate }, logout = vm::logout,
                                 simplified = simplified, onSimplifiedChange = changeMode)
                         }

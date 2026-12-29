@@ -260,9 +260,9 @@ internal fun AiUserRichBubbleContent(
     slashCatalog: AiSlashCatalog?,
     imageUrl: (String) -> String,
     modifier: Modifier = Modifier,
+    delegationParts: List<DelegationMessagePart>? = null,
 ) {
     val palette = rememberRichTagPalette()
-    val delegationParts = remember(text) { parseDelegationMessage(text) }
     val parsed = remember(text, slashCatalog, delegationParts) {
         parseUserMessageContent(if (delegationParts != null) "" else text, slashCatalog)
     }
@@ -499,12 +499,14 @@ internal fun AiUserRichBubbleContent(
 
         // 5. 富文本正文（Skill / Goal / Command / Agent / File 内联标签 + 3 行折叠）
         val bodySegments = remember(parsed.bodyText, slashCatalog) { tokenizeUserBodyText(parsed.bodyText, slashCatalog) }
-        if (parsed.bodyText.isNotEmpty() && hasMarkdownFormatting(parsed.bodyText) && (hasMarkdownCode(parsed.bodyText) || bodySegments.all { it is UserBodySegment.Text })) {
+        val useMarkdown = remember(parsed.bodyText, bodySegments) {
+            parsed.bodyText.isNotEmpty() && hasMarkdownFormatting(parsed.bodyText) &&
+                (bodySegments.all { it is UserBodySegment.Text } || hasMarkdownCode(parsed.bodyText))
+        }
+        if (useMarkdown) {
             AiUserMarkdownBody(parsed.bodyText)
         } else if (parsed.bodyText.isNotEmpty()) {
-            val segments = remember(parsed.bodyText, slashCatalog) {
-                tokenizeUserBodyText(parsed.bodyText, slashCatalog)
-            }
+            val segments = bodySegments
             val inlineContent = remember(segments, palette) {
                 val map = LinkedHashMap<String, InlineTextContent>()
                 segments.forEachIndexed { idx, seg ->

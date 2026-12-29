@@ -25,7 +25,8 @@ internal class ServerTerminalRepository {
         val projects = async { ApiJson.decodeFromJsonElement<List<AiProject>>(request(connection, "GET", listOf("projects"))) }
         val profiles = async { ApiJson.decodeFromJsonElement<List<ServerProfile>>(request(connection, "GET", listOf("profiles"))) }
         val activeTerminals = async { terminals(connection) }
-        ServerTerminalCatalog(projects.await(), profiles.await(), activeTerminals.await())
+        val visibility = loadProjectVisibility { path, body -> request(connection, "POST", path, body) }
+        ServerTerminalCatalog(visibility.projects(projects.await()), visibility.profiles(profiles.await()), activeTerminals.await())
     }
 
     suspend fun allTerminals(connection: AiConnection): List<ServerTerminal> =

@@ -11,6 +11,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import com.terminalbuddy.android.data.AiMessage
 import com.terminalbuddy.android.data.AiSession
+import com.terminalbuddy.android.data.messageDelegationParts
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
@@ -27,6 +28,8 @@ internal class AiAnimatedMessage(message: AiMessage, animate: Boolean) {
     val markdown = AiMarkdownState()
     var text by mutableStateOf(if (animate && role == "assistant") "" else message.text)
         private set
+    // 气泡样式和正文共用一次解析。流式回复没有完整结果时，不因逐字变化重组卡片。
+    val delegationParts by derivedStateOf(structuralEqualityPolicy()) { messageDelegationParts(role, text) }
     private var targetText by mutableStateOf(message.text)
     var entered by mutableStateOf(!animate)
     val isRevealing get() = text.length < targetText.length
