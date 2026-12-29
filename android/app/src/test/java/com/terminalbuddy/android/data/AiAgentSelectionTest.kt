@@ -38,7 +38,20 @@ class AiAgentSelectionTest {
         assertTrue(reconcileAgentSelections("提及已删除", listOf(selected)).isEmpty())
         assertTrue(reconcileAgentSelections("agent:codex/other 审核", listOf(selected)).isEmpty())
         assertEquals(listOf(selected), reconcileAgentSelections("agent:codex/shared 审核", listOf(selected)))
-        assertTrue(runCatching { agentSelectionsForSend("agent:codex/first 一项， agent:codex/second 另一项", listOf(selected)) }.isFailure)
+    }
+    @Test fun sameEngineMultipleModelsStayIndependentAndEditablePerMention() {
+        val first = AiAgentSelection("claude", "claude:p1", "deepseek-flash", "high")
+        val second = AiAgentSelection("claude", "claude:p2", "kimi-k3.2-flash", "low")
+        val text = "agent:claude/deepseek-flash 实施， agent:claude/kimi-k3.2-flash 验收"
+        assertEquals(listOf(first, second), agentSelectionsForSend(text, listOf(second, first)))
+        assertEquals(listOf(first), agentSelectionsForSend("再 agent:claude/deepseek-flash 复核", listOf(first, second)))
+        assertEquals(listOf(first, second), reconcileAgentSelections(text, listOf(first, second)))
+        assertEquals(listOf(first), reconcileAgentSelections("agent:claude/deepseek-flash 实施", listOf(first, second)))
+        val secondStart = agentMentionSpans(text)[1].start
+        val edited = replaceAgentSelection(text, second.copy(model = "kimi-next"), false, secondStart)
+        assertEquals("agent:claude/deepseek-flash 实施， agent:claude/kimi-next 验收", edited)
+        val firstStart = agentMentionSpans(text)[0].start
+        assertEquals("agent:claude/kimi-next 实施， agent:claude/kimi-k3.2-flash 验收", replaceAgentSelection(text, second.copy(model = "kimi-next"), false, firstStart))
     }
     @Test fun multipleEnginesKeepIndependentBindings() {
         assertEquals(listOf(AiAgentSelection("claude"), selected), agentSelectionsForSend("agent:claude 实施， agent:codex/shared 审核", listOf(selected)))

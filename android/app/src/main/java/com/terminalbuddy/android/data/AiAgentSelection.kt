@@ -14,26 +14,29 @@ fun agentMentionSpans(text: String): List<AiAgentMentionSpan> = selectionMention
 }.toList()
 fun reconcileAgentSelections(text: String, selections: List<AiAgentSelection>): List<AiAgentSelection> {
     val mentions = agentMentionSpans(text)
-    return selections.filter { s -> mentions.filter { it.agent == s.agent }.let { matches ->
-        matches.isNotEmpty() && matches.all { it.model.orEmpty() == s.model.orEmpty() }
-    } }
+    return selections.filter { s -> mentions.any { it.agent == s.agent && it.model.orEmpty() == s.model.orEmpty() } }
 }
-fun replaceAgentSelection(text: String, selection: AiAgentSelection, handoff: Boolean): String {
+/** 传入与 selection 匹配的 mention.start 时只改写该提及；否则兼容旧行为改写该引擎全部提及。 */
+fun replaceAgentSelection(text: String, selection: AiAgentSelection, handoff: Boolean, targetStart: Int? = null): String {
     val mentions = agentMentionSpans(text)
     val first = mentions.firstOrNull { it.agent == selection.agent } ?: return text
+    val targets = mentions.filter { it.agent == selection.agent && (targetStart == null || it.start == targetStart) }
+    if (targets.isEmpty()) return text
     require(!handoff || (mentions.size == 1 && text.take(first.start).isBlank())) { "仅行首单个 Agent 可以设置为交接" }
     var next = text
-    mentions.filter { it.agent == selection.agent }.asReversed().forEach { m ->
+    targets.sortedByDescending { it.start }.forEach { m ->
         val prefix = if (handoff && m == first) "@${selection.agent}" else "agent:${selection.agent}"
         val suffix = selection.model?.takeIf { it.isNotBlank() }?.let { (if (handoff && m == first) ":" else "/") + it }.orEmpty()
         next = next.take(m.start) + prefix + suffix + next.substring(m.end)
     }
     return next
 }
-fun agentSelectionsForSend(text: String, selections: List<AiAgentSelection>, textOnlyLeading: Boolean = false): List<AiAgentSelection> =
-    agentMentionSpans(text).let { all -> all.filter { !it.handoff || (all.size > 1 && !textOnlyLeading) } }.groupBy { it.agent }.map { (agent, mentions) ->
-        val models = mentions.map { it.model.orEmpty() }.distinct()
-        require(models.size == 1) { "同一引擎 $agent 的提及共用一份配置，请点击标签统一模型" }
-        selections.find { it.agent == agent && it.model.orEmpty() == models.single() }
-            ?: AiAgentSelection(agent, model = models.single().ifEmpty { null })
+fun agentSelectionsForSend(text: String, selections: List<AiAgentSelection>, textOnlyLeading: Boolean = false): List<AiAgentSelection> {
+    val all = agentMentionSpans(text)
+    val mentions = all.filter { !it.handoff || (all.size > 1 && !textOnlyLeading) }
+    return mentions.distinctBy { it.agent to it.model.orEmpty() }.map { mention ->
+        val model = mention.model.orEmpty()
+        selections.find { it.agent == mention.agent && it.model.orEmpty() == model }
+            ?: AiAgentSelection(mention.agent, model = model.ifEmpty { null })
     }
+}

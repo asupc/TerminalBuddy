@@ -695,10 +695,13 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun configureAgent(selection: AiAgentSelection, handoff: Boolean) {
+    fun configureAgent(selection: AiAgentSelection, handoff: Boolean, mention: AiAgentMentionSpan? = null) {
         val ui = mutable.value
-        val text = replaceAgentSelection(ui.draft, selection, handoff)
-        val next = ui.agentSelections.filterNot { it.agent == selection.agent } + selection
+        val text = replaceAgentSelection(ui.draft, selection, handoff, mention?.start)
+        val next = ui.agentSelections.filterNot {
+            (if (mention != null) it.agent == mention.agent && it.model.orEmpty() == mention.model.orEmpty() else it.agent == selection.agent)
+                || (it.agent == selection.agent && it.model.orEmpty() == selection.model.orEmpty())
+        } + selection
         ui.selected?.id?.let { drafts[it] = text; agentSelectionDrafts[it] = next }
         mutable.update { it.copy(draft = text, agentSelections = next, handoffTextOnly = false) }
     }

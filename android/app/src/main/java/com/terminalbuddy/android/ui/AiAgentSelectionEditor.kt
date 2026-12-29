@@ -46,7 +46,7 @@ internal fun AiAgentSelectionDialog(mention: AiAgentMentionSpan, text: String, i
     val canHandoff = agentMentionSpans(text).size == 1 && text.take(mention.start).isBlank()
     AlertDialog(onDismissRequest = onDismiss, title = { Text("配置 ${agentProviderLabel(mention.agent)}") }, text = {
         Column(Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("同一引擎的提及共用此配置，仅作用于本条消息。", style = MaterialTheme.typography.bodySmall)
+            Text("仅作用于当前提及；相同引擎和模型的提及共用此配置。", style = MaterialTheme.typography.bodySmall)
             AgentSettingDropdown("执行方式", if (handoff) "交接当前会话" else "派发子任务", buildList {
                 add("delegate" to "派发子任务（保留主会话）")
                 if (canHandoff) add("handoff" to "交接当前会话")

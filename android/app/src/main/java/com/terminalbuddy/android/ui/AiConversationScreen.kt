@@ -701,9 +701,9 @@ private fun AiComposer(
     ui: AiUiState, session: AiSession, vm: AiViewModel, slashCatalog: AiSlashCatalog?, send: () -> Unit, stop: () -> Unit, draft: (String) -> Unit,
 ) {
     var editingAgent by remember(session.id) { mutableStateOf<AiAgentMentionSpan?>(null) }
-    editingAgent?.let { mention -> AiAgentSelectionDialog(mention, ui.draft, ui.agentSelections.find { it.agent == mention.agent }, ui.providers,
+    editingAgent?.let { mention -> AiAgentSelectionDialog(mention, ui.draft, ui.agentSelections.find { it.agent == mention.agent && it.model.orEmpty() == mention.model.orEmpty() }, ui.providers,
         loadOptions = { providerId, model -> vm.repository.dispatchConfigOptions(session.id, providerId, model) },
-        onDismiss = { editingAgent = null }, onApply = { selection, handoff -> vm.configureAgent(selection, handoff); editingAgent = null }) }
+        onDismiss = { editingAgent = null }, onApply = { selection, handoff -> vm.configureAgent(selection, handoff, mention); editingAgent = null }) }
     // 回复中输入了草稿或图片就显示发送（按发送方式排队等待或原生插话）；两者都空才显示中断。
     val hasInput = ui.draft.isNotBlank() || ui.attachments.isNotEmpty()
     val showStop = session.running && !hasInput
@@ -738,8 +738,8 @@ private fun AiComposer(
         agentMentionsEnabled = true,
         onAgentClick = { editingAgent = it },
         topContent = {
-            agentMentionSpans(ui.draft).distinctBy { it.agent }.forEach { mention ->
-                val selection = ui.agentSelections.find { it.agent == mention.agent }
+            agentMentionSpans(ui.draft).distinctBy { it.agent to it.model.orEmpty() }.forEach { mention ->
+                val selection = ui.agentSelections.find { it.agent == mention.agent && it.model.orEmpty() == mention.model.orEmpty() }
                 val supplier = ui.providers.find { it.id == selection?.providerId }?.name
                     ?: if (selection?.providerId == null) "默认供应商" else "所选供应商"
                 OutlinedButton(onClick = { editingAgent = mention }, modifier = Modifier.fillMaxWidth()) {
