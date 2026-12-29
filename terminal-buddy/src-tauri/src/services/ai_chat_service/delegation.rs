@@ -575,15 +575,41 @@ fn close_report_fence(text: &str) -> String {
     }
 }
 
-/// 构造唤醒主控的 Prompt：结果 <= 16KB 直接内联，否则截取前 1,200 字符并给出工具指针。
+// 仅提取末行明确标注的建议，不从正文推断任务是否通过验收。
+fn wake_next_step<'a>(role: &str, status: &str, report: &'a str) -> (&'a str, &'a str) {
+    match status {
+        "failed" => return (report, "说明失败原因和受影响的工作，确认重试条件。"),
+        "stopped" => return (report, "保留已有进度，等待用户确认是否恢复。"),
+        _ => {}
+    }
+    if let Some((body, line)) = report.trim_end().rsplit_once('\n') {
+        if let Some(step) = line.trim().strip_prefix("下一步：").map(str::trim) {
+            if !body.trim().is_empty() && !step.is_empty() && step.chars().count() <= 120 && !step.contains(['<', '>']) {
+                return (body.trim_end(), step);
+            }
+        }
+    }
+    let next = match role {
+        "research" => "对照调研结论，确认原问题是否已解答。",
+        "design" => "确认方案是否满足需求、是否还需实施。",
+        "implementation" => "核对本次修改的验证结果，列出尚未覆盖的验收项。",
+        "review" => "确认审核是否发现需要修复的问题。",
+        "test" => "汇总测试结果，说明失败项或未覆盖的场景。",
+        _ => "对照原始目标，说明已交付的结果和未完成事项。",
+    };
+    (report, next)
+}
+
+/// 结果 <= 16KB 直接内联，否则截取前 1,200 字符并给出工具指针。
 fn build_wake_prompt(child_id: &str, origin: &AiDelegationOrigin, child_title: &str, status_label: &str, result_text: &str) -> (String, String) {
     let detail_preview = truncate_handoff_preview(result_text, 200);
+    let (report, next) = wake_next_step(&origin.role, status_label, result_text);
     let body = if result_text.len() <= crate::services::ai_orchestrator_mcp::WAKE_INLINE_MAX_BYTES {
-        close_report_fence(result_text)
+        close_report_fence(report)
     } else {
         format!(
             "{}\n\n（结果超过 16KB 已截断展示）完整结果请交给新子代理通过 tb_session_read({{\"sessionId\":\"{}\"}}) 读取；前置 taskId 为 {}。",
-            close_report_fence(&result_text.chars().take(1_200).collect::<String>()),
+            close_report_fence(&report.chars().take(1_200).collect::<String>()),
             child_id,
             origin.task_id,
         )
@@ -591,13 +617,13 @@ fn build_wake_prompt(child_id: &str, origin: &AiDelegationOrigin, child_title: &
     let status_desc = match status_label {
         "completed" => "已完成",
         "failed" => "执行失败",
-        _ => "已中断/停止",
+        _ => "已中断",
     };
+    let role = delegated_role_label(&origin.role);
     let prompt = format!(
-        "<delegation_result task_id=\"{}\" child_session_id=\"{}\" status=\"{}\">\n委托子任务「{}」（{}）{}。以下为其最终报告：\n\n{}\n</delegation_result>\n\n你是只派发的主控：仅更新状态与判断下一阶段，不亲自分析报告、修改文件或执行验证。若仍需结果分析、整合、返工、审核或交付报告，先调 tb_capabilities，再用 tb_delegate_task 派给新子代理；任务书须包含原始目标、前置结果及上述 child_session_id，长报告由新子代理用 tb_session_read 读取。不得续跑已结束子会话，不得重复派发已完成且无需后续处理的任务；依赖未齐则结束回合等待，无后续工作则简短转述结果并结束，不得无限派发。派发后按 next 结束回合，不轮询、不 sleep；失败或待用户决策时如实报告阻塞。",
-        origin.task_id, child_id, status_label, child_title, delegated_role_label(&origin.role), status_desc, body,
+        "<delegation_result task_id=\"{}\" child_session_id=\"{child_id}\" status=\"{status_label}\">\n{body}\n</delegation_result>\n\n当前状态：{role}任务「{child_title}」{status_desc}。\n\n下一步：{next}",
+        origin.task_id,
     );
-    let prompt = format!("{prompt}\n\n{}", crate::services::ai_orchestrator_mcp::async_delegation_next("若依赖未齐，不要在当前回合等待其他子任务。"));
     (prompt, detail_preview)
 }
 
@@ -636,8 +662,7 @@ fn wake_parent_once(child_cell: &Cell, owner: &str, expected_origin: &AiDelegati
     };
     if !context.predecessor_session_ids.contains(&child_id) { context.predecessor_session_ids.push(child_id.clone()); }
     if let Some(worktree) = child_worktree { context.predecessor_worktrees.insert(child_id.clone(), worktree); }
-    let (mut wake_prompt, detail_preview) = build_wake_prompt(&child_id, &origin_clone, &child_title, status_label, &result_text);
-    wake_prompt.push_str(&format!("\n\n后续新子代理必须遵守原始用户指定的执行配置；未指定时沿用最初主会话配置（不是前一个执行子代理）：{}。tb_capabilities 的 requestedTargets 已固定此配置；不可换引擎、供应商、模型或思考档位。后端会补充原始需求、附件引用和前置报告位置；当前阶段任务书仍须写明具体目标、修改范围、依赖、风险与验收标准。", serde_json::to_string(&delegation_targets(&context)).unwrap_or_default()));
+    let (wake_prompt, detail_preview) = build_wake_prompt(&child_id, &origin_clone, &child_title, status_label, &result_text);
     // 快照与消息在同一发送事务内入队，不能被并发回流串绑到另一条消息。
     // 目录失效时仍允许接收结果，但私有上下文继续固定原配置，后续派发报错而不是静默替换。
     let inherited_selections = delegation_targets(&context);

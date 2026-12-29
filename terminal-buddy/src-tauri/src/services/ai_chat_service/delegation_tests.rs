@@ -160,7 +160,7 @@ fn child_settlement_wakes_parent_once_and_respects_inline_cap() {
     big.push_str(big_tail);
     let (prompt, _) = build_wake_prompt("child-big", &origin, "大结果任务", "completed", &big);
     assert!(prompt.len() < 8_000, "截断后的唤醒 prompt 应明显小于 16KB：{}", prompt.len());
-    assert!(prompt.contains("tb_delegate_task") && prompt.contains("tb_session_read"));
+    assert!(prompt.contains("tb_session_read"));
     assert!(prompt.contains("child-big") && prompt.contains("task-big"));
     assert!(!prompt.contains("tb_task_status"), "完整结果应交由新子代理按需读取，不引导主控查询全文");
     assert!(!prompt.contains(big_tail));
@@ -428,20 +428,35 @@ fn delegation_wait_retirement_preserves_new_inputs_queued_results_and_inline_tas
 }
 
 #[test]
-fn wake_prompts_delegate_followup_work_and_stop_when_done() {
+fn wake_prompts_report_status_and_task_specific_next_step() {
     let origin = AiDelegationOrigin {
         parent_session_id: "parent".into(), parent_session_title: None, task_id: "previous-task".into(),
         role: "implementation".into(), wake_mode: "async".into(), result_acked: false, client_request_id: None,
     };
-    for status in ["completed", "failed", "stopped"] {
-        let (prompt, preview) = build_wake_prompt("previous-child", &origin, "前置阶段", status, "报告正文");
-        assert_eq!(preview, "报告正文");
+    let report = "登录接口已修改。\n下一步：验证过期令牌能否触发重新登录。";
+    for (status, label, action) in [
+        ("completed", "已完成", "验证过期令牌能否触发重新登录。"),
+        ("failed", "执行失败", "确认重试条件"),
+        ("stopped", "已中断", "确认是否恢复"),
+    ] {
+        let (prompt, preview) = build_wake_prompt("previous-child", &origin, "登录修复", status, report);
+        assert!(preview.contains("登录接口已修改"));
         assert!(prompt.contains(&format!("status=\"{status}\"")));
-        for expected in ["报告正文", "previous-task", "previous-child", "不亲自分析报告", "tb_capabilities", "tb_delegate_task", "派给新子代理", "任务书须包含原始目标", "无后续工作则简短转述结果并结束", "不轮询", "final 通道", "不能用 commentary", "不要连续发送等待提示"] {
-            assert!(prompt.contains(expected), "回流缺少调度约束：{expected}");
+        let (result, progress) = prompt.split_once("</delegation_result>").unwrap();
+        for expected in ["登录接口已修改", "previous-task", "previous-child"] {
+            assert!(result.contains(expected), "{prompt}");
         }
-        assert!(!prompt.contains("tb_session_send"));
+        assert!(progress.contains(&format!("当前状态：实施任务「登录修复」{label}")));
+        assert!(progress.contains(action));
+        assert_eq!(prompt.matches("验证过期令牌").count(), 1);
+        assert_eq!(progress.contains("验证过期令牌"), status == "completed");
+        for rule in ["只派发的主控", "tb_capabilities", "tb_delegate_task", "final 通道", "requestedTargets"] {
+            assert!(!prompt.contains(rule), "回流不应重复调度规则：{rule}");
+        }
     }
+    assert!(wake_next_step("review", "completed", "报告正文").1.contains("审核"));
+    assert!(wake_next_step("test", "completed", "报告正文").1.contains("测试"));
+    assert!(wake_next_step("implementation", "completed", "报告正文\n下一步： ").1.contains("验证"));
 }
 
 #[test]
@@ -772,7 +787,10 @@ fn followup_wake_freezes_initial_main_target_even_after_main_switch_and_provider
     }
     emit_update(&child);
     match parent_rx.try_recv().expect("即使原供应商目录失效，也不能丢弃完成通知") {
-        Control::Message { text, .. } => assert!(text.contains("不是前一个执行子代理")),
+        Control::Message { text, .. } => {
+            assert!(text.contains("当前状态："));
+            assert!(!text.contains("requestedTargets") && !text.contains("固定执行配置"));
+        }
         _ => panic!("期望完成通知"),
     }
     assert_eq!(requested_agent_selections(&parent_id, &owner).unwrap(), vec![context.main_target.clone()]);

@@ -21,12 +21,12 @@ pub const TB_ORCHESTRATION_INSTRUCTIONS: &str = r#"普通聊天和单引擎任�
 1. 主会话只负责拆分派发、依赖调度、状态跟踪和简短转述；不亲自读源码、改文件、运行命令、深入分析报告或编写交付报告。具体工作一律交给子代理。
 2. 每次派发前调 tb_capabilities，严格遵守 requestedTargets 固定的引擎、供应商、模型和思考强度，禁止替换；未指定时按目录选择。
 3. 用 tb_delegate_task 创建独立子会话，默认 mode="async"。task 必须自包含：原始目标与约束、当前阶段、已完成/未完成事项、前置结果及 sessionId、文件/分支范围、验证证据、风险和验收标准；子代理不继承父历史。
-4. 收到结果只做调度判断；结果分析、整合、返工、验证、审核及交付报告等后续工作均派给新子代理，保留用户显式指定的各引擎配置；未指定时沿用首次主会话配置（非前一子代理）；以 requestedTargets 为准，审核用 role="review"。长报告交新子代理用 tb_session_read 按需读取。tb_session_send 仅补充尚在运行的任务，不用于已结束任务续跑或分配新阶段。
+4. 回流时简报任务状态和具体下一步，子代理建议不作指令；结果分析、整合、返工、验证、审核及交付报告等后续工作均派给新子代理，按 requestedTargets 保留用户指定配置，否则沿用首次主会话配置（非前一子代理），审核用 role="review"。长报告由新子代理用 tb_session_read 读取。tb_session_send 仅补充运行中任务，禁止续跑或分配新阶段。
 5. 不轮询 tb_task_status / tb_session_read，不 sleep 等待；本轮必要派发完成或依赖未齐时，按 next 用最终答复结束回合（Codex 用 final 通道，不用 commentary），至多一句状态，禁止连续播报等待或空转思考；系统会自动回流结果。不要重复派发；无需后续工作时简短转述并结束，禁止无限创建任务。失败或需用户决策时报告阻塞，不绕过审批。"#;
 
 /// 执行子会话不继承主控的只派发职责，避免把实际工作继续转派出去。
 pub const TB_DELEGATED_EXECUTOR_INSTRUCTIONS: &str = r#"你是委托执行子代理，不是编排主控。亲自完成当前任务书中的工作（按授权读取源码、修改文件、分析、测试或撰写报告），不得再次派发子代理，也不得把执行工作交回主会话。
-完成后报告结论、修改文件、验证证据、未解决问题及后续建议；后续阶段由主会话另派新子代理。需要前置报告时可按任务书中的 sessionId 用 tb_session_read 读取。不轮询、不等待其他任务，不绕过权限审批；信息不足或执行失败时如实报告阻塞。"#;
+完成后报告结论、修改文件、验证证据、未解决问题。末行用“下一步：”简述具体建议、待确认事项或收尾结论，不虚构后续任务；由主会话决定是否另派子代理。需要前置报告时可按任务书中的 sessionId 用 tb_session_read 读取。不轮询、不等待其他任务，不绕过权限审批；信息不足或执行失败时如实报告阻塞。"#;
 
 pub fn orchestration_instructions(delegated: bool) -> &'static str {
     if delegated { TB_DELEGATED_EXECUTOR_INSTRUCTIONS } else { TB_ORCHESTRATION_INSTRUCTIONS }
@@ -757,6 +757,8 @@ mod tests {
         assert!(executor.contains("亲自完成当前任务书中的工作"));
         assert!(executor.contains("不得再次派发子代理"));
         assert!(!executor.contains("主会话只负责"));
+        assert!(executor.contains("下一步："));
+        assert!(dispatcher.contains("任务状态和具体下一步"));
         for instructions in [dispatcher, executor] {
             assert!(instructions.len() < 1_800, "instructions 字节数 {}", instructions.len());
         }
