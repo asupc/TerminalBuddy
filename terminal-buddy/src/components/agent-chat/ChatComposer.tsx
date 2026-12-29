@@ -94,7 +94,7 @@ interface ChatComposerProps {
   agentSelections?: AgentSelection[];
   agentCatalog?: AiCatalog | null;
   onLoadAgentCatalog?: () => void;
-  onAgentSelectionChange?: (selection: AgentSelection, mode: 'handoff' | 'delegate') => void;
+  onAgentSelectionChange?: (selection: AgentSelection, mode: 'handoff' | 'delegate', mention?: AgentMentionSpan) => void;
   slashCatalog?: SlashCatalog | null;
   slashItems: SlashCommandItem[];
   slashIndex: number;
@@ -997,19 +997,19 @@ export function ChatComposer({
           </div>
 
           {onAgentSelectionChange && mentions.length > 0 && <div className="agent-target-chips" aria-label="本条消息的 Agent 配置">
-            {mentions.filter((m, i) => mentions.findIndex(other => other.agent === m.agent) === i).map(m => {
-              const selected = agentSelections.find(s => s.agent === m.agent);
+            {mentions.filter((m, i) => mentions.findIndex(other => other.agent === m.agent && (other.model ?? '') === (m.model ?? '')) === i).map(m => {
+              const selected = agentSelections.find(s => s.agent === m.agent && (s.model ?? '') === (m.model ?? ''));
               const supplier = agentCatalog?.providers.find(p => p.id === selected?.providerId);
-              return <button key={m.agent} type="button" className="agent-target-chip" onClick={() => openAgentEditor(m)} aria-label={`配置 ${AGENT_DISPLAY_NAMES[m.agent]}`}>
+              return <button key={`${m.agent}:${m.model ?? ''}`} type="button" className="agent-target-chip" onClick={() => openAgentEditor(m)} aria-label={`配置 ${AGENT_DISPLAY_NAMES[m.agent]}`}>
                 <AgentIcon provider={m.agent} />{AGENT_DISPLAY_NAMES[m.agent]} · {supplier?.name ?? (selected?.providerId ? '所选供应商' : '默认供应商')} · {selected?.model || m.model || '默认模型'}{selected?.reasoningEffort ? ` · ${selected.reasoningEffort}` : ''}
               </button>;
             })}
           </div>}
           {editingAgent && onAgentSelectionChange && <AgentSelectionEditor key={`${editingAgent.agent}:${editingAgent.start}`} agent={editingAgent.agent}
-            initial={agentSelections.find(s => s.agent === editingAgent.agent) ?? { agent: editingAgent.agent, model: editingAgent.model }}
+            initial={agentSelections.find(s => s.agent === editingAgent.agent && (s.model ?? '') === (editingAgent.model ?? '')) ?? { agent: editingAgent.agent, model: editingAgent.model }}
             initialMode={mentions.length === 1 ? editingAgent.mode : 'delegate'} canHandoff={mentions.length === 1 && !draft.slice(0, editingAgent.start).trim()}
             sessionId={sessionId} catalog={agentCatalog} onClose={closeAgentEditor} onApply={(selection, mode) => {
-              onAgentSelectionChange(selection, mode); closeAgentEditor();
+              onAgentSelectionChange(selection, mode, editingAgent); closeAgentEditor();
               window.requestAnimationFrame(() => { const input = inputRef.current; input?.focus({ preventScroll: true }); input?.setSelectionRange(input.value.length, input.value.length); });
             }} />}
 

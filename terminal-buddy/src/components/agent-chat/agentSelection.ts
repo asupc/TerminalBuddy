@@ -47,18 +47,20 @@ export function agentMentionSpans(text: string): AgentMentionSpan[] {
 }
 export function reconcileAgentSelections(text: string, selections: AgentSelection[]): AgentSelection[] {
   const mentions = agentMentionSpans(text);
-  return selections.filter(s => {
-    const matches = mentions.filter(m => m.agent === s.agent);
-    return matches.length > 0 && matches.every(m => (m.model ?? '') === (s.model ?? ''));
-  });
+  return selections.filter(s => mentions.some(m => m.agent === s.agent && (m.model ?? '') === (s.model ?? '')));
 }
-export function replaceAgentSelection(text: string, selection: AgentSelection, mode: 'handoff' | 'delegate'): string {
+/** 传入与 selection 匹配的 mention.start 时只改写该提及；否则兼容旧行为改写该引擎全部提及。 */
+export function replaceAgentSelection(text: string, selection: AgentSelection, mode: 'handoff' | 'delegate', targetStart?: number): string {
   const mentions = agentMentionSpans(text);
   const first = mentions.find(m => m.agent === selection.agent);
   if (!first) return text;
+  const targets = targetStart == null
+    ? mentions.filter(m => m.agent === selection.agent)
+    : mentions.filter(m => m.agent === selection.agent && m.start === targetStart);
+  if (targets.length === 0) return text;
   if (mode === 'handoff' && (mentions.length !== 1 || text.slice(0, first.start).trim())) throw new Error('仅行首的单个 Agent 可以设置为交接');
   let next = text;
-  for (const mention of mentions.filter(m => m.agent === selection.agent).reverse()) {
+  for (const mention of [...targets].sort((a, b) => b.start - a.start)) {
     const handoff = mention === first && mode === 'handoff';
     const token = handoff ? `@${selection.agent}${selection.model ? `:${selection.model}` : ''}` : `agent:${selection.agent}${selection.model ? `/${selection.model}` : ''}`;
     next = next.slice(0, mention.start) + token + next.slice(mention.end);
@@ -68,10 +70,14 @@ export function replaceAgentSelection(text: string, selection: AgentSelection, m
 export function selectionsForSend(text: string, selections: AgentSelection[], textOnlyLeading = false, forceInlineMode = false): AgentSelection[] {
   const allMentions = agentMentionSpans(text);
   const mentions = allMentions.filter(m => m.mode === 'delegate' || ((allMentions.length > 1 || forceInlineMode) && !textOnlyLeading));
-  const agents = [...new Set(mentions.map(m => m.agent))];
-  return agents.map(agent => {
-    const models = [...new Set(mentions.filter(m => m.agent === agent).map(m => m.model ?? ''))];
-    if (models.length > 1) throw new Error(`同一引擎 ${agent} 的提及共用一份配置，请点击标签统一模型`);
-    return selections.find(s => s.agent === agent && (s.model ?? '') === models[0]) ?? { agent, model: models[0] || undefined };
-  });
+  const seen = new Set<string>();
+  const result: AgentSelection[] = [];
+  for (const mention of mentions) {
+    const model = mention.model ?? '';
+    const key = `${mention.agent}\u0000${model}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(selections.find(s => s.agent === mention.agent && (s.model ?? '') === model) ?? { agent: mention.agent, model: model || undefined });
+  }
+  return result;
 }

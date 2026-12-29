@@ -1359,7 +1359,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     const nextDraft = `${draft.slice(0, activeMention.start)}${mentionToken}${draft.slice(activeMention.end)}`;
     const nextCursor = activeMention.start + mentionToken.length;
     setDraft(nextDraft);
-    if (item.kind === 'agent') setAgentSelections([...agentSelections.filter(s => s.agent !== item.agent), { agent: item.agent, providerId: item.providerId, model: item.model }]);
+    if (item.kind === 'agent') setAgentSelections([...agentSelections.filter(s => !(s.agent === item.agent && (s.model ?? '') === (item.model ?? ''))), { agent: item.agent, providerId: item.providerId, model: item.model }]);
     setActiveMention(null);
     setMentionItems([]);
     window.requestAnimationFrame(() => {
@@ -1438,9 +1438,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     const targetHandoff = handoffTarget
       ? {
           agent: handoffTarget.agent,
-          providerId: agentSelections.find(s => s.agent === handoffTarget.agent)?.providerId,
+          providerId: agentSelections.find(s => s.agent === handoffTarget.agent && (s.model ?? '') === (handoffTarget.model ?? ''))?.providerId,
           model: handoffTarget.model,
-          useDefaultSelection: agentSelections.some(s => s.agent === handoffTarget.agent),
+          useDefaultSelection: agentSelections.some(s => s.agent === handoffTarget.agent && (s.model ?? '') === (handoffTarget.model ?? '')),
         }
       : undefined;
     let dispatchSelections: AgentSelection[];
@@ -2868,9 +2868,16 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         agentSelections={agentSelections}
         agentCatalog={mentionCatalog}
         onLoadAgentCatalog={() => { void aiCatalog().then(catalog => { mentionCatalogCache = catalog; setMentionCatalog(catalog); }).catch(reason => setError(String(reason))); }}
-        onAgentSelectionChange={(selection, mode) => {
-          setDraft(replaceAgentSelection(draft, selection, mode));
-          setAgentSelections([...agentSelections.filter(s => s.agent !== selection.agent), selection]);
+        onAgentSelectionChange={(selection, mode, mention) => {
+          const previousModel = mention?.model ?? '';
+          setDraft(replaceAgentSelection(draft, selection, mode, mention?.start));
+          setAgentSelections([
+            ...agentSelections.filter(s => !(
+              (mention ? s.agent === mention.agent && (s.model ?? '') === previousModel : s.agent === selection.agent)
+              || (s.agent === selection.agent && (s.model ?? '') === (selection.model ?? ''))
+            )),
+            selection,
+          ]);
           setTextMentionOnly(false); setForceInlineMention(mode === 'delegate');
         }}
         slashCatalog={slashCatalog}

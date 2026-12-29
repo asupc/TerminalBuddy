@@ -59,7 +59,7 @@ export function AgentSelectionEditor({ sessionId, agent, initial, initialMode, c
   return createPortal(<div className="agent-target-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) onClose(); }}>
     <div ref={ref} className="agent-target-editor" role="dialog" aria-modal="true" aria-labelledby="agent-target-title">
       <h3 id="agent-target-title">配置 {AGENT_DISPLAY_NAMES[agent]}</h3>
-      <p>同一引擎的提及共用此配置，仅作用于本条消息。</p>
+      <p>仅作用于当前提及；相同引擎和模型的提及共用此配置。</p>
       <label>执行方式<select aria-label="执行方式" value={mode} onChange={e => setMode(e.target.value as typeof mode)}>
         <option value="delegate">派发子任务（保留主会话）</option><option value="handoff" disabled={!canHandoff}>交接当前会话（仅行首单个 Agent）</option>
       </select></label>
