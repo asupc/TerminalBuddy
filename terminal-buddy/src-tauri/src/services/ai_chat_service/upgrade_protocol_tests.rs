@@ -8,7 +8,7 @@ fn test_cell() -> Cell {
         "updatedAt": 0, "revision": 0,
     })).unwrap();
     Cell {
-        data: Mutex::new(data), control: Mutex::new(None), retire_after_turn: AtomicBool::new(false),
+        data: Mutex::new(data), control: Mutex::new(None), retire_after_turn: AtomicBool::new(false), merging: AtomicBool::new(false), persist_lock: Mutex::new(0),
         summary: Mutex::default(), emitted: Mutex::default(), emit_gate: Mutex::default(), emit_serial: Mutex::new(()),
         weak_self: OnceLock::new(), deleted: AtomicBool::new(false),
         last_access: AtomicU64::new(0), path: PathBuf::new(),

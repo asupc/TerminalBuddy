@@ -496,7 +496,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                 val previous = mutable.value.sessions
                 try {
                     val connection = AiConnection(store.server, store.username, store.token)
-                    val sessions = repository.notificationSessions(connection)
+                    val sessions = repository.homeSessions(connection)
                     if (epoch != generation) return@launch
                     if (sessions == null) {
                         if (mutable.value.reconnecting) mutable.update { it.copy(reconnecting = false) }
@@ -506,11 +506,18 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
                     // 先丢弃在途的旧列表，再记录版本，避免旧请求改写已读基线。
                     val current = mutable.value
                     if (current.selected != null || current.working || current.sessions !== previous) continue
-                    val unviewed = recordSessions(sessions)
-                    mutable.update {
-                        it.copy(sessions = sessions, reconnecting = false, unviewedIds = unviewed)
+                    // compact=true 会裁剪 slashCatalog，保留已有兄弟会话的命令清单以免新建会话补全失效。
+                    val previousById = previous.associateBy { it.id }
+                    val merged = sessions.map { item ->
+                        if (item.slashCatalog == null) {
+                            previousById[item.id]?.slashCatalog?.let { item.copy(slashCatalog = it) } ?: item
+                        } else item
                     }
-                    updateRecentSessions(sessions)
+                    val unviewed = recordSessions(merged)
+                    mutable.update {
+                        it.copy(sessions = merged, reconnecting = false, unviewedIds = unviewed)
+                    }
+                    updateRecentSessions(merged)
                     retries = 0
                 } catch (e: CancellationException) {
                     throw e
@@ -899,9 +906,8 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
             var retries = 0
             while (isActive && epoch == generation) {
                 try {
-                    val cached = mutable.value.selected
-                        ?.takeIf { it.id == id && it.revision > 0 && it.messages.isNotEmpty() }
-                        ?: cache.scope()?.let { cache.read(it, id) }
+                    // 仅以 SQLite 中的服务端原始快照作为增量基准，避免带入本地 local-* 占位消息。
+                    val cached = cache.scope()?.let { cache.read(it, id) }
                     repository.observeForeground(id, cached).collect { frame ->
                         if (epoch == generation) {
                             retries = 0

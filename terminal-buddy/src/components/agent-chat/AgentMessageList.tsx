@@ -930,7 +930,7 @@ export const AgentMessageList = memo(function AgentMessageList({
   // React 19 ref cleanup：卸载时 unobserve 并清理引用（审查 V-7）——
   // 此前对 null 早退，滚出窗口的块不 unobserve，ResizeObserver 强引用
   // 让 DOM 子树无法回收。
-  const attachItem = useCallback((el: HTMLDivElement | null) => {
+  const attachVisibleItem = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
     const index = Number(el.dataset.vindex);
     if (!Number.isFinite(index)) return;
@@ -942,6 +942,19 @@ export const AgentMessageList = memo(function AgentMessageList({
     heightObserverRef.current?.observe(el);
     return () => {
       heightObserverRef.current?.unobserve(el);
+      if (itemRefs.current[index] === el) {
+        itemRefs.current[index] = undefined;
+      }
+    };
+  }, []);
+
+  // 视口外固定高度占位块无需注册 ResizeObserver，减少长会话观察器负担。
+  const attachPlaceholderItem = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    const index = Number(el.dataset.vindex);
+    if (!Number.isFinite(index)) return;
+    itemRefs.current[index] = el;
+    return () => {
       if (itemRefs.current[index] === el) {
         itemRefs.current[index] = undefined;
       }
@@ -1028,6 +1041,7 @@ export const AgentMessageList = memo(function AgentMessageList({
   recomputeRef.current = recompute;
   const stickRafRef = useRef<{ raf1: number; raf2: number }>({ raf1: 0, raf2: 0 });
   const stickPendingRef = useRef(false);
+  const stickNeedsRecomputeRef = useRef(false);
   const stickBlockCountRef = useRef(0);
   useEffect(() => () => {
     if (frameRef.current) {
@@ -1042,16 +1056,19 @@ export const AgentMessageList = memo(function AgentMessageList({
     const countChanged = renderBlocks.length !== stickBlockCountRef.current;
     stickBlockCountRef.current = renderBlocks.length;
     stickPendingRef.current = true;
+    if (countChanged) stickNeedsRecomputeRef.current = true;
     if (stickRafRef.current.raf1 || stickRafRef.current.raf2) return;
-    const schedule = (needsRecompute: boolean) => {
+    const schedule = () => {
       stickPendingRef.current = false;
+      const needsRecompute = stickNeedsRecomputeRef.current;
+      stickNeedsRecomputeRef.current = false;
       if (!needsRecompute) {
         // 仅末尾流式块增长时无需二分重测全表 getBoundingClientRect，单帧直接贴底。
         stickRafRef.current.raf1 = requestAnimationFrame(() => {
           stickRafRef.current.raf1 = 0;
           const element = scrollRef.current;
           if (element && stickRef.current) element.scrollTop = element.scrollHeight;
-          if (stickPendingRef.current && stickRef.current) schedule(false);
+          if (stickPendingRef.current && stickRef.current) schedule();
         });
         return;
       }
@@ -1062,11 +1079,11 @@ export const AgentMessageList = memo(function AgentMessageList({
           stickRafRef.current.raf2 = 0;
           const element = scrollRef.current;
           if (element && stickRef.current) element.scrollTop = element.scrollHeight;
-          if (stickPendingRef.current && stickRef.current) schedule(false);
+          if (stickPendingRef.current && stickRef.current) schedule();
         });
       });
     };
-    schedule(countChanged);
+    schedule();
   }, [blocks, renderBlocks.length, busy, stickRef]);
 
   // 容器尺寸变化（窗口缩放、侧栏开合）后重算窗口。recompute 的 identity 随
@@ -1257,7 +1274,7 @@ export const AgentMessageList = memo(function AgentMessageList({
             key={key}
             data-vindex={index}
             data-vkey={key}
-            ref={attachItem}
+            ref={visible ? attachVisibleItem : attachPlaceholderItem}
             className={highlight === key ? 'agent-chat-item agent-chat-item-highlight' : 'agent-chat-item'}
             style={height == null ? undefined : { height }}
           >

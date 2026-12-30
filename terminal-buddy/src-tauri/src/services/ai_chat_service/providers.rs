@@ -31,6 +31,7 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: impl Write, controls
                 }
             }
             if restored {
+                let _ = persist(self.cell);
                 emit_update(self.cell);
             }
         }
@@ -143,8 +144,22 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: impl Write, controls
             cell.retire_after_turn.store(true, Ordering::Release);
         }
         if host_controls.is_empty() && !deferred_messages.queue.is_empty() {
-            if let Some(PendingInput { text, request_id: _, images }) = deferred_messages.queue.pop_front() {
-                let stdin = input.as_mut().ok_or("Claude 输入通道已关闭，请重新发送消息")?;
+            if let Some(item) = deferred_messages.queue.pop_front() {
+                let Some(stdin) = input.as_mut() else {
+                    deferred_messages.queue.push_front(item);
+                    return Err("Claude 输入通道已关闭，请重新发送消息".into());
+                };
+                let session_id = match cell.data.lock() {
+                    Ok(data) => data.thread_id.clone().unwrap_or_default(),
+                    Err(_) => {
+                        deferred_messages.queue.push_front(item);
+                        return Err("AI 会话状态不可用".into());
+                    }
+                };
+                if let Err(err) = write_claude_user(stdin, &session_id, &item.text, &item.images) {
+                    deferred_messages.queue.push_front(item);
+                    return Err(err);
+                }
                 let new_turn = pending_results == 0;
                 if new_turn { turn = Uuid::new_v4().to_string(); }
                 update(cell, |data| {
@@ -152,8 +167,6 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: impl Write, controls
                     if new_turn { usage::begin_turn(data); }
                     if data.approvals.is_empty() { data.status = "running".into(); }
                 });
-                let session_id = cell.data.lock().map_err(|_| "AI 会话状态不可用")?.thread_id.clone().unwrap_or_default();
-                write_claude_user(stdin, &session_id, &text, &images)?;
                 let waiting_hook = cell.data.lock().ok().is_some_and(|data| {
                     data.approvals.iter().any(|item| item.method == approval::CLAUDE_HOOK_METHOD)
                 });
@@ -252,7 +265,7 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: impl Write, controls
             };
             let became_idle = if let Some((rev, bytes)) = idle_snapshot {
                 // 在释放内存锁后落盘，避免磁盘 I/O 阻塞 SSE 推送与并发快照读取。
-                persist_bytes(cell, &bytes)?;
+                persist_bytes(cell, rev, &bytes)?;
                 persisted_revision = rev;
                 true
             } else {

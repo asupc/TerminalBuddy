@@ -33,6 +33,9 @@ export function setToken(value: string): void {
     previous.onclose = null;
     previous.close();
   }
+  if (value && callbacks.size) {
+    connectEvents();
+  }
 }
 
 // 免密快速访问：URL 带 ?token=<jwt> 时（PC 端生成的二维码 / 快捷链接携带）直接
@@ -121,7 +124,15 @@ export async function listen<T>(event: string, callback: (event: { event: string
     }
     if (!callbacks.size) {
       clearTimeout(retry);
-      const socket = eventSocket; eventSocket = null; socket?.close();
+      retryDelayMs = 1500;
+      const socket = eventSocket;
+      eventSocket = null;
+      if (socket) {
+        socket.onopen = null;
+        socket.onmessage = null;
+        socket.onclose = null;
+        socket.close();
+      }
     }
   };
 }

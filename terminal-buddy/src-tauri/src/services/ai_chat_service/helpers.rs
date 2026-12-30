@@ -87,6 +87,7 @@ fn run_acp(
                 }
             }
             if restored {
+                let _ = persist(self.cell);
                 emit_update(self.cell);
             }
         }
@@ -241,7 +242,17 @@ fn run_acp(
                 };
                 let prompt_text = wrap_first_prompt(&prompt_text, &mut envelope_pending);
                 let req_id = alloc_id();
-                write_json(stdin, acp::session_prompt_request(req_id, sid, &prompt_text, &next.images)?)?;
+                let payload = match acp::session_prompt_request(req_id, sid, &prompt_text, &next.images) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        queued_prompts.push_front(next);
+                        return Err(err);
+                    }
+                };
+                if let Err(err) = write_json(stdin, payload) {
+                    queued_prompts.push_front(next);
+                    return Err(err);
+                }
                 prompt_request = Some(req_id);
                 prompt_input_id = Some(next.request_id.clone());
                 idle_since = None;

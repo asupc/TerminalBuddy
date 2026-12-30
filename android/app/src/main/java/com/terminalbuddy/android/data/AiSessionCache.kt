@@ -150,7 +150,11 @@ class AiSessionCache(context: Context, private val store: SessionStore) {
         }
     }
 
-    private fun persist(scope: Scope, session: AiSession) {
+    private fun persist(scope: Scope, rawSession: AiSession) {
+        val session = rawSession.copy(
+            messages = rawSession.messages.filterNot { it.id.startsWith("local-") },
+            pendingInputs = rawSession.pendingInputs.filterNot { it.requestId.startsWith("local-") },
+        )
         val key = keyOf(scope, session.id)
         val previous = written[key]
         if (previous == session || (previous != null && previous.revision > session.revision)) return

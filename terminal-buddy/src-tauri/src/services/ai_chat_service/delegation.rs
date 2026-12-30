@@ -1022,25 +1022,24 @@ pub fn worktree_diff_detail(id: &str, owner: &str) -> Result<Value> {
 
 /// 将 Worktree 子会话分支一键合并回基线分支（前置校验干净与主仓库分支一致，冲突自动回滚），随后移除工作副本。
 pub fn merge_worktree_into_origin(id: &str, owner: &str) -> Result<String> {
-    struct MergeStatusGuard {
+    struct MergeLockGuard {
         cell: Arc<Cell>,
-        prev_status: String,
     }
-    impl Drop for MergeStatusGuard {
+    impl Drop for MergeLockGuard {
         fn drop(&mut self) {
-            if let Ok(mut data) = self.cell.data.lock() {
-                if data.status == "merging" {
-                    data.status = self.prev_status.clone();
-                }
-            }
+            self.cell.merging.store(false, Ordering::Release);
         }
     }
     let cell = load(id, owner)?;
-    let (wt, _merge_guard) = {
+    if cell.merging.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return Err("子会话正在合并分支中，请等待完成后再试".into());
+    }
+    let _merge_guard = MergeLockGuard { cell: Arc::clone(&cell) };
+    let wt = {
         let mut control = cell.control.lock().map_err(|_| "AI 会话状态不可用")?;
-        let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-        if matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping" | "merging") {
-            return Err("子会话仍在执行或合并中，请等待完成后再试".into());
+        let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if matches!(data.status.as_str(), "running" | "approval" | "background" | "stopping") {
+            return Err("子会话仍在执行中，请等待完成或停止后再合并分支".into());
         }
         let wt = data.worktree.clone().ok_or("该会话未启用 Worktree 隔离（或已合并移除）")?;
         // 退休常驻空闲 worker，释放其对 Worktree 目录的工作目录占用（Windows 目录占用保护）。
@@ -1048,8 +1047,7 @@ pub fn merge_worktree_into_origin(id: &str, owner: &str) -> Result<String> {
             worker.signal.stop();
             let _ = worker.tx.send(Control::Retire);
         }
-        let prev_status = std::mem::replace(&mut data.status, "merging".into());
-        (wt, MergeStatusGuard { cell: Arc::clone(&cell), prev_status })
+        wt
     };
     let wt_path = PathService::normalize_child_process_path_str(&wt.path);
     let git_out = |args: &[&str]| -> Result<std::process::Output> {
@@ -1103,7 +1101,6 @@ pub fn merge_worktree_into_origin(id: &str, owner: &str) -> Result<String> {
     let removed_note = if removed_ok { "，已清理临时工作副本" } else { "（分支已合并，但临时工作副本仍被占用未清理，可稍后手动执行 git worktree prune）" };
     {
         let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
-        if data.status == "merging" { data.status = _merge_guard.prev_status.clone(); }
         if removed_ok { data.worktree = None; }
         data.messages.push(AiMessage { tool_running: false,
             id: format!("sys-wt-merge-{}", Uuid::new_v4().simple()),

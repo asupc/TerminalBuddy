@@ -268,10 +268,22 @@ pub async fn dispatch_config_options(claims: ClaimsFromRequest, Path(id): Path<S
 
 /// ACP 会话动态配置热切换（模型、模式、推理强度等）。
 pub async fn set_config_option(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<SetAiConfigOption>) -> Result<Json<AiSession>, ApiError> {
-    blocking(move || service::set_config_option(&id, &claims.0.sub, &input.config_id, &input.value)).await
+    tokio::task::spawn_blocking(move || {
+        let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
+        super::ensure_project_scope(&session.project_path)?;
+        service::set_config_option(&id, &claims.0.sub, &input.config_id, &input.value)
+            .map(Json)
+            .map_err(service_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
 }
 pub async fn set_plan_mode(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<SetAiPlanMode>) -> Result<Json<AiSession>, ApiError> {
-    blocking(move || service::set_plan_mode(&id, &claims.0.sub, input.enabled)).await
+    tokio::task::spawn_blocking(move || {
+        let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
+        super::ensure_project_scope(&session.project_path)?;
+        service::set_plan_mode(&id, &claims.0.sub, input.enabled)
+            .map(Json)
+            .map_err(service_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
 }
 pub async fn run_command(claims: ClaimsFromRequest, Path(id): Path<String>, Json(input): Json<AiSessionCommand>) -> Result<Json<AiSession>, ApiError> {
     tokio::task::spawn_blocking(move || {
@@ -433,6 +445,9 @@ pub async fn notifications_socket(ws: WebSocketUpgrade, State(state): State<AppS
         retry_after_secs: 5,
     })?;
     let delta_mode = params.get("delta").is_some_and(|v| v == "1" || v == "true");
+    // 先订阅列表变更通道再拉取首帧快照，避免快照与订阅之间的窗口期变更丢失。
+    let mut list_changes = service::subscribe_list_changes(&owner);
+    let _ = list_changes.borrow_and_update();
     let initial = {
         let owner = owner.clone();
         blocking(move || {
@@ -453,8 +468,6 @@ pub async fn notifications_socket(ws: WebSocketUpgrade, State(state): State<AppS
                 initial.iter().map(|s| (s.id.clone(), (s.revision, s.desktop_open))).collect();
             let mut cached_sessions = initial;
             if !send_notification_frame(&mut sender, Message::Text(json!({"type":"sessions","sessions":&cached_sessions}).to_string().into())).await { return; }
-            let mut list_changes = service::subscribe_list_changes();
-            let _ = list_changes.borrow_and_update();
             // 新客户端（delta=1）每 10 秒仅发 20 字节心跳，空闲期零扫描磁盘；
             // 旧客户端仍需 sessions 帧续命（35 秒超时），放宽到 25 秒并复用缓存元数据。
             let heartbeat_interval = Duration::from_secs(if delta_mode { 10 } else { 25 });

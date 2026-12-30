@@ -85,7 +85,8 @@ private fun AiMarkdownSnapshotContent(snapshot: AiMarkdownSnapshot?, style: Text
             }
         }
     }
-    val linkStyles = remember { TextLinkStyles(style = SpanStyle(color = TbColors.Accent, textDecoration = TextDecoration.Underline)) }
+    val accent = TbColors.Accent
+    val linkStyles = remember(accent) { TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)) }
     val typography = markdownTypography(
         h1 = style.copy(fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold),
         h2 = style.copy(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold),

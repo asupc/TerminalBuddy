@@ -230,12 +230,14 @@ class AiRepository(context: Context) {
     }
 
     internal fun activate(connection: AiConnection) {
+        clearEtagsForAccount(connection.server, connection.username)
         accounts.save(connection)
         store.save(connection.server, connection.username, connection.token)
         lastSession = ""
     }
 
     fun logout() {
+        clearEtagsForAccount(store.server, store.username)
         accounts.activeId?.let(accounts::invalidate)
         sessionCache.removeAccount(store.server, store.username)
         lastSession = ""
@@ -245,6 +247,7 @@ class AiRepository(context: Context) {
     fun removeAccount(id: String) {
         val account = accounts.accounts.find { it.id == id } ?: return
         val current = accounts.activeId == id
+        clearEtagsForAccount(account.server, account.username)
         accounts.remove(id)
         if (current) store.clear()
         sessionCache.removeAccount(account.server, account.username)
@@ -323,30 +326,44 @@ class AiRepository(context: Context) {
     }
 
     suspend fun sessions(): List<AiSession> = ApiJson.decodeFromJsonElement(request("GET", listOf("ai", "sessions")))
-    private val notificationEtags = java.util.concurrent.ConcurrentHashMap<AiConnection, String>()
+    private data class EtagKey(val scope: String, val server: String, val username: String, val token: String)
+
+    private val sessionListEtags = java.util.concurrent.ConcurrentHashMap<EtagKey, String>()
+
+    private fun clearEtagsForAccount(server: String, username: String) {
+        sessionListEtags.keys.removeAll { it.server == server && it.username == username }
+    }
 
     internal fun clearNotificationEtag(connection: AiConnection) {
-        notificationEtags.remove(connection)
+        sessionListEtags.remove(EtagKey("notification", connection.server, connection.username, connection.token))
     }
+
+    private suspend fun compactSessions(scope: String, connection: AiConnection, client: OkHttpClient): List<AiSession>? {
+        val key = EtagKey(scope, connection.server, connection.username, connection.token)
+        val etag = sessionListEtags[key]
+        val (value, newEtag) = requestConditional(
+            path = listOf("ai", "sessions"),
+            server = connection.server,
+            token = connection.token,
+            client = client,
+            query = mapOf("compact" to "true"),
+            ifNoneMatch = etag,
+        )
+        if (newEtag != null) sessionListEtags[key] = newEtag
+        return value?.let { ApiJson.decodeFromJsonElement<List<AiSession>>(it) }
+    }
+
+    /** 前台首页轮询使用独立 ETag 槽位，避免与后台通知监听共用 ETag 导致 304 跳过刷新。 */
+    internal suspend fun homeSessions(connection: AiConnection): List<AiSession>? =
+        compactSessions("home", connection, http)
 
     /**
      * 后台监听固定使用对应账号的连接，切换前台账号不会改变在途请求的身份。
      * 携带 compact=true 精简大字段，并配合 ETag / 304 避免无变化时重复下载全量列表。
      * 返回 null 表示服务端返回 304 Not Modified（无任何变更）。
      */
-    internal suspend fun notificationSessions(connection: AiConnection): List<AiSession>? {
-        val etag = notificationEtags[connection]
-        val (value, newEtag) = requestConditional(
-            path = listOf("ai", "sessions"),
-            server = connection.server,
-            token = connection.token,
-            client = notificationHttp,
-            query = mapOf("compact" to "true"),
-            ifNoneMatch = etag,
-        )
-        if (newEtag != null) notificationEtags[connection] = newEtag
-        return value?.let { ApiJson.decodeFromJsonElement<List<AiSession>>(it) }
-    }
+    internal suspend fun notificationSessions(connection: AiConnection): List<AiSession>? =
+        compactSessions("notification", connection, notificationHttp)
 
     internal fun usageAnalytics(): AiUsageAnalytics {
         // 页面退出或连接变更会取消查询；在途请求仍使用打开页面时的连接。

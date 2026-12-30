@@ -253,11 +253,13 @@ internal fun AiViewModel.sendImpl() {
                     notificationSessionId = created.id
                     outgoing = outgoing?.copy(sessionId = created.id)
                     mutable.update { current ->
-                        current.copy(selected = current.selected?.copy(
-                            id = created.id,
-                            revision = maxOf(current.selected.revision, created.revision),
-                            updatedAt = maxOf(current.selected.updatedAt, created.updatedAt),
-                        ))
+                        current.copy(selected = current.selected?.let { selected ->
+                            selected.copy(
+                                id = created.id,
+                                revision = maxOf(selected.revision, created.revision),
+                                updatedAt = maxOf(selected.updatedAt, created.updatedAt),
+                            )
+                        })
                     }
                     drafts[created.id] = drafts.remove(session.id).orEmpty()
                     agentSelectionDrafts.remove(session.id)?.let { agentSelectionDrafts[created.id] = it }

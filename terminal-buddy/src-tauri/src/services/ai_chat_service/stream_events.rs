@@ -373,6 +373,8 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
     let may_carry_usage = match value["type"].as_str().unwrap_or("") {
         "assistant" => true,
         "result" => subagent_parent(value).is_none(),
+        "system" => value["parent_tool_use_id"].as_str().unwrap_or("").is_empty()
+            && matches!(value["subtype"].as_str(), Some("compact_boundary" | "status")),
         "stream_event" => matches!(
             value["event"]["type"].as_str().unwrap_or(""),
             "message_start" | "message_delta"

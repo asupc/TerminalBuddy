@@ -201,7 +201,7 @@ fn cell() -> Cell {
         "model": null, "status": "running", "messages": [], "approvals": [], "error": null,
         "updatedAt": 0, "revision": 0,
     })).unwrap();
-    Cell { data: Mutex::new(data), control: Mutex::new(None), retire_after_turn: AtomicBool::new(false), summary: Mutex::default(), emitted: Mutex::default(), emit_gate: Mutex::default(), emit_serial: Mutex::new(()), weak_self: OnceLock::new(), deleted: AtomicBool::new(false), last_access: AtomicU64::new(0), path: PathBuf::new() }
+    Cell { data: Mutex::new(data), control: Mutex::new(None), retire_after_turn: AtomicBool::new(false), merging: AtomicBool::new(false), persist_lock: Mutex::new(0), summary: Mutex::default(), emitted: Mutex::default(), emit_gate: Mutex::default(), emit_serial: Mutex::new(()), weak_self: OnceLock::new(), deleted: AtomicBool::new(false), last_access: AtomicU64::new(0), path: PathBuf::new() }
 }
 struct SavedCell(Cell);
 impl SavedCell {

@@ -304,7 +304,7 @@ pub fn delete(id: &str, owner: &str) -> Result<()> {
     if let Ok(mut changes) = session_change_registry().lock() {
         changes.remove(id);
     }
-    notify_list_changed();
+    notify_list_changed_for(owner);
     // 跨端同步：其他客户端据此关闭已删除会话的标签。
     if let Some(app) = APP.get() { let _ = app.emit("ai-session-removed", id.to_string()); }
     Ok(())
@@ -1346,13 +1346,21 @@ fn change_pending_input_with_response(cell: &Cell, request_id: &str, text: Optio
     if !cell.path.is_file() { return Err("AI 会话不存在".into()); }
     let index = data.pending_inputs.iter().position(|item| item.request_id == request_id)
         .ok_or("该消息已发送或已移出队列，请刷新会话")?;
-    let before = data.clone();
+    let prev_revision = data.revision;
+    let prev_updated_at = data.updated_at;
+    let prev_queue_paused = data.queue_paused;
+    let mut prev_text: Option<String> = None;
+    let mut removed_item: Option<PendingInput> = None;
+    let mut removed_selection = None;
+    let mut removed_delegation = None;
     match text {
-        Some(text) => data.pending_inputs[index].text = text,
+        Some(text) => {
+            prev_text = Some(std::mem::replace(&mut data.pending_inputs[index].text, text));
+        }
         None => {
-            data.pending_inputs.remove(index);
-            data.agent_selection_requests.remove(request_id);
-            data.delegation_contexts.remove(request_id);
+            removed_item = Some(data.pending_inputs.remove(index));
+            removed_selection = data.agent_selection_requests.remove(request_id);
+            removed_delegation = data.delegation_contexts.remove(request_id);
             if data.pending_inputs.is_empty() {
                 data.queue_paused = false;
             }
@@ -1360,7 +1368,23 @@ fn change_pending_input_with_response(cell: &Cell, request_id: &str, text: Optio
     }
     // 删除后仍保留 request_ids 去重记录，避免旧的发送重试令消息重新入队。
     touch(&mut data);
-    if let Err(error) = persist_data(&cell, &data) { *data = before; return Err(error); }
+    if let Err(error) = persist_data(&cell, &data) {
+        if let Some(old_text) = prev_text {
+            data.pending_inputs[index].text = old_text;
+        } else if let Some(item) = removed_item {
+            data.pending_inputs.insert(index, item);
+            if let Some(sel) = removed_selection {
+                data.agent_selection_requests.insert(request_id.to_string(), sel);
+            }
+            if let Some(del) = removed_delegation {
+                data.delegation_contexts.insert(request_id.to_string(), del);
+            }
+        }
+        data.queue_paused = prev_queue_paused;
+        data.revision = prev_revision;
+        data.updated_at = prev_updated_at;
+        return Err(error);
+    }
     Ok(response_snapshot(&data, compact))
 }
 

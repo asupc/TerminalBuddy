@@ -579,6 +579,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const pendingFramesRef = useRef<AiSessionUpdateFrame[]>([]);
   const pendingFramesOverflowRef = useRef(false);
   const sendingRef = useRef(false);
+  const sendingRequestIdRef = useRef<string | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -663,13 +664,17 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
               if (!previous || previous.id !== cleaned.id || cleaned.revision >= previous.revision) {
                 return cleaned;
               }
-              // 若 Lagged 后已收到更高 revision 的增量帧但中间缺消息，用全量快照补齐缺失历史并保留更新尾部。
+              // 若 Lagged 后已收到更高 revision 的增量帧但中间缺消息，用全量快照补齐缺失历史并保留更新尾部；
+              // 同时跳过晚于当前尾部时间戳的旧快照消息，避免把已回溯裁剪的尾部消息复活。
               const existingIds = new Set(previous.messages.map(m => m.id));
-              if (cleaned.messages.some(m => !existingIds.has(m.id))) {
+              const lastPrevAt = previous.messages[previous.messages.length - 1]?.createdAt ?? Number.POSITIVE_INFINITY;
+              const eligibleCleaned = cleaned.messages.filter(m => existingIds.has(m.id) || m.createdAt <= lastPrevAt);
+              if (eligibleCleaned.some(m => !existingIds.has(m.id))) {
                 const byId = new Map(previous.messages.map(m => [m.id, m]));
-                const merged = cleaned.messages.map(m => byId.get(m.id) ?? m);
+                const cleanedIds = new Set(eligibleCleaned.map(m => m.id));
+                const merged = eligibleCleaned.map(m => byId.get(m.id) ?? m);
                 for (const m of previous.messages) {
-                  if (!cleaned.messages.some(item => item.id === m.id)) merged.push(m);
+                  if (!cleanedIds.has(m.id)) merged.push(m);
                 }
                 return { ...previous, messages: merged };
               }
@@ -1376,16 +1381,19 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
 
   const probeConfigOptions = useCallback(async (force = false) => {
     if (activeProvider !== 'antigravity' || probingModels) return;
+    const targetSessionId = tab.sessionId;
     setProbingModels(true);
     try {
-      const snapshot = await aiSessionProbeConfigOptions(tab.sessionId, force);
-      if (snapshot.id === tab.sessionId) {
+      const snapshot = await aiSessionProbeConfigOptions(targetSessionId, force);
+      if (mountedRef.current && loadedSessionIdRef.current === targetSessionId && snapshot.id === targetSessionId) {
         setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
       }
     } catch {
       // 探测失败不打断聊天，首条消息启动 ACP 后仍会自动下发 configOptions。
     } finally {
-      setProbingModels(false);
+      if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) {
+        setProbingModels(false);
+      }
     }
   }, [activeProvider, tab.sessionId, probingModels, stripAnswered]);
 
@@ -1442,7 +1450,9 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     }
     if (bodyDraft) parts.push(bodyDraft);
     const text = parts.join('\n\n');
+    const requestId = crypto.randomUUID();
     sendingRef.current = true;
+    sendingRequestIdRef.current = requestId;
     setSending(true);
     setError(null);
     setDraft('');
@@ -1457,7 +1467,6 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     previousComposerRef.current = null;
     historyIndexRef.current = -1;
     stickToBottom.current = true;
-    const requestId = crypto.randomUUID();
     const canOptimistic = !targetHandoff && !steer && images.length === 0 && session != null && session.status === 'idle' && (session.pendingInputs?.length ?? 0) === 0;
     const optimisticSnapshot = canOptimistic ? session : null;
     if (canOptimistic) {
@@ -1510,18 +1519,26 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       }
       if (isTabStillOpen() && mountedRef.current && loadedSessionIdRef.current === tab.sessionId) {
         setError(String(reason));
-        const currentDraft = useAppStore.getState().agentDrafts[tab.key] ?? '';
-        if (!currentDraft) setDraft(draft);
-        setAgentSelections(savedAgentSelections);
-        setDraftImages(images);
-        setAttachedFiles(files);
-        setReplyTo(activeReply);
-        setEditingMessage(activeEditing);
-        previousComposerRef.current = savedPrevComposer;
+        const storeState = useAppStore.getState();
+        const currentDraft = storeState.agentDrafts[tab.key] ?? '';
+        const currentSelections = storeState.agentDraftSelections[tab.key] ?? [];
+        const currentImages = storeState.agentDraftImages[tab.key] ?? [];
+        if (!currentDraft) {
+          setDraft(draft);
+          if (currentSelections.length === 0) setAgentSelections(savedAgentSelections);
+          if (currentImages.length === 0) setDraftImages(images);
+          setAttachedFiles(prev => prev.length > 0 ? prev : files);
+          setReplyTo(prev => prev ?? activeReply);
+          setEditingMessage(prev => prev ?? activeEditing);
+          previousComposerRef.current = savedPrevComposer;
+        }
       }
     } finally {
-      sendingRef.current = false;
-      if (mountedRef.current) setSending(false);
+      if (sendingRequestIdRef.current === requestId) {
+        sendingRequestIdRef.current = null;
+        sendingRef.current = false;
+        if (mountedRef.current) setSending(false);
+      }
     }
   }, [draft, draftImages, attachedFiles, replyTo, editingMessage, sending, session, tab.sessionId, tab.key, forceInlineMention, textMentionOnly, agentSelections, setAgentSelections, dispatchTemplates, setDraft, setDraftImages, stripAnswered]);
 
@@ -1685,7 +1702,10 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       } else {
         const firstPending = sessionRef.current?.pendingInputs?.[0];
         if (firstPending) {
-          void aiSessionFlush(tab.sessionId, firstPending.requestId).catch(reason => setError(String(reason)));
+          const targetSessionId = tab.sessionId;
+          void aiSessionFlush(targetSessionId, firstPending.requestId).catch(reason => {
+            if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) setError(String(reason));
+          });
         }
       }
       return;
@@ -1852,7 +1872,10 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   const handleSteerFirstPending = useCallback(() => {
     const firstPending = sessionRef.current?.pendingInputs?.[0];
     if (firstPending) {
-      void aiSessionFlush(tab.sessionId, firstPending.requestId).catch(reason => setError(String(reason)));
+      const targetSessionId = tab.sessionId;
+      void aiSessionFlush(targetSessionId, firstPending.requestId).catch(reason => {
+        if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) setError(String(reason));
+      });
     }
   }, [tab.sessionId]);
 
@@ -2877,17 +2900,32 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         todos={session?.todos ?? EMPTY_TODOS}
         pending={pending}
         queuePaused={Boolean(session?.queuePaused)}
-        onResumeQueue={() => { void aiSessionFlush(tab.sessionId).catch(reason => setError(String(reason))); }}
+        onResumeQueue={() => {
+          const targetSessionId = tab.sessionId;
+          void aiSessionFlush(targetSessionId).catch(reason => {
+            if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) setError(String(reason));
+          });
+        }}
         onFlushAll={flushAll}
         onEditPending={editPending}
-        onFlushPending={requestId => aiSessionFlush(tab.sessionId, requestId).catch(reason => setError(String(reason)))}
-        onDeletePending={requestId => aiSessionPendingDelete(tab.sessionId, requestId)
-          .then(snapshot => {
-            if (snapshot && snapshot.id === tab.sessionId) {
-              setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
-            }
-          })
-          .catch(reason => setError(String(reason)))}
+        onFlushPending={requestId => {
+          const targetSessionId = tab.sessionId;
+          return aiSessionFlush(targetSessionId, requestId).catch(reason => {
+            if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) setError(String(reason));
+          });
+        }}
+        onDeletePending={requestId => {
+          const targetSessionId = tab.sessionId;
+          return aiSessionPendingDelete(targetSessionId, requestId)
+            .then(snapshot => {
+              if (mountedRef.current && loadedSessionIdRef.current === targetSessionId && snapshot && snapshot.id === targetSessionId) {
+                setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
+              }
+            })
+            .catch(reason => {
+              if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) setError(String(reason));
+            });
+        }}
         replyTo={replyTo}
         onJumpToReply={jumpToNode}
         onClearReply={() => setReplyTo(null)}

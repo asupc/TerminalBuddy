@@ -292,19 +292,51 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       prefixCacheRef.current = null;
       return renderSegment(source);
     }
-    // 流式长正文按已闭合的顶层段落（围栏代码块外）切分前缀并缓存 HTML，仅增量渲染末尾活跃块。
+    // 若包含引用式链接定义（如文末 `[ref]: https://...`），整段渲染以保持跨块链接解析正确。
+    if (/^[ ]{0,3}\[[^\]]+\]:/m.test(source)) {
+      prefixCacheRef.current = null;
+      return renderSegment(source);
+    }
+    // 流式长正文按 CommonMark 规则追踪围栏代码块，并仅在非列表/非引用/非缩进续行的顶层空行处切分前缀缓存。
     const envKey = `${workDir ?? ''}|${projectPath ?? ''}|${onPreviewPort ? 1 : 0}`;
-    let inFence = false;
+    let fence: { marker: '`' | '~'; len: number } | null = null;
     let splitAt = -1;
     let pos = 0;
+    const isContinuationOrCompoundStart = (offset: number): boolean => {
+      let cur = offset;
+      while (cur < source.length) {
+        const nextNl = source.indexOf('\n', cur);
+        const end = nextNl === -1 ? source.length : nextNl;
+        const line = source.slice(cur, end);
+        if (line.trim().length > 0) {
+          // 列表项、引用块或缩进续行均可能依赖前段上下文（如连续有序列表编号），不在此空行切分。
+          return /^(?: {0,3}(?:[-+*]|\d{1,9}[.)])\s| {0,3}>| {2,}\S|\t)/.test(line);
+        }
+        if (nextNl === -1) break;
+        cur = nextNl + 1;
+      }
+      return false;
+    };
     while (pos < source.length) {
       const nl = source.indexOf('\n', pos);
       const lineEnd = nl === -1 ? source.length : nl;
-      const trimmed = source.slice(pos, lineEnd).trimStart();
-      if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
-        inFence = !inFence;
-      } else if (!inFence && trimmed.length === 0 && nl !== -1) {
-        splitAt = nl + 1;
+      const line = source.slice(pos, lineEnd);
+      if (fence) {
+        const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+        if (closeMatch && closeMatch[1][0] === fence.marker && closeMatch[1].length >= fence.len) {
+          fence = null;
+        }
+      } else {
+        const openMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+        if (openMatch) {
+          const marker = openMatch[1][0] as '`' | '~';
+          // CommonMark 规定反引号围栏的 info string 不能包含反引号。
+          if (marker === '~' || !openMatch[2].includes('`')) {
+            fence = { marker, len: openMatch[1].length };
+          }
+        } else if (line.trim().length === 0 && nl !== -1 && !isContinuationOrCompoundStart(nl + 1)) {
+          splitAt = nl + 1;
+        }
       }
       if (nl === -1) break;
       pos = nl + 1;
@@ -325,6 +357,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       }
       return prefixHtml + renderSegment(tail);
     }
+    prefixCacheRef.current = null;
     return renderSegment(source);
   }, [source, streaming, workDir, projectPath, onPreviewPort]);
 

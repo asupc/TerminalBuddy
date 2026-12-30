@@ -77,20 +77,38 @@ fn replace_desktop_open(ids: Vec<String>) -> bool {
 }
 
 /// 整体替换桌面端打开集合：打开/关闭标签、启动恢复标签页都会触发一次上报。
-fn list_change_sender() -> &'static tokio::sync::watch::Sender<u64> {
-    static LIST_CHANGE_TX: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
-    LIST_CHANGE_TX.get_or_init(|| tokio::sync::watch::channel(0u64).0)
+fn list_change_senders() -> &'static Mutex<HashMap<String, tokio::sync::watch::Sender<u64>>> {
+    static LIST_CHANGE_TXS: OnceLock<Mutex<HashMap<String, tokio::sync::watch::Sender<u64>>>> = OnceLock::new();
+    LIST_CHANGE_TXS.get_or_init(|| Mutex::new(HashMap::new()))
 }
-pub(crate) fn notify_list_changed() {
-    list_change_sender().send_modify(|version| *version = version.wrapping_add(1));
+pub(crate) fn notify_list_changed_for(owner: &str) {
+    if let Ok(map) = list_change_senders().lock() {
+        if let Some(tx) = map.get(owner) {
+            tx.send_modify(|version| *version = version.wrapping_add(1));
+        }
+    }
 }
-pub fn subscribe_list_changes() -> tokio::sync::watch::Receiver<u64> {
-    list_change_sender().subscribe()
+pub(crate) fn notify_all_lists_changed() {
+    if let Ok(map) = list_change_senders().lock() {
+        for tx in map.values() {
+            tx.send_modify(|version| *version = version.wrapping_add(1));
+        }
+    }
+}
+pub fn subscribe_list_changes(owner: &str) -> tokio::sync::watch::Receiver<u64> {
+    let mut map = match list_change_senders().lock() {
+        Ok(guard) => guard,
+        Err(err) => err.into_inner(),
+    };
+    map.retain(|_, tx| tx.receiver_count() > 0);
+    map.entry(owner.to_string())
+        .or_insert_with(|| tokio::sync::watch::channel(0u64).0)
+        .subscribe()
 }
 
 pub fn set_desktop_open(ids: Vec<String>) {
     if !replace_desktop_open(ids) { return; }
-    notify_list_changed();
+    notify_all_lists_changed();
     // AppHandle::emit 同时写入 Tauri 窗口与 Web EventBus（/ws/events），远端无需轮询。
     if let Some(app) = APP.get() {
         let _ = app.emit(DESKTOP_OPEN_SESSIONS_CHANGED_EVENT, json!({ "type": "desktop-open-changed" }));
@@ -304,6 +322,8 @@ struct Cell {
     weak_self: OnceLock<Weak<Cell>>,
     deleted: AtomicBool,
     retire_after_turn: AtomicBool,
+    merging: AtomicBool,
+    persist_lock: Mutex<u64>,
     last_access: AtomicU64,
     path: PathBuf,
 }
@@ -320,6 +340,8 @@ impl Cell {
             weak_self: OnceLock::new(),
             deleted: AtomicBool::new(false),
             retire_after_turn: AtomicBool::new(false),
+            merging: AtomicBool::new(false),
+            persist_lock: Mutex::new(0),
             last_access: AtomicU64::new(now_ms_u64()),
             path,
         });
@@ -449,11 +471,12 @@ fn emit_update_now(cell: &Cell) {
     // 子代理摘要是长篇任务结果，实时帧只带预览，避免每帧几十 KB 的冗余载荷。
     metadata.trim_realtime_payload();
     let session_id = data.id.clone();
+    let session_owner = data.owner.clone();
     let session_revision = data.revision;
     drop(emitted);
     drop(data);
     notify_session_change(&session_id, session_revision);
-    notify_list_changed();
+    notify_list_changed_for(&session_owner);
     let _ = app.emit("ai-session-update", json!({"type":"update","session":metadata,"messages":changed,"removedMessageIds":removed}));
 }
 fn is_zero_u32_ref(value: &u32) -> bool {
@@ -575,21 +598,27 @@ impl<'a> From<&'a AiSession> for PersistedAiSession<'a> {
 fn serialize_persisted_session(data: &AiSession) -> Result<Vec<u8>> {
     serde_json::to_vec(&PersistedAiSession::from(data)).map_err(|e| e.to_string())
 }
-fn persist_bytes(cell: &Cell, bytes: &[u8]) -> Result<()> {
+fn persist_bytes(cell: &Cell, revision: u64, bytes: &[u8]) -> Result<()> {
+    let mut last_persisted = cell.persist_lock.lock().map_err(|_| "AI 会话状态不可用")?;
     if cell.deleted.load(Ordering::Acquire) { return Err("AI 会话不存在".into()); }
+    // 串行化落盘并按 revision 单调递增，避免释锁后慢线程旧快照覆盖新快照。
+    if *last_persisted > 0 && revision < *last_persisted {
+        return Ok(());
+    }
     atomic_write_private(&cell.path, bytes)
         .map_err(|e| format!("保存 AI 会话失败：{e}"))?;
+    *last_persisted = revision;
     invalidate_meta_cache(&cell.path);
     cell.touch_access();
     Ok(())
 }
 fn persist(cell: &Cell) -> Result<()> {
-    let bytes = {
+    let (revision, bytes) = {
         let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
         if cell.deleted.load(Ordering::Acquire) { return Err("AI 会话不存在".into()); }
-        serialize_persisted_session(&data)?
+        (data.revision, serialize_persisted_session(&data)?)
     };
-    persist_bytes(cell, &bytes)
+    persist_bytes(cell, revision, &bytes)
 }
 fn persist_if_changed(cell: &Cell, persisted_revision: &mut u64) -> Result<()> {
     let snapshot = {
@@ -602,7 +631,7 @@ fn persist_if_changed(cell: &Cell, persisted_revision: &mut u64) -> Result<()> {
         }
     };
     if let Some((revision, bytes)) = snapshot {
-        persist_bytes(cell, &bytes)?;
+        persist_bytes(cell, revision, &bytes)?;
         *persisted_revision = revision;
     }
     Ok(())
@@ -610,7 +639,7 @@ fn persist_if_changed(cell: &Cell, persisted_revision: &mut u64) -> Result<()> {
 fn persist_data(cell: &Cell, data: &AiSession) -> Result<()> {
     if cell.deleted.load(Ordering::Acquire) { return Err("AI 会话不存在".into()); }
     let bytes = serialize_persisted_session(data)?;
-    persist_bytes(cell, &bytes)
+    persist_bytes(cell, data.revision, &bytes)
 }
 fn normalize_loaded_session(data: &mut AiSession) -> (bool, bool) {
     let normalized_project_path = PathService::normalize_child_process_path_str(&data.project_path);
@@ -1056,7 +1085,7 @@ fn seed_context_window(data: &mut AiSession) {
 /// 广播必须覆盖“复用已有会话”分支：安卓从同一历史会话恢复时，服务端按线程
 /// 复用已有记录；若只在首次落盘时广播，电脑端已开着其它会话时就会漏掉标签。
 fn emit_created(data: &AiSession) {
-    notify_list_changed();
+    notify_list_changed_for(&data.owner);
     if let Some(app) = APP.get() {
         let _ = app.emit("ai-session-created", json!({"type": "created", "session": data.metadata()}));
     }
