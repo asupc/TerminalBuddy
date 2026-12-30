@@ -8,6 +8,8 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -26,6 +28,12 @@ internal sealed interface AiNotificationFrame {
     data class Snapshot(val sessions: List<AiSession>) : AiNotificationFrame
     data class Delta(val sessions: List<AiSession>, val removedIds: List<String>) : AiNotificationFrame
     data object Heartbeat : AiNotificationFrame
+}
+
+/** 后台单会话正文流消息帧：通过 Flow 串行投递到主线程，避免跨线程数据竞争。 */
+internal sealed interface AiSessionFrame {
+    data class Session(val session: AiSession) : AiSessionFrame
+    data object Heartbeat : AiSessionFrame
 }
 
 class AiRepository(context: Context) {
@@ -747,21 +755,26 @@ class AiRepository(context: Context) {
         id: String,
         connection: AiConnection,
         cachedSession: AiSession? = null,
-        onHeartbeat: (() -> Unit)? = null,
-    ) = observe(id, connection, notificationRealtime, cachedSession, onHeartbeat)
+    ) = observeFrames(id, connection, notificationRealtime, cachedSession, heartbeat = true)
 
-    private fun observe(
+    private fun observe(id: String, connection: AiConnection, client: OkHttpClient = realtime) =
+        observeFrames(id, connection, client, cachedSession = null, heartbeat = false)
+            .filterIsInstance<AiSessionFrame.Session>()
+            .map { it.session }
+            .buffer(Channel.CONFLATED)
+
+    private fun observeFrames(
         id: String,
         connection: AiConnection,
-        client: OkHttpClient = realtime,
-        cachedSession: AiSession? = null,
-        onHeartbeat: (() -> Unit)? = null,
-    ) = callbackFlow<AiSession> {
+        client: OkHttpClient,
+        cachedSession: AiSession?,
+        heartbeat: Boolean,
+    ) = callbackFlow<AiSessionFrame> {
         val afterRevision = cachedSession?.revision?.takeIf { it > 0 }
         val url = ServerAddress.aiSocket(
             connection.server, id, connection.token,
             afterRevision = afterRevision,
-            heartbeat = onHeartbeat != null,
+            heartbeat = heartbeat,
         )
         var latest: AiSession? = cachedSession
         val socket = client.newWebSocket(
@@ -773,15 +786,15 @@ class AiRepository(context: Context) {
                         when (body.text("type")) {
                             "session" -> {
                                 latest = ApiJson.decodeFromJsonElement<AiSession>(body.getValue("session"))
-                                latest?.let { trySend(it) }
+                                latest?.let { trySend(AiSessionFrame.Session(it)) }
                             }
                             "update" -> {
                                 val previous = latest ?: throw IllegalStateException("\u7f3a\u5c11\u4f1a\u8bdd\u9996\u5e27")
                                 latest = ApiJson.decodeFromJsonElement<AiSessionUpdate>(body).merge(previous)
-                                latest?.let { trySend(it) }
+                                latest?.let { trySend(AiSessionFrame.Session(it)) }
                             }
                             "unchanged", "heartbeat" -> {
-                                onHeartbeat?.invoke()
+                                trySend(AiSessionFrame.Heartbeat)
                             }
                         }
                     } catch (_: Exception) {
@@ -805,7 +818,7 @@ class AiRepository(context: Context) {
             },
         )
         awaitClose { socket.cancel() }
-    }.buffer(Channel.CONFLATED)
+    }.buffer(Channel.BUFFERED)
 
     private suspend fun request(
         method: String, path: List<String>, body: JsonElement? = null,

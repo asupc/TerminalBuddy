@@ -57,6 +57,7 @@ internal class AiTaskMonitor(
     private var polling: Job? = null
     private var lastPollSucceeded = false
     private var lastPollAt = 0L
+    private var nextPollWindow = RECEIVE_TIMEOUT
     internal var lastFrameAt = 0L
         private set
     internal var lastSyncAt = 0L
@@ -116,6 +117,7 @@ internal class AiTaskMonitor(
         lastReceived.clear()
         sessionSnapshots.clear()
         lastPollSucceeded = false
+        nextPollWindow = RECEIVE_TIMEOUT
     }
 
     /** 服务每五秒检查一次，接收停滞或协程意外退出后无需打开 Activity 即可恢复。 */
@@ -215,6 +217,8 @@ internal class AiTaskMonitor(
                         }
                     }
                 }
+                nextPollWindow = delayMillis + 15_000L
+                publishState()
                 withTimeoutOrNull(delayMillis) { refresh.receive() }
             }
         }
@@ -322,7 +326,7 @@ internal class AiTaskMonitor(
         val reconnecting = active && (networkBlocked || !aiConnected.containsAll(accounts))
         mutableState.value = AiTaskMonitorState(
             active, reconnecting, notifications.hasActiveTasks(),
-            reconnecting && !networkBlocked && lastPollSucceeded && SystemClock.elapsedRealtime() - lastPollAt < RECEIVE_TIMEOUT,
+            reconnecting && !networkBlocked && lastPollSucceeded && SystemClock.elapsedRealtime() - lastPollAt < nextPollWindow,
             networkBlocked,
         )
     }

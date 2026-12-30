@@ -52,6 +52,11 @@ pub async fn catalog(_claims: ClaimsFromRequest) -> Result<Json<AiCatalog>, ApiE
     blocking(crate::services::ai_catalog_service::catalog).await
 }
 fn sessions_etag(sessions: &[AiSession], compact: bool) -> String {
+    let mut keys: Vec<(&str, u64, bool)> = sessions
+        .iter()
+        .map(|s| (s.id.as_str(), s.revision, s.desktop_open))
+        .collect();
+    keys.sort_unstable_by_key(|(id, _, _)| *id);
     let mut hash: u64 = 0xcbf29ce484222325;
     let mix = |h: &mut u64, bytes: &[u8]| {
         for &b in bytes {
@@ -60,10 +65,10 @@ fn sessions_etag(sessions: &[AiSession], compact: bool) -> String {
         }
     };
     mix(&mut hash, if compact { b"1" } else { b"0" });
-    for s in sessions {
-        mix(&mut hash, s.id.as_bytes());
-        mix(&mut hash, &s.revision.to_le_bytes());
-        mix(&mut hash, &[u8::from(s.desktop_open)]);
+    for (id, rev, desktop_open) in keys {
+        mix(&mut hash, id.as_bytes());
+        mix(&mut hash, &rev.to_le_bytes());
+        mix(&mut hash, &[u8::from(desktop_open)]);
     }
     format!("\"{:016x}\"", hash)
 }

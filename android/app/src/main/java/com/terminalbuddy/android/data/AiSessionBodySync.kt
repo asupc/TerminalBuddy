@@ -81,19 +81,15 @@ internal class AiSessionBodySync(private val repository: AiRepository, private v
             var retries = 0
             while (isActive && !finished.isCompleted) {
                 try {
-                    val cached = repository.sessionCache.peek(repository.sessionCache.scope(target.connection), target.id)
+                    val cached = repository.sessionCache.read(repository.sessionCache.scope(target.connection), target.id)
                     repository.observeBackground(
                         id = target.id,
                         connection = target.connection,
                         cachedSession = cached,
-                        onHeartbeat = {
-                            lastFrameAt = SystemClock.elapsedRealtime()
-                            retries = 0
-                        },
-                    ).collect { session ->
+                    ).collect { frame ->
                         lastFrameAt = SystemClock.elapsedRealtime()
                         retries = 0
-                        accept(session)
+                        if (frame is AiSessionFrame.Session) accept(frame.session)
                     }
                 } catch (e: CancellationException) {
                     throw e
