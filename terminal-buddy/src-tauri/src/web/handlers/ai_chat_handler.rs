@@ -1,5 +1,5 @@
 //! 原生 AI 消息 API。复用现有 JWT 和项目范围，任务启动后立即返回。
-use axum::{extract::{Path, Query, State, ws::{Message, WebSocketUpgrade}}, response::IntoResponse, Json};
+use axum::{extract::{Path, Query, State, ws::{Message, WebSocketUpgrade}}, http::{header, HeaderMap, HeaderValue, StatusCode}, response::IntoResponse, Json};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
@@ -51,8 +51,47 @@ pub(super) fn ensure_agent_project(path: &str, agent: &str) -> Result<String, Ap
 pub async fn catalog(_claims: ClaimsFromRequest) -> Result<Json<AiCatalog>, ApiError> {
     blocking(crate::services::ai_catalog_service::catalog).await
 }
-pub async fn list(claims: ClaimsFromRequest) -> Result<Json<Vec<AiSession>>, ApiError> {
-    blocking(move || service::list(&claims.0.sub)).await
+fn sessions_etag(sessions: &[AiSession], compact: bool) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(&mut hash, if compact { b"1" } else { b"0" });
+    for s in sessions {
+        mix(&mut hash, s.id.as_bytes());
+        mix(&mut hash, &s.revision.to_le_bytes());
+        mix(&mut hash, &[u8::from(s.desktop_open)]);
+    }
+    format!("\"{:016x}\"", hash)
+}
+
+pub async fn list(
+    claims: ClaimsFromRequest,
+    Query(query): Query<SessionQuery>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    let compact = query.compact;
+    let sessions = tokio::task::spawn_blocking(move || {
+        let mut items = service::list(&claims.0.sub)?;
+        if compact {
+            for item in &mut items {
+                item.trim_notification_payload();
+            }
+        }
+        Ok::<_, String>(items)
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(service_error)?;
+    let etag = sessions_etag(&sessions, compact);
+    let etag_val = HeaderValue::from_str(&etag).unwrap_or_else(|_| HeaderValue::from_static("\"0\""));
+    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
+        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag_val)]).into_response());
+    }
+    Ok((StatusCode::OK, [(header::ETAG, etag_val)], Json(sessions)).into_response())
 }
 pub async fn create(claims: ClaimsFromRequest, Json(mut input): Json<CreateAiSession>) -> Result<Json<AiSession>, ApiError> {
     tokio::task::spawn_blocking(move || {
@@ -271,6 +310,8 @@ pub async fn socket(ws: WebSocketUpgrade, State(state): State<AppState>, Path(id
         message: "连接数已达上限，请稍后重试".to_string(),
         retry_after_secs: 5,
     })?;
+    let after_revision: Option<u64> = params.get("afterRevision").and_then(|v| v.parse().ok());
+    let send_text_heartbeat = params.get("heartbeat").is_some_and(|v| v == "1" || v == "true");
     let normalized_id = uuid::Uuid::parse_str(&id).map(|u| u.to_string()).unwrap_or(id);
     // 先订阅变化通道再取初始快照，消除快照与订阅窗口之间的丢帧竞态。
     let mut session_changes = service::subscribe_session_changes(&normalized_id);
@@ -286,11 +327,16 @@ pub async fn socket(ws: WebSocketUpgrade, State(state): State<AppState>, Path(id
                 .iter()
                 .map(|m| (m.id.clone(), service::message_fingerprint(m)))
                 .collect();
-            let first = json!({"type":"session","session":initial}).to_string();
+            // 客户端重连携带已缓存版本号且服务端无新变更时，跳过整段历史重传。
+            let first = if after_revision.is_some_and(|rev| rev >= initial.revision) {
+                json!({"type":"unchanged","revision":initial.revision}).to_string()
+            } else {
+                json!({"type":"session","session":initial}).to_string()
+            };
             if !matches!(tokio::time::timeout(AI_WS_SEND_TIMEOUT, sender.send(Message::Text(first.into()))).await, Ok(Ok(()))) { return; }
             // 服务端每次真实更新会唤醒这里，避免每 300ms 克隆完整会话做无变化轮询。
-            // 20 秒兜底检查只用于事件丢失或进程恢复，不参与正常流式更新节奏。
-            let mut fallback = tokio::time::interval(Duration::from_secs(20));
+            // 10 秒检查兼顾应用层心跳与事件丢失兜底，避免客户端误判超时触发 HTTP 补拉。
+            let mut fallback = tokio::time::interval(Duration::from_secs(if send_text_heartbeat { 10 } else { 20 }));
             fallback.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut heartbeat = tokio::time::Instant::now();
             loop {
@@ -300,8 +346,11 @@ pub async fn socket(ws: WebSocketUpgrade, State(state): State<AppState>, Path(id
                     }
                     _ = fallback.tick() => {}
                 }
-                if heartbeat.elapsed() > Duration::from_secs(10) {
+                if heartbeat.elapsed() >= Duration::from_secs(10) {
                     if !matches!(tokio::time::timeout(AI_WS_SEND_TIMEOUT, sender.send(Message::Ping(Vec::new().into()))).await, Ok(Ok(()))) { break; }
+                    if send_text_heartbeat {
+                        if !matches!(tokio::time::timeout(AI_WS_SEND_TIMEOUT, sender.send(Message::Text(r#"{"type":"heartbeat"}"#.into()))).await, Ok(Ok(()))) { break; }
+                    }
                     heartbeat = tokio::time::Instant::now();
                 }
                 // 读取 revision 与完整快照放在同一个阻塞任务中，避免“读到新版本、随后读取旧快照”
@@ -372,29 +421,75 @@ pub async fn notifications_socket(ws: WebSocketUpgrade, State(state): State<AppS
         message: "连接数已达上限，请稍后重试".to_string(),
         retry_after_secs: 5,
     })?;
-    let initial = { let owner = owner.clone(); blocking(move || service::list(&owner)).await?.0 };
+    let delta_mode = params.get("delta").is_some_and(|v| v == "1" || v == "true");
+    let initial = {
+        let owner = owner.clone();
+        blocking(move || {
+            let mut items = service::list(&owner)?;
+            for item in &mut items {
+                item.trim_notification_payload();
+            }
+            Ok(items)
+        })
+        .await?
+        .0
+    };
     Ok(ws.max_message_size(AI_WS_MAX_MESSAGE_SIZE).max_frame_size(AI_WS_MAX_MESSAGE_SIZE).on_upgrade(move |socket| async move {
         let _slot = slot;
         let (mut sender, mut receiver) = socket.split();
         let send_updates = async {
-            let mut previous: Vec<_> = initial.iter().map(|s| (s.id.clone(), s.revision, s.desktop_open)).collect();
+            let mut previous: HashMap<String, (u64, bool)> =
+                initial.iter().map(|s| (s.id.clone(), (s.revision, s.desktop_open))).collect();
             if !send_notification_frame(&mut sender, Message::Text(json!({"type":"sessions","sessions":initial}).to_string().into())).await { return; }
             let mut interval = tokio::time::interval(Duration::from_secs(1));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut heartbeat = tokio::time::Instant::now();
+            // 新客户端（delta=1）每 10 秒仅发 20 字节心跳，有变化仅发增量；
+            // 旧客户端仍需 sessions 帧续命（35 秒超时），放宽到 25 秒并已精简元数据。
+            let heartbeat_interval = Duration::from_secs(if delta_mode { 10 } else { 25 });
             loop {
                 interval.tick().await;
-                let heartbeat_due = heartbeat.elapsed() >= Duration::from_secs(10);
+                let heartbeat_due = heartbeat.elapsed() >= heartbeat_interval;
                 // 即使会话持续变化也定期 Ping，不能只发送数据而永远不确认接收端存活。
                 if heartbeat_due && !send_notification_frame(&mut sender, Message::Ping(Vec::new().into())).await { break; }
-                let current = { let owner = owner.clone(); tokio::task::spawn_blocking(move || service::list(&owner)).await };
+                let current = {
+                    let owner = owner.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let mut items = service::list(&owner)?;
+                        for item in &mut items {
+                            item.trim_notification_payload();
+                        }
+                        Ok::<_, String>(items)
+                    })
+                    .await
+                };
                 let Ok(Ok(sessions)) = current else { break; };
                 // 桌面端开关会话标签也会改变「已打开」列表，必须纳入版本比较。
-                let versions: Vec<_> = sessions.iter().map(|s| (s.id.clone(), s.revision, s.desktop_open)).collect();
-                // 保留应用层心跳，兼容旧客户端的最后接收时间与摘要补偿。
-                if versions != previous || heartbeat_due {
-                    if !send_notification_frame(&mut sender, Message::Text(json!({"type":"sessions","sessions":sessions}).to_string().into())).await { break; }
+                let versions: HashMap<String, (u64, bool)> =
+                    sessions.iter().map(|s| (s.id.clone(), (s.revision, s.desktop_open))).collect();
+                if versions != previous {
+                    let payload = if delta_mode {
+                        let changed: Vec<&AiSession> = sessions
+                            .iter()
+                            .filter(|s| previous.get(&s.id) != Some(&(s.revision, s.desktop_open)))
+                            .collect();
+                        let removed_ids: Vec<&String> = previous
+                            .keys()
+                            .filter(|id| !versions.contains_key(*id))
+                            .collect();
+                        json!({"type":"delta","sessions":changed,"removedIds":removed_ids}).to_string()
+                    } else {
+                        json!({"type":"sessions","sessions":sessions}).to_string()
+                    };
+                    if !send_notification_frame(&mut sender, Message::Text(payload.into())).await { break; }
                     previous = versions;
+                } else if heartbeat_due {
+                    let payload = if delta_mode {
+                        r#"{"type":"heartbeat"}"#.to_string()
+                    } else {
+                        json!({"type":"sessions","sessions":sessions}).to_string()
+                    };
+                    if !send_notification_frame(&mut sender, Message::Text(payload.into())).await { break; }
                 }
                 if heartbeat_due { heartbeat = tokio::time::Instant::now(); }
             }

@@ -21,6 +21,13 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** TerminalBuddy 直连；账号令牌独立加密，首页配置与已读记录按服务地址和用户名隔离。 */
+/** 账号级 AI 通知通道消息帧：支持全量首帧、增量更新与轻量心跳。 */
+internal sealed interface AiNotificationFrame {
+    data class Snapshot(val sessions: List<AiSession>) : AiNotificationFrame
+    data class Delta(val sessions: List<AiSession>, val removedIds: List<String>) : AiNotificationFrame
+    data object Heartbeat : AiNotificationFrame
+}
+
 class AiRepository(context: Context) {
     val store = SessionStore(context)
     val accounts = AiAccountStore(context, store)
@@ -308,10 +315,30 @@ class AiRepository(context: Context) {
     }
 
     suspend fun sessions(): List<AiSession> = ApiJson.decodeFromJsonElement(request("GET", listOf("ai", "sessions")))
-    /** 后台监听固定使用对应账号的连接，切换前台账号不会改变在途请求的身份。 */
-    internal suspend fun notificationSessions(connection: AiConnection): List<AiSession> =
-        ApiJson.decodeFromJsonElement(request("GET", listOf("ai", "sessions"),
-            server = connection.server, token = connection.token, client = notificationHttp))
+    private val notificationEtags = java.util.concurrent.ConcurrentHashMap<AiConnection, String>()
+
+    internal fun clearNotificationEtag(connection: AiConnection) {
+        notificationEtags.remove(connection)
+    }
+
+    /**
+     * 后台监听固定使用对应账号的连接，切换前台账号不会改变在途请求的身份。
+     * 携带 compact=true 精简大字段，并配合 ETag / 304 避免无变化时重复下载全量列表。
+     * 返回 null 表示服务端返回 304 Not Modified（无任何变更）。
+     */
+    internal suspend fun notificationSessions(connection: AiConnection): List<AiSession>? {
+        val etag = notificationEtags[connection]
+        val (value, newEtag) = requestConditional(
+            path = listOf("ai", "sessions"),
+            server = connection.server,
+            token = connection.token,
+            client = notificationHttp,
+            query = mapOf("compact" to "true"),
+            ifNoneMatch = etag,
+        )
+        if (newEtag != null) notificationEtags[connection] = newEtag
+        return value?.let { ApiJson.decodeFromJsonElement<List<AiSession>>(it) }
+    }
 
     internal fun usageAnalytics(): AiUsageAnalytics {
         // 页面退出或连接变更会取消查询；在途请求仍使用打开页面时的连接。
@@ -674,8 +701,8 @@ class AiRepository(context: Context) {
         }, server = connection.server, token = connection.token)
     }
 
-    /** 首帧、增量快照和空闲心跳均包含全部会话元数据，不传输消息正文。 */
-    internal fun observeNotificationSessions(connection: AiConnection) = callbackFlow<List<AiSession>> {
+    /** 首帧为精简会话元数据快照，后续仅传输变更增量（delta）与 20 字节空闲心跳（heartbeat）。 */
+    internal fun observeNotificationSessions(connection: AiConnection) = callbackFlow<AiNotificationFrame> {
         val socket = notificationRealtime.newWebSocket(
             Request.Builder().url(ServerAddress.aiNotificationsSocket(connection.server, connection.token))
                 .header("User-Agent", USER_AGENT).build(),
@@ -683,8 +710,19 @@ class AiRepository(context: Context) {
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     try {
                         val body = ApiJson.parseToJsonElement(text).asObject()
-                        if (body.text("type") == "sessions") {
-                            trySend(ApiJson.decodeFromJsonElement<List<AiSession>>(body.getValue("sessions")))
+                        when (body.text("type")) {
+                            "sessions" -> trySend(AiNotificationFrame.Snapshot(
+                                ApiJson.decodeFromJsonElement<List<AiSession>>(body.getValue("sessions")),
+                            ))
+                            "delta" -> trySend(AiNotificationFrame.Delta(
+                                sessions = ApiJson.decodeFromJsonElement<List<AiSession>>(
+                                    body["sessions"] ?: JsonArray(emptyList()),
+                                ),
+                                removedIds = ApiJson.decodeFromJsonElement<List<String>>(
+                                    body["removedIds"] ?: JsonArray(emptyList()),
+                                ),
+                            ))
+                            "heartbeat" -> trySend(AiNotificationFrame.Heartbeat)
                         }
                     } catch (_: Exception) {
                         close(ApiException(502, "AI 通知消息格式不正确，请更新服务端"))
@@ -703,13 +741,29 @@ class AiRepository(context: Context) {
             },
         )
         awaitClose { socket.cancel() }
-    }.buffer(Channel.CONFLATED)
+    }.buffer(Channel.BUFFERED)
 
-    internal fun observeBackground(id: String, connection: AiConnection) = observe(id, connection, notificationRealtime)
+    internal fun observeBackground(
+        id: String,
+        connection: AiConnection,
+        cachedSession: AiSession? = null,
+        onHeartbeat: (() -> Unit)? = null,
+    ) = observe(id, connection, notificationRealtime, cachedSession, onHeartbeat)
 
-    private fun observe(id: String, connection: AiConnection, client: OkHttpClient = realtime) = callbackFlow<AiSession> {
-        val url = ServerAddress.aiSocket(connection.server, id, connection.token)
-        var latest: AiSession? = null
+    private fun observe(
+        id: String,
+        connection: AiConnection,
+        client: OkHttpClient = realtime,
+        cachedSession: AiSession? = null,
+        onHeartbeat: (() -> Unit)? = null,
+    ) = callbackFlow<AiSession> {
+        val afterRevision = cachedSession?.revision?.takeIf { it > 0 }
+        val url = ServerAddress.aiSocket(
+            connection.server, id, connection.token,
+            afterRevision = afterRevision,
+            heartbeat = onHeartbeat != null,
+        )
+        var latest: AiSession? = cachedSession
         val socket = client.newWebSocket(
             Request.Builder().url(url).header("User-Agent", USER_AGENT).build(),
             object : WebSocketListener() {
@@ -717,13 +771,19 @@ class AiRepository(context: Context) {
                     try {
                         val body = ApiJson.parseToJsonElement(text).asObject()
                         when (body.text("type")) {
-                            "session" -> latest = ApiJson.decodeFromJsonElement<AiSession>(body.getValue("session"))
+                            "session" -> {
+                                latest = ApiJson.decodeFromJsonElement<AiSession>(body.getValue("session"))
+                                latest?.let { trySend(it) }
+                            }
                             "update" -> {
                                 val previous = latest ?: throw IllegalStateException("\u7f3a\u5c11\u4f1a\u8bdd\u9996\u5e27")
                                 latest = ApiJson.decodeFromJsonElement<AiSessionUpdate>(body).merge(previous)
+                                latest?.let { trySend(it) }
+                            }
+                            "unchanged", "heartbeat" -> {
+                                onHeartbeat?.invoke()
                             }
                         }
-                        latest?.let { trySend(it) }
                     } catch (_: Exception) {
                         close(ApiException(502, "AI 实时消息格式不正确，请更新服务端"))
                     }
@@ -782,6 +842,59 @@ class AiRepository(context: Context) {
                             throw ApiException(response.code, message)
                         }
                         value ?: throw ApiException(502, "AI 服务返回格式不正确，请确认地址指向 TerminalBuddy")
+                    }
+                    if (continuation.isActive) {
+                        result.fold({ continuation.resume(it) }, { continuation.resumeWithException(it) })
+                    }
+                }
+            }
+        })
+    }
+
+    private suspend fun requestConditional(
+        path: List<String>,
+        server: String,
+        token: String,
+        client: OkHttpClient,
+        query: Map<String, String> = emptyMap(),
+        ifNoneMatch: String? = null,
+    ): Pair<JsonElement?, String?> = suspendCancellableCoroutine { continuation ->
+        val request = Request.Builder()
+            .url(ServerAddress.endpoint(server, path, query))
+            .header("Accept", "application/json")
+            .header("User-Agent", USER_AGENT)
+            .apply {
+                if (token.isNotBlank()) header("Authorization", "Bearer $token")
+                if (!ifNoneMatch.isNullOrBlank()) header("If-None-Match", ifNoneMatch)
+            }
+            .get()
+            .build()
+        val call = client.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val result = runCatching {
+                        val etag = response.header("ETag")
+                        if (response.code == 304) return@runCatching Pair(null, etag)
+                        val raw = response.body?.string().orEmpty()
+                        val value = runCatching { ApiJson.parseToJsonElement(raw) }.getOrNull()
+                        if (!response.isSuccessful) {
+                            val serverMessage = value.asObject().text("message", fallback = "").trim()
+                            val message = when (response.code) {
+                                401 -> "AI 服务账号或密码错误，或登录已过期"
+                                404 -> serverMessage.ifEmpty { "服务不支持原生 AI 会话，请更新 TerminalBuddy 服务端" }
+                                429 -> "请求过于频繁，请在 ${response.header("Retry-After") ?: "几"} 秒后重试"
+                                else -> serverMessage.ifEmpty { "AI 服务请求失败（${response.code}）" }
+                            }
+                            throw ApiException(response.code, message)
+                        }
+                        val parsed = value ?: throw ApiException(502, "AI 服务返回格式不正确，请确认地址指向 TerminalBuddy")
+                        Pair(parsed, etag)
                     }
                     if (continuation.isActive) {
                         result.fold({ continuation.resume(it) }, { continuation.resumeWithException(it) })

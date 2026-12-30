@@ -31,7 +31,7 @@ class AiTaskMonitorService : Service() {
             )
             wakeLock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TerminalBuddy:AiTaskMonitor")
-                .apply { setReferenceCounted(false); acquire(TimeUnit.MINUTES.toMillis(10)) }
+                .apply { setReferenceCounted(false) }
         }.onFailure { notifications.monitorFailed(it) }.isSuccess
         if (!foregroundStarted) {
             stopSelf()
@@ -46,8 +46,10 @@ class AiTaskMonitorService : Service() {
         if (watching?.isActive != true) watching = scope.launch {
             notifications.monitorState.collect { state ->
                 if (!state.active) {
+                    releaseWakeLock()
                     stopSelf()
                 } else {
+                    updateWakeLock(state.tasksRunning)
                     runCatching {
                         getSystemService(android.app.NotificationManager::class.java).notify(
                             AiTaskNotifications.MONITOR_ID,
@@ -60,15 +62,7 @@ class AiTaskMonitorService : Service() {
         if (healthCheck?.isActive != true) healthCheck = scope.launch {
             while (isActive) {
                 notifications.refreshMonitoring()
-                delay(5_000)
-            }
-        }
-        if (keepAwake?.isActive != true) keepAwake = scope.launch {
-            while (isActive) {
-                // 空闲期间也必须接收新任务，不能等收到了 running 才唤醒接收线程。
-                // 超时锁配合续期，服务退出释放；Doze 网络访问仍需用户允许后台运行。
-                wakeLock?.acquire(TimeUnit.MINUTES.toMillis(10))
-                delay(TimeUnit.MINUTES.toMillis(9))
+                delay(15_000)
             }
         }
         return START_STICKY
@@ -84,9 +78,29 @@ class AiTaskMonitorService : Service() {
         stopSelf()
     }
 
-    override fun onDestroy() {
-        scope.cancel()
+    /** 仅在存在运行中任务时按需持有 WakeLock，空闲时释放让系统正常进入 Doze 休眠以节省电量和流量。 */
+    private fun updateWakeLock(needAwake: Boolean) {
+        if (needAwake) {
+            if (keepAwake?.isActive != true) keepAwake = scope.launch {
+                while (isActive) {
+                    wakeLock?.acquire(TimeUnit.MINUTES.toMillis(10))
+                    delay(TimeUnit.MINUTES.toMillis(9))
+                }
+            }
+        } else {
+            releaseWakeLock()
+        }
+    }
+
+    private fun releaseWakeLock() {
+        keepAwake?.cancel()
+        keepAwake = null
         wakeLock?.let { if (it.isHeld) it.release() }
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        scope.cancel()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         notifications.monitorStopped()
         super.onDestroy()

@@ -26,9 +26,9 @@ internal suspend fun syncTaskNotifications(application: TerminalBuddyApplication
                     val knownIds = notifications.knownSessionIds(id)
                     async {
                         try {
-                            // AI 正文请求不设超时；摘要同步单独设限，网络断开后仍能重试。
+                            // AI 正文请求不设超时；摘要同步单独设限，304 未变更时跳过重复处理。
                             val sessions = withTimeout(25_000) { repository.notificationSessions(connection) }
-                            if (repository.accounts.connection(id) == connection) {
+                            if (sessions != null && repository.accounts.connection(id) == connection) {
                                 notifications.observe(id, sessions, completeList = true, knownBeforeRequest = knownIds)
                             }
                             // 服务端通知连接断开时用 REST 补拉待决策；旧服务端没有该接口时忽略。

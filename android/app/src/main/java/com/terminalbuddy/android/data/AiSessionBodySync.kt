@@ -81,7 +81,16 @@ internal class AiSessionBodySync(private val repository: AiRepository, private v
             var retries = 0
             while (isActive && !finished.isCompleted) {
                 try {
-                    repository.observeBackground(target.id, target.connection).collect { session ->
+                    val cached = repository.sessionCache.peek(repository.sessionCache.scope(target.connection), target.id)
+                    repository.observeBackground(
+                        id = target.id,
+                        connection = target.connection,
+                        cachedSession = cached,
+                        onHeartbeat = {
+                            lastFrameAt = SystemClock.elapsedRealtime()
+                            retries = 0
+                        },
+                    ).collect { session ->
                         lastFrameAt = SystemClock.elapsedRealtime()
                         retries = 0
                         accept(session)
@@ -91,25 +100,36 @@ internal class AiSessionBodySync(private val repository: AiRepository, private v
                 } catch (e: Exception) {
                     if (unavailable(e)) return@launch
                 }
-                delay(500L shl retries.coerceAtMost(4))
-                retries = (retries + 1).coerceAtMost(4)
+                delay((1_000L shl retries.coerceAtMost(5)).coerceAtMost(30_000L))
+                retries = (retries + 1).coerceAtMost(5)
             }
         }
         launch {
-            // 给实时首帧一次机会；代理拦截 WS 时仍能补拉，不必等到回到聊天页。
-            delay(1_000)
+            // 给实时首帧一次机会；仅在 WS 长时间无帧（>35秒）时低频退避补拉，避免高频下载历史全文。
+            delay(2_000)
+            var fallbackBackoff = 0
             while (isActive && !finished.isCompleted) {
-                if (lastFrameAt == 0L || SystemClock.elapsedRealtime() - lastFrameAt >= 15_000) {
+                val silent = lastFrameAt == 0L || SystemClock.elapsedRealtime() - lastFrameAt >= 35_000L
+                if (silent) {
                     try {
                         val session = withTimeoutOrNull(25_000) { repository.backgroundSession(target.id, target.connection, revisions[target] ?: 0L) }
-                        if (session != null) accept(session)
+                        if (session != null) {
+                            accept(session)
+                            fallbackBackoff = 0
+                        } else {
+                            fallbackBackoff = (fallbackBackoff + 1).coerceAtMost(3)
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         if (unavailable(e)) return@launch
+                        fallbackBackoff = (fallbackBackoff + 1).coerceAtMost(3)
                     }
+                    delay((15_000L shl fallbackBackoff).coerceAtMost(60_000L))
+                } else {
+                    fallbackBackoff = 0
+                    delay(10_000L)
                 }
-                delay(3_000)
             }
         }
         try {

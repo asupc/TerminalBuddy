@@ -15,7 +15,6 @@ use tokio::sync::watch;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::timeout::TimeoutLayer;
 
-#[cfg(all(not(debug_assertions), feature = "desktop"))]
 use axum::response::IntoResponse;
 
 use crate::web::auth::HasJwtSecret;
@@ -58,6 +57,70 @@ impl HasJwtSecret for AppState {
     }
 }
 
+
+/// 对超过 1KB 的 JSON 响应自动启用 Gzip 压缩（仅当客户端声明支持 Accept-Encoding: gzip），
+/// 跳过 WebSocket 升级、已压缩响应与非 JSON 内容，可将 REST 流量降低 80%-90%。
+async fn gzip_json_middleware(
+    req: Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::body::Body;
+    use axum::http::header;
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+
+    let accepts_gzip = req
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
+    let resp = next.run(req).await;
+    if !accepts_gzip {
+        return resp;
+    }
+    let status = resp.status();
+    if status == StatusCode::SWITCHING_PROTOCOLS
+        || status == StatusCode::NO_CONTENT
+        || status == StatusCode::NOT_MODIFIED
+        || resp.headers().contains_key(header::CONTENT_ENCODING)
+    {
+        return resp;
+    }
+    let is_json = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with("application/json"));
+    if !is_json {
+        return resp;
+    }
+    let (mut parts, body) = resp.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024 * 1024).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if bytes.len() < 1024 {
+        return axum::response::Response::from_parts(parts, Body::from(bytes));
+    }
+    let mut encoder = GzEncoder::new(Vec::with_capacity(bytes.len() / 4), Compression::fast());
+    if encoder.write_all(&bytes).is_err() {
+        return axum::response::Response::from_parts(parts, Body::from(bytes));
+    }
+    let Ok(compressed) = encoder.finish() else {
+        return axum::response::Response::from_parts(parts, Body::from(bytes));
+    };
+    if compressed.len() >= bytes.len() {
+        return axum::response::Response::from_parts(parts, Body::from(bytes));
+    }
+    parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    parts.headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    if let Ok(len) = HeaderValue::from_str(&compressed.len().to_string()) {
+        parts.headers.insert(header::CONTENT_LENGTH, len);
+    } else {
+        parts.headers.remove(header::CONTENT_LENGTH);
+    }
+    axum::response::Response::from_parts(parts, Body::from(compressed))
+}
+
 pub fn build_router(state: AppState) -> Router {
     // AI 会话的长文本和历史记录不设正文大小、请求处理时长或实时连接配额。
     let ai_router = Router::new()
@@ -88,6 +151,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/ai/sessions/{id}/approvals", post(handlers::ai_chat_handler::answer))
         .route("/ws/ai", get(handlers::ai_chat_handler::notifications_socket))
         .route("/ws/ai/{id}", get(handlers::ai_chat_handler::socket))
+        .layer(axum::middleware::from_fn(gzip_json_middleware))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024));
     // 浏览器文件下载：大文件 / 大目录 ZIP 的响应头准备可能超过普通 API 的
     // 30 秒请求超时，且流式响应体不应受该超时约束；与 AI 路由一样在超时层之后合并。
@@ -318,6 +382,7 @@ pub fn build_router(state: AppState) -> Router {
 
     router
         // 普通 API 继续使用请求保护，AI 与文件传输路由在应用这些中间件后合并。
+        .layer(axum::middleware::from_fn(gzip_json_middleware))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,

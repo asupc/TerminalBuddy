@@ -506,6 +506,18 @@ impl AiSession {
         }
     }
 
+    /// 剥离账号级通知与精简列表不需要的大字段，仅保留任务提醒与列表展示所需元数据，
+    /// 避免后台长连接和轮询在夜间待机时消耗大量流量。
+    pub fn trim_notification_payload(&mut self) {
+        self.slash_catalog = None;
+        self.config_options.clear();
+        self.todos.clear();
+        self.agents.clear();
+        self.thinking = None;
+        self.prompt_suggestion = None;
+        self.pending_inputs.clear();
+    }
+
     /// 通知连接只读取元数据，不复制或传输整段对话历史。
     pub fn metadata(&self) -> Self {
         Self {

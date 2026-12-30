@@ -30,7 +30,8 @@ object ServerAddress {
     fun aiNotificationsSocket(server: String, token: String): HttpUrl =
         normalize(server).toHttpUrlOrNull()!!.newBuilder()
             .addPathSegment("ws").addPathSegment("ai")
-            .addQueryParameter("token", token).build()
+            .addQueryParameter("token", token)
+            .addQueryParameter("delta", "1").build()
 
     /** 服务端任务通知：完成 / 失败与待决策事件，独立于 AI 会话通知。 */
     fun serverNotificationsSocket(server: String, token: String): HttpUrl =
@@ -38,11 +39,22 @@ object ServerAddress {
             .addPathSegment("ws").addPathSegment("notifications")
             .addQueryParameter("token", token).build()
 
-    /** 原生 AI 实时通道：`/ws/ai/{id}?token=...`。 */
-    fun aiSocket(server: String, sessionId: String, token: String): HttpUrl =
+    /** 原生 AI 实时通道：`/ws/ai/{id}?token=...`（支持按 afterRevision 跳过未变更全文重传）。 */
+    fun aiSocket(
+        server: String,
+        sessionId: String,
+        token: String,
+        afterRevision: Long? = null,
+        heartbeat: Boolean = false,
+    ): HttpUrl =
         normalize(server).toHttpUrlOrNull()!!.newBuilder()
             .addPathSegment("ws").addPathSegment("ai").addPathSegment(sessionId)
-            .addQueryParameter("token", token).build()
+            .addQueryParameter("token", token)
+            .apply {
+                if (afterRevision != null && afterRevision > 0) addQueryParameter("afterRevision", afterRevision.toString())
+                if (heartbeat) addQueryParameter("heartbeat", "1")
+            }
+            .build()
 
     /** 与网页端共用终端回放、尺寸接管和输入协议，保留反向代理子路径。 */
     fun terminalSocket(server: String, terminalId: String, token: String): HttpUrl =

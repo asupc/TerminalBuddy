@@ -13,6 +13,7 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.terminalbuddy.android.TerminalBuddyApplication
 import com.terminalbuddy.android.data.AiConnection
+import com.terminalbuddy.android.data.AiNotificationFrame
 import com.terminalbuddy.android.data.AiRepository
 import com.terminalbuddy.android.data.AiSession
 import com.terminalbuddy.android.data.AiSessionBodySync
@@ -49,6 +50,7 @@ internal class AiTaskMonitor(
     private val connected = mutableSetOf<Subscription>()
     private val unsupported = mutableSetOf<Subscription>()
     private val lastReceived = mutableMapOf<Subscription, Long>()
+    private val sessionSnapshots = mutableMapOf<String, LinkedHashMap<String, AiSession>>()
     private val mutableState = MutableStateFlow(AiTaskMonitorState())
     val state = mutableState.asStateFlow()
     val running get() = mutableState.value.active
@@ -112,6 +114,7 @@ internal class AiTaskMonitor(
         connected.clear()
         unsupported.clear()
         lastReceived.clear()
+        sessionSnapshots.clear()
         lastPollSucceeded = false
     }
 
@@ -169,6 +172,7 @@ internal class AiTaskMonitor(
         }.isSuccess
         if (polling?.isActive != true) polling = scope.launch {
             var failures = 0
+            var fallbackTicks = 0
             while (isActive) {
                 val previousSuccess = lastPollSucceeded
                 lastPollSucceeded = try {
@@ -187,12 +191,30 @@ internal class AiTaskMonitor(
                 if (!running) break
                 failures = if (lastPollSucceeded) 0 else (failures + 1).coerceAtMost(4)
                 publishState()
-                // 实时连接健康时降低补偿频率；断线时才使用三秒轮询，避免长期后台高频请求。
+                // 实时连接健康时仅每 10 分钟低频兜底（配合 ETag/304 几乎零流量）；
+                // 断线时按是否运行任务采用退避轮询，避免夜间持续每 3 秒全量拉取。
                 val realtimeHealthy = notifications.monitoredAccounts().all { account ->
                     connected.any { it.accountId == account && it.kind == SubscriptionKind.AiSessions }
                 }
-                val delayMillis = if (lastPollSucceeded) { if (realtimeHealthy) 30_000L else 3_000L }
-                    else (3_000L shl failures).coerceAtMost(30_000)
+                val delayMillis = when {
+                    !lastPollSucceeded -> {
+                        fallbackTicks = 0
+                        (10_000L shl failures).coerceAtMost(120_000L)
+                    }
+                    realtimeHealthy -> {
+                        fallbackTicks = 0
+                        600_000L
+                    }
+                    else -> {
+                        val step = fallbackTicks
+                        fallbackTicks = (fallbackTicks + 1).coerceAtMost(3)
+                        if (notifications.hasActiveTasks()) {
+                            (10_000L + step * 5_000L).coerceAtMost(30_000L)
+                        } else {
+                            (15_000L shl step).coerceAtMost(120_000L)
+                        }
+                    }
+                }
                 withTimeoutOrNull(delayMillis) { refresh.receive() }
             }
         }
@@ -211,12 +233,26 @@ internal class AiTaskMonitor(
                 lastReceived[subscription] = SystemClock.elapsedRealtime()
                 when (subscription.kind) {
                     SubscriptionKind.AiSessions -> repository.observeNotificationSessions(subscription.connection)
-                        .collect { sessions ->
+                        .collect { frame ->
                             if (repository.accounts.connection(subscription.accountId) != subscription.connection) return@collect
                             received(subscription)
                             retries = 0
-                            // 删除由 REST 的请求前基线处理，避免删除刚在手机上发送的新任务。
-                            notifications.observe(subscription.accountId, sessions, accountSnapshot = true)
+                            when (frame) {
+                                is AiNotificationFrame.Snapshot -> {
+                                    val map = LinkedHashMap<String, AiSession>(frame.sessions.size)
+                                    frame.sessions.forEach { map[it.id] = it }
+                                    sessionSnapshots[subscription.accountId] = map
+                                    // 删除由 REST 的请求前基线处理，避免删除刚在手机上发送的新任务。
+                                    notifications.observe(subscription.accountId, frame.sessions, accountSnapshot = true)
+                                }
+                                is AiNotificationFrame.Delta -> {
+                                    val map = sessionSnapshots.getOrPut(subscription.accountId) { LinkedHashMap() }
+                                    frame.removedIds.forEach { map.remove(it) }
+                                    frame.sessions.forEach { map[it.id] = it }
+                                    notifications.observe(subscription.accountId, map.values.toList(), accountSnapshot = true)
+                                }
+                                AiNotificationFrame.Heartbeat -> Unit
+                            }
                         }
                     SubscriptionKind.ServerNotifications -> repository.observeServerNotifications(subscription.connection)
                         .collect { frame ->
@@ -261,8 +297,9 @@ internal class AiTaskMonitor(
                 }
             }
             refresh.trySend(Unit)
-            delay(500L shl retries.coerceAtMost(4))
-            retries = (retries + 1).coerceAtMost(4)
+            val maxDelay = if (notifications.hasActiveTasks()) 16_000L else 60_000L
+            delay((1_000L shl retries.coerceAtMost(6)).coerceAtMost(maxDelay))
+            retries = (retries + 1).coerceAtMost(6)
         }
     }
 
