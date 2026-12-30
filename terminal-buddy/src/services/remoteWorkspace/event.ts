@@ -60,7 +60,9 @@ export async function listen<T>(event: string, callback: (event: { event: string
   connect();
   return () => {
     callbacks?.delete(erased);
-    if (callbacks?.size === 0) listeners.delete(event);
+    if (callbacks && callbacks.size === 0 && listeners.get(event) === callbacks) {
+      listeners.delete(event);
+    }
     if (listeners.size === 0) {
       clearTimeout(retry);
       retryDelayMs = 1500;

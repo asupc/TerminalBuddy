@@ -649,6 +649,10 @@ class AiRepository(context: Context) {
      */
     fun observe(id: String) = observe(id, AiConnection(store.server, store.username, store.token))
 
+    /** 前台单会话实时流：支持携带本地缓存版本（afterRevision）跳过未变更全文重传，并接收文本心跳。 */
+    internal fun observeForeground(id: String, cachedSession: AiSession? = null) =
+        observeFrames(id, AiConnection(store.server, store.username, store.token), realtime, cachedSession, heartbeat = true)
+
     /** 服务端任务通知：首帧为待决策快照，之后是完成 / 失败 / 决策事件与心跳。 */
     internal fun observeServerNotifications(connection: AiConnection) = callbackFlow<ServerNotificationFrame> {
         val socket = notificationRealtime.newWebSocket(

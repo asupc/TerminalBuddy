@@ -77,8 +77,20 @@ fn replace_desktop_open(ids: Vec<String>) -> bool {
 }
 
 /// 整体替换桌面端打开集合：打开/关闭标签、启动恢复标签页都会触发一次上报。
+fn list_change_sender() -> &'static tokio::sync::watch::Sender<u64> {
+    static LIST_CHANGE_TX: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
+    LIST_CHANGE_TX.get_or_init(|| tokio::sync::watch::channel(0u64).0)
+}
+pub(crate) fn notify_list_changed() {
+    list_change_sender().send_modify(|version| *version = version.wrapping_add(1));
+}
+pub fn subscribe_list_changes() -> tokio::sync::watch::Receiver<u64> {
+    list_change_sender().subscribe()
+}
+
 pub fn set_desktop_open(ids: Vec<String>) {
     if !replace_desktop_open(ids) { return; }
+    notify_list_changed();
     // AppHandle::emit 同时写入 Tauri 窗口与 Web EventBus（/ws/events），远端无需轮询。
     if let Some(app) = APP.get() {
         let _ = app.emit(DESKTOP_OPEN_SESSIONS_CHANGED_EVENT, json!({ "type": "desktop-open-changed" }));
@@ -141,13 +153,22 @@ pub(crate) type MessageFingerprint = (u64, usize, bool, bool);
 
 pub(crate) fn message_fingerprint(message: &AiMessage) -> MessageFingerprint {
     let mut hasher = DefaultHasher::new();
+    message.role.hash(&mut hasher);
+    message.created_at.hash(&mut hasher);
     message.text.hash(&mut hasher);
     message.subagent.hash(&mut hasher);
     message.subagent_key.hash(&mut hasher);
     message.todo.hash(&mut hasher);
     message.tool_running.hash(&mut hasher);
     message.skill_name.hash(&mut hasher);
+    message.model_switch.hash(&mut hasher);
     message.agent_provider.hash(&mut hasher);
+    message.images.len().hash(&mut hasher);
+    for img in &message.images {
+        img.path.hash(&mut hasher);
+        img.media_type.hash(&mut hasher);
+        img.name.hash(&mut hasher);
+    }
     if let Some(notice) = &message.system_notice {
         notice.kind.hash(&mut hasher);
         notice.title.hash(&mut hasher);
@@ -172,7 +193,7 @@ pub(crate) fn message_delta(
         }
     }
     let mut removed = Vec::new();
-    if previous.len() != messages.len() {
+    if previous.len() != messages.len() || !changed.is_empty() {
         let alive: HashSet<&str> = messages.iter().map(|message| message.id.as_str()).collect();
         previous.retain(|id, _| {
             if alive.contains(id.as_str()) { true }
@@ -432,6 +453,7 @@ fn emit_update_now(cell: &Cell) {
     drop(emitted);
     drop(data);
     notify_session_change(&session_id, session_revision);
+    notify_list_changed();
     let _ = app.emit("ai-session-update", json!({"type":"update","session":metadata,"messages":changed,"removedMessageIds":removed}));
 }
 fn is_zero_u32_ref(value: &u32) -> bool {
@@ -1034,6 +1056,7 @@ fn seed_context_window(data: &mut AiSession) {
 /// 广播必须覆盖“复用已有会话”分支：安卓从同一历史会话恢复时，服务端按线程
 /// 复用已有记录；若只在首次落盘时广播，电脑端已开着其它会话时就会漏掉标签。
 fn emit_created(data: &AiSession) {
+    notify_list_changed();
     if let Some(app) = APP.get() {
         let _ = app.emit("ai-session-created", json!({"type": "created", "session": data.metadata()}));
     }
@@ -1043,7 +1066,12 @@ fn save_new_session(mut data: AiSession) -> Result<AiSession> {
     seed_context_window(&mut data);
     let cell = Cell::new(data.clone(), directory()?.join(format!("{}.json", data.id)));
     persist(&cell)?;
-    registry().lock().map_err(|_| "AI 会话状态不可用")?.insert(cell.path.clone(), cell);
+    {
+        let mut reg = registry().lock().map_err(|_| "AI 会话状态不可用")?;
+        let path = cell.path.clone();
+        reg.insert(path.clone(), cell);
+        evict_idle_registry_entries(&mut reg, &path);
+    }
     // 新建会话即时广播：桌面端据此补开聊天标签（不抢焦点），
     // 与终端会话的 `terminal-created` 对齐。手机 App 建会话时桌面端也能看到。
     emit_created(&data);

@@ -116,7 +116,9 @@ export async function listen<T>(event: string, callback: (event: { event: string
   connectEvents();
   return () => {
     listeners?.delete(erased);
-    if (!listeners?.size) callbacks.delete(event);
+    if (listeners && listeners.size === 0 && callbacks.get(event) === listeners) {
+      callbacks.delete(event);
+    }
     if (!callbacks.size) {
       clearTimeout(retry);
       const socket = eventSocket; eventSocket = null; socket?.close();

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { AlignLeft, AlignRight, Bell, BellOff, Bot, Command, Compass, TerminalSquare, Download, Eraser, GitBranch, Minimize2, MoveHorizontal, Globe, Type } from 'lucide-react';
 import { convertFileSrc } from '../../services/remoteWorkspace/core';
 import { AgentIcon } from './AgentIcon';
+import { adoptAiSessionSnapshot as adoptSessionSnapshot, mergeAiSessionUpdate as mergeSession } from '../../utils/aiSessionMerge';
 import { ChatNodeRail, type ChatNode } from './ChatNodeRail';
 import {
   AI_SESSION_REMOVED_EVENT,
@@ -130,43 +131,7 @@ const EMPTY_APPROVALS: AiSession['approvals'] = [];
 const EMPTY_TODOS: NonNullable<AiSession['todos']> = [];
 const EMPTY_AGENTS: NonNullable<AiSession['agents']> = [];
 
-/** Adopt a full response only if it still belongs to the active session and is not stale. */
-function adoptSessionSnapshot(previous: AiSession | null, snapshot: AiSession): AiSession {
-  if (previous && (previous.id !== snapshot.id || previous.revision > snapshot.revision)) return previous;
-  return snapshot;
-}
 
-/** 增量帧合并：流式期间的帧几乎只更新/追加尾部消息，先在尾部小窗口内定位，
- * 命中不到再退回全量索引 Map，避免每帧 O(n) 重建 Map（审查 V-17）。 */
-const MERGE_TAIL_SCAN = 8;
-function mergeSession(previous: AiSession | null, frame: AiSessionUpdateFrame): AiSession {
-  if (!previous || frame.session.revision >= previous.revision) {
-    if (!previous) return { ...frame.session, messages: [...frame.messages] };
-    const removed = new Set(frame.removedMessageIds ?? []);
-    const messages = removed.size > 0
-      ? previous.messages.filter(message => !removed.has(message.id))
-      : previous.messages.slice();
-    let indexMap: Map<string, number> | null = null;
-    for (const message of frame.messages) {
-      let at: number | undefined;
-      for (let k = 1; k <= MERGE_TAIL_SCAN; k++) {
-        const position = messages.length - k;
-        if (position >= 0 && messages[position].id === message.id) { at = position; break; }
-      }
-      if (at == null) {
-        indexMap ??= new Map(messages.map((item, position) => [item.id, position]));
-        at = indexMap.get(message.id);
-      }
-      if (at != null) messages[at] = message;
-      else {
-        indexMap?.set(message.id, messages.length);
-        messages.push(message);
-      }
-    }
-    return { ...frame.session, messages };
-  }
-  return previous;
-}
 
 /**
  * 斜杠命令清单缓存：新会话要等第一次发送启动 CLI 后才有 system/init，
@@ -1533,17 +1498,20 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       if (optimisticSnapshot && mountedRef.current && loadedSessionIdRef.current === tab.sessionId) {
         setSession(previous => {
           if (!previous || previous.id !== tab.sessionId) return previous;
+          // 若实时流已推回更高版本号（消息已落盘），绝不误删真实消息。
+          if (previous.revision > optimisticSnapshot.revision) return previous;
           const messages = previous.messages.filter(m => m.id !== requestId);
           return {
             ...previous,
-            status: previous.revision === optimisticSnapshot.revision ? optimisticSnapshot.status : previous.status,
+            status: optimisticSnapshot.status,
             messages,
           };
         });
       }
-      if (isTabStillOpen()) {
+      if (isTabStillOpen() && mountedRef.current && loadedSessionIdRef.current === tab.sessionId) {
         setError(String(reason));
-        setDraft(rawText);
+        const currentDraft = useAppStore.getState().agentDrafts[tab.key] ?? '';
+        if (!currentDraft) setDraft(draft);
         setAgentSelections(savedAgentSelections);
         setDraftImages(images);
         setAttachedFiles(files);
@@ -1558,21 +1526,30 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   }, [draft, draftImages, attachedFiles, replyTo, editingMessage, sending, session, tab.sessionId, tab.key, forceInlineMention, textMentionOnly, agentSelections, setAgentSelections, dispatchTemplates, setDraft, setDraftImages, stripAnswered]);
 
   const flushAll = useCallback(() => {
-    void aiSessionFlushAll(tab.sessionId)
-      .then(snapshot => setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot))))
-      .catch(reason => setError(String(reason)));
+    const targetSessionId = tab.sessionId;
+    void aiSessionFlushAll(targetSessionId)
+      .then(snapshot => {
+        if (!mountedRef.current || loadedSessionIdRef.current !== targetSessionId) return;
+        setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
+      })
+      .catch(reason => {
+        if (!mountedRef.current || loadedSessionIdRef.current !== targetSessionId) return;
+        setError(String(reason));
+      });
   }, [tab.sessionId, stripAnswered]);
 
   const answer = useCallback(async (approval: AnswerAiApproval): Promise<boolean> => {
+    const targetSessionId = tab.sessionId;
     try {
-      await aiSessionAnswer(tab.sessionId, approval);
+      await aiSessionAnswer(targetSessionId, approval);
+      if (!mountedRef.current || loadedSessionIdRef.current !== targetSessionId) return true;
       answeredApprovalsRef.current.add(approval.approvalId);
-      setSession(previous => previous
+      setSession(previous => previous && previous.id === targetSessionId
         ? { ...previous, approvals: previous.approvals.filter(item => item.id !== approval.approvalId) }
         : previous);
       return true;
     } catch (reason) {
-      setError(String(reason));
+      if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) setError(String(reason));
       return false;
     }
   }, [tab.sessionId]);
@@ -1580,40 +1557,47 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
   // 编辑排队消息：只改队列里的文本，不影响已在执行的本回合。
   // 返回布尔值而不是抛错——失败提示显示在那一行里，不把整页错误条拉出来。
   const editPending = useCallback(async (requestId: string, text: string): Promise<boolean> => {
+    const targetSessionId = tab.sessionId;
     try {
-      const snapshot = await aiSessionPendingUpdate(tab.sessionId, requestId, text);
-      setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
+      const snapshot = await aiSessionPendingUpdate(targetSessionId, requestId, text);
+      if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) {
+        setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
+      }
       return true;
     } catch (reason) {
-      setError(String(reason));
+      if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) setError(String(reason));
       return false;
     }
   }, [tab.sessionId, stripAnswered]);
 
   // 空闲时切换供应商与模型：后端结束常驻进程并写入切换分段，下一条消息以新配置 --resume 续接。
   const setConfigOption = useCallback(async (configId: string, value: string) => {
+    const targetSessionId = tab.sessionId;
     setError(null);
     try {
-      const snapshot = await aiSessionSetConfigOption(tab.sessionId, configId, value);
+      const snapshot = await aiSessionSetConfigOption(targetSessionId, configId, value);
+      if (!mountedRef.current || loadedSessionIdRef.current !== targetSessionId) return;
       setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
       if (snapshot.status !== 'idle' || (snapshot.pendingInputs?.length ?? 0) > 0) {
         useAppStore.getState().showToast('已更新配置，将在下一次发送消息时生效');
       }
     } catch (reason) {
-      setError(String(reason));
+      if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) setError(String(reason));
     }
   }, [tab.sessionId, stripAnswered]);
 
   const switchModel = useCallback(async (providerId: string, model: string) => {
+    const targetSessionId = tab.sessionId;
     setError(null);
     try {
-      const snapshot = await aiSessionSwitchModel(tab.sessionId, providerId, model);
+      const snapshot = await aiSessionSwitchModel(targetSessionId, providerId, model);
+      if (!mountedRef.current || loadedSessionIdRef.current !== targetSessionId) return;
       setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
       if (snapshot.status !== 'idle' || (snapshot.pendingInputs?.length ?? 0) > 0) {
         useAppStore.getState().showToast('已切换模型，将在下一次发送消息时生效');
       }
     } catch (reason) {
-      setError(String(reason));
+      if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) setError(String(reason));
     }
   }, [tab.sessionId, stripAnswered]);
 
@@ -2166,12 +2150,14 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
 
   const changePermissionMode = useCallback(async (mode: 'default' | 'acceptEdits' | 'bypassPermissions' | 'auto' | null) => {
     if (!session) return;
+    const targetSessionId = tab.sessionId;
     setError(null);
     try {
-      const updated = await aiSessionSetPermissionMode(tab.sessionId, mode);
+      const updated = await aiSessionSetPermissionMode(targetSessionId, mode);
+      if (!mountedRef.current || loadedSessionIdRef.current !== targetSessionId) return;
       setSession(previous => adoptSessionSnapshot(previous, stripAnswered(updated)));
     } catch (reason) {
-      setError(String(reason));
+      if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) setError(String(reason));
     }
   }, [session, stripAnswered, tab.sessionId]);
 
@@ -2181,9 +2167,11 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     model: string,
   ) => {
     if (!session) return;
+    const targetSessionId = tab.sessionId;
     setError(null);
     try {
-      const updated = await aiSessionHandoff(tab.sessionId, targetAgent, providerId, model);
+      const updated = await aiSessionHandoff(targetSessionId, targetAgent, providerId, model);
+      if (!mountedRef.current || loadedSessionIdRef.current !== targetSessionId) return;
       setSession(previous => adoptSessionSnapshot(previous, stripAnswered(updated)));
       useAppStore.getState().updateAgentTab(tab.key, {
         provider: updated.provider,
@@ -2191,7 +2179,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       });
       useAppStore.getState().showToast(`已跨引擎交接至 ${updated.provider.toUpperCase()}`, 'success');
     } catch (reason) {
-      setError(String(reason));
+      if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) setError(String(reason));
       useAppStore.getState().showToast(`跨引擎交接失败：${String(reason)}`, 'error');
     }
   }, [session, stripAnswered, tab.key, tab.sessionId]);
@@ -2207,11 +2195,13 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
 
   const togglePlanMode = useCallback(async () => {
     if (!session) return;
+    const targetSessionId = tab.sessionId;
     try {
-      const updated = await aiSessionSetPlanMode(tab.sessionId, !session.planMode);
+      const updated = await aiSessionSetPlanMode(targetSessionId, !session.planMode);
+      if (!mountedRef.current || loadedSessionIdRef.current !== targetSessionId) return;
       setSession(previous => adoptSessionSnapshot(previous, stripAnswered(updated)));
     } catch (reason) {
-      setError(String(reason));
+      if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) setError(String(reason));
     }
   }, [session, stripAnswered, tab.sessionId]);
 
@@ -2219,13 +2209,17 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     if (cmd === 'clear' && !window.confirm('清空底层模型上下文？（屏幕历史仍会保留，下一条消息将开启全新上下文）')) {
       return;
     }
+    const targetSessionId = tab.sessionId;
     try {
-      const updated = await aiSessionCommand(tab.sessionId, cmd);
+      const updated = await aiSessionCommand(targetSessionId, cmd);
+      if (!mountedRef.current || loadedSessionIdRef.current !== targetSessionId) return;
       setSession(previous => adoptSessionSnapshot(previous, stripAnswered(updated)));
     } catch (reason) {
-      setError(String(reason));
+      if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) setError(String(reason));
     }
   }, [stripAnswered, tab.sessionId]);
+
+  const hasCrossEngineSwitch = useMemo(() => messages.some(message => Boolean(message.modelSwitch)), [messages]);
 
   const handleExportMarkdown = useCallback(() => {
     if (!session) return;
@@ -2237,14 +2231,16 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     const confirmed = window.confirm('回溯到此轮之前？将裁剪本轮及后续消息，并将原提示词回填到输入框。');
     if (!confirmed) return;
     const revertFiles = window.confirm('是否同时尝试恢复该轮发送前的 Git 文件快照？（点“取消”仅回溯对话记录）');
+    const targetSessionId = tab.sessionId;
     try {
-      const updated = await aiSessionRewind(tab.sessionId, message.id, revertFiles);
+      const updated = await aiSessionRewind(targetSessionId, message.id, revertFiles);
+      if (!mountedRef.current || loadedSessionIdRef.current !== targetSessionId) return;
       setSession(previous => adoptSessionSnapshot(previous, stripAnswered(updated)));
       setEditingMessage(null);
       previousComposerRef.current = null;
       await restoreMessageToComposer(message);
     } catch (reason) {
-      setError(String(reason));
+      if (mountedRef.current && loadedSessionIdRef.current === targetSessionId) setError(String(reason));
     }
   }, [busy, restoreMessageToComposer, stripAnswered, tab.sessionId]);
 
@@ -2794,7 +2790,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         sessionStatus={session?.status ?? 'idle'}
         agents={session?.agents ?? EMPTY_AGENTS}
         todos={session?.todos ?? EMPTY_TODOS}
-        hasCrossEngineSwitch={messages.some(message => Boolean(message.modelSwitch))}
+        hasCrossEngineSwitch={hasCrossEngineSwitch}
         selectedTaskId={selected?.agent.taskId ?? null}
         onOpenAgent={switchDrawerAgent}
       />

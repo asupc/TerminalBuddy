@@ -1028,6 +1028,7 @@ export const AgentMessageList = memo(function AgentMessageList({
   recomputeRef.current = recompute;
   const stickRafRef = useRef<{ raf1: number; raf2: number }>({ raf1: 0, raf2: 0 });
   const stickPendingRef = useRef(false);
+  const stickBlockCountRef = useRef(0);
   useEffect(() => () => {
     if (frameRef.current) {
       cancelAnimationFrame(frameRef.current);
@@ -1038,10 +1039,22 @@ export const AgentMessageList = memo(function AgentMessageList({
   }, []);
   useEffect(() => {
     if (!stickRef.current) return;
+    const countChanged = renderBlocks.length !== stickBlockCountRef.current;
+    stickBlockCountRef.current = renderBlocks.length;
     stickPendingRef.current = true;
     if (stickRafRef.current.raf1 || stickRafRef.current.raf2) return;
-    const schedule = () => {
+    const schedule = (needsRecompute: boolean) => {
       stickPendingRef.current = false;
+      if (!needsRecompute) {
+        // 仅末尾流式块增长时无需二分重测全表 getBoundingClientRect，单帧直接贴底。
+        stickRafRef.current.raf1 = requestAnimationFrame(() => {
+          stickRafRef.current.raf1 = 0;
+          const element = scrollRef.current;
+          if (element && stickRef.current) element.scrollTop = element.scrollHeight;
+          if (stickPendingRef.current && stickRef.current) schedule(false);
+        });
+        return;
+      }
       stickRafRef.current.raf1 = requestAnimationFrame(() => {
         stickRafRef.current.raf1 = 0;
         recomputeRef.current();
@@ -1049,12 +1062,12 @@ export const AgentMessageList = memo(function AgentMessageList({
           stickRafRef.current.raf2 = 0;
           const element = scrollRef.current;
           if (element && stickRef.current) element.scrollTop = element.scrollHeight;
-          if (stickPendingRef.current && stickRef.current) schedule();
+          if (stickPendingRef.current && stickRef.current) schedule(false);
         });
       });
     };
-    schedule();
-  }, [blocks, busy, recompute, stickRef]);
+    schedule(countChanged);
+  }, [blocks, renderBlocks.length, busy, stickRef]);
 
   // 容器尺寸变化（窗口缩放、侧栏开合）后重算窗口。recompute 的 identity 随
   // blocks 每帧变化（流式期间），通过 ref 引用最新实现，观察器只建一次（审查 V-13）。

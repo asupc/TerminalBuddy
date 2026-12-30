@@ -474,6 +474,25 @@ internal data class AiSessionUpdate(
     fun merge(previous: AiSession): AiSession {
         require(previous.id == session.id) { "AI session update belongs to a different session" }
         if (session.revision < previous.revision) return previous
+        // 流式高频快路径：无删除且仅更新/追加单条尾部消息时避免重建全量 LinkedHashMap。
+        if (removedMessageIds.isEmpty() && messages.size == 1) {
+            val incoming = messages[0]
+            val prev = previous.messages
+            if (prev.isNotEmpty() && prev.last().id == incoming.id) {
+                val next = ArrayList<AiMessage>(prev.size).apply {
+                    addAll(prev)
+                    set(lastIndex, incoming)
+                }
+                return session.copy(messages = next)
+            }
+            if (prev.none { it.id == incoming.id }) {
+                val next = ArrayList<AiMessage>(prev.size + 1).apply {
+                    addAll(prev)
+                    add(incoming)
+                }
+                return session.copy(messages = next)
+            }
+        }
         val merged = previous.messages.associateByTo(linkedMapOf()) { it.id }
         removedMessageIds.forEach { merged.remove(it) }
         messages.forEach { merged[it.id] = it }

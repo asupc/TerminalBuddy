@@ -282,6 +282,16 @@ private fun AiConversation(
     Box(modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxSize()) {
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val turnNonUserCounts = remember(entries) {
+                    entries.filterNot { it is AiConversationEntry.Message && it.message.role == "user" }
+                        .groupingBy { it.turnId }.eachCount()
+                }
+                val visibleEntries = remember(entries, collapsedTurns) {
+                    entries.filter { entry ->
+                        val isUser = entry is AiConversationEntry.Message && entry.message.role == "user"
+                        isUser || entry.turnId !in collapsedTurns
+                    }
+                }
                 LazyColumn(
                     (if (tabletLandscape) Modifier.fillMaxSize() else Modifier.widthIn(max = 760.dp).fillMaxSize())
                         .align(Alignment.TopCenter).nestedScroll(scroll.gestures),
@@ -289,12 +299,6 @@ private fun AiConversation(
                     contentPadding = PaddingValues(horizontal = if (tabletLandscape) 24.dp else 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val turnNonUserCounts = entries.filterNot { it is AiConversationEntry.Message && it.message.role == "user" }
-                        .groupingBy { it.turnId }.eachCount()
-                    val visibleEntries = entries.filter { entry ->
-                        val isUser = entry is AiConversationEntry.Message && entry.message.role == "user"
-                        isUser || entry.turnId !in collapsedTurns
-                    }
                     if (session.worktree != null || session.planMode || session.forkedFrom != null || session.delegatedFrom != null) {
                         item(key = "ai-session-banners") {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -738,7 +742,9 @@ private fun AiComposer(
         agentMentionsEnabled = true,
         onAgentClick = { editingAgent = it },
         topContent = {
-            agentMentionSpans(ui.draft).distinctBy { it.agent to it.model.orEmpty() }.forEach { mention ->
+            val mentionSpans = remember(ui.draft) { agentMentionSpans(ui.draft) }
+            val distinctMentions = remember(mentionSpans) { mentionSpans.distinctBy { it.agent to it.model.orEmpty() } }
+            distinctMentions.forEach { mention ->
                 val selection = ui.agentSelections.find { it.agent == mention.agent && it.model.orEmpty() == mention.model.orEmpty() }
                 val supplier = ui.providers.find { it.id == selection?.providerId }?.name
                     ?: if (selection?.providerId == null) "默认供应商" else "所选供应商"
@@ -747,7 +753,7 @@ private fun AiComposer(
                 }
             }
             val handoff = remember(ui.draft) { parseLineStartHandoff(ui.draft) }
-            if (handoff != null && !ui.handoffTextOnly && agentMentionSpans(ui.draft).size == 1) {
+            if (handoff != null && !ui.handoffTextOnly && mentionSpans.size == 1) {
                 AiHandoffBanner(
                     handoff = handoff,
                     onTextOnly = { vm.setHandoffTextOnly(true) },

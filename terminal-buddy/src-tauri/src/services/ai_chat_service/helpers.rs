@@ -59,9 +59,44 @@ fn run_acp(
     let mut prompt_request: Option<u64> = None;
     let mut prompt_input_id = prompt.map(|p| p.request_id.clone());
     let mut session_id: Option<String> = None;
-    let mut queued_prompts: std::collections::VecDeque<PendingInput> = match prompt {
-        Some(pending) => std::collections::VecDeque::from([pending.clone()]),
-        None => std::collections::VecDeque::new(),
+    struct AcpPromptQueueGuard<'a> {
+        cell: &'a Cell,
+        queue: std::collections::VecDeque<PendingInput>,
+    }
+    impl std::ops::Deref for AcpPromptQueueGuard<'_> {
+        type Target = std::collections::VecDeque<PendingInput>;
+        fn deref(&self) -> &Self::Target { &self.queue }
+    }
+    impl std::ops::DerefMut for AcpPromptQueueGuard<'_> {
+        fn deref_mut(&mut self) -> &mut Self::Target { &mut self.queue }
+    }
+    impl Drop for AcpPromptQueueGuard<'_> {
+        fn drop(&mut self) {
+            if self.queue.is_empty() { return; }
+            let mut restored = false;
+            if let Ok(mut data) = self.cell.data.lock() {
+                while let Some(item) = self.queue.pop_back() {
+                    if !data.pending_inputs.iter().any(|p| p.request_id == item.request_id) {
+                        data.messages.retain(|m| m.id != item.request_id);
+                        data.pending_inputs.insert(0, item);
+                        restored = true;
+                    }
+                }
+                if restored {
+                    touch(&mut data);
+                }
+            }
+            if restored {
+                emit_update(self.cell);
+            }
+        }
+    }
+    let mut queued_prompts = AcpPromptQueueGuard {
+        cell,
+        queue: match prompt {
+            Some(pending) => std::collections::VecDeque::from([pending.clone()]),
+            None => std::collections::VecDeque::new(),
+        },
     };
     let mut turn = Uuid::new_v4().to_string();
     let mut pending_approvals: HashMap<String, AcpPermissionRequest> = HashMap::new();

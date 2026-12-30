@@ -10,7 +10,35 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: impl Write, controls
     let mut pending: HashMap<String, ClaudeApproval> = HashMap::new();
     let mut next_host_control: u64 = 1;
     let mut host_controls: HashMap<String, (&'static str, Instant)> = HashMap::new();
-    let mut deferred_messages: std::collections::VecDeque<(String, Vec<AiImage>)> = std::collections::VecDeque::new();
+    struct DeferredMessageGuard<'a> {
+        cell: &'a Cell,
+        queue: std::collections::VecDeque<PendingInput>,
+    }
+    impl Drop for DeferredMessageGuard<'_> {
+        fn drop(&mut self) {
+            if self.queue.is_empty() { return; }
+            let mut restored = false;
+            if let Ok(mut data) = self.cell.data.lock() {
+                while let Some(item) = self.queue.pop_back() {
+                    if !data.pending_inputs.iter().any(|p| p.request_id == item.request_id) {
+                        data.messages.retain(|m| m.id != item.request_id);
+                        data.pending_inputs.insert(0, item);
+                        restored = true;
+                    }
+                }
+                if restored {
+                    touch(&mut data);
+                }
+            }
+            if restored {
+                emit_update(self.cell);
+            }
+        }
+    }
+    let mut deferred_messages = DeferredMessageGuard {
+        cell,
+        queue: std::collections::VecDeque::new(),
+    };
     // 每条写入 stdin 的用户消息都会产生一个 result；归零才表示当前回合任务全部结束。
     let mut pending_results = initial_pending_results;
     let mut output_closed = false;
@@ -46,9 +74,9 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: impl Write, controls
                 Control::Stop => return Err("已中断".into()),
                 Control::ForceStop => { drop(input.take()); return Ok(WorkerExit::Forced); },
                 Control::Retire => { drop(input.take()); return Ok(WorkerExit::Retired); }
-                Control::Message { text, request_id: _, images } => {
+                Control::Message { text, request_id, images } => {
                     if pending_results == 0 && !host_controls.is_empty() {
-                        deferred_messages.push_back((text, images));
+                        deferred_messages.queue.push_back(PendingInput { text, request_id, images });
                         continue;
                     }
                     let stdin = input.as_mut().ok_or("Claude 输入通道已关闭，请重新发送消息")?;
@@ -92,7 +120,7 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: impl Write, controls
                         write_json(stdin, request.response(&answer)?)?;
                         update(cell, |data| {
                             data.approvals.retain(|a| a.id != answer.approval_id);
-                            if data.approvals.is_empty() { data.status = "running".into(); }
+                            if data.status == "approval" && data.approvals.is_empty() { data.status = "running".into(); }
                         });
                         let now = Instant::now();
                         last_event = now;
@@ -114,8 +142,8 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: impl Write, controls
         if timed_out_ctrl {
             cell.retire_after_turn.store(true, Ordering::Release);
         }
-        if host_controls.is_empty() && !deferred_messages.is_empty() {
-            if let Some((text, images)) = deferred_messages.pop_front() {
+        if host_controls.is_empty() && !deferred_messages.queue.is_empty() {
+            if let Some(PendingInput { text, request_id: _, images }) = deferred_messages.queue.pop_front() {
                 let stdin = input.as_mut().ok_or("Claude 输入通道已关闭，请重新发送消息")?;
                 let new_turn = pending_results == 0;
                 if new_turn { turn = Uuid::new_v4().to_string(); }
@@ -338,7 +366,7 @@ fn run_claude(cell: &Cell, process: &Mutex<Process>, stdin: impl Write, controls
                 if !cancelled.is_empty() {
                     update(cell, |data| {
                         data.approvals.retain(|a| !cancelled.contains(&a.id));
-                        if data.approvals.is_empty() { data.status = "running".into(); }
+                        if data.status == "approval" && data.approvals.is_empty() { data.status = "running".into(); }
                     });
                 }
                 continue;
@@ -1098,7 +1126,20 @@ fn run_codex(cell: &Cell, session: &AiSession, prompt: Option<&PendingInput>, pe
                 continue;
             }
         }
-        if value.get("error").is_some() { return Err(value["error"]["message"].as_str().unwrap_or("Codex 请求失败").into()); }
+        if value.get("error").is_some() {
+            let resp_id = value["id"].as_u64();
+            let is_lifecycle_rpc = resp_id.is_some_and(|id| {
+                id == 1
+                    || Some(id) == config_request
+                    || Some(id) == resume_request
+                    || Some(id) == turn_request
+            });
+            if is_lifecycle_rpc {
+                return Err(value["error"]["message"].as_str().unwrap_or("Codex 请求失败").into());
+            }
+            eprintln!("[ai_chat_service] ignoring non-lifecycle Codex RPC error (id={resp_id:?}): {}", value["error"]["message"].as_str().unwrap_or("unknown"));
+            continue;
+        }
         if value["id"] == 1 && value.get("result").is_some() {
             write_json(stdin, json!({"method":"initialized","params":{}}))?;
             // 先写入内置斜杠命令清单，再异步查询 Codex 技能清单（兼容不支持 skills/list 的版本）。

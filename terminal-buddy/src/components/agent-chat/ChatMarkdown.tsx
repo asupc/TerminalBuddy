@@ -248,8 +248,10 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       setThrottledText(text);
       return;
     }
+    // 随流式正文增长自适应放宽节流间隔，避免长回复每 80ms 阻塞主线程。
+    const throttleMs = text.length > 24_000 ? 320 : text.length > 8_000 ? 180 : STREAM_THROTTLE_MS;
     const elapsed = performance.now() - lastRenderAtRef.current;
-    if (elapsed >= STREAM_THROTTLE_MS) {
+    if (elapsed >= throttleMs) {
       lastRenderAtRef.current = performance.now();
       setThrottledText(text);
       return;
@@ -257,7 +259,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     const timer = window.setTimeout(() => {
       lastRenderAtRef.current = performance.now();
       setThrottledText(text);
-    }, STREAM_THROTTLE_MS - elapsed);
+    }, throttleMs - elapsed);
     return () => window.clearTimeout(timer);
   }, [text, streaming]);
 
@@ -266,24 +268,65 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   // 会冻结、只剩字符计数在跳，等流结束再截断。
   const truncated = !expanded && !streaming && activeText.length > MARKDOWN_RENDER_LIMIT;
   const source = truncated ? truncateForRender(activeText) : activeText;
+  const prefixCacheRef = useRef<{ prefix: string; html: string; envKey: string } | null>(null);
   const html = useMemo(() => {
-    let clean = DOMPurify.sanitize(markdown.render(source), {
-      ADD_ATTR: [
-        'data-preview-format',
-        'data-file-path',
-        'data-file-line',
-        'data-file-end-line',
-        'data-previewable',
-        'data-external-url',
-      ],
-    });
-    clean = rewriteInlineImages(clean, workDir || projectPath);
-    clean = enhanceChatMarkdownLinks(clean);
-    if (onPreviewPort) {
-      clean = enhanceLocalhostLinks(clean);
+    const renderSegment = (segment: string) => {
+      let clean = DOMPurify.sanitize(markdown.render(segment), {
+        ADD_ATTR: [
+          'data-preview-format',
+          'data-file-path',
+          'data-file-line',
+          'data-file-end-line',
+          'data-previewable',
+          'data-external-url',
+        ],
+      });
+      clean = rewriteInlineImages(clean, workDir || projectPath);
+      clean = enhanceChatMarkdownLinks(clean);
+      if (onPreviewPort) {
+        clean = enhanceLocalhostLinks(clean);
+      }
+      return clean;
+    };
+    if (!streaming || source.length < 2048) {
+      prefixCacheRef.current = null;
+      return renderSegment(source);
     }
-    return clean;
-  }, [source, workDir, projectPath, onPreviewPort]);
+    // 流式长正文按已闭合的顶层段落（围栏代码块外）切分前缀并缓存 HTML，仅增量渲染末尾活跃块。
+    const envKey = `${workDir ?? ''}|${projectPath ?? ''}|${onPreviewPort ? 1 : 0}`;
+    let inFence = false;
+    let splitAt = -1;
+    let pos = 0;
+    while (pos < source.length) {
+      const nl = source.indexOf('\n', pos);
+      const lineEnd = nl === -1 ? source.length : nl;
+      const trimmed = source.slice(pos, lineEnd).trimStart();
+      if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+        inFence = !inFence;
+      } else if (!inFence && trimmed.length === 0 && nl !== -1) {
+        splitAt = nl + 1;
+      }
+      if (nl === -1) break;
+      pos = nl + 1;
+    }
+    if (splitAt > 0 && splitAt < source.length) {
+      const prefix = source.slice(0, splitAt);
+      const tail = source.slice(splitAt);
+      const cached = prefixCacheRef.current;
+      let prefixHtml: string;
+      if (cached && cached.envKey === envKey && cached.prefix === prefix) {
+        prefixHtml = cached.html;
+      } else if (cached && cached.envKey === envKey && prefix.startsWith(cached.prefix)) {
+        prefixHtml = cached.html + renderSegment(prefix.slice(cached.prefix.length));
+        prefixCacheRef.current = { prefix, html: prefixHtml, envKey };
+      } else {
+        prefixHtml = renderSegment(prefix);
+        prefixCacheRef.current = { prefix, html: prefixHtml, envKey };
+      }
+      return prefixHtml + renderSegment(tail);
+    }
+    return renderSegment(source);
+  }, [source, streaming, workDir, projectPath, onPreviewPort]);
 
   const openExternalUrl = (url: string) => {
     void openUrl(url).catch(err => {
@@ -370,6 +413,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         copyBtn.textContent = '已复制';
         copyBtn.classList.add('copied');
         window.setTimeout(() => {
+          if (!copyBtn.isConnected) return;
           copyBtn.textContent = '复制';
           copyBtn.classList.remove('copied');
         }, 1500);

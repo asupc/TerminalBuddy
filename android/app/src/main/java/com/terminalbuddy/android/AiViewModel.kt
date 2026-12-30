@@ -489,13 +489,20 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         pollingJob = viewModelScope.launch {
             var retries = 0
             while (isActive && epoch == generation) {
-                delay(if (retries == 0) 3_000 else reconnectDelay(retries))
+                val hasRunning = mutable.value.sessions.any { it.running }
+                delay(if (retries == 0) (if (hasRunning) 5_000L else 15_000L) else reconnectDelay(retries))
                 if (!visible || !store.loggedIn || mutable.value.selected != null) return@launch
                 if (refreshJob?.isActive == true || mutable.value.working) continue
                 val previous = mutable.value.sessions
                 try {
-                    val sessions = repository.sessions()
+                    val connection = AiConnection(store.server, store.username, store.token)
+                    val sessions = repository.notificationSessions(connection)
                     if (epoch != generation) return@launch
+                    if (sessions == null) {
+                        if (mutable.value.reconnecting) mutable.update { it.copy(reconnecting = false) }
+                        retries = 0
+                        continue
+                    }
                     // 先丢弃在途的旧列表，再记录版本，避免旧请求改写已读基线。
                     val current = mutable.value
                     if (current.selected != null || current.working || current.sessions !== previous) continue
@@ -647,7 +654,7 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     fun closeSession() {
         generation++
         controlRevision = null
-        selectJob?.cancel(); cancelSend(); stopRealtime(); repository.lastSession = ""
+        selectJob?.cancel(); actionJob?.cancel(); actionJob = null; cancelSend(); stopRealtime(); repository.lastSession = ""
         pending = null
         slashCatalogJob?.cancel()
         slashCatalogJob = null
@@ -854,7 +861,9 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
         ensureViewedBaseline()
         viewedRevisions[id] = maxOf(viewedRevisions[id] ?: 0, revision)
         if (persist) repository.saveViewedRevisions(viewedRevisions)
-        mutable.update { it.copy(unviewedIds = it.unviewedIds - id) }
+        if (id in mutable.value.unviewedIds) {
+            mutable.update { it.copy(unviewedIds = it.unviewedIds - id) }
+        }
     }
 
     internal fun forgetSession(id: String) {
@@ -890,12 +899,17 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
             var retries = 0
             while (isActive && epoch == generation) {
                 try {
-                    repository.observe(id).collect { snapshot ->
+                    val cached = mutable.value.selected
+                        ?.takeIf { it.id == id && it.revision > 0 && it.messages.isNotEmpty() }
+                        ?: cache.scope()?.let { cache.read(it, id) }
+                    repository.observeForeground(id, cached).collect { frame ->
                         if (epoch == generation) {
                             retries = 0
                             lastFrameAt = SystemClock.elapsedRealtime()
-                            mutable.update { it.copy(connected = true, reconnecting = false, loadingSession = false) }
-                            receive(snapshot)
+                            if (!mutable.value.connected || mutable.value.reconnecting || mutable.value.loadingSession) {
+                                mutable.update { it.copy(connected = true, reconnecting = false, loadingSession = false) }
+                            }
+                            if (frame is AiSessionFrame.Session) receive(frame.session)
                         }
                     }
                 } catch (e: CancellationException) {

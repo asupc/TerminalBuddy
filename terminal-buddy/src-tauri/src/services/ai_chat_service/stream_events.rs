@@ -370,7 +370,16 @@ fn apply_claude_event(cell: &Cell, turn: &str, state: &mut ClaudeOutputState, va
         state.usage = usage::ClaudeUsageTracker::default();
         state.response_completed = false;
     }
-    if !(value["type"] == "result" && subagent_parent(value).is_some()) {
+    let may_carry_usage = match value["type"].as_str().unwrap_or("") {
+        "assistant" => true,
+        "result" => subagent_parent(value).is_none(),
+        "stream_event" => matches!(
+            value["event"]["type"].as_str().unwrap_or(""),
+            "message_start" | "message_delta"
+        ),
+        _ => false,
+    };
+    if may_carry_usage {
         update_usage(cell, |data| state.usage.observe(data, value));
     }
     if let Some(id) = value["session_id"].as_str() {

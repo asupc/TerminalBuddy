@@ -122,7 +122,12 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
     seed_context_window(&mut data);
     let cell = Cell::new(data.clone(), path);
     persist(&cell)?;
-    registry().lock().map_err(|_| "AI 会话状态不可用")?.insert(cell.path.clone(), cell);
+    {
+        let mut reg = registry().lock().map_err(|_| "AI 会话状态不可用")?;
+        let cell_path = cell.path.clone();
+        reg.insert(cell_path.clone(), cell);
+        evict_idle_registry_entries(&mut reg, &cell_path);
+    }
     emit_created(&data);
     Ok(data)
 }
@@ -299,6 +304,7 @@ pub fn delete(id: &str, owner: &str) -> Result<()> {
     if let Ok(mut changes) = session_change_registry().lock() {
         changes.remove(id);
     }
+    notify_list_changed();
     // 跨端同步：其他客户端据此关闭已删除会话的标签。
     if let Some(app) = APP.get() { let _ = app.emit("ai-session-removed", id.to_string()); }
     Ok(())
@@ -1286,11 +1292,7 @@ fn accept_input(data: &mut AiSession, request_id: &str, text: &str, images: &[Ai
     if !data.request_ids.iter().any(|id| id == request_id) { data.request_ids.push(request_id.to_string()); }
     if new_turn {
         if let Some(tree_hash) = capture_git_tree_checkpoint(&data.project_path) {
-            if data.turn_checkpoints.len() >= 50 {
-                if let Some(oldest_key) = data.turn_checkpoints.keys().next().cloned() {
-                    data.turn_checkpoints.remove(&oldest_key);
-                }
-            }
+            evict_oldest_checkpoint(data);
             data.turn_checkpoints.insert(request_id.to_string(), tree_hash);
         }
     }

@@ -198,7 +198,7 @@ pub struct SendAiImage {
 }
 
 /// 会话中途切换供应商或模型的记录：从哪一段开始由 `createdAt` 标定。
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelSwitch {
     pub from_provider: Option<String>,

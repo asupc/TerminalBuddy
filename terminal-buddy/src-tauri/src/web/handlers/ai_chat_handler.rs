@@ -193,7 +193,13 @@ pub async fn update_pending_input(
 pub async fn delete_pending_input(
     claims: ClaimsFromRequest, Path((id, request_id)): Path<(String, String)>, Query(query): Query<SessionQuery>,
 ) -> Result<Json<AiSession>, ApiError> {
-    blocking(move || service::delete_pending_input_response(&id, &claims.0.sub, &request_id, query.compact)).await
+    tokio::task::spawn_blocking(move || {
+        let session = service::metadata(&id, &claims.0.sub).map_err(service_error)?;
+        super::ensure_project_scope(&session.project_path)?;
+        service::delete_pending_input_response(&id, &claims.0.sub, &request_id, query.compact)
+            .map(Json)
+            .map_err(service_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
 }
 pub async fn stop(claims: ClaimsFromRequest, Path(id): Path<String>, Query(query): Query<SessionQuery>) -> Result<Json<Option<AiSession>>, ApiError> {
     blocking(move || {
@@ -445,58 +451,78 @@ pub async fn notifications_socket(ws: WebSocketUpgrade, State(state): State<AppS
         let send_updates = async {
             let mut previous: HashMap<String, (u64, bool)> =
                 initial.iter().map(|s| (s.id.clone(), (s.revision, s.desktop_open))).collect();
-            if !send_notification_frame(&mut sender, Message::Text(json!({"type":"sessions","sessions":initial}).to_string().into())).await { return; }
-            let mut interval = tokio::time::interval(Duration::from_secs(1));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut heartbeat = tokio::time::Instant::now();
-            // 新客户端（delta=1）每 10 秒仅发 20 字节心跳，有变化仅发增量；
-            // 旧客户端仍需 sessions 帧续命（35 秒超时），放宽到 25 秒并已精简元数据。
+            let mut cached_sessions = initial;
+            if !send_notification_frame(&mut sender, Message::Text(json!({"type":"sessions","sessions":&cached_sessions}).to_string().into())).await { return; }
+            let mut list_changes = service::subscribe_list_changes();
+            let _ = list_changes.borrow_and_update();
+            // 新客户端（delta=1）每 10 秒仅发 20 字节心跳，空闲期零扫描磁盘；
+            // 旧客户端仍需 sessions 帧续命（35 秒超时），放宽到 25 秒并复用缓存元数据。
             let heartbeat_interval = Duration::from_secs(if delta_mode { 10 } else { 25 });
+            let mut heartbeat_timer = tokio::time::interval_at(tokio::time::Instant::now() + heartbeat_interval, heartbeat_interval);
+            heartbeat_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_scan = tokio::time::Instant::now();
+            let min_scan_gap = Duration::from_millis(800);
             loop {
-                interval.tick().await;
-                let heartbeat_due = heartbeat.elapsed() >= heartbeat_interval;
-                // 即使会话持续变化也定期 Ping，不能只发送数据而永远不确认接收端存活。
+                let mut changed_event = false;
+                let mut heartbeat_due = false;
+                tokio::select! {
+                    res = list_changes.changed() => {
+                        if res.is_err() { break; }
+                        changed_event = true;
+                    }
+                    _ = heartbeat_timer.tick() => {
+                        heartbeat_due = true;
+                    }
+                }
                 if heartbeat_due && !send_notification_frame(&mut sender, Message::Ping(Vec::new().into())).await { break; }
-                let current = {
-                    let owner = owner.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let mut items = service::list(&owner)?;
-                        for item in &mut items {
-                            item.trim_notification_payload();
-                        }
-                        Ok::<_, String>(items)
-                    })
-                    .await
-                };
-                let Ok(Ok(sessions)) = current else { break; };
-                // 桌面端开关会话标签也会改变「已打开」列表，必须纳入版本比较。
-                let versions: HashMap<String, (u64, bool)> =
-                    sessions.iter().map(|s| (s.id.clone(), (s.revision, s.desktop_open))).collect();
-                if versions != previous {
-                    let payload = if delta_mode {
-                        let changed: Vec<&AiSession> = sessions
-                            .iter()
-                            .filter(|s| previous.get(&s.id) != Some(&(s.revision, s.desktop_open)))
-                            .collect();
-                        let removed_ids: Vec<&String> = previous
-                            .keys()
-                            .filter(|id| !versions.contains_key(*id))
-                            .collect();
-                        json!({"type":"delta","sessions":changed,"removedIds":removed_ids}).to_string()
-                    } else {
-                        json!({"type":"sessions","sessions":sessions}).to_string()
+                if changed_event {
+                    let elapsed = last_scan.elapsed();
+                    if elapsed < min_scan_gap {
+                        tokio::time::sleep(min_scan_gap - elapsed).await;
+                    }
+                    let _ = list_changes.borrow_and_update();
+                    last_scan = tokio::time::Instant::now();
+                    let current = {
+                        let owner = owner.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let mut items = service::list(&owner)?;
+                            for item in &mut items {
+                                item.trim_notification_payload();
+                            }
+                            Ok::<_, String>(items)
+                        })
+                        .await
                     };
-                    if !send_notification_frame(&mut sender, Message::Text(payload.into())).await { break; }
-                    previous = versions;
+                    let Ok(Ok(sessions)) = current else { break; };
+                    // 桌面端开关会话标签也会改变「已打开」列表，必须纳入版本比较。
+                    let versions: HashMap<String, (u64, bool)> =
+                        sessions.iter().map(|s| (s.id.clone(), (s.revision, s.desktop_open))).collect();
+                    if versions != previous {
+                        let payload = if delta_mode {
+                            let changed: Vec<&AiSession> = sessions
+                                .iter()
+                                .filter(|s| previous.get(&s.id) != Some(&(s.revision, s.desktop_open)))
+                                .collect();
+                            let removed_ids: Vec<&String> = previous
+                                .keys()
+                                .filter(|id| !versions.contains_key(*id))
+                                .collect();
+                            json!({"type":"delta","sessions":changed,"removedIds":removed_ids}).to_string()
+                        } else {
+                            json!({"type":"sessions","sessions":&sessions}).to_string()
+                        };
+                        if !send_notification_frame(&mut sender, Message::Text(payload.into())).await { break; }
+                        previous = versions;
+                        cached_sessions = sessions;
+                    }
                 } else if heartbeat_due {
                     let payload = if delta_mode {
                         r#"{"type":"heartbeat"}"#.to_string()
                     } else {
-                        json!({"type":"sessions","sessions":sessions}).to_string()
+                        json!({"type":"sessions","sessions":&cached_sessions}).to_string()
                     };
                     if !send_notification_frame(&mut sender, Message::Text(payload.into())).await { break; }
                 }
-                if heartbeat_due { heartbeat = tokio::time::Instant::now(); }
             }
         };
         let watch_connection = async {

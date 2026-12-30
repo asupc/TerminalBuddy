@@ -101,8 +101,8 @@ internal class AiSessionBodySync(private val repository: AiRepository, private v
             }
         }
         launch {
-            // 给实时首帧一次机会；仅在 WS 长时间无帧（>35秒）时低频退避补拉，避免高频下载历史全文。
-            delay(2_000)
+            // 给慢网/大历史 WS 握手和首帧足够宽限（12秒），避免与首帧并发双倍下载。
+            delay(12_000)
             var fallbackBackoff = 0
             while (isActive && !finished.isCompleted) {
                 val silent = lastFrameAt == 0L || SystemClock.elapsedRealtime() - lastFrameAt >= 35_000L

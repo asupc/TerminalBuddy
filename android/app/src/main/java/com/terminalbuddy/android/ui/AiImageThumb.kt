@@ -48,7 +48,15 @@ private val thumbMemoryCache = object : LruCache<String, ImageBitmap>(48) {}
 
 private fun thumbCacheKey(source: String): String {
     if (!source.startsWith("data:") && source.length <= 512) return source
-    val digest = MessageDigest.getInstance("SHA-256").digest(source.toByteArray(Charsets.UTF_8))
+    // 对多 MB 的 data: URL 仅采样长度与首/中/尾片段做哈希，避免在 UI 线程拷贝并哈希整段 Base64 造成掉帧。
+    val sample = if (source.length <= 1024) source else buildString(420) {
+        append(source.length).append(':')
+        append(source, 0, 128)
+        val mid = (source.length - 128) / 2
+        append(source, mid, mid + 128)
+        append(source, source.length - 128, source.length)
+    }
+    val digest = MessageDigest.getInstance("SHA-256").digest(sample.toByteArray(Charsets.UTF_8))
     return digest.joinToString("") { "%02x".format(it) }
 }
 

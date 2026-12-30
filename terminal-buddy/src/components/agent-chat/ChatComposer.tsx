@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ClipboardEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ClipboardEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -322,7 +322,7 @@ function PermissionModeDropdown({
  * - 中部自适应高度输入区；
  * - 底栏集成模型切换、ACP 动态选项、@ 文件、附件、上下文占比与发送/插话/停止动作。
  */
-export function ChatComposer({
+export const ChatComposer = memo(function ChatComposer({
   sessionId,
   provider,
   sessionReady,
@@ -425,17 +425,21 @@ export function ChatComposer({
     const style = window.getComputedStyle(input);
     // 排除滚动条宽度，确保长文本折行、光标和背景标记始终对齐。
     content.style.width = `${Math.max(0, input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight))}px`;
-    // 保留原始词元的排版占位：标签不参与布局，不能改变 textarea 的折行和光标坐标。
+    // 保留原始词元的排版占位：先批量测量几何尺寸再批量写样式，避免循环内读写交替触发同步重排。
+    const measurements: Array<{ slot: HTMLElement; badge: HTMLElement; fitsLine: boolean; scaleX: number }> = [];
     for (const slot of content.querySelectorAll<HTMLElement>('.agent-draft-agent-slot')) {
       const raw = slot.querySelector<HTMLElement>('.agent-draft-agent-raw');
       const badge = slot.querySelector<HTMLElement>('.agent-draft-agent-badge');
       if (!raw || !badge) continue;
       const rects = raw.getClientRects();
-      // 超长模型跨行时回显原文，避免浮层遮挡后续行；普通单行词元展示完整标签。
       const fitsLine = rects.length === 1 && rects[0].width > 0;
+      const scaleX = fitsLine ? Math.min(1, rects[0].width / Math.max(1, badge.offsetWidth)) : 1;
+      measurements.push({ slot, badge, fitsLine, scaleX });
+    }
+    for (const { slot, badge, fitsLine, scaleX } of measurements) {
       slot.classList.toggle('is-badge', fitsLine);
       if (fitsLine) {
-        badge.style.transform = `translateY(-50%) scaleX(${Math.min(1, rects[0].width / Math.max(1, badge.offsetWidth))})`;
+        badge.style.transform = `translateY(-50%) scaleX(${scaleX})`;
       }
     }
     highlight.scrollTop = input.scrollTop;
@@ -1201,4 +1205,4 @@ export function ChatComposer({
       </div>
     </footer>
   );
-}
+});

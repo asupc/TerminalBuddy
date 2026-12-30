@@ -40,16 +40,27 @@ fn start_prewarm(cell: &Arc<Cell>, control: &mut Option<WorkerHandle>) -> Result
     start_worker(cell, None, control)
 }
 
+fn evict_oldest_checkpoint(data: &mut AiSession) {
+    if data.turn_checkpoints.len() < 50 { return; }
+    // 优先清理已不在消息列表中的孤儿 checkpoint，否则按消息顺序淘汰最早一轮。
+    let alive: HashSet<&str> = data.messages.iter().map(|m| m.id.as_str()).collect();
+    if let Some(orphan) = data.turn_checkpoints.keys().find(|k| !alive.contains(k.as_str())).cloned() {
+        data.turn_checkpoints.remove(&orphan);
+        return;
+    }
+    if let Some(oldest) = data.messages.iter().find_map(|m| {
+        if data.turn_checkpoints.contains_key(&m.id) { Some(m.id.clone()) } else { None }
+    }) {
+        data.turn_checkpoints.remove(&oldest);
+    }
+}
+
 /// 真正开始执行时才把队首加入聊天记录，三种 Agent 共用同一出队逻辑。
 fn begin_pending_turn(data: &mut AiSession) -> Option<PendingInput> {
     if data.pending_inputs.is_empty() { return None; }
     let next = data.pending_inputs.remove(0);
     if let Some(tree_hash) = capture_git_tree_checkpoint(&data.project_path) {
-        if data.turn_checkpoints.len() >= 50 {
-            if let Some(oldest_key) = data.turn_checkpoints.keys().next().cloned() {
-                data.turn_checkpoints.remove(&oldest_key);
-            }
-        }
+        evict_oldest_checkpoint(data);
         data.turn_checkpoints.insert(next.request_id.clone(), tree_hash);
     }
     data.messages.push(AiMessage { tool_running: false, id: next.request_id.clone(), role: "user".into(), text: next.text.clone(),
