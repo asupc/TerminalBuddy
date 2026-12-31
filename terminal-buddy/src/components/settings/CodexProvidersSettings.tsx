@@ -21,6 +21,7 @@ import { ConfirmDialog, Dialog } from '../shared/Dialog';
 import '../claude-panel/segments/shared.css';
 import '../claude-panel/segments/LlmProvidersSegment.css';
 import './CodexProvidersSettings.css';
+import { CodexAccountSettings } from './CodexAccountSettings';
 
 interface Editor extends Omit<CodexProviderInput, 'model' | 'defaultModelEffort'> {
   apiKey: string;
@@ -185,6 +186,8 @@ export const CodexProvidersSettings: FC<{ active: boolean }> = ({ active }) => {
       {state && state.providers.length > 0 && !state.activeProviderId && !state.configError && (
         <p className="codex-provider-description">当前未设置默认供应商，可选择一项设为默认；右键菜单仍可按模型快速启动。</p>
       )}
+
+      {active && <CodexAccountSettings customDefault={!!state?.activeProviderId} disabled={busy || !state || !!state.configError} />}
 
       <div className="llm-provider-list">
         {state?.providers.map(provider => {

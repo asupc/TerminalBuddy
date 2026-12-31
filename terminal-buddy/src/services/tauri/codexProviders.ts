@@ -95,3 +95,24 @@ export function importCodexProvider(): Promise<CodexProviderState> {
 export function fetchCodexProviderModels(baseUrl: string, apiKey: string, providerId?: string): Promise<FetchedModel[]> {
   return invoke('fetch_codex_provider_models', { baseUrl, apiKey, providerId });
 }
+
+export type CodexLoginState =
+  | { status: 'starting' | 'succeeded' | 'canceled' }
+  | { status: 'authorize'; url: string; userCode: string | null }
+  | { status: 'failed'; message: string };
+
+export function getCodexAccountSignedIn(): Promise<boolean> {
+  return invoke('get_codex_account_signed_in');
+}
+
+export function startCodexLogin(): Promise<string> {
+  return invoke('start_codex_login');
+}
+
+export function getCodexLoginStatus(id: string): Promise<CodexLoginState> {
+  return invoke('get_codex_login_status', { id });
+}
+
+export function cancelCodexLogin(id: string): Promise<void> {
+  return invoke('cancel_codex_login', { id });
+}

@@ -208,6 +208,10 @@ if (import.meta.env.MODE === 'browser-demo' && typeof window !== 'undefined' && 
         }] satisfies LlmLaunchTarget[];
       case 'list_llm_providers':
         return [];
+      case 'get_codex_account_signed_in':
+        return false;
+      case 'start_codex_login':
+        throw new Error('演示模式不连接真实 Codex CLI');
       case 'get_codex_provider_state':
         return { providers: [], activeProviderId: null, configDir: '', configError: null } satisfies CodexProviderState;
       case 'get_antigravity_account_state':
