@@ -1,6 +1,7 @@
 // 显式白名单：仅向已认证的个人服务账号开放下列业务命令。
 use super::{argument, data, result};
 use crate::{runtime::{AppHandle, Manager}, web::error::ApiError};
+use crate::services::codex_auth::{self, LoginOwner};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -328,6 +329,13 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
         "update_llm_provider_order" => result(crate::commands::llm_provider::update_llm_provider_order(argument(&args, "ids")?).await),
         "fetch_llm_provider_models" => result(crate::commands::llm_provider::fetch_llm_provider_models(argument(&args, "baseUrl")?, argument(&args, "apiKey")?, argument(&args, "modelsUrl")?, argument(&args, "providerId")?).await),
         "list_claude_launch_targets" => result(crate::commands::llm_provider::list_claude_launch_targets().await),
+        "get_codex_account_signed_in" => result(crate::commands::codex_provider::get_codex_account_signed_in().await),
+        "start_codex_login" => {
+            let owner = LoginOwner::Web(owner.to_owned());
+            run(move || codex_auth::start(owner)).await
+        }
+        "get_codex_login_status" => result(codex_auth::status(&LoginOwner::Web(owner.to_owned()), &argument::<String>(&args, "id")?)),
+        "cancel_codex_login" => result(codex_auth::cancel(&LoginOwner::Web(owner.to_owned()), &argument::<String>(&args, "id")?)),
         "get_codex_provider_state" => result(crate::commands::codex_provider::get_codex_provider_state().await),
         "save_codex_provider" => result(crate::commands::codex_provider::save_codex_provider(argument(&args, "input")?, argument(&args, "activate")?).await),
         "activate_codex_provider" => result(crate::commands::codex_provider::activate_codex_provider(argument(&args, "id")?).await),

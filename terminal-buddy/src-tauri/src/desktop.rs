@@ -594,6 +594,7 @@ pub fn run(context: tauri::Context) {
             fetch_llm_provider_models, list_claude_launch_targets,
             get_codex_provider_state, save_codex_provider, activate_codex_provider,
             clear_default_codex_provider,
+            get_codex_account_signed_in, start_codex_login, get_codex_login_status, cancel_codex_login,
             delete_codex_provider, import_codex_provider, fetch_codex_provider_models,
             get_antigravity_account_state, save_antigravity_account_token,
             import_local_antigravity_account, set_default_antigravity_account,

@@ -46,3 +46,29 @@ pub async fn fetch_codex_provider_models(
 ) -> Result<Vec<FetchedModel>, String> {
     codex_provider_service::fetch_models(base_url, api_key, provider_id).await
 }
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn get_codex_account_signed_in() -> Result<bool, String> {
+    crate::services::codex_auth::account_signed_in().await
+}
+
+#[cfg(feature = "desktop")]
+use crate::services::codex_auth::{self, LoginOwner, LoginState};
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn start_codex_login() -> Result<String, String> {
+    claude_task(|| codex_auth::start(LoginOwner::Desktop)).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) fn get_codex_login_status(id: String) -> Result<LoginState, String> {
+    codex_auth::status(&LoginOwner::Desktop, &id)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) fn cancel_codex_login(id: String) -> Result<(), String> {
+    codex_auth::cancel(&LoginOwner::Desktop, &id)
+}

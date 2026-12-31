@@ -552,7 +552,7 @@ fn first_save_activates_and_only_returns_masked_keys() {
 fn switching_preserves_other_settings_comments_and_backs_up_both_files() {
     let store = TestStore::new();
     let config = b"# user comment\nmodel_provider = 'old'\nmodel = 'old-model'\nmodel_context_window = 999\nmodel_auto_compact_token_limit = 900\n[features]\ncustom_flag = true # retained\n[mcp_servers.demo]\ncommand = 'demo'\n[model_providers.old]\nbase_url = 'https://old.example/v1'\n[model_providers.custom]\nenv_key = 'OLD_KEY'\n";
-    let auth = br#"{"tokens":{"access_token":"keep-in-backup"},"last_refresh":"now"}"#;
+    let auth = br#"{"OPENAI_API_KEY":"keep-in-backup"}"#;
     atomic_write_private(&store.0.config_dir.join("config.toml"), config).unwrap();
     atomic_write_private(&store.0.config_dir.join("auth.json"), auth).unwrap();
     store.0.save(input("新供应商"), true).unwrap();
@@ -815,4 +815,31 @@ fn bearer_only_config_can_be_imported_without_changing_auth() {
     assert_eq!(state.providers[0].key_tail, "1234");
     assert_eq!(store.config(), config);
     assert!(!store.0.config_dir.join("auth.json").exists());
+}
+
+#[test]
+fn switching_api_default_preserves_official_chatgpt_file_credentials() {
+    let store = TestStore::new();
+    let auth = br#"{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"access_token":"fixture"}}"#;
+    atomic_write_private(&store.0.config_dir.join("auth.json"), auth).unwrap();
+    let state = store.0.save(input("三方供应商"), true).unwrap();
+    assert!(state.active_provider_id.is_some());
+    assert_eq!(store.auth(), auth);
+    let state = store.0.clear_default().unwrap();
+    assert!(state.active_provider_id.is_none());
+    assert_eq!(store.auth(), auth);
+}
+
+#[test]
+fn switching_api_default_preserves_cli_keyring_mode() {
+    let store = TestStore::new();
+    atomic_write_private(
+        &store.0.config_dir.join("config.toml"), b"cli_auth_credentials_store = 'keyring'\n",
+    ).unwrap();
+    let state = store.0.save(input("三方供应商"), true).unwrap();
+    assert!(state.active_provider_id.is_some());
+    store.0.clear_default().unwrap();
+    assert!(!store.0.config_dir.join("auth.json").exists());
+    let config = parse_config(&store.config()).unwrap();
+    assert_eq!(config["cli_auth_credentials_store"].as_str(), Some("keyring"));
 }

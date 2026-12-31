@@ -21,7 +21,7 @@ use crate::models::llm_provider::validate_base_url;
 const PROVIDER_ID: &str = "custom";
 const BACKUP_DIR: &str = "terminal-buddy-backups";
 
-fn config_lock() -> &'static Mutex<()> {
+pub(super) fn config_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }
@@ -66,7 +66,7 @@ pub(super) fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-fn parse_config(bytes: &[u8]) -> Result<DocumentMut, String> {
+pub(super) fn parse_config(bytes: &[u8]) -> Result<DocumentMut, String> {
     // 不把解析错误中的源码片段回传，TOML 里可能包含用户凭据。
     std::str::from_utf8(bytes)
         .ok()
@@ -74,6 +74,18 @@ fn parse_config(bytes: &[u8]) -> Result<DocumentMut, String> {
         .ok_or_else(|| {
             "Codex config.toml 不是有效的 UTF-8 TOML，请修复后重试；原文件未更改".to_string()
         })
+}
+
+fn preserve_cli_credentials(config: &DocumentMut, auth: Option<&[u8]>) -> bool {
+    // 系统凭据库由 CLI 管理，不得改成文件模式；已有官方文件凭据也不能被 API Key 替换。
+    matches!(config.get("cli_auth_credentials_store").and_then(Item::as_str), Some("keyring" | "auto"))
+        || auth.and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+            .is_some_and(|auth| has_chatgpt_auth(&auth))
+}
+
+fn has_chatgpt_auth(auth: &Value) -> bool {
+    auth.get("auth_mode").and_then(Value::as_str) == Some("chatgpt")
+        || auth.get("tokens").is_some_and(Value::is_object)
 }
 
 fn key_for(provider: &CodexProvider) -> Result<String, String> {
@@ -94,8 +106,6 @@ fn build_config(current: &[u8], provider: &CodexProvider, key: &str) -> Result<V
     doc["model"] = value(&provider.model);
     // 新版 Codex CLI 已移除 disable_response_storage，保存/启用时清理旧配置残留。
     doc.remove("disable_response_storage");
-    // 本流程把 Key 写进 auth.json，显式选择文件凭据存储以兼容原先使用 keyring 的配置。
-    doc["cli_auth_credentials_store"] = value("file");
     let reasoning_effort = provider.model_reasoning_effort(&provider.model);
     if reasoning_effort.is_empty() {
         doc.remove("model_reasoning_effort");
@@ -236,19 +246,21 @@ impl ProviderStore {
         {
             return Ok(None);
         }
-        let auth: Value = match read_optional(&self.config_dir.join("auth.json"))? {
-            Some(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|_| "Codex auth.json 不是有效 JSON，请修复后重试".to_string())?,
-            None => json!({}),
+        // bearer token 优先；不需要读取 CLI 的账号文件，也不导入 ChatGPT 登录票据。
+        let key = match table.and_then(|table| table.get("experimental_bearer_token")).and_then(Item::as_str) {
+            Some(key) => key.trim().to_owned(),
+            None => {
+                let auth: Value = match read_optional(&self.config_dir.join("auth.json"))? {
+                    Some(bytes) => serde_json::from_slice(&bytes)
+                        .map_err(|_| "Codex auth.json 不是有效 JSON，请修复后重试".to_string())?,
+                    None => json!({}),
+                };
+                if has_chatgpt_auth(&auth) {
+                    return Ok(None);
+                }
+                auth.get("OPENAI_API_KEY").and_then(Value::as_str).unwrap_or("").trim().to_owned()
+            }
         };
-        // 与 CC Switch 一样兼容已有 bearer token 形态；不导入 ChatGPT 登录票据。
-        let key = table
-            .and_then(|table| table.get("experimental_bearer_token"))
-            .and_then(Item::as_str)
-            .or_else(|| auth.get("OPENAI_API_KEY").and_then(Value::as_str))
-            .unwrap_or("")
-            .trim()
-            .to_string();
         if key.is_empty() {
             return Ok(None);
         }
@@ -340,6 +352,7 @@ impl ProviderStore {
             serde_json::to_vec_pretty(file).map_err(|_| "编码 Codex 供应商失败".to_string())?;
         let mut writes = Vec::new();
         if let Some(provider) = live {
+            super::codex_auth::ensure_idle()?;
             let path = self.config_dir.join("config.toml");
             let current = read_optional(&path)?.unwrap_or_default();
             let key = key_for(provider)?;
@@ -347,14 +360,22 @@ impl ProviderStore {
             let mut doc = parse_config(&build_config(&current, provider, &key)?)?;
             let (catalog_path, catalog, catalog_changed) =
                 super::codex_catalog::sync_catalog(&mut doc, &self.config_dir, provider)?;
+            let auth_path = self.config_dir.join("auth.json");
+            let auth = read_optional(&auth_path)?;
+            let write_api_auth = !preserve_cli_credentials(&doc, auth.as_deref());
+            if write_api_auth {
+                // 兼容从 auth.json 取密钥的旧客户端。已有官方登录则只用供应商表内的 bearer token。
+                doc["cli_auth_credentials_store"] = value("file");
+            }
             writes.push((path, doc.to_string().into_bytes()));
             if catalog_changed {
                 writes.push((catalog_path, catalog));
             }
-            // 保留 auth.json 的通用 API Key 形态，兼容仍从该文件取 Key 的旧版客户端。
-            let auth = serde_json::to_vec_pretty(&json!({"OPENAI_API_KEY": key}))
-                .map_err(|_| "编码 Codex 凭据失败".to_string())?;
-            writes.push((self.config_dir.join("auth.json"), auth));
+            if write_api_auth {
+                let auth = serde_json::to_vec_pretty(&json!({"OPENAI_API_KEY": key}))
+                    .map_err(|_| "编码 Codex 凭据失败".to_string())?;
+                writes.push((auth_path, auth));
+            }
         }
         writes.push((self.path.clone(), bytes));
         let root = self.config_dir.join(BACKUP_DIR);
@@ -522,6 +543,7 @@ impl ProviderStore {
     /// 取消默认供应商：撤掉本应用写入全局 Codex 配置的模型/供应商选择与凭据，
     /// 已保存的供应商卡片保留，可随时重新设为默认。
     fn clear_default(&self) -> Result<CodexProviderState, String> {
+        super::codex_auth::ensure_idle()?;
         let mut file = self.read()?;
         file.current_provider_id = None;
         let config_path = self.config_dir.join("config.toml");
@@ -556,9 +578,8 @@ impl ProviderStore {
         if let Some(bytes) = read_optional(&auth_path)? {
             let mut auth: Value = serde_json::from_slice(&bytes)
                 .map_err(|_| "Codex auth.json 不是有效 JSON，请修复后重试".to_string())?;
-            if auth
-                .as_object_mut()
-                .is_some_and(|object| object.remove("OPENAI_API_KEY").is_some())
+            if !has_chatgpt_auth(&auth)
+                && auth.as_object_mut().is_some_and(|object| object.remove("OPENAI_API_KEY").is_some())
             {
                 writes.push((
                     auth_path,

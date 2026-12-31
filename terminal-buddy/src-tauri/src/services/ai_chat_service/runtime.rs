@@ -836,7 +836,7 @@ fn cli_command_for_path(path: &Path) -> Command {
     command
 }
 
-fn cli_command(provider: &str) -> Command {
+pub(super) fn cli_command(provider: &str) -> Command {
     let (env_key, bin_name) = match provider {
         "claude" => ("TERMINAL_BUDDY_CLAUDE_BIN", "claude"),
         "antigravity" => ("TERMINAL_BUDDY_ANTIGRAVITY_BIN", "agy"),
