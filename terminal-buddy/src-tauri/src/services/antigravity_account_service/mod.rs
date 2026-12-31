@@ -118,6 +118,7 @@ fn to_state(store: &AntigravityAccountStoreFile) -> AntigravityAccountState {
     AntigravityAccountState {
         accounts,
         active_account_id: store.active_account_id.clone(),
+        has_local_auth: has_local_agy_cli_credential(),
     }
 }
 

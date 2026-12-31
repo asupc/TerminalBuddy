@@ -30,23 +30,33 @@ pub fn catalog() -> Result<AiCatalog> {
     }
     // Antigravity 通过官方 ACP（agy acp）和 Google 账号运行，支持本机默认账号及已录入的多账号隔离启动。
     let agy_state = antigravity_account_service::get_account_state().unwrap_or_default();
+    let agy_models_for = |provider_id: &str| {
+        let cached = super::ai_chat_service::cached_antigravity_models(Some(provider_id));
+        if cached.is_empty() {
+            vec![AiModelOption {
+                id: String::new(),
+                label: "Antigravity 默认模型".into(),
+                effort: String::new(),
+            }]
+        } else {
+            cached
+        }
+    };
     for account in &agy_state.accounts {
         let display = if account.email.is_empty() || account.alias == account.email {
             account.alias.clone()
         } else {
             format!("{} ({})", account.alias, account.email)
         };
+        let provider_id = format!("antigravity:{}", account.id);
+        let models = agy_models_for(&provider_id);
         providers.push(AiProviderOption {
-            id: format!("antigravity:{}", account.id),
+            id: provider_id,
             agent: "antigravity".into(),
             name: display,
             is_default: account.is_default,
             model_variants: Vec::new(),
-            models: vec![AiModelOption {
-                id: String::new(),
-                label: "Antigravity 默认模型".into(),
-                effort: String::new(),
-            }],
+            models,
         });
     }
     providers.push(AiProviderOption {
@@ -55,11 +65,7 @@ pub fn catalog() -> Result<AiCatalog> {
         name: "Google 账号（系统默认）".into(),
         is_default: agy_state.active_account_id.is_none(),
         model_variants: Vec::new(),
-        models: vec![AiModelOption {
-            id: String::new(),
-            label: "Antigravity 默认模型".into(),
-            effort: String::new(),
-        }],
+        models: agy_models_for("default:antigravity"),
     });
     Ok(AiCatalog { providers })
 }

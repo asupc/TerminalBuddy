@@ -62,6 +62,9 @@ pub struct AntigravityAccountView {
 pub struct AntigravityAccountState {
     pub accounts: Vec<AntigravityAccountView>,
     pub active_account_id: Option<String>,
+    /// 本机是否检测到已登录的默认 agy 凭据（本地文件或系统凭据库，零网络/子进程耗时）。
+    #[serde(default)]
+    pub has_local_auth: bool,
 }
 
 /// 手动录入授权 Token 或编辑账号别名的输入载荷。

@@ -1509,3 +1509,112 @@ fn send_with_target_handoff_switches_atomically_and_rejects_when_busy() {
     if let Some(v) = prev_bin { std::env::set_var("TERMINAL_BUDDY_ANTIGRAVITY_BIN", v); } else { std::env::remove_var("TERMINAL_BUDDY_ANTIGRAVITY_BIN"); }
     cleanup_test_session(&id, owner, &dir);
 }
+
+#[test]
+fn acp_cache_entry_avoids_infinite_slash_reprobe_and_keeps_legacy_json_compat() {
+    let now_ms = 1_700_000_000_000_i64;
+    let legacy: AcpConfigCacheEntry = serde_json::from_value(json!({
+        "options": [{
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "currentValue": "gemini-helium",
+            "options": [
+                { "value": "gemini-helium", "name": "Gemini Helium" }
+            ]
+        }],
+        "updatedAtMs": now_ms
+    })).unwrap();
+    assert_eq!(legacy.slash_probed_at_ms, 0);
+    assert!(legacy.model_options.is_empty());
+    // 旧缓存无 slash_catalog 且未记录探测时间时允许探测一次。
+    assert!(acp_entry_needs_refresh(&legacy, now_ms));
+
+    // 一旦尝试探测过（即使 agy 未推送 available_commands_update），退避期内不得重复触发刷新。
+    let mut probed = legacy.clone();
+    probed.slash_probed_at_ms = now_ms;
+    assert!(!acp_entry_needs_refresh(&probed, now_ms + 60_000));
+    assert!(acp_entry_needs_refresh(&probed, now_ms + ACP_SLASH_RETRY_BACKOFF_MS + 1));
+
+    // 超过主 TTL 后无论斜杠目录是否存在都要刷新。
+    probed.slash_catalog = Some(SlashCatalog {
+        slash_commands: vec!["goal".into()],
+        ..Default::default()
+    });
+    assert!(!acp_entry_needs_refresh(&probed, now_ms + ACP_CONFIG_CACHE_TTL_MS - 1));
+    assert!(acp_entry_needs_refresh(&probed, now_ms + ACP_CONFIG_CACHE_TTL_MS));
+}
+
+#[test]
+fn acp_cache_models_are_exact_per_account_and_preserve_model_options() {
+    let key = format!("antigravity:test-{}", Uuid::new_v4());
+    let missing_key = format!("antigravity:missing-{}", Uuid::new_v4());
+    let default_opts = vec![
+        AiConfigOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: Some("model".into()),
+            current_value: "m-default".into(),
+            options: vec![
+                AiConfigOptionChoice { value: "m-default".into(), name: "Default Model".into(), description: None },
+                AiConfigOptionChoice { value: "m-alt".into(), name: "Alt Model".into(), description: None },
+            ],
+        },
+        AiConfigOption {
+            id: "thought_level".into(),
+            name: "Effort".into(),
+            category: Some("thought_level".into()),
+            current_value: "medium".into(),
+            options: vec![
+                AiConfigOptionChoice { value: "low".into(), name: "Low".into(), description: None },
+                AiConfigOptionChoice { value: "medium".into(), name: "Medium".into(), description: None },
+            ],
+        },
+    ];
+    let alt_opts = vec![
+        default_opts[0].clone(),
+        AiConfigOption {
+            id: "thought_level".into(),
+            name: "Effort".into(),
+            category: Some("thought_level".into()),
+            current_value: "high".into(),
+            options: vec![
+                AiConfigOptionChoice { value: "high".into(), name: "High".into(), description: None },
+            ],
+        },
+    ];
+
+    let now_ms = 1_700_000_000_000_i64;
+    let mut entry = AcpConfigCacheEntry::default();
+    assert!(apply_config_options_to_entry(&mut entry, &default_opts, now_ms));
+    entry.model_options.insert(
+        "m-alt".into(),
+        AcpModelOptionsCacheEntry {
+            options: alt_opts.clone(),
+            updated_at_ms: now_ms,
+        },
+    );
+
+    // 模型列表提取保留展示名，且仅从目标账号条目读取。
+    let models = extract_antigravity_models_from_entry(&entry);
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].id, "m-default");
+    assert_eq!(models[0].label, "Default Model");
+    assert_eq!(models[1].id, "m-alt");
+    assert!(extract_antigravity_models_from_entry(&AcpConfigCacheEntry::default()).is_empty());
+
+    // 按模型缓存不得覆盖账号默认选项。
+    assert_eq!(acp::current_model_from_options(&entry.options).as_deref(), Some("m-default"));
+    assert_eq!(entry.model_options.get("m-alt").unwrap().options[1].current_value, "high");
+
+    // 序列化再反序列化可保留 modelOptions 与 slashProbedAtMs。
+    entry.slash_probed_at_ms = now_ms;
+    let roundtrip: AcpConfigCacheEntry = serde_json::from_value(serde_json::to_value(&entry).unwrap()).unwrap();
+    assert_eq!(roundtrip.slash_probed_at_ms, now_ms);
+    assert_eq!(roundtrip.model_options.get("m-alt").unwrap().options[1].current_value, "high");
+
+    // 失败退避键区分默认探测与指定模型探测。
+    assert_eq!(acp_failure_key(&key, None), key);
+    assert_eq!(acp_failure_key(&key, Some("m-alt")), format!("{key}#m-alt"));
+    assert_ne!(acp_failure_key(&key, Some("m-alt")), acp_failure_key(&missing_key, Some("m-alt")));
+}

@@ -734,6 +734,9 @@ pub fn probe_config_options(id: &str, owner: &str, force: bool) -> Result<AiSess
         if !cached.is_empty() {
             trigger_bg_refresh = needs_refresh;
             cached
+        } else if cell.control.lock().ok().is_some_and(|ctrl| ctrl.is_some()) {
+            // 预热 worker 正在启动同一会话的 agy acp 握手，握手完成后会自动回写 configOptions 并推送更新，避免并发拉起第二个进程。
+            return get(id, owner);
         } else {
             probe_acp_config_options_singleflight(&project_path, provider_id.as_deref(), false, None)?
         }
