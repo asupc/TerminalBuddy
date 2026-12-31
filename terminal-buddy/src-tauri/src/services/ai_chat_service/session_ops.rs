@@ -509,7 +509,6 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
         && data.provider_id.as_deref().unwrap_or(&format!("default:{}", data.provider)) == to_provider.as_str();
     let is_idle_now = data.status == "idle" && data.pending_inputs.is_empty();
     let before = data.clone();
-    let mut agy_bg_refresh: Option<(String, Option<String>)> = None;
     let mut agy_hot_config: Option<(String, String)> = None;
     if data.provider == "antigravity" { data.reasoning_effort = None; }
     if same_agy_account {
@@ -524,12 +523,9 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
             agy_hot_config = Some((model_config_id, m.clone()));
         }
     } else if data.provider == "antigravity" {
-        let (mut cached, needs_refresh) = cached_acp_config_options_with_status(Some(&to_provider));
+        let mut cached = cached_acp_config_options(Some(&to_provider));
         align_model_config_options(&mut cached, model_opt.as_deref());
         data.config_options = cached;
-        if needs_refresh {
-            agy_bg_refresh = Some((data.project_path.clone(), Some(to_provider.clone())));
-        }
     }
     push_model_switch_divider(&mut data, &before, Some(to_name.clone()), model_opt.clone());
     data.provider_id = Some(to_provider);
@@ -584,9 +580,6 @@ pub fn switch_model(id: &str, owner: &str, provider_id: &str, model: &str) -> Re
     drop(data);
     drop(control);
     emit_update(&cell);
-    if let Some((project_path, next_provider_id)) = agy_bg_refresh {
-        spawn_acp_config_background_refresh(Some(Arc::clone(&cell)), project_path, next_provider_id);
-    }
     Ok(snapshot)
 }
 
@@ -705,9 +698,8 @@ pub fn dispatch_config_options(id: &str, owner: &str, provider_id: &str, model: 
 }
 
 /// 探测并填充 Antigravity 会话的 ACP 动态配置项（用于新建尚未发首条消息前展示真实模型列表）。
-/// - `force = false`：优先秒读内存/磁盘持久化缓存；命中但超过 TTL 时先直接返回缓存再后台静默刷新（SWR）；
-///   仅在本地完全无缓存时同步单飞探测一次 `agy acp`。
-/// - `force = true`：用户手动点击「刷新」时强制重新探测并更新内存、磁盘缓存与当前会话。
+/// - `force = false`：只读取内存/磁盘持久化缓存，永不主动后台刷新；仅在本地完全无缓存且无预热 worker 时才探测一次。
+/// - `force = true`：用户手动点击「刷新」时重新探测并更新内存、磁盘缓存与当前会话。
 pub fn probe_config_options(id: &str, owner: &str, force: bool) -> Result<AiSession> {
     let cell = load(id, owner)?;
     let (project_path, provider_id, has_existing) = {
@@ -716,23 +708,13 @@ pub fn probe_config_options(id: &str, owner: &str, force: bool) -> Result<AiSess
             return Ok(data.clone());
         }
         if !force && !data.config_options.is_empty() {
-            let (_, needs_refresh) = cached_acp_config_options_with_status(data.provider_id.as_deref());
-            let snapshot = data.clone();
-            let pp = data.project_path.clone();
-            let pid = data.provider_id.clone();
-            drop(data);
-            if needs_refresh {
-                spawn_acp_config_background_refresh(Some(Arc::clone(&cell)), pp, pid);
-            }
-            return Ok(snapshot);
+            return Ok(data.clone());
         }
         (data.project_path.clone(), data.provider_id.clone(), !data.config_options.is_empty())
     };
-    let mut trigger_bg_refresh = false;
     let options = if !force {
-        let (cached, needs_refresh) = cached_acp_config_options_with_status(provider_id.as_deref());
+        let cached = cached_acp_config_options(provider_id.as_deref());
         if !cached.is_empty() {
-            trigger_bg_refresh = needs_refresh;
             cached
         } else if cell.control.lock().ok().is_some_and(|ctrl| ctrl.is_some()) {
             // 预热 worker 正在启动同一会话的 agy acp 握手，握手完成后会自动回写 configOptions 并推送更新，避免并发拉起第二个进程。
@@ -776,9 +758,6 @@ pub fn probe_config_options(id: &str, owner: &str, force: bool) -> Result<AiSess
         data.clone()
     };
     emit_update(&cell);
-    if trigger_bg_refresh {
-        spawn_acp_config_background_refresh(Some(Arc::clone(&cell)), project_path, provider_id);
-    }
     Ok(snapshot)
 }
 fn build_approval_receipt(pending: &AiApproval, input: &AnswerAiApproval) -> AiMessage {
@@ -2214,16 +2193,12 @@ fn handoff_provider_configured(id: &str, owner: &str, target_agent: &str, provid
     data.reasoning_effort = None;
     let default_effort = super::ai_catalog_service::configured_default_effort(
         &target, Some(to_provider.as_str()), model_opt.as_deref());
-    let mut agy_bg_refresh: Option<(String, Option<String>)> = None;
     if target == "codex" {
         data.config_options = vec![codex_reasoning_config_option(None, default_effort.as_deref())];
     } else if target == "antigravity" {
-        let (mut cached, needs_refresh) = cached_acp_config_options_with_status(Some(&to_provider));
+        let mut cached = cached_acp_config_options(Some(&to_provider));
         align_model_config_options(&mut cached, model_opt.as_deref());
         data.config_options = cached;
-        if needs_refresh {
-            agy_bg_refresh = Some((data.project_path.clone(), Some(to_provider)));
-        }
     } else {
         data.config_options = vec![claude_reasoning_config_option(None, default_effort.as_deref())];
     }
@@ -2239,8 +2214,5 @@ fn handoff_provider_configured(id: &str, owner: &str, target_agent: &str, provid
     drop(data);
     drop(control);
     emit_update(&cell);
-    if let Some((project_path, prov_id)) = agy_bg_refresh {
-        spawn_acp_config_background_refresh(Some(Arc::clone(&cell)), project_path, prov_id);
-    }
     Ok(snapshot)
 }

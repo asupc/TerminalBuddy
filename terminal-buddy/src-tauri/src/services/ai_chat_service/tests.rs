@@ -1511,8 +1511,7 @@ fn send_with_target_handoff_switches_atomically_and_rejects_when_busy() {
 }
 
 #[test]
-fn acp_cache_entry_avoids_infinite_slash_reprobe_and_keeps_legacy_json_compat() {
-    let now_ms = 1_700_000_000_000_i64;
+fn acp_cache_entry_keeps_legacy_json_compat_without_expiry() {
     let legacy: AcpConfigCacheEntry = serde_json::from_value(json!({
         "options": [{
             "id": "model",
@@ -1523,26 +1522,12 @@ fn acp_cache_entry_avoids_infinite_slash_reprobe_and_keeps_legacy_json_compat() 
                 { "value": "gemini-helium", "name": "Gemini Helium" }
             ]
         }],
-        "updatedAtMs": now_ms
+        "updatedAtMs": 1_000
     })).unwrap();
     assert_eq!(legacy.slash_probed_at_ms, 0);
     assert!(legacy.model_options.is_empty());
-    // 旧缓存无 slash_catalog 且未记录探测时间时允许探测一次。
-    assert!(acp_entry_needs_refresh(&legacy, now_ms));
-
-    // 一旦尝试探测过（即使 agy 未推送 available_commands_update），退避期内不得重复触发刷新。
-    let mut probed = legacy.clone();
-    probed.slash_probed_at_ms = now_ms;
-    assert!(!acp_entry_needs_refresh(&probed, now_ms + 60_000));
-    assert!(acp_entry_needs_refresh(&probed, now_ms + ACP_SLASH_RETRY_BACKOFF_MS + 1));
-
-    // 超过主 TTL 后无论斜杠目录是否存在都要刷新。
-    probed.slash_catalog = Some(SlashCatalog {
-        slash_commands: vec!["goal".into()],
-        ..Default::default()
-    });
-    assert!(!acp_entry_needs_refresh(&probed, now_ms + ACP_CONFIG_CACHE_TTL_MS - 1));
-    assert!(acp_entry_needs_refresh(&probed, now_ms + ACP_CONFIG_CACHE_TTL_MS));
+    assert_eq!(extract_antigravity_models_from_entry(&legacy).len(), 1);
+    assert_eq!(extract_antigravity_models_from_entry(&legacy)[0].id, "gemini-helium");
 }
 
 #[test]
