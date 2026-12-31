@@ -82,6 +82,10 @@ export const ProjectLaunchMenuItems: FC<ProjectLaunchMenuItemsProps> = ({ projec
             const providerId = accountId ? `antigravity:${accountId}` : 'default:antigravity';
             launchAgent('antigravity', providerId, '');
           }}
+          onPickModel={(accountId, modelId) => {
+            const providerId = accountId ? `antigravity:${accountId}` : 'default:antigravity';
+            launchAgent('antigravity', providerId, modelId);
+          }}
           onManageAccounts={() => gotoProvidersSettings('antigravity')}
         />
       )}

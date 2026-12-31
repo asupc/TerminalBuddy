@@ -25,8 +25,20 @@ function splitCommandTail(command: string): { head: string; tail: string } {
 }
 
 /** 组装 Antigravity CLI 启动命令：返回规范化后的基础命令。 */
-export function buildAntigravityLaunchCommand(baseCommand?: string, accountId?: string | null): string {
-  const cmd = baseCommand?.trim() || DEFAULT_ANTIGRAVITY_COMMAND;
+export function buildAntigravityLaunchCommand(
+  baseCommand?: string,
+  accountId?: string | null,
+  modelId?: string | null,
+): string {
+  const base = baseCommand?.trim() || DEFAULT_ANTIGRAVITY_COMMAND;
+  const trimmedModel = modelId?.trim();
+  let cmd = base;
+  if (trimmedModel && /^[A-Za-z0-9._:/@+-]+$/.test(trimmedModel)) {
+    const { head, tail } = splitCommandTail(cmd);
+    if (!/(?:^|\s)--model(?:=|\s)/.test(head)) {
+      cmd = `${head.trim()} --model ${trimmedModel}${tail}`;
+    }
+  }
   const trimmedAccount = accountId?.trim();
   if (!trimmedAccount) return cmd;
   return `${ANTIGRAVITY_ACCOUNT_REF_PREFIX}${trimmedAccount} ${cmd}`;

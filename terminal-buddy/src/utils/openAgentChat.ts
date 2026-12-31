@@ -67,7 +67,7 @@ export async function openNewAgentSession(
       const accountId = providerId && providerId !== 'default:antigravity'
         ? providerId.replace(/^antigravity:/, '')
         : null;
-      terminalId = await openProjectAntigravityTerminal(project, accountId);
+      terminalId = await openProjectAntigravityTerminal(project, accountId, modelId);
     } else {
       terminalId = await openProjectAgentTerminal(project, provider, providerId, modelId, reasoningEffort);
     }

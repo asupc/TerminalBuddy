@@ -17,6 +17,7 @@ export interface AntigravityAccountView {
 export interface AntigravityAccountState {
   accounts: AntigravityAccountView[];
   activeAccountId: string | null;
+  hasLocalAuth?: boolean;
 }
 
 export interface AntigravityTokenInput {

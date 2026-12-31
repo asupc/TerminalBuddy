@@ -597,7 +597,10 @@ export interface AppState {
 	refreshCodexLaunchTargets: () => Promise<void>;
 	setCodexProviderState: (state: CodexProviderState) => void;
 	antigravityAccountState: AntigravityAccountState | null;
+	antigravityModelsByProvider: Record<string, { id: string; label: string; effort: string }[]>;
+	antigravityCatalogLoaded: boolean;
 	refreshAntigravityAccounts: () => Promise<void>;
+	refreshAntigravityModels: () => Promise<void>;
 	setAntigravityAccountState: (state: AntigravityAccountState) => void;
 	providerSettingsTab: "claude" | "codex" | "antigravity";
 	setProviderSettingsTab: (tab: "claude" | "codex" | "antigravity") => void;

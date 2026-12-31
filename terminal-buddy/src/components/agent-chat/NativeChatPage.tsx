@@ -1387,6 +1387,12 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
       const snapshot = await aiSessionProbeConfigOptions(targetSessionId, force);
       if (mountedRef.current && loadedSessionIdRef.current === targetSessionId && snapshot.id === targetSessionId) {
         setSession(previous => adoptSessionSnapshot(previous, stripAnswered(snapshot)));
+        const hasModels = (snapshot.configOptions ?? []).some(
+          opt => (opt.category === 'model' || opt.id === 'model') && opt.options.length > 0,
+        );
+        if (hasModels) {
+          void useAppStore.getState().refreshAntigravityModels();
+        }
       }
     } catch {
       // 探测失败不打断聊天，首条消息启动 ACP 后仍会自动下发 configOptions。

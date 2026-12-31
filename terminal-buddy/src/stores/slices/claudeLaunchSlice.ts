@@ -1,11 +1,22 @@
 import type { StoreApi } from "zustand";
 import type { AppState } from "../appStore";
 import {
+	aiCatalog,
 	getAntigravityAccountState,
 	getCodexProviderState,
 	listClaudeLaunchTargets,
 	type LlmLaunchTarget,
 } from "../../services/tauri";
+
+const extractAntigravityModels = (catalog: Awaited<ReturnType<typeof aiCatalog>>) => {
+	const map: Record<string, { id: string; label: string; effort: string }[]> = {};
+	for (const provider of catalog.providers ?? []) {
+		if (provider.agent === 'antigravity') {
+			map[provider.id] = provider.models ?? [];
+		}
+	}
+	return map;
+};
 
 export const createClaudeLaunchSlice = (
 	set: StoreApi<AppState>["setState"],
@@ -17,6 +28,8 @@ export const createClaudeLaunchSlice = (
 	setAgentCommands: (commands) => set({ agentCommands: commands }),
 	codexProviderState: null,
 	antigravityAccountState: null,
+	antigravityModelsByProvider: {},
+	antigravityCatalogLoaded: false,
 	providerSettingsTab: 'claude',
 	setProviderSettingsTab: (tab) => set({ providerSettingsTab: tab }),
 	setCodexProviderState: (state) => set({ codexProviderState: state }),
@@ -25,8 +38,34 @@ export const createClaudeLaunchSlice = (
 		catch { /* 加载失败时保留菜单缓存，可从供应商页面重试。 */ }
 	},
 	setAntigravityAccountState: (state) => set({ antigravityAccountState: state }),
+	refreshAntigravityModels: async () => {
+		try {
+			const catalog = await aiCatalog();
+			set({
+				antigravityModelsByProvider: extractAntigravityModels(catalog),
+				antigravityCatalogLoaded: true,
+			});
+		} catch {
+			// 右键菜单用缓存降级：加载失败保留旧值。
+			set({ antigravityCatalogLoaded: true });
+		}
+	},
 	refreshAntigravityAccounts: async () => {
-		try { set({ antigravityAccountState: await getAntigravityAccountState() }); }
+		try {
+			const [accountState, catalog] = await Promise.all([
+				getAntigravityAccountState(),
+				aiCatalog().catch(() => null),
+			]);
+			if (catalog) {
+				set({
+					antigravityAccountState: accountState,
+					antigravityModelsByProvider: extractAntigravityModels(catalog),
+					antigravityCatalogLoaded: true,
+				});
+			} else {
+				set({ antigravityAccountState: accountState });
+			}
+		}
 		catch { /* 加载失败时保留菜单缓存，可从账号设置页重试。 */ }
 	},
 	claudeLaunchTargets: [],
