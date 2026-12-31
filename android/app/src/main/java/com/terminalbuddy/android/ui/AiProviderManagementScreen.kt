@@ -100,6 +100,14 @@ internal fun AiProviderManagementScreen(
                 }
             }
             val providers = snapshot?.providers.orEmpty()
+            if (agent == ManagedAgent.Codex) {
+                CodexAccountCard(
+                    admin = admin, customDefault = providers.any { it.isDefault },
+                    enabled = !busy && snapshot != null && snapshot?.configError == null,
+                    onSignedIn = onConfigurationChanged,
+                    modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
+                )
+            }
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),

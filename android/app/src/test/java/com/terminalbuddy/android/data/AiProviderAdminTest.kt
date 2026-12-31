@@ -107,6 +107,30 @@ class AiProviderAdminTest {
         }), calls[1])
     }
 
+    @Test
+    fun `Codex OAuth uses server hosted device authorization without sending credentials`() = runBlocking {
+        val calls = mutableListOf<Call>()
+        val admin = AiProviderAdmin { method, path, body ->
+            calls += Call(method, path.joinToString("/"), body)
+            when (path.last()) {
+                "get_codex_account_signed_in" -> JsonPrimitive(false)
+                "start_codex_login" -> JsonPrimitive("flow-123")
+                "get_codex_login_status" -> ApiJson.parseToJsonElement(
+                    """{"status":"authorize","url":"https://auth.openai.com/codex/device","userCode":"TEST-ONLY"}""",
+                )
+                "cancel_codex_login" -> JsonNull
+                else -> error("Unexpected command")
+            }
+        }
+        assertFalse(admin.codexSignedIn())
+        val id = admin.startCodexLogin()
+        assertEquals(CodexLoginStatus("authorize", "https://auth.openai.com/codex/device", "TEST-ONLY"), admin.codexLoginStatus(id))
+        admin.cancelCodexLogin(id)
+        assertEquals(null, calls[1].body)
+        assertEquals(listOf("flow-123", "flow-123"), calls.drop(2).map { it.body.asObject().text("id") })
+        assertTrue(calls.all { it.method == "POST" && it.path.startsWith("desktop/invoke/") })
+    }
+
     private companion object {
         const val CLAUDE_LIST = """[{
             "id":"c1","name":"Claude API","baseUrl":"https://example.test","keySet":true,"keyTail":"1234",

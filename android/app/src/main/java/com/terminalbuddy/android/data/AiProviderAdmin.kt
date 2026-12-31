@@ -128,6 +128,14 @@ internal fun ManagedCodexProvider.toDraft(activeProviderId: String?): ProviderDr
     )
 }
 
+@Serializable
+internal data class CodexLoginStatus(
+    val status: String,
+    val url: String? = null,
+    val userCode: String? = null,
+    val message: String? = null,
+)
+
 internal data class ManagedProviders(val providers: List<ProviderDraft>, val configError: String? = null)
 
 /** 沿用用户已登录的服务端配置接口；不从 App 直连供应商，也不读取明文密钥。 */
@@ -138,6 +146,19 @@ internal class AiProviderAdmin(
 
     private suspend fun codex(command: String, body: JsonObject? = null): JsonElement =
         request("POST", listOf("desktop", "invoke", command), body)
+
+    suspend fun codexSignedIn(): Boolean =
+        ApiJson.decodeFromJsonElement<Boolean>(codex("get_codex_account_signed_in"))
+
+    suspend fun startCodexLogin(): String =
+        ApiJson.decodeFromJsonElement<String>(codex("start_codex_login"))
+
+    suspend fun codexLoginStatus(id: String): CodexLoginStatus =
+        ApiJson.decodeFromJsonElement<CodexLoginStatus>(codex("get_codex_login_status", jsonBody { put("id", id) }))
+
+    suspend fun cancelCodexLogin(id: String) {
+        codex("cancel_codex_login", jsonBody { put("id", id) })
+    }
 
     suspend fun list(agent: ManagedAgent): ManagedProviders = when (agent) {
         ManagedAgent.Claude -> ManagedProviders(
