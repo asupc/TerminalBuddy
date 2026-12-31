@@ -41,14 +41,18 @@ export const AntigravityAccountMenuSection: FC<AntigravityAccountMenuSectionProp
   const accountState = useAppStore(s => s.antigravityAccountState);
   const modelsByProvider = useAppStore(s => s.antigravityModelsByProvider);
   const catalogLoaded = useAppStore(s => s.antigravityCatalogLoaded);
+  const refreshAntigravityAccounts = useAppStore(s => s.refreshAntigravityAccounts);
   const refreshAntigravityModels = useAppStore(s => s.refreshAntigravityModels);
   const accounts = accountState?.accounts ?? [];
 
   useEffect(() => {
-    if (mode === 'flat' && onPickModel && !catalogLoaded) {
+    if (mode !== 'flat' || !onPickModel) return;
+    if (!accountState) {
+      void refreshAntigravityAccounts();
+    } else if (!catalogLoaded) {
       void refreshAntigravityModels();
     }
-  }, [mode, onPickModel, catalogLoaded, refreshAntigravityModels]);
+  }, [mode, onPickModel, accountState, catalogLoaded, refreshAntigravityAccounts, refreshAntigravityModels]);
 
   const manageItem = (
     <AppContextMenuItem
@@ -91,7 +95,9 @@ export const AntigravityAccountMenuSection: FC<AntigravityAccountMenuSectionProp
 
   if (mode === 'flat') {
     const defaultAccount = accounts.find(a => a.isDefault) ?? null;
-    const expandLocal = !defaultAccount && accounts.length === 0 && accountState?.hasLocalAuth === true;
+    const localModels = (modelsByProvider['default:antigravity'] ?? []).filter(m => m.id.trim().length > 0);
+    const expandLocal = !defaultAccount && accounts.length === 0
+      && (accountState?.hasLocalAuth === true || (accountState?.hasLocalAuth === undefined && localModels.length > 0));
     if ((defaultAccount || expandLocal) && onPickModel) {
       const targetAccountId = defaultAccount ? defaultAccount.id : null;
       const targetProviderId = defaultAccount ? `antigravity:${defaultAccount.id}` : 'default:antigravity';

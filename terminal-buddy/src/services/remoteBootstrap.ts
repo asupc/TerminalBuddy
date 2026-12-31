@@ -275,6 +275,9 @@ export function createRemoteBootstrapController(transport?: BatchTransport) {
       if (typeof normalized.id === 'string') {
         invalidateKey(`ai_session_get:${normalized.id}`);
       }
+      if (command === 'ai_session_probe_config_options') {
+        invalidateKey('ai_catalog');
+      }
       return;
     }
     if (command.startsWith('save_')) {
