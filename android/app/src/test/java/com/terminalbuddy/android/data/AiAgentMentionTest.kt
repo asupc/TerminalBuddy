@@ -136,4 +136,26 @@ class AiAgentMentionTest {
         )
         assertEquals(2, childPendingApprovalCount(all, "p"))
     }
+
+    @Test
+    fun `buildTurnHandoffTarget does not force default reset for empty placeholder selection`() {
+        val base = AiTurnHandoffTarget(agent = "codex")
+        assertEquals(
+            AiTurnHandoffTarget(agent = "codex", providerId = null, model = null, useDefaultSelection = false),
+            buildTurnHandoffTarget(base, emptyList()),
+        )
+        assertEquals(
+            AiTurnHandoffTarget(agent = "codex", providerId = null, model = null, useDefaultSelection = false),
+            buildTurnHandoffTarget(base, listOf(AiAgentSelection(agent = "codex"))),
+        )
+        val explicitModel = AiTurnHandoffTarget(agent = "codex", model = "gpt-5.4")
+        assertEquals(
+            AiTurnHandoffTarget(agent = "codex", providerId = "codex:work", model = "gpt-5.4", useDefaultSelection = false),
+            buildTurnHandoffTarget(explicitModel, listOf(AiAgentSelection(agent = "codex", providerId = "codex:work", model = "gpt-5.4"))),
+        )
+        assertEquals(
+            AiTurnHandoffTarget(agent = "codex", providerId = null, model = null, useDefaultSelection = true),
+            buildTurnHandoffTarget(base, listOf(AiAgentSelection(agent = "codex", useDefaultSelection = true))),
+        )
+    }
 }

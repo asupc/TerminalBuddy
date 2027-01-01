@@ -58,6 +58,18 @@ fun resolveHandoffForSend(draft: String, textOnlyMention: Boolean): Pair<String,
     return handoff.body.trim() to target
 }
 
+/** 将草稿中的配置绑定合并到行首接力目标；空 providerId/model 占位不强制重置为全局默认。 */
+fun buildTurnHandoffTarget(
+    target: AiTurnHandoffTarget,
+    selections: List<AiAgentSelection>,
+): AiTurnHandoffTarget {
+    val selection = selections.find { it.agent == target.agent && it.model.orEmpty() == target.model.orEmpty() }
+    return target.copy(
+        providerId = selection?.providerId,
+        useDefaultSelection = selection?.useDefaultSelection == true,
+    )
+}
+
 /** 判断助手消息是否展示引擎徽章：有 modelSwitch 分隔记录或消息里出现了多个不同 agentProvider。 */
 fun shouldShowAgentProviderBadge(messages: List<AiMessage>): Boolean {
     if (messages.any { it.modelSwitch != null }) return true

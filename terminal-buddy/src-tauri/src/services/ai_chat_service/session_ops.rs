@@ -2225,6 +2225,9 @@ fn handoff_provider_configured(id: &str, owner: &str, target_agent: &str, provid
             return Err("请等待当前回合结束或停止任务后再进行跨引擎交接".into());
         }
         if data.provider == target {
+            if restore_saved_selection && provider_id.trim().is_empty() && model.trim().is_empty() {
+                return Ok(data.clone());
+            }
             let current = ProviderThreadState { thread_id: data.thread_id.clone(), provider_id: data.provider_id.clone(), model: data.model.clone(), last_seen_msg_count: data.messages.len() };
             drop(data);
             let (pid, _, selected_model) = resolve_handoff_selection(&target, provider_id, model, if restore_saved_selection { Some(&current) } else { None })?;
@@ -2244,6 +2247,9 @@ fn handoff_provider_configured(id: &str, owner: &str, target_agent: &str, provid
         return Err("请等待当前回合结束或停止任务后再进行跨引擎交接".into());
     }
     if data.provider == target {
+        if restore_saved_selection && provider_id.trim().is_empty() && model.trim().is_empty() {
+            return Ok(data.clone());
+        }
         drop(data);
         drop(control);
         return switch_model(id, owner, &to_provider, &normalized_model);

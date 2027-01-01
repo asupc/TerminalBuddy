@@ -1371,7 +1371,14 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     const nextDraft = `${draft.slice(0, activeMention.start)}${mentionToken}${draft.slice(activeMention.end)}`;
     const nextCursor = activeMention.start + mentionToken.length;
     setDraft(nextDraft);
-    if (item.kind === 'agent') setAgentSelections([...agentSelections.filter(s => !(s.agent === item.agent && (s.model ?? '') === (item.model ?? ''))), { agent: item.agent, providerId: item.providerId, model: item.model }]);
+    if (item.kind === 'agent') {
+      const rest = agentSelections.filter(s => !(s.agent === item.agent && (s.model ?? '') === (item.model ?? '')));
+      if (item.providerId || item.model) {
+        setAgentSelections([...rest, { agent: item.agent, providerId: item.providerId, model: item.model }]);
+      } else if (rest.length !== agentSelections.length) {
+        setAgentSelections(rest);
+      }
+    }
     setActiveMention(null);
     setMentionItems([]);
     window.requestAnimationFrame(() => {
@@ -1462,7 +1469,7 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
           agent: handoffTarget.agent,
           providerId: agentSelections.find(s => s.agent === handoffTarget.agent && (s.model ?? '') === (handoffTarget.model ?? ''))?.providerId,
           model: handoffTarget.model,
-          useDefaultSelection: agentSelections.some(s => s.agent === handoffTarget.agent && (s.model ?? '') === (handoffTarget.model ?? '')),
+          useDefaultSelection: agentSelections.some(s => s.agent === handoffTarget.agent && (s.model ?? '') === (handoffTarget.model ?? '') && s.useDefaultSelection === true),
         }
       : undefined;
     let dispatchSelections: AgentSelection[];

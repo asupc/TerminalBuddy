@@ -1603,3 +1603,421 @@ fn acp_cache_models_are_exact_per_account_and_preserve_model_options() {
     assert_eq!(acp_failure_key(&key, Some("m-alt")), format!("{key}#m-alt"));
     assert_ne!(acp_failure_key(&key, Some("m-alt")), acp_failure_key(&missing_key, Some("m-alt")));
 }
+
+#[test]
+fn same_provider_empty_handoff_preserves_provider_model_and_reasoning_effort() {
+    let (_guard, dir) = handoff_test_guard("same-provider-noop");
+    let owner = "handoff-same-owner";
+    let created = create(owner, CreateAiSession {
+        provider: "codex".into(),
+        provider_id: Some("default:codex".into()),
+        project_path: dir.to_string_lossy().into_owned(),
+        model: None,
+        reasoning_effort: None,
+        resume_session_id: None,
+        plan_mode: false,
+        use_worktree: false,
+        worktree_branch: None,
+        permission_mode: None,
+    }).unwrap();
+    let id = created.id.clone();
+    let cell = load(&id, owner).unwrap();
+    let (worker_tx, worker_rx) = mpsc::channel();
+    {
+        let mut control = cell.control.lock().unwrap();
+        *control = Some(WorkerHandle { id: 42, tx: Arc::new(worker_tx), signal: Arc::new(WorkerSignal::default()) });
+        let mut data = cell.data.lock().unwrap();
+        data.provider_id = Some("custom:codex-work".into());
+        data.provider_name = Some("自定义工作供应商".into());
+        data.model = Some("pinned-codex-model".into());
+        data.reasoning_effort = Some("high".into());
+        persist_data(&cell, &data).unwrap();
+    }
+    let rev_before = cell.data.lock().unwrap().revision;
+    apply_turn_handoff(&id, owner, &TurnHandoffTarget {
+        agent: "codex".into(),
+        provider_id: None,
+        model: None,
+        use_default_selection: false,
+    }).unwrap();
+    let after = get(&id, owner).unwrap();
+    assert_eq!(after.provider, "codex");
+    assert_eq!(after.provider_id.as_deref(), Some("custom:codex-work"));
+    assert_eq!(after.provider_name.as_deref(), Some("自定义工作供应商"));
+    assert_eq!(after.model.as_deref(), Some("pinned-codex-model"));
+    assert_eq!(after.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(after.revision, rev_before);
+    assert!(after.messages.is_empty());
+    assert!(worker_rx.try_recv().is_err(), "同引擎空配置 handoff 不得退休常驻进程");
+
+    // 未固化 model（None）且仅设置了 reasoning_effort 时，同引擎空配置 handoff 也必须保持原样不回落到首个模型。
+    {
+        let mut data = cell.data.lock().unwrap();
+        data.model = None;
+        data.reasoning_effort = Some("high".into());
+        persist_data(&cell, &data).unwrap();
+    }
+    let rev_none = cell.data.lock().unwrap().revision;
+    apply_turn_handoff(&id, owner, &TurnHandoffTarget {
+        agent: "codex".into(),
+        provider_id: None,
+        model: None,
+        use_default_selection: false,
+    }).unwrap();
+    let after_none = get(&id, owner).unwrap();
+    assert_eq!(after_none.model, None);
+    assert_eq!(after_none.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(after_none.revision, rev_none);
+    assert!(worker_rx.try_recv().is_err());
+
+    cleanup_test_session(&id, owner, &dir);
+}
+
+#[test]
+fn cross_provider_handoff_restores_saved_selection_when_use_default_is_false() {
+    let (_guard, dir) = handoff_test_guard("cross-provider-restore");
+    let owner = "handoff-restore-owner";
+    let created = create(owner, CreateAiSession {
+        provider: "claude".into(),
+        provider_id: Some("default:claude".into()),
+        project_path: dir.to_string_lossy().into_owned(),
+        model: None,
+        reasoning_effort: None,
+        resume_session_id: None,
+        plan_mode: false,
+        use_worktree: false,
+        worktree_branch: None,
+        permission_mode: None,
+    }).unwrap();
+    let id = created.id.clone();
+
+    // 切到 Antigravity 并指定具体模型，随后切回 Claude 存档 Antigravity 线程配置。
+    let agy = handoff_provider(&id, owner, "antigravity", "default:antigravity", "gemini-4-neon").unwrap();
+    assert_eq!(agy.provider, "antigravity");
+    assert_eq!(agy.model.as_deref(), Some("gemini-4-neon"));
+    let back_claude = handoff_provider(&id, owner, "claude", "", "").unwrap();
+    assert_eq!(back_claude.provider, "claude");
+
+    // 再次跨引擎交接回 Antigravity（use_default_selection = false）：必须恢复存档模型，而非强制清空为默认。
+    apply_turn_handoff(&id, owner, &TurnHandoffTarget {
+        agent: "antigravity".into(),
+        provider_id: None,
+        model: None,
+        use_default_selection: false,
+    }).unwrap();
+    let restored = get(&id, owner).unwrap();
+    assert_eq!(restored.provider, "antigravity");
+    assert_eq!(restored.provider_id.as_deref(), Some("default:antigravity"));
+    assert_eq!(restored.model.as_deref(), Some("gemini-4-neon"));
+
+    cleanup_test_session(&id, owner, &dir);
+}
+
+#[test]
+fn acp_runtime_config_updates_do_not_overwrite_locked_model() {
+    let (_guard, dir) = handoff_test_guard("acp-locked-model");
+    let owner = "acp-lock-owner";
+    let account_id = format!("antigravity:lock-{}", Uuid::new_v4());
+    let created = create(owner, CreateAiSession {
+        provider: "antigravity".into(),
+        provider_id: Some("default:antigravity".into()),
+        project_path: dir.to_string_lossy().into_owned(),
+        model: Some("gemini-4-neon".into()),
+        reasoning_effort: None,
+        resume_session_id: None,
+        plan_mode: true,
+        use_worktree: false,
+        worktree_branch: None,
+        permission_mode: None,
+    }).unwrap();
+    let id = created.id.clone();
+    let cell = load(&id, owner).unwrap();
+    let (ctrl_tx, controls) = mpsc::channel();
+    let ctrl_tx = Arc::new(ctrl_tx);
+    {
+        let mut control = cell.control.lock().unwrap();
+        *control = Some(WorkerHandle { id: 88, tx: ctrl_tx.clone(), signal: Arc::new(WorkerSignal::default()) });
+        let mut data = cell.data.lock().unwrap();
+        data.provider_id = Some(account_id.clone());
+        persist_data(&cell, &data).unwrap();
+    }
+    let session = cell.data.lock().unwrap().clone();
+    let (out_tx, output) = mpsc::channel();
+
+    struct ScriptInput {
+        bytes: Vec<u8>,
+        output: mpsc::Sender<Result<Value>>,
+        controls: Arc<mpsc::Sender<Control>>,
+        cell: Arc<Cell>,
+        stage: usize,
+    }
+    impl Write for ScriptInput {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            let line = self.bytes.split(|b| *b == b'\n').rfind(|l| !l.is_empty()).unwrap();
+            let value: Value = serde_json::from_slice(line).unwrap();
+            match value["method"].as_str() {
+                Some("session/new") => {
+                    self.output.send(Ok(json!({
+                        "id": value["id"],
+                        "result": {
+                            "sessionId": "acp-lock-sid",
+                            "configOptions": [
+                                {
+                                    "id": "model", "name": "Model", "category": "model",
+                                    "currentValue": "gemini-4-neon",
+                                    "options": [
+                                        {"value": "gemini-4-neon", "name": "Neon"},
+                                        {"value": "gemini-3-flash", "name": "Flash"},
+                                        {"value": "gemini-4-pro", "name": "Pro"}
+                                    ]
+                                },
+                                {
+                                    "id": "mode", "name": "Mode", "category": "mode",
+                                    "currentValue": "agent",
+                                    "options": [
+                                        {"value": "agent", "name": "Agent"},
+                                        {"value": "plan", "name": "Plan"}
+                                    ]
+                                }
+                            ]
+                        }
+                    }))).unwrap();
+                }
+                Some("session/set_config_option") => {
+                    let req_id = value["id"].clone();
+                    let cfg_id = value["params"]["configId"].as_str().unwrap();
+                    let cfg_val = value["params"]["value"].as_str().unwrap();
+                    if cfg_id == "mode" && cfg_val == "plan" {
+                        // 1) 非 startup_config 的 Plan 模式配置回包夹带了不同 model currentValue：不得覆写已锁定 model。
+                        self.output.send(Ok(json!({
+                            "id": req_id,
+                            "result": {
+                                "configOptions": [
+                                    {
+                                        "id": "model", "name": "Model", "category": "model",
+                                        "currentValue": "gemini-3-flash",
+                                        "options": [
+                                            {"value": "gemini-4-neon", "name": "Neon"},
+                                            {"value": "gemini-3-flash", "name": "Flash"},
+                                            {"value": "gemini-4-pro", "name": "Pro"}
+                                        ]
+                                    },
+                                    {
+                                        "id": "mode", "name": "Mode", "category": "mode",
+                                        "currentValue": "plan",
+                                        "options": [
+                                            {"value": "agent", "name": "Agent"},
+                                            {"value": "plan", "name": "Plan"}
+                                        ]
+                                    }
+                                ]
+                            }
+                        }))).unwrap();
+                        // 2) 运行期自发推送 config_option_update 企图改写 model：不得覆写已锁定 model。
+                        self.output.send(Ok(json!({
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": "acp-lock-sid",
+                                "update": {
+                                    "sessionUpdate": "config_option_update",
+                                    "configOptions": [
+                                        {
+                                            "id": "model", "name": "Model", "category": "model",
+                                            "currentValue": "gemini-3-flash",
+                                            "options": [
+                                                {"value": "gemini-4-neon", "name": "Neon"},
+                                                {"value": "gemini-3-flash", "name": "Flash"},
+                                                {"value": "gemini-4-pro", "name": "Pro"}
+                                            ]
+                                        },
+                                        {
+                                            "id": "mode", "name": "Mode", "category": "mode",
+                                            "currentValue": "plan",
+                                            "options": [
+                                                {"value": "agent", "name": "Agent"},
+                                                {"value": "plan", "name": "Plan"}
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }
+                        }))).unwrap();
+                        self.output.send(Ok(json!({"id": "check-locked", "method": "test/check"}))).unwrap();
+                    } else if cfg_id == "model" && cfg_val == "gemini-4-pro" {
+                        // 3) 响应用户显式发起的 model 切换请求：应允许更新 data.model。
+                        self.output.send(Ok(json!({
+                            "id": req_id,
+                            "result": {
+                                "configOptions": [
+                                    {
+                                        "id": "model", "name": "Model", "category": "model",
+                                        "currentValue": "gemini-4-pro",
+                                        "options": [
+                                            {"value": "gemini-4-neon", "name": "Neon"},
+                                            {"value": "gemini-3-flash", "name": "Flash"},
+                                            {"value": "gemini-4-pro", "name": "Pro"}
+                                        ]
+                                    },
+                                    {
+                                        "id": "mode", "name": "Mode", "category": "mode",
+                                        "currentValue": "plan",
+                                        "options": [
+                                            {"value": "agent", "name": "Agent"},
+                                            {"value": "plan", "name": "Plan"}
+                                        ]
+                                    }
+                                ]
+                            }
+                        }))).unwrap();
+                        self.output.send(Ok(json!({"id": "check-explicit", "method": "test/check"}))).unwrap();
+                    }
+                }
+                _ if value["id"] == "check-locked" => {
+                    assert_eq!(self.stage, 0);
+                    self.stage = 1;
+                    let data = self.cell.data.lock().unwrap();
+                    assert_eq!(data.model.as_deref(), Some("gemini-4-neon"), "非启动回包与 config_option_update 不得篡改已锁定模型");
+                    assert!(data.plan_mode, "plan_mode 应同步更新");
+                    assert_eq!(acp::current_model_from_options(&data.config_options).as_deref(), Some("gemini-4-neon"));
+                    drop(data);
+                    self.controls.send(Control::SetConfigOption {
+                        config_id: "model".into(),
+                        value: "gemini-4-pro".into(),
+                    }).unwrap();
+                }
+                _ if value["id"] == "check-explicit" => {
+                    assert_eq!(self.stage, 1);
+                    self.stage = 2;
+                    let data = self.cell.data.lock().unwrap();
+                    assert_eq!(data.model.as_deref(), Some("gemini-4-pro"), "用户显式 model SetConfigOption 回包应更新模型");
+                    drop(data);
+                    self.controls.send(Control::Retire).unwrap();
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+
+    out_tx.send(Ok(json!({"id": 1, "result": {"protocolVersion": 1}}))).unwrap();
+    let mut input = ScriptInput { bytes: Vec::new(), output: out_tx, controls: ctrl_tx, cell: cell.clone(), stage: 0 };
+    let mut permissions = super::super::ai_permission_service::NativePermissions::default();
+    permissions.antigravity_bypass = true;
+    let exit = run_acp(
+        &cell, &session, None, &permissions, &[], false,
+        &mut input, controls, output, Arc::new(Mutex::new(String::new())), 88, &WorkerSignal::default(),
+    ).unwrap();
+    assert!(matches!(exit, WorkerExit::Retired));
+    assert_eq!(input.stage, 2);
+    if let Ok(mut guard) = acp_config_cache_state().lock() {
+        guard.entries.remove(&account_id);
+    }
+    cleanup_test_session(&id, owner, &dir);
+}
+
+#[test]
+fn delegated_acp_child_does_not_pollute_shared_account_cache_or_parent_probe() {
+    let (_guard, dir) = handoff_test_guard("acp-child-cache-iso");
+    let owner = "acp-cache-iso-owner";
+    let account_id = format!("antigravity:iso-{}", Uuid::new_v4());
+    let parent_opts = vec![AiConfigOption {
+        id: "model".into(),
+        name: "Model".into(),
+        category: Some("model".into()),
+        current_value: "parent-default-model".into(),
+        options: vec![
+            AiConfigOptionChoice { value: "parent-default-model".into(), name: "Parent Default".into(), description: None },
+            AiConfigOptionChoice { value: "child-custom-model".into(), name: "Child Custom".into(), description: None },
+        ],
+    }];
+    let child_opts = vec![AiConfigOption {
+        id: "model".into(),
+        name: "Model".into(),
+        category: Some("model".into()),
+        current_value: "child-custom-model".into(),
+        options: vec![
+            AiConfigOptionChoice { value: "parent-default-model".into(), name: "Parent Default".into(), description: None },
+            AiConfigOptionChoice { value: "child-custom-model".into(), name: "Child Custom".into(), description: None },
+        ],
+    }];
+
+    // 先写入账号级共享缓存，模拟同账号已有默认模型。
+    cache_acp_config_options(Some(&account_id), &parent_opts);
+
+    // 创建同账号委派子会话并收到 child-custom-model 的 ACP 配置更新：不得覆盖账号级共享缓存。
+    let child_created = create(owner, CreateAiSession {
+        provider: "antigravity".into(),
+        provider_id: Some("default:antigravity".into()),
+        project_path: dir.to_string_lossy().into_owned(),
+        model: Some("child-custom-model".into()),
+        reasoning_effort: None,
+        resume_session_id: None,
+        plan_mode: false,
+        use_worktree: false,
+        worktree_branch: None,
+        permission_mode: None,
+    }).unwrap();
+    let child_cell = load(&child_created.id, owner).unwrap();
+    {
+        let mut data = child_cell.data.lock().unwrap();
+        data.provider_id = Some(account_id.clone());
+        data.delegated_from = Some(AiDelegationOrigin {
+            parent_session_id: "parent-placeholder".into(),
+            parent_session_title: None,
+            task_id: "task-child-iso".into(),
+            role: "research".into(),
+            wake_mode: "async".into(),
+            result_acked: false,
+            client_request_id: None,
+            orchestration_id: None,
+            logical_task_id: None,
+            attempt_id: None,
+            attempt_no: None,
+        });
+        persist_data(&child_cell, &data).unwrap();
+    }
+    apply_acp_session_ready(&child_cell, "child-acp-sid", &child_opts);
+    apply_acp_runtime_config_options(&child_cell, &child_opts, false);
+
+    let cached_after_child = cached_acp_config_options(Some(&account_id));
+    assert_eq!(
+        acp::current_model_from_options(&cached_after_child).as_deref(),
+        Some("parent-default-model"),
+        "委派子会话不得覆写已有账号级共享 ACP 缓存"
+    );
+
+    // 同账号未固化模型的父会话调用 probe_config_options：读取缓存时不得被子会话模型污染。
+    let parent_created = create(owner, CreateAiSession {
+        provider: "antigravity".into(),
+        provider_id: Some("default:antigravity".into()),
+        project_path: dir.to_string_lossy().into_owned(),
+        model: None,
+        reasoning_effort: None,
+        resume_session_id: None,
+        plan_mode: false,
+        use_worktree: false,
+        worktree_branch: None,
+        permission_mode: None,
+    }).unwrap();
+    {
+        let parent_cell = load(&parent_created.id, owner).unwrap();
+        let mut data = parent_cell.data.lock().unwrap();
+        data.provider_id = Some(account_id.clone());
+        data.config_options.clear();
+        data.model = None;
+        persist_data(&parent_cell, &data).unwrap();
+    }
+    let probed = probe_config_options(&parent_created.id, owner, false).unwrap();
+    assert_eq!(probed.model.as_deref(), Some("parent-default-model"));
+
+    // 清理测试账号缓存条目，避免残留影响其他测试。
+    if let Ok(mut guard) = acp_config_cache_state().lock() {
+        guard.entries.remove(&account_id);
+    }
+    cleanup_test_session(&child_created.id, owner, &dir);
+    cleanup_test_session(&parent_created.id, owner, &dir);
+}

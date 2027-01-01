@@ -119,22 +119,35 @@ pub(crate) fn flush_outbox(owner: &str, orch_id: &str, force: bool) {
     if pending.is_empty() {
         return;
     }
-    // 构建父会话冻结上下文（锁外调用会话服务）。父会话暂不可用时保留意图，按退避等待恢复触发。
-    let Ok(context) = parent_context(&snapshot.parent_session_id, owner) else {
-        let failed_at = now_ms();
-        let _ = store::mutate(owner, orch_id, |o| {
-            let mut changed = false;
-            for item in o.outbox.iter_mut() {
-                if item.delivered_at.is_none() && pending.iter().any(|p| p.id == item.id) {
-                    item.attempts = item.attempts.saturating_add(1);
-                    item.next_attempt_at = Some(failed_at + retry_backoff_ms(item.attempts));
-                    item.last_error = Some("父会话暂不可用".into());
-                    changed = true;
-                }
+    // 优先使用编排聚合持久化的冻结目标；仅旧快照缺失 main_target 时回退读取父会话当前配置。
+    let context = if !snapshot.main_target.agent.trim().is_empty() {
+        AiDelegationContext {
+            main_target: snapshot.main_target.clone(),
+            requested_targets: snapshot.requested_targets.clone(),
+            original_request: snapshot.original_request.clone(),
+            predecessor_session_ids: Vec::new(),
+            predecessor_worktrees: HashMap::new(),
+        }
+    } else {
+        match parent_context(&snapshot.parent_session_id, owner) {
+            Ok(context) => context,
+            Err(_) => {
+                let failed_at = now_ms();
+                let _ = store::mutate(owner, orch_id, |o| {
+                    let mut changed = false;
+                    for item in o.outbox.iter_mut() {
+                        if item.delivered_at.is_none() && pending.iter().any(|p| p.id == item.id) {
+                            item.attempts = item.attempts.saturating_add(1);
+                            item.next_attempt_at = Some(failed_at + retry_backoff_ms(item.attempts));
+                            item.last_error = Some("父会话暂不可用".into());
+                            changed = true;
+                        }
+                    }
+                    Ok(((), changed))
+                });
+                return;
             }
-            Ok(((), changed))
-        });
-        return;
+        }
     };
     for item in &pending {
         #[cfg(test)]

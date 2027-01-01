@@ -2708,6 +2708,45 @@ fn outbox_confirmation_loss_reuses_request_id_without_duplicate_notification() {
     assert_eq!(snap.attempts.len(), 1);
 }
 
+#[test]
+fn outbox_wake_uses_persisted_frozen_targets_after_parent_drift() {
+    let e = Env::new("outbox-frozen-target");
+    // 先把父会话切到带明确模型的 Antigravity，使编排创建时冻结 main_target。
+    chat::handoff_provider(&e.parent_id, &e.owner, "antigravity", "default:antigravity", "frozen-agy-model").unwrap();
+    chat::test_attach_worker_for(&e.parent_id, &e.owner).unwrap();
+
+    let o = plan(&e, json!({
+        "clientRequestId": "frozen-target-plan",
+        "tasks": [{ "key": "A", "brief": "短任务", "role": "research", "target": { "agent": "claude" } }]
+    })).unwrap();
+    let plan_id = o.id.clone();
+    assert_eq!(o.main_target.agent, "antigravity");
+    assert_eq!(o.main_target.model.as_deref(), Some("frozen-agy-model"));
+
+    let out = dispatch(&e, &plan_id, "A", "ft-a1", "shared").unwrap();
+    let child_id = out.child_session_id().unwrap().to_string();
+    deliver(&e, &child_id, "ft-deliv", "A 交付").unwrap();
+    e.parent_messages();
+
+    // 模拟编排运行期间父会话模型发生漂移。
+    chat::switch_model(&e.parent_id, &e.owner, "default:antigravity", "drifted-agy-model").unwrap();
+    chat::test_attach_worker_for(&e.parent_id, &e.owner).unwrap();
+
+    update_child(&e, &child_id, "idle", "A 完成", None);
+    let wakes = e.parent_messages();
+    assert_eq!(wakes.len(), 1, "应送达一次唤醒：{wakes:?}");
+
+    let snap = e.snapshot(&plan_id);
+    let wake_item = snap.outbox.iter().find(|i| i.key.starts_with("attempt-terminal:")).unwrap();
+    let parent_session = chat::get(&e.parent_id, &e.owner).unwrap();
+    let wake_ctx = parent_session
+        .delegation_contexts
+        .get(&wake_item.request_id)
+        .expect("唤醒请求应绑定编排冻结上下文");
+    assert_eq!(wake_ctx.main_target.agent, "antigravity");
+    assert_eq!(wake_ctx.main_target.model.as_deref(), Some("frozen-agy-model"), "唤醒上下文必须使用编排持久化的冻结目标而非漂移后的父会话");
+}
+
 impl Orchestration {
     fn receipts_ok(&self) -> bool {
         !self.inbox_receipts.is_empty()

@@ -47,6 +47,8 @@ assert.deepEqual(reconcileAgentSelections('请 agent:agy/other 实施', [agy]), 
 const native = read('src/components/agent-chat/NativeChatPage.tsx');
 assert.match(native, /agentSelections: dispatchSelections/);
 assert.match(native, /providerId: agentSelections\.find/);
+assert.match(native, /if \(item\.providerId \|\| item\.model\)/);
+assert.match(native, /useDefaultSelection: agentSelections\.some\([^\n]*useDefaultSelection === true\)/);
 const android = read('../android/app/src/main/java/com/terminalbuddy/android/data/AiRepository.kt');
 assert(android.includes('put("agentSelections"'));
 assert(android.includes('target.reasoningEffort'));

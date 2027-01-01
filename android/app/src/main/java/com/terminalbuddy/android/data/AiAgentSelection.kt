@@ -3,7 +3,7 @@ package com.terminalbuddy.android.data
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class AiAgentSelection(val agent: String, val providerId: String? = null, val model: String? = null, val reasoningEffort: String? = null)
+data class AiAgentSelection(val agent: String, val providerId: String? = null, val model: String? = null, val reasoningEffort: String? = null, val useDefaultSelection: Boolean = false)
 data class AiAgentMentionSpan(val agent: String, val model: String?, val start: Int, val end: Int, val handoff: Boolean)
 private val selectionMentionRegex = Regex("""(?:^|(?<=[\s(\[（【，。！？：；]))(?:(@)(claude|codex|antigravity)(?::([^\s,;，；)）\]】"'`]+))?|agent:(claude|codex|antigravity|agy)(?:/([^\s,;，；)）\]】"'`]+))?)(?![\w:./\\-])""", RegexOption.IGNORE_CASE)
 fun agentMentionSpans(text: String): List<AiAgentMentionSpan> = selectionMentionRegex.findAll(text).map { m ->

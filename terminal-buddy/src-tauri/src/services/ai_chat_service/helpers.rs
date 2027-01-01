@@ -112,6 +112,7 @@ fn run_acp(
     let mut startup_config: Option<(u64, String, String)> = None;
     let mut startup_steps = 0;
     let mut deferred_config_options: Vec<(String, String)> = Vec::new();
+    let mut pending_model_config_requests: HashSet<u64> = HashSet::new();
     let mut idle_since: Option<Instant> = None;
     let mut turn_progress = Instant::now();
     let acp_mcp_servers = acp_mcp_servers.to_vec();
@@ -160,7 +161,13 @@ fn run_acp(
                     if let Some(sid) = session_id.as_deref() {
                         if prompt_request.is_none() && startup_config.is_none() {
                             let req_id = alloc_id();
-                            write_json(stdin, acp::session_set_config_option_request(req_id, sid, &config_id, &value))?;
+                            if is_acp_model_config_id(cell, &config_id) {
+                                pending_model_config_requests.insert(req_id);
+                            }
+                            if let Err(err) = write_json(stdin, acp::session_set_config_option_request(req_id, sid, &config_id, &value)) {
+                                pending_model_config_requests.remove(&req_id);
+                                return Err(err);
+                            }
                         } else {
                             // 运行中修改配置：暂存到当前回合结束后、下一次用户消息发送前再下发，不打断当前回合。
                             if let Some(existing) = deferred_config_options.iter_mut().find(|(k, _)| k == &config_id) {
@@ -169,7 +176,7 @@ fn run_acp(
                                 deferred_config_options.push((config_id, value));
                             }
                         }
-                    } else if config_id == "model" {
+                    } else if is_acp_model_config_id(cell, &config_id) {
                         desired_model = Some(value);
                     } else if let Some(existing) = deferred_config_options.iter_mut().find(|(k, _)| k == &config_id) {
                         existing.1 = value;
@@ -211,7 +218,12 @@ fn run_acp(
                 if let Some(sid) = session_id.as_deref() {
                     for (cfg_id, cfg_val) in deferred_config_options.drain(..) {
                         let req_id = alloc_id();
-                        let _ = write_json(stdin, acp::session_set_config_option_request(req_id, sid, &cfg_id, &cfg_val));
+                        if is_acp_model_config_id(cell, &cfg_id) {
+                            pending_model_config_requests.insert(req_id);
+                        }
+                        if write_json(stdin, acp::session_set_config_option_request(req_id, sid, &cfg_id, &cfg_val)).is_err() {
+                            pending_model_config_requests.remove(&req_id);
+                        }
                     }
                 }
             }
@@ -365,9 +377,18 @@ fn run_acp(
                 Some(options)
             } else if let Some((_, config_id, expected)) = startup_config.take_if(|(request, _, _)| *request == id) {
                 let options = confirmed_acp_options(&value, &config_id, &expected)?;
+                let is_model_cfg = config_id == "model"
+                    || options.iter().any(|o| o.id == config_id && o.category.as_deref() == Some("model"));
                 update(cell, |data| {
-                    if let Some(model) = acp::current_model_from_options(&options) { data.model = Some(model); }
-                    data.config_options = options.clone();
+                    let mut next_options = options.clone();
+                    if is_model_cfg || data.model.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                        if let Some(model) = acp::current_model_from_options(&next_options) {
+                            data.model = Some(model);
+                        }
+                    } else {
+                        align_model_config_options(&mut next_options, data.model.as_deref());
+                    }
+                    data.config_options = next_options;
                 });
                 Some(options)
             } else { None };
@@ -445,19 +466,10 @@ fn run_acp(
                 continue;
             }
 
+            let is_explicit_model_response = pending_model_config_requests.remove(&id);
             if let Some(result) = value.get("result") {
                 let options = acp::parse_config_options(result);
-                if !options.is_empty() {
-                    let provider_id = cell.data.lock().ok().and_then(|d| d.provider_id.clone());
-                    cache_acp_config_options(provider_id.as_deref(), &options);
-                    update(cell, |data| {
-                        data.config_options = options.clone();
-                        if let Some(model) = acp::current_model_from_options(&options) {
-                            data.model = Some(model);
-                        }
-                        sync_plan_mode_from_options(data, &options);
-                    });
-                }
+                apply_acp_runtime_config_options(cell, &options, is_explicit_model_response);
             }
             continue;
         }
@@ -559,17 +571,7 @@ fn run_acp(
                 }
                 "config_option_update" => {
                     let options = acp::parse_config_options(update_obj);
-                    if !options.is_empty() {
-                        let provider_id = cell.data.lock().ok().and_then(|d| d.provider_id.clone());
-                        cache_acp_config_options(provider_id.as_deref(), &options);
-                        update(cell, |data| {
-                            data.config_options = options.clone();
-                            if let Some(model) = acp::current_model_from_options(&options) {
-                                data.model = Some(model);
-                            }
-                            sync_plan_mode_from_options(data, &options);
-                        });
-                    }
+                    apply_acp_runtime_config_options(cell, &options, false);
                 }
                 "current_mode_update" => {
                     if let Some(mode_id) = update_obj["currentModeId"].as_str() {
@@ -1216,22 +1218,77 @@ fn desired_plan_config(options: &[AiConfigOption]) -> Option<(String, String)> {
     Some((opt.id.clone(), target.value.clone()))
 }
 
+fn is_acp_model_config_id(cell: &Cell, config_id: &str) -> bool {
+    if config_id == "model" {
+        return true;
+    }
+    cell.data.lock().ok().is_some_and(|data| {
+        data.config_options
+            .iter()
+            .any(|o| o.id == config_id && o.category.as_deref() == Some("model"))
+    })
+}
+
+fn cache_acp_config_options_for_session(cell: &Cell, options: &[AiConfigOption]) {
+    if options.is_empty() {
+        return;
+    }
+    let (provider_id, is_delegated) = cell
+        .data
+        .lock()
+        .ok()
+        .map(|d| (d.provider_id.clone(), d.delegated_from.is_some()))
+        .unwrap_or((None, false));
+    if is_delegated {
+        // 委派子会话不得覆写已有账号级共享缓存，仅允许在缓存为空时初始化，并记录按模型索引的专属选项。
+        cache_acp_config_options_if_empty(provider_id.as_deref(), options);
+        if let Some(model) = acp::current_model_from_options(options).filter(|m| !m.trim().is_empty()) {
+            cache_acp_model_options(provider_id.as_deref(), &model, options);
+        }
+    } else {
+        cache_acp_config_options(provider_id.as_deref(), options);
+    }
+}
+
+fn apply_acp_runtime_config_options(cell: &Cell, options: &[AiConfigOption], allow_model_overwrite: bool) {
+    if options.is_empty() {
+        return;
+    }
+    cache_acp_config_options_for_session(cell, options);
+    update(cell, |data| {
+        let mut next_options = options.to_vec();
+        let can_update_model = allow_model_overwrite
+            || data.model.as_deref().map(str::trim).unwrap_or("").is_empty();
+        if can_update_model {
+            if let Some(model) = acp::current_model_from_options(&next_options) {
+                data.model = Some(model);
+            }
+        } else {
+            align_model_config_options(&mut next_options, data.model.as_deref());
+        }
+        data.config_options = next_options;
+        sync_plan_mode_from_options(data, options);
+    });
+}
+
 fn apply_acp_session_ready(cell: &Cell, session_id: &str, options: &[AiConfigOption]) {
     if !options.is_empty() {
-        let provider_id = cell.data.lock().ok().and_then(|d| d.provider_id.clone());
-        cache_acp_config_options(provider_id.as_deref(), options);
+        cache_acp_config_options_for_session(cell, options);
     }
     update(cell, |data| {
         if !session_id.is_empty() {
             data.thread_id = Some(session_id.to_string());
         }
         if !options.is_empty() {
-            data.config_options = options.to_vec();
-            if data.model.as_deref().unwrap_or_default().is_empty() {
-                if let Some(model) = acp::current_model_from_options(options) {
+            let mut next_options = options.to_vec();
+            if data.model.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                if let Some(model) = acp::current_model_from_options(&next_options) {
                     data.model = Some(model);
                 }
+            } else {
+                align_model_config_options(&mut next_options, data.model.as_deref());
             }
+            data.config_options = next_options;
             // 新建会话若勾选 Plan 会随后下发 plan 配置；未勾选时以 CLI 当前 mode 校准本地状态。
             sync_plan_mode_from_options(data, options);
         }

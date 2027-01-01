@@ -200,8 +200,7 @@ internal fun AiViewModel.sendImpl() {
     val session = ui.selected ?: return
     val (handoffBody, handoffTarget) = resolveHandoffForSend(ui.draft, ui.handoffTextOnly)
     val targetHandoff = handoffTarget?.let { target ->
-        val selection = ui.agentSelections.find { it.agent == target.agent && it.model.orEmpty() == target.model.orEmpty() }
-        target.copy(providerId = selection?.providerId, useDefaultSelection = selection != null)
+        buildTurnHandoffTarget(target, ui.agentSelections)
     }
     val selections = try { if (targetHandoff == null) agentSelectionsForSend(ui.draft, ui.agentSelections, ui.handoffTextOnly) else emptyList() }
         catch (e: IllegalArgumentException) { failure(ApiException(400, e.message ?: "派发配置无效")); return }
