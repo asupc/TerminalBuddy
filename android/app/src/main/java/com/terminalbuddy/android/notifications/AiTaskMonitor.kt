@@ -264,8 +264,14 @@ internal class AiTaskMonitor(
                             received(subscription)
                             retries = 0
                             when (frame) {
-                                is ServerNotificationFrame.Snapshot ->
+                                is ServerNotificationFrame.Snapshot -> {
+                                    // 旧 decisions 协议边界保持不变：快照只替换旧决策；
+                                    // 编排待办另行按当前账号连接读取授权后的编排收件箱快照（建连/重连/前台恢复）。
                                     notifications.replaceServerDecisions(subscription.accountId, frame.decisions)
+                                    scope.launch {
+                                        syncOrchestrationInbox(repository, notifications, subscription.accountId, subscription.connection)
+                                    }
+                                }
                                 is ServerNotificationFrame.Event ->
                                     notifications.observeServerNotification(subscription.accountId, frame.event)
                                 ServerNotificationFrame.Heartbeat -> Unit

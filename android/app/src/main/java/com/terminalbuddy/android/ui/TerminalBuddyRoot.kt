@@ -20,6 +20,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.terminalbuddy.android.AiViewModel
 import com.terminalbuddy.android.ServerDecisionViewModel
+import com.terminalbuddy.android.data.OrchestrationNavigationTarget
 import com.terminalbuddy.android.notifications.AiNotificationTarget
 import com.terminalbuddy.android.notifications.ServerNotificationTarget
 
@@ -44,6 +45,8 @@ fun TerminalBuddyRoot(
     // 终端 Agent 对话页发起的受控决策请求：与通知点击共用根节点唯一的 ServerDecisionHost，
     // 对话页不实例化第二个 Host，点击也不伪装成 Activity 通知模型。
     var agentDecisionRequest by remember { mutableStateOf<ServerNotificationTarget?>(null) }
+    // 编排通知点击后的精确导航目标：打开对应会话并聚焦任务/尝试/门/交付，由对话页编排面板消费一次。
+    var orchestrationNavigation by remember { mutableStateOf<OrchestrationNavigationTarget?>(null) }
     LaunchedEffect(notificationTarget) {
         notificationTarget?.let {
             aiVm.openNotification(it)
@@ -91,7 +94,13 @@ fun TerminalBuddyRoot(
                     }
                 } else {
                     Box(Modifier.fillMaxSize()) {
-                        holder.SaveableStateProvider("ai-session:${pageAiUi.activeAccountId}:${pageAiUi.selected?.id}") { AiConversationScreen(pageAiUi, aiVm) }
+                        holder.SaveableStateProvider("ai-session:${pageAiUi.activeAccountId}:${pageAiUi.selected?.id}") {
+                            AiConversationScreen(
+                                pageAiUi, aiVm,
+                                orchestrationFocus = orchestrationNavigation?.takeIf { it.sessionId == pageAiUi.selected?.id },
+                                onOrchestrationFocusConsumed = { orchestrationNavigation = null },
+                            )
+                        }
                     }
                 }
             }
@@ -104,6 +113,10 @@ fun TerminalBuddyRoot(
                     onServerNotificationConsumed()
                 },
                 activeAccountId = aiUi.activeAccountId,
+                onOpenOrchestration = { target ->
+                    orchestrationNavigation = target
+                    if (aiUi.selected?.id != target.sessionId) aiVm.open(target.sessionId)
+                },
             )
         }
     }

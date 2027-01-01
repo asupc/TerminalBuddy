@@ -783,6 +783,12 @@ pub fn metadata(id: &str, owner: &str) -> Result<AiSession> {
     snapshot.desktop_open = is_desktop_open(&snapshot.id);
     Ok(snapshot)
 }
+/// 轻量判断会话是否收到过消息（metadata 快照不携带正文）；供编排重启对账识别“已创建但首条消息从未送达”的空子会话。
+pub fn has_messages(id: &str, owner: &str) -> Result<bool> {
+    let cell = load(id, owner)?;
+    let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    Ok(!data.messages.is_empty())
+}
 fn response_snapshot(data: &AiSession, compact: bool) -> AiSession {
     if compact { data.metadata() } else { data.clone() }
 }
@@ -825,7 +831,27 @@ pub fn revision(id: &str, owner: &str) -> Result<u64> {
     heal_orphaned_running(&cell);
     cell.data.lock().map(|data| data.revision).map_err(|_| "AI 会话状态不可用".into())
 }
+/// 普通会话列表：单个历史文件读取/解析失败时跳过，保持既有容错行为（手机首页等常用入口依赖）。
 pub fn list(owner: &str) -> Result<Vec<AiSession>> {
+    list_impl(owner, false)
+}
+
+/// 严格枚举当前账号的会话：目录项、元数据、文件读取或反序列化任一步失败都返回错误。
+/// 供编排重启对账区分“完整扫描确认无匹配”与“枚举/读取不完整、无法确认是否存在候选子会话”；
+/// 匹配范围仍由调用方按 owner/父子/编排来源限制，不扩大项目范围。
+pub fn list_for_reconciliation(owner: &str) -> Result<Vec<AiSession>> {
+    list_impl(owner, true)
+}
+
+fn tolerate_or_fail<T>(strict: bool, result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if strict => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+fn list_impl(owner: &str, strict: bool) -> Result<Vec<AiSession>> {
     let dir = directory()?;
     // 先快照当前内存注册表中的热会话，释放锁后再遍历磁盘，避免长会话读盘阻塞 load/emit。
     let active_cells: HashMap<PathBuf, Arc<Cell>> = {
@@ -834,33 +860,51 @@ pub fn list(owner: &str) -> Result<Vec<AiSession>> {
     };
     let mut sessions = Vec::new();
     let mut seen_paths = HashSet::new();
-    for entry in fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+    let entries = fs::read_dir(dir).map_err(|e| e.to_string())?;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if strict => return Err(format!("读取 AI 会话目录项失败：{error}")),
+            Err(_) => continue,
+        };
         let path = entry.path();
         if !path.extension().is_some_and(|ext| ext == "json") {
             continue;
         }
         seen_paths.insert(path.clone());
         if let Some(cell) = active_cells.get(&path) {
-            let owned = cell.data.lock().is_ok_and(|data| data.owner == owner);
+            let owned = match cell.data.lock() {
+                Ok(data) => data.owner == owner,
+                Err(_) if strict => return Err(format!("AI 会话状态不可用：{}", path.display())),
+                Err(_) => false,
+            };
             if !owned {
                 continue;
             }
             // 列表是手机端最常用的入口：先自愈残留的「执行中」，避免首页一直显示运行中。
             heal_orphaned_running(cell);
             refresh_title(cell, false);
-            if let Ok(data) = cell.data.lock() {
-                if data.owner == owner {
-                    let mut meta = data.metadata();
-                    meta.desktop_open = is_desktop_open(&meta.id);
-                    // 列表是摘要视图：子代理长篇结果不随列表下发。
-                    meta.trim_realtime_payload();
-                    sessions.push(meta);
+            match cell.data.lock() {
+                Ok(data) => {
+                    if data.owner == owner {
+                        let mut meta = data.metadata();
+                        meta.desktop_open = is_desktop_open(&meta.id);
+                        // 列表是摘要视图：子代理长篇结果不随列表下发。
+                        meta.trim_realtime_payload();
+                        sessions.push(meta);
+                    }
                 }
+                Err(_) if strict => return Err(format!("AI 会话状态不可用：{}", path.display())),
+                Err(_) => {}
             }
             continue;
         }
         // 冷历史会话走文件邮戳元数据缓存：绝不把全部历史 messages 塞入常驻 REGISTRY。
-        let Ok(file_meta) = fs::metadata(&path) else { continue; };
+        let file_meta = match strict_or_skip_meta(strict, &path) {
+            Ok(Some(meta)) => meta,
+            Ok(None) => continue,
+            Err(error) => return Err(error),
+        };
         let mtime = file_meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         let size = file_meta.len();
         if let Ok(mut cache) = meta_cache().lock() {
@@ -876,46 +920,77 @@ pub fn list(owner: &str) -> Result<Vec<AiSession>> {
                 }
             }
         }
-        let Ok(bytes) = fs::read(&path) else { continue; };
-        let Ok(mut data) = serde_json::from_slice::<AiSession>(&bytes) else { continue; };
+        let bytes = match tolerate_or_fail(strict, fs::read(&path).map_err(|e| format!("读取 AI 会话文件失败（{}）：{e}", path.display())))? {
+            Some(bytes) => bytes,
+            None => continue,
+        };
+        let mut data = match tolerate_or_fail(strict, serde_json::from_slice::<AiSession>(&bytes).map_err(|e| format!("解析 AI 会话文件失败（{}）：{e}", path.display())))? {
+            Some(data) => data,
+            None => continue,
+        };
         // 冷读期间可能有并发创建/加载把该路径注册为热会话：绝不能用重启中断覆盖刚启动的会话。
-        let active_now = registry()
-            .lock()
-            .ok()
-            .and_then(|reg| reg.get(&path).cloned());
+        let active_now = match registry().lock() {
+            Ok(reg) => reg.get(&path).cloned(),
+            Err(_) if strict => return Err(format!("AI 会话状态不可用：{}", path.display())),
+            Err(_) => None,
+        };
         if let Some(cell) = active_now {
-            let owned = cell.data.lock().is_ok_and(|d| d.owner == owner);
+            let owned = match cell.data.lock() {
+                Ok(d) => d.owner == owner,
+                Err(_) if strict => return Err(format!("AI 会话状态不可用：{}", path.display())),
+                Err(_) => false,
+            };
             if owned {
                 heal_orphaned_running(&cell);
                 refresh_title(&cell, false);
-                if let Ok(d) = cell.data.lock() {
-                    if d.owner == owner {
-                        let mut meta = d.metadata();
-                        meta.desktop_open = is_desktop_open(&meta.id);
-                        meta.trim_realtime_payload();
-                        sessions.push(meta);
-                    }
-                }
-            }
-            continue;
-        }
-        let (migrated, interrupted) = normalize_loaded_session(&mut data);
-        let (final_mtime, final_size) = if interrupted || migrated {
-            let Ok(_cold_guard) = cold_io_lock().lock() else { continue; };
-            let became_active = registry().lock().ok().and_then(|reg| reg.get(&path).cloned());
-            if let Some(cell) = became_active {
-                drop(_cold_guard);
-                let owned = cell.data.lock().is_ok_and(|d| d.owner == owner);
-                if owned {
-                    heal_orphaned_running(&cell);
-                    refresh_title(&cell, false);
-                    if let Ok(d) = cell.data.lock() {
+                match cell.data.lock() {
+                    Ok(d) => {
                         if d.owner == owner {
                             let mut meta = d.metadata();
                             meta.desktop_open = is_desktop_open(&meta.id);
                             meta.trim_realtime_payload();
                             sessions.push(meta);
                         }
+                    }
+                    Err(_) if strict => return Err(format!("AI 会话状态不可用：{}", path.display())),
+                    Err(_) => {}
+                }
+            }
+            continue;
+        }
+        let (migrated, interrupted) = normalize_loaded_session(&mut data);
+        let (final_mtime, final_size) = if interrupted || migrated {
+            let _cold_guard = match cold_io_lock().lock() {
+                Ok(guard) => guard,
+                Err(_) if strict => return Err("AI 会话状态不可用".into()),
+                Err(_) => continue,
+            };
+            let became_active = match registry().lock() {
+                Ok(reg) => reg.get(&path).cloned(),
+                Err(_) if strict => return Err(format!("AI 会话状态不可用：{}", path.display())),
+                Err(_) => None,
+            };
+            if let Some(cell) = became_active {
+                drop(_cold_guard);
+                let owned = match cell.data.lock() {
+                    Ok(d) => d.owner == owner,
+                    Err(_) if strict => return Err(format!("AI 会话状态不可用：{}", path.display())),
+                    Err(_) => false,
+                };
+                if owned {
+                    heal_orphaned_running(&cell);
+                    refresh_title(&cell, false);
+                    match cell.data.lock() {
+                        Ok(d) => {
+                            if d.owner == owner {
+                                let mut meta = d.metadata();
+                                meta.desktop_open = is_desktop_open(&meta.id);
+                                meta.trim_realtime_payload();
+                                sessions.push(meta);
+                            }
+                        }
+                        Err(_) if strict => return Err(format!("AI 会话状态不可用：{}", path.display())),
+                        Err(_) => {}
                     }
                 }
                 continue;
@@ -971,6 +1046,15 @@ pub fn list(owner: &str) -> Result<Vec<AiSession>> {
     sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
     Ok(sessions)
 }
+
+fn strict_or_skip_meta(strict: bool, path: &Path) -> Result<Option<std::fs::Metadata>> {
+    match fs::metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if strict => Err(format!("读取 AI 会话文件元数据失败（{}）：{error}", path.display())),
+        Err(_) => Ok(None),
+    }
+}
+
 fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
     let mut input = input;
     // Web / App 的 HTTP 创建路径会把 scope key（`//?/d:/project`）当成项目路径传回来；
@@ -1010,7 +1094,7 @@ fn new_session(owner: &str, input: CreateAiSession) -> Result<AiSession> {
         usage: Some(usage::initial()), usage_checkpoint: None,
         created_at: now, updated_at: now, revision: 1, result_revision: 0, owner: owner.into(), thread_id: None, request_ids: Vec::new(), agent_selection_requests: Default::default(), delegation_contexts: Default::default(), pending_inputs: Vec::new(), queue_paused: false,
         slash_catalog, todos: Vec::new(), agents: Vec::new(), thinking: None, prompt_suggestion: None, compactions: 0, desktop_open: false, config_options: initial_config_options,
-        plan_mode: input.plan_mode, permission_mode, pending_handoff_context: None, forked_from: None, worktree: worktree_info, fork_from_thread_id: None, turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false, };
+        plan_mode: input.plan_mode, permission_mode, pending_handoff_context: None, forked_from: None, worktree: worktree_info, fork_from_thread_id: None, turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false, orchestration: None, };
     Ok(data)
 }
 fn claude_reasoning_config_option(current: Option<&str>, provider_default: Option<&str>) -> AiConfigOption {

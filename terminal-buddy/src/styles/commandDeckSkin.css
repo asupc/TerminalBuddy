@@ -1349,3 +1349,9 @@
   height: 24px !important;
   padding: 0 8px !important;
 }
+
+/* 编排收件箱条目与处理回执 */
+.pd-orch-item { border-left: 2px solid rgba(56, 189, 248, 0.55); }
+.pd-orch-resolved { opacity: 0.78; }
+.pd-orch-receipt { margin: 4px 0; padding: 4px 6px; border-radius: 6px; font-size: 11px; background: rgba(34, 197, 94, 0.1); word-break: break-all; }
+.pd-orch-actions { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

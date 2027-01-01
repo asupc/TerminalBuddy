@@ -24,3 +24,4 @@ pub use web_api::*;
 pub use workspace::*;
 
 pub mod ai_chat;
+pub mod orchestration;

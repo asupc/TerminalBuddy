@@ -17,6 +17,23 @@ pub struct DelegatedChildCreate {
     pub use_worktree: bool,
     pub client_request_id: Option<String>,
     pub max_concurrency: Option<usize>,
+    /// 持久编排聚合中的尝试绑定（None 表示传统委托，行为完全不变）。
+    pub orchestration: Option<crate::models::orchestration::OrchestrationOriginSpec>,
+    /// 编排任务书已是自包含正文，不再包 <delegation_result> 续阶段交接模板。
+    pub raw_prompt: bool,
+    /// 复用既有干净同基线 Worktree（不新建）。
+    pub reuse_worktree: Option<AiWorktreeInfo>,
+}
+
+impl Default for DelegatedChildCreate {
+    fn default() -> Self {
+        Self {
+            task: String::new(), title: None, agent: String::new(), provider_id: None, model: None,
+            reasoning_effort: None, role: "general".into(), wake_mode: "async".into(),
+            permission_mode: None, use_worktree: false, client_request_id: None,
+            max_concurrency: None, orchestration: None, raw_prompt: false, reuse_worktree: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -87,13 +104,41 @@ fn create_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-/// 查找父会话名下相同幂等键对应的已有委托子会话，返回 (task_id, child_session_id)。
+/// 查找父会话名下相同幂等键对应的已有“传统直接委托”子会话，返回 (task_id, child_session_id)。
+/// 编排尝试（origin.orchestrationId 非空）不参与旧委托幂等匹配，避免同请求键跨路径绑定错子会话。
 pub fn find_delegated_child_by_client_request_id(parent_id: &str, client_request_id: &str, owner: &str) -> Option<(String, String)> {
     let crid = client_request_id.trim();
     if crid.is_empty() { return None; }
     for existing in list(owner).ok()? {
         if let Some(origin) = existing.delegated_from.as_ref() {
-            if origin.parent_session_id == parent_id && origin.client_request_id.as_deref() == Some(crid) {
+            if origin.parent_session_id == parent_id
+                && origin.client_request_id.as_deref() == Some(crid)
+                && origin.orchestration_id.is_none()
+            {
+                return Some((origin.task_id.clone(), existing.id.clone()));
+            }
+        }
+    }
+    None
+}
+
+/// 编排尝试幂等匹配：只命中同一编排/逻辑任务/尝试的既有子会话，绝不跨计划或旧委托复用。
+fn find_orchestrated_child_for_attempt(
+    parent_id: &str,
+    client_request_id: &str,
+    owner: &str,
+    origin_spec: &crate::models::orchestration::OrchestrationOriginSpec,
+) -> Option<(String, String)> {
+    let crid = client_request_id.trim();
+    if crid.is_empty() { return None; }
+    for existing in list(owner).ok()? {
+        if let Some(origin) = existing.delegated_from.as_ref() {
+            if origin.parent_session_id == parent_id
+                && origin.client_request_id.as_deref() == Some(crid)
+                && origin.orchestration_id.as_deref() == Some(origin_spec.orchestration_id.as_str())
+                && origin.logical_task_id.as_deref() == Some(origin_spec.logical_task_id.as_str())
+                && origin.attempt_id.as_deref() == Some(origin_spec.attempt_id.as_str())
+            {
                 return Some((origin.task_id.clone(), existing.id.clone()));
             }
         }
@@ -150,7 +195,11 @@ pub fn create_delegated_child(owner: &str, parent_id: &str, mut spec: DelegatedC
     };
 
     if let Some(crid) = spec.client_request_id.as_deref() {
-        if let Some((task_id, child_id)) = find_delegated_child_by_client_request_id(parent_id, crid, owner) {
+        let existing = match spec.orchestration.as_ref() {
+            Some(origin_spec) => find_orchestrated_child_for_attempt(parent_id, crid, owner, origin_spec),
+            None => find_delegated_child_by_client_request_id(parent_id, crid, owner),
+        };
+        if let Some((task_id, child_id)) = existing {
             return Ok((task_id, child_id, true));
         }
     }
@@ -185,18 +234,25 @@ pub fn create_delegated_child(owner: &str, parent_id: &str, mut spec: DelegatedC
         }
     }
 
+    let (child_project_path, child_use_worktree) = match spec.reuse_worktree.as_ref() {
+        Some(wt) => (wt.path.clone(), false),
+        None => (parent_meta.project_path.clone(), spec.use_worktree),
+    };
     let mut child_data = new_session(owner, CreateAiSession {
         provider: spec.agent.clone(),
         provider_id: spec.provider_id.clone(),
-        project_path: parent_meta.project_path.clone(),
+        project_path: child_project_path,
         model: spec.model.clone(),
         reasoning_effort: spec.reasoning_effort.clone(),
         resume_session_id: None,
         plan_mode: parent_meta.plan_mode,
-        use_worktree: spec.use_worktree,
+        use_worktree: child_use_worktree,
         worktree_branch: None,
         permission_mode: spec.permission_mode.clone(),
     })?;
+    if let Some(wt) = spec.reuse_worktree.clone() {
+        child_data.worktree = Some(wt);
+    }
     let task_id = format!("deleg-{}", &Uuid::new_v4().simple().to_string()[..12]);
     let role_label = delegated_role_label(&spec.role);
     let title = spec.title.clone().unwrap_or_else(|| {
@@ -204,11 +260,17 @@ pub fn create_delegated_child(owner: &str, parent_id: &str, mut spec: DelegatedC
         format!("{role_label} · {short}")
     });
     let worktree_isolated = child_data.worktree.is_some();
+    let worktree_base_commit = child_data.worktree.as_ref().and_then(|w| w.base_commit.clone());
+    let worktree_stage = child_data.worktree.as_ref().and_then(|w| w.status.clone());
+    let orchestration = spec.orchestration.clone();
+    // 编排路径使用专用的 orchestrated 唤醒模式：旧 wake/business-question/限流重试钩子全部跳过，
+    // 由编排服务按尝试围栏接管事实；传统委托继续使用 async/wait，行为不变。
+    let effective_wake_mode = if orchestration.is_some() { "orchestrated".to_string() } else { spec.wake_mode.clone() };
 
     // 必须在 save_new_session 广播 `ai-session-created` 之前写好 delegated_from 与 hidden_in_list，
     // 否则桌面端 `useAgentSessionCreatedSync` 会把委托子会话当普通会话多开一个独立标签。
     let stage_task = spec.task.clone();
-    spec.task = followup_task_prompt(&spec.task, &context, &parent_meta);
+    spec.task = if spec.raw_prompt { spec.task.clone() } else { followup_task_prompt(&spec.task, &context, &parent_meta) };
     child_data.delegation_contexts.insert(task_id.clone(), context.clone());
     child_data.title = title.clone();
     child_data.delegated_from = Some(AiDelegationOrigin {
@@ -216,10 +278,14 @@ pub fn create_delegated_child(owner: &str, parent_id: &str, mut spec: DelegatedC
         parent_session_title: Some(parent_meta.title.clone()),
         task_id: task_id.clone(),
         role: spec.role.clone(),
-        wake_mode: spec.wake_mode.clone(),
+        wake_mode: effective_wake_mode.clone(),
         // 先挂起唤醒位，等子会话进入 running 后再打开，防止启动前 idle 被误判为已完成。
         result_acked: true,
         client_request_id: spec.client_request_id.clone(),
+        orchestration_id: orchestration.as_ref().map(|o| o.orchestration_id.clone()),
+        logical_task_id: orchestration.as_ref().map(|o| o.logical_task_id.clone()),
+        attempt_id: orchestration.as_ref().map(|o| o.attempt_id.clone()),
+        attempt_no: orchestration.as_ref().map(|o| o.attempt_no),
     });
     child_data.hidden_in_list = true;
     touch(&mut child_data);
@@ -256,6 +322,12 @@ pub fn create_delegated_child(owner: &str, parent_id: &str, mut spec: DelegatedC
             role: Some(spec.role.clone()),
             has_pending_approval: false,
             worktree_isolated,
+            logical_task_id: orchestration.as_ref().map(|o| o.logical_task_id.clone()),
+            attempt_id: orchestration.as_ref().map(|o| o.attempt_id.clone()),
+            attempt_no: orchestration.as_ref().map(|o| o.attempt_no),
+            worktree_base_commit: worktree_base_commit.clone(),
+            worktree_stage: worktree_stage.clone(),
+            delivery_state: None,
         });
         touch(&mut pd);
         persist_data(&parent_cell, &pd)?;
@@ -263,7 +335,7 @@ pub fn create_delegated_child(owner: &str, parent_id: &str, mut spec: DelegatedC
         emit_update(&parent_cell);
     }
 
-    if let Err(err) = send(&child_id, owner, SendAiMessage {
+    if let Err(err) = send_delegated_child_initial(&child_id, owner, SendAiMessage {
         text: spec.task,
         request_id: Uuid::new_v4().to_string(),
         steer: false,
@@ -285,7 +357,7 @@ pub fn create_delegated_child(owner: &str, parent_id: &str, mut spec: DelegatedC
         let child_cell = load(&child_id, owner)?;
         let mut cd = child_cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
         if let Some(origin) = cd.delegated_from.as_mut() {
-            origin.wake_mode = spec.wake_mode;
+            origin.wake_mode = effective_wake_mode.clone();
             origin.result_acked = false;
         }
         touch(&mut cd);
@@ -423,6 +495,10 @@ pub fn delegate_upgrade_wake_async(child_id: &str, owner: &str) -> Result<()> {
         let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
         let terminal = DELEGATION_TERMINAL_CHILD_STATUSES.contains(&data.status.as_str());
         if let Some(origin) = data.delegated_from.as_mut() {
+            // 编排尝试不使用旧 async 升级/唤醒语义；断连与 wait 超时不改变尝试活性。
+            if origin.orchestration_id.is_some() || origin.wake_mode == "orchestrated" {
+                return Ok(());
+            }
             if !origin.result_acked && (!terminal || origin.wake_mode != "async") {
                 origin.wake_mode = "async".into();
                 touch(&mut data);
@@ -799,6 +875,28 @@ fn on_delegated_session_event(cell: &Cell) {
         );
     }
 
+    // 编排路径：尝试围栏、阶段门、交付/审阅与定向唤醒由编排服务依据服务端事实推进；
+    // 不再走业务提问直接唤醒主控、限流文本续跑或旧 wake_parent_once（旧委托保持原逻辑）。
+    if snapshot.origin.orchestration_id.is_some() || snapshot.origin.wake_mode == "orchestrated" {
+        crate::services::orchestration_service::on_child_session_event(
+            crate::services::orchestration_service::ChildSessionEvent {
+                child_session_id: snapshot.child_id.clone(),
+                parent_session_id: snapshot.origin.parent_session_id.clone(),
+                owner: snapshot.owner.clone(),
+                agent_task_id: snapshot.origin.task_id.clone(),
+                status: snapshot.child_status.clone(),
+                error: snapshot.error_text.clone(),
+                summary: snapshot.summary.clone(),
+                has_pending_approval: has_approval,
+                business_question: snapshot.business_question.clone(),
+                approval_count: snapshot.approval_count,
+                provider: snapshot.provider.clone(),
+                title: snapshot.child_title.clone(),
+            },
+        );
+        return;
+    }
+
     // 子会话业务澄清同步主控跟踪，保留人工作答与最终唤醒，不消费结果 ack。
     if snapshot.origin.wake_mode == "async" {
         match (&snapshot.business_question, has_approval) {
@@ -1129,4 +1227,241 @@ pub fn merge_worktree_into_origin(id: &str, owner: &str) -> Result<String> {
         }
     }
     Ok(format!("已合并 {} → {base}（{head_sha}）{removed_note}", wt.branch))
+}
+
+
+/// 首次派发子会话任务：生产路径直接走 `send`；单测可通过线程局部假发送器模拟
+/// 子会话启动成功/失败，避免测试环境依赖真实 CLI 进程。
+fn send_delegated_child_initial(child_id: &str, owner: &str, input: SendAiMessage) -> Result<()> {
+    #[cfg(test)]
+    {
+        let mode = TEST_CHILD_SEND_STATE.with(|state| state.borrow().mode.clone());
+        if let Some(mode) = mode {
+            if mode == "fail" {
+                return Err("模拟子会话发送失败".into());
+            }
+            TEST_CHILD_SEND_STATE.with(|state| state.borrow_mut().prompts.push(input.text.clone()));
+            let cell = load(child_id, owner)?;
+            let (tx, rx) = mpsc::channel();
+            {
+                let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+                data.status = "running".into();
+                data.messages.push(AiMessage {
+                    tool_running: false,
+                    id: format!("user-{}", input.request_id),
+                    role: "user".into(),
+                    text: input.text.clone(),
+                    created_at: chrono::Utc::now().timestamp_millis(),
+                    skill_name: None, subagent: None, subagent_key: None, model_switch: None,
+                    images: Vec::new(), todo: false, system_notice: None, agent_provider: None,
+                });
+                data.request_ids.push(input.request_id.clone());
+                touch(&mut data);
+                persist_data(&cell, &data)?;
+            }
+            *cell.control.lock().map_err(|_| "AI 会话状态不可用")? = Some(WorkerHandle {
+                id: 900 + child_id.len() as u64,
+                tx: Arc::new(tx),
+                signal: Arc::new(WorkerSignal::default()),
+            });
+            TEST_CHILD_SEND_STATE.with(|state| state.borrow_mut().workers.insert(child_id.to_string(), rx));
+            return Ok(());
+        }
+    }
+    send(child_id, owner, input).map(|_| ())
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct TestChildSendState {
+    mode: Option<String>,
+    prompts: Vec<String>,
+    workers: HashMap<String, mpsc::Receiver<Control>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CHILD_SEND_STATE: std::cell::RefCell<TestChildSendState> = std::cell::RefCell::new(TestChildSendState::default());
+}
+
+#[cfg(test)]
+pub(crate) fn test_reset_child_send_hook() {
+    TEST_CHILD_SEND_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.mode = None;
+        state.prompts.clear();
+        state.workers.clear();
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn test_set_child_send_mode(mode: Option<&str>) {
+    TEST_CHILD_SEND_STATE.with(|state| state.borrow_mut().mode = mode.map(str::to_string));
+}
+
+#[cfg(test)]
+pub(crate) fn test_take_child_prompts() -> Vec<String> {
+    TEST_CHILD_SEND_STATE.with(|state| std::mem::take(&mut state.borrow_mut().prompts))
+}
+
+#[cfg(test)]
+pub(crate) fn test_attach_worker_for(id: &str, owner: &str) -> Result<()> {
+    let cell = load(id, owner)?;
+    let (tx, rx) = mpsc::channel();
+    *cell.control.lock().map_err(|_| "AI 会话状态不可用")? = Some(WorkerHandle {
+        id: 801,
+        tx: Arc::new(tx),
+        signal: Arc::new(WorkerSignal::default()),
+    });
+    TEST_CHILD_SEND_STATE.with(|state| state.borrow_mut().workers.insert(id.to_string(), rx));
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn test_drain_worker_messages(id: &str) -> Vec<String> {
+    let mut texts = Vec::new();
+    TEST_CHILD_SEND_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        if let Some(rx) = state.workers.get(id) {
+            while let Ok(control) = rx.try_recv() {
+                if let Control::Message { text, .. } = control {
+                    texts.push(text);
+                }
+            }
+        }
+    });
+    texts
+}
+
+#[cfg(test)]
+pub(crate) fn test_clear_worker(id: &str, owner: &str) {
+    if let Ok(cell) = load(id, owner) {
+        if let Ok(mut control) = cell.control.lock() {
+            *control = None;
+        }
+    }
+    TEST_CHILD_SEND_STATE.with(|state| { state.borrow_mut().workers.remove(id); });
+}
+
+/// 单测模拟子会话状态变化：持锁改写、落盘并触发既有事件钩子（含编排服务围栏）。
+#[cfg(test)]
+pub(crate) fn test_update_child_session(id: &str, owner: &str, f: impl FnOnce(&mut AiSession)) -> Result<()> {
+    let cell = load(id, owner)?;
+    {
+        let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        f(&mut data);
+        touch(&mut data);
+        persist_data(&cell, &data)?;
+    }
+    emit_update(&cell);
+    Ok(())
+}
+
+// ---------- 编排服务复用入口（薄适配，不改变旧委托行为） ----------
+
+/// 父会话冻结的编排上下文：主控配置、用户显式选择与原始请求。
+pub fn orchestration_parent_context(parent_id: &str, owner: &str) -> Result<AiDelegationContext> {
+    let cell = load(parent_id, owner)?;
+    let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    Ok(initial_delegation_context(&data))
+}
+
+/// 父会话元数据快照（不含消息正文），供编排读取项目路径与 Plan 模式。
+pub fn orchestration_parent_meta(parent_id: &str, owner: &str) -> Result<AiSession> {
+    let cell = load(parent_id, owner)?;
+    let data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+    Ok(data.metadata())
+}
+
+/// 更新父会话上的编排摘要投影并持久化广播（无编排旧会话字段缺省不影响）。
+pub fn update_orchestration_summary(parent_id: &str, owner: &str, summary: Option<crate::models::orchestration::AiOrchestrationSummary>) -> Result<()> {
+    if parent_id.trim().is_empty() { return Ok(()); }
+    let cell = load(parent_id, owner)?;
+    let mut changed = false;
+    {
+        let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if data.orchestration != summary {
+            data.orchestration = summary;
+            touch(&mut data);
+            persist_data(&cell, &data)?;
+            changed = true;
+        }
+    }
+    if changed {
+        drop(cell);
+        if let Ok(cell) = load(parent_id, owner) {
+            emit_update(&cell);
+        }
+    }
+    Ok(())
+}
+
+/// 编排定向唤醒：以服务端私有快照发送到父会话（沿用既有 send 幂等与队列语义）。
+pub fn send_orchestration_wake(owner: &str, parent_id: &str, request_id: &str, text: String, context: AiDelegationContext) -> Result<AiSession> {
+    let selections = delegation_targets(&context);
+    send_delegation_result(parent_id, owner, SendAiMessage {
+        text,
+        request_id: request_id.to_string(),
+        steer: false,
+        images: Vec::new(),
+        target_handoff: None,
+        agent_selections: selections,
+    }, Some(context))
+}
+
+/// 更新父会话中某次编排尝试卡片的附加元数据（Worktree 阶段 / 交付状态）。
+pub fn update_agent_orchestration_meta(parent_id: &str, owner: &str, agent_task_id: &str, base_commit: Option<String>, stage: Option<String>, delivery_state: Option<String>) -> Result<()> {
+    let cell = load(parent_id, owner)?;
+    let mut changed = false;
+    {
+        let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if let Some(agent) = data.agents.iter_mut().find(|a| a.task_id == agent_task_id) {
+            if base_commit.is_some() { agent.worktree_base_commit = base_commit; changed = true; }
+            if stage.is_some() { agent.worktree_stage = stage; changed = true; }
+            if delivery_state.is_some() { agent.delivery_state = delivery_state; changed = true; }
+            if changed { touch(&mut data); persist_data(&cell, &data)?; }
+        }
+    }
+    if changed { emit_update(&cell); }
+    Ok(())
+}
+
+/// 更新关联编排清理结果的会话 Worktree 投影（cleaned 时移除本地字段；其余更新阶段/脏与未合并标记）。
+pub fn update_session_worktree_state(session_id: Option<&str>, owner: &str, stage: &str, dirty: Option<bool>, unmerged: Option<bool>, clear: bool) -> Result<()> {
+    let Some(id) = session_id.filter(|s| !s.trim().is_empty()) else { return Ok(()); };
+    let cell = load(id, owner)?;
+    let mut changed = false;
+    {
+        let mut data = cell.data.lock().map_err(|_| "AI 会话状态不可用")?;
+        if clear {
+            if data.worktree.take().is_some() {
+                changed = true;
+            }
+        } else if let Some(wt) = data.worktree.as_mut() {
+            wt.status = Some(stage.to_string());
+            wt.dirty = dirty;
+            wt.unmerged = unmerged;
+            changed = true;
+        }
+        if changed {
+            touch(&mut data);
+            persist_data(&cell, &data)?;
+        }
+    }
+    if changed { emit_update(&cell); }
+    Ok(())
+}
+
+/// 测试辅助：清空会话注册表，模拟服务重启后从磁盘重载与归一化。
+#[cfg(test)]
+pub(crate) fn test_evict_session_registry() {
+    if let Ok(mut reg) = registry().lock() {
+        for cell in reg.values() {
+            cell.deleted.store(true, Ordering::Release);
+        }
+        reg.clear();
+    }
+    if let Ok(mut cache) = meta_cache().lock() {
+        cache.clear();
+    }
 }

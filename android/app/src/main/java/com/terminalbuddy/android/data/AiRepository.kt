@@ -627,6 +627,89 @@ class AiRepository(context: Context) {
         })
     }
 
+    // ---------- 持久任务编排（独立于工具审批） ----------
+
+    suspend fun orchestration(id: String): AiOrchestration =
+        ApiJson.decodeFromJsonElement(request("GET", listOf("ai", "orchestrations", id)))
+
+    suspend fun orchestrationInbox(projectPath: String? = null, status: String? = null): AiInboxSnapshot {
+        val query = buildMap {
+            projectPath?.takeIf(String::isNotBlank)?.let { put("projectPath", it) }
+            status?.takeIf(String::isNotBlank)?.let { put("status", it) }
+        }
+        return ApiJson.decodeFromJsonElement(request("GET", listOf("ai", "orchestrations", "inbox"), query = query))
+    }
+
+    /**
+     * 按指定账号连接读取授权后的编排收件箱快照：
+     * 后台补偿与重连固定使用账号自身连接（服务端按 JWT owner + 项目范围过滤），不跟随当前前台账号切换。
+     */
+    internal suspend fun orchestrationInbox(connection: AiConnection): AiInboxSnapshot =
+        ApiJson.decodeFromJsonElement(
+            request("GET", listOf("ai", "orchestrations", "inbox"),
+                server = connection.server, token = connection.token, client = notificationHttp)
+        )
+
+    suspend fun answerStageGate(
+        orchestrationId: String,
+        gateId: String,
+        requestId: String,
+        expectedRevision: Long?,
+        decision: String,
+        feedback: String? = null,
+        modifiedBrief: String? = null,
+        deviceLabel: String? = null,
+    ): AiGateAnswerResult =
+        ApiJson.decodeFromJsonElement(
+            request("POST", listOf("ai", "orchestrations", orchestrationId, "gates", gateId, "answer"), jsonBody {
+                put("requestId", requestId)
+                expectedRevision?.let { put("expectedRevision", it) }
+                put("decision", decision)
+                feedback?.trim()?.takeIf(String::isNotEmpty)?.let { put("feedback", it) }
+                modifiedBrief?.trim()?.takeIf(String::isNotEmpty)?.let { put("modifiedBrief", it) }
+                put("client", "android")
+                deviceLabel?.takeIf(String::isNotBlank)?.let { put("deviceLabel", it) }
+            })
+        )
+
+    suspend fun retryOrchestrationTask(
+        orchestrationId: String,
+        taskId: String,
+        requestId: String,
+        retryOfAttemptId: String? = null,
+        isolation: String? = null,
+        worktreeChoice: String? = null,
+    ): JsonElement =
+        request("POST", listOf("ai", "orchestrations", orchestrationId, "tasks", taskId, "retry"), jsonBody {
+            put("requestId", requestId)
+            retryOfAttemptId?.takeIf(String::isNotBlank)?.let { put("retryOfAttemptId", it) }
+            isolation?.takeIf(String::isNotBlank)?.let { put("isolation", it) }
+            worktreeChoice?.takeIf(String::isNotBlank)?.let { put("worktreeChoice", it) }
+            put("client", "android")
+        })
+
+    suspend fun cancelOrchestrationTask(
+        orchestrationId: String,
+        taskId: String,
+        requestId: String,
+        reason: String? = null,
+    ): AiOrchestration =
+        ApiJson.decodeFromJsonElement(
+            request("POST", listOf("ai", "orchestrations", orchestrationId, "tasks", taskId, "cancel"), jsonBody {
+                put("requestId", requestId)
+                reason?.trim()?.takeIf(String::isNotEmpty)?.let { put("reason", it) }
+                put("client", "android")
+            })
+        )
+
+    suspend fun cleanupOrchestrationWorktree(
+        orchestrationId: String,
+        worktreeId: String,
+    ): AiWorktreeCleanupResult =
+        ApiJson.decodeFromJsonElement(
+            request("POST", listOf("ai", "orchestrations", orchestrationId, "worktrees", worktreeId, "cleanup"), jsonBody {})
+        )
+
     /** 切换 Plan 只读规划模式。 */
     suspend fun setPlanMode(id: String, enabled: Boolean): AiSession =
         ApiJson.decodeFromJsonElement(

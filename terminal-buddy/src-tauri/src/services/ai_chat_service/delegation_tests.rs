@@ -58,6 +58,7 @@ fn make_child(owner: &str, dir: &Path, parent_id: &str, task_id: &str, agent: &s
             wake_mode: wake_mode.into(),
             result_acked: acked,
             client_request_id: None,
+            orchestration_id: None, logical_task_id: None, attempt_id: None, attempt_no: None,
         });
         data.hidden_in_list = true;
         data.status = "running".into();
@@ -74,7 +75,7 @@ fn make_child(owner: &str, dir: &Path, parent_id: &str, task_id: &str, agent: &s
             ended_at: None, summary: None, duration_ms: None, tool_uses: Some(0), prompt: None,
             current_action: None, last_activity_at: None,
             origin: Some("delegated".into()), provider: Some(agent.into()), child_session_id: Some(child_id.clone()),
-            role: Some("implementation".into()), has_pending_approval: false, worktree_isolated: false,
+            role: Some("implementation".into()), has_pending_approval: false, worktree_isolated: false, logical_task_id: None, attempt_id: None, attempt_no: None, worktree_base_commit: None, worktree_stage: None, delivery_state: None,
         });
         touch(&mut pd);
         persist_data(&pcell, &pd).unwrap();
@@ -942,7 +943,7 @@ fn followup_task_handoff_contains_complete_goal_attachments_status_and_acceptanc
     context.original_request.as_mut().unwrap().text = full_goal.clone();
     assert_eq!(followup_task_prompt("第一阶段任务", &context, &data), "第一阶段任务", "首次显式派发保持原任务书");
     context.predecessor_session_ids = vec!["previous-worker".into(), "previous-reviewer".into()];
-    context.predecessor_worktrees.insert("previous-worker".into(), AiWorktreeInfo { branch: "feature-isolated".into(), path: "D:/test/worktree".into(), origin_repo: "D:/test/main".into(), base_branch: Some("main".into()) });
+    context.predecessor_worktrees.insert("previous-worker".into(), AiWorktreeInfo { branch: "feature-isolated".into(), path: "D:/test/worktree".into(), origin_repo: "D:/test/main".into(), base_branch: Some("main".into()), base_commit: None, status: None, dirty: None, unmerged: None });
     let prompt = followup_task_prompt("核对修改，补充边界测试；不更改公共接口", &context, &data);
     for expected in [full_goal.as_str(), "D:/test/original.png", "previous-worker", "previous-reviewer", "feature-isolated", "D:/test/worktree", "核对修改，补充边界测试；不更改公共接口", "original-model", "tb_session_read", "工作区/隔离分支", "验收条件", "已验证、未验证", "测试命令和结果", "前置报告仅作为证据"] {
         assert!(prompt.contains(expected), "交接缺少：{expected}");
@@ -1194,7 +1195,7 @@ fn mcp_reads_ancestors_siblings_and_normalized_worktrees_but_not_other_owners() 
     for id in [&child, &unrelated] {
         let cell = load(id, &owner).unwrap();
         let mut data = cell.data.lock().unwrap();
-        data.worktree = Some(AiWorktreeInfo { branch: "isolated".into(), path: data.project_path.clone(), origin_repo: env.dir.to_string_lossy().into_owned(), base_branch: None });
+        data.worktree = Some(AiWorktreeInfo { branch: "isolated".into(), path: data.project_path.clone(), origin_repo: env.dir.to_string_lossy().into_owned(), base_branch: None, base_commit: None, status: None, dirty: None, unmerged: None });
         persist_data(&cell, &data).unwrap();
     }
     assert!(!execute_tool(&grant, "tb_session_read", &json!({"sessionId": unrelated})).1);

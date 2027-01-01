@@ -21,7 +21,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.terminalbuddy.android.ServerDecisionViewModel
 import com.terminalbuddy.android.data.ServerDecisionOption
 import com.terminalbuddy.android.data.ServerDecisionQuestion
+import com.terminalbuddy.android.data.OrchestrationNavigationTarget
 import com.terminalbuddy.android.data.ServerResultNotice
+import com.terminalbuddy.android.data.orchestrationNavigationTarget
 import com.terminalbuddy.android.notifications.ServerDecisionNotice
 import com.terminalbuddy.android.notifications.ServerNotificationTarget
 import kotlinx.coroutines.delay
@@ -42,6 +44,7 @@ internal fun ServerDecisionHost(
     openRequest: ServerNotificationTarget?,
     onRequestConsumed: () -> Unit,
     activeAccountId: String? = null,
+    onOpenOrchestration: (OrchestrationNavigationTarget) -> Unit = {},
 ) {
     val decisions by vm.decisions.collectAsStateWithLifecycle()
     val answering by vm.answering.collectAsStateWithLifecycle()
@@ -60,9 +63,20 @@ internal fun ServerDecisionHost(
         // 决策通知展开决策面板；完成 / 失败通知打开结果详情对话框。
         if (request.decisionId != null) focusedDecision = request.decisionId
         if (request.resultId != null) {
-            // 结果详情在本机留存、随进程同步恢复，找不到即记录已被淘汰，无需等待。
-            openResult = vm.results.value.firstOrNull { it.eventId == request.resultId }
-            if (openResult == null) handledNotice = "未能打开该任务结果，记录可能已过期"
+            // 编排通知：优先用本机留存结果定位任务/尝试/门/交付；结果被淘汰时回退到 Intent 自带导航字段，
+            // 保证冷启动、后台与已打开状态都能直达对应节点。
+            val notice = vm.results.value.firstOrNull { it.eventId == request.resultId }
+            val navigation = notice?.takeIf { it.isOrchestration }?.orchestrationNavigationTarget()
+                ?: request.orchestrationNavigation
+            if (navigation != null) {
+                openResult = null
+                onOpenOrchestration(navigation)
+            } else if (notice != null) {
+                // 非编排结果详情在本机留存、随进程同步恢复，找不到即记录已被淘汰。
+                openResult = notice
+            } else {
+                handledNotice = "未能打开该任务结果，记录可能已过期"
+            }
         }
         onRequestConsumed()
     }
@@ -199,7 +213,13 @@ private fun ServerResultDialog(notice: ServerResultNotice, dismiss: () -> Unit) 
                         )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                notice.title.ifBlank { if (notice.failed) "任务执行失败" else "任务已完成" },
+                                notice.title.ifBlank {
+                                    when {
+                                        notice.failed -> "任务执行失败"
+                                        notice.isOrchestration -> "编排状态更新"
+                                        else -> "任务已完成"
+                                    }
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(resultMetaLine(notice), style = MaterialTheme.typography.labelSmall,
@@ -211,6 +231,15 @@ private fun ServerResultDialog(notice: ServerResultNotice, dismiss: () -> Unit) 
                         notice.summary.ifBlank { "服务端未返回任务摘要" },
                         style = MaterialTheme.typography.bodyMedium, color = TbColors.TextSoft,
                     )
+                    if (notice.isOrchestration) {
+                        val target = listOfNotNull(
+                            notice.kindLabel,
+                            notice.orchestrationId?.takeIf(String::isNotBlank)?.let { "编排 ${it.take(8)}" },
+                            notice.attemptId?.takeIf(String::isNotBlank)?.let { "尝试 ${it.take(8)}" },
+                            notice.focus?.takeIf(String::isNotBlank)?.let { "定位 $it" },
+                        ).joinToString(" · ")
+                        Text(target, style = MaterialTheme.typography.labelSmall, color = TbColors.TextMuted)
+                    }
                 }
             }
         }
@@ -220,6 +249,7 @@ private fun ServerResultDialog(notice: ServerResultNotice, dismiss: () -> Unit) 
 private fun resultMetaLine(notice: ServerResultNotice): String = listOfNotNull(
     providerLabel(notice.provider),
     notice.terminalName.ifBlank { null },
+    notice.kindLabel.takeIf { notice.isOrchestration },
     if (notice.occurredAt > 0) SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(notice.occurredAt)) else null,
 ).joinToString(" · ")
 

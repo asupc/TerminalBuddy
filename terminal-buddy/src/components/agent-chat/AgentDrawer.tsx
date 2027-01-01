@@ -596,6 +596,16 @@ export const AgentDrawer = memo(function AgentDrawer({
               <X aria-hidden="true" />
             </button>
           </div>
+          {(agent.attemptNo != null || agent.logicalTaskId || agent.worktreeBaseCommit || agent.deliveryState) && (
+            <div className="agent-drawer-orch-meta" data-testid="agent-drawer-orchestration-meta">
+              {agent.attemptNo != null && <span className="agent-drawer-orch-tag">编排尝试 #{agent.attemptNo}</span>}
+              {agent.logicalTaskId && <span>逻辑任务 <code>{agent.logicalTaskId}</code></span>}
+              {agent.worktreeBaseCommit && <span>Worktree 起始提交 <code>{agent.worktreeBaseCommit.slice(0, 10)}</code></span>}
+              {agent.worktreeStage && <span>阶段 {agent.worktreeStage}</span>}
+              {agent.deliveryState && <span>交付 {agent.deliveryState}</span>}
+              <span className="agent-drawer-orch-hint">重试会创建新尝试，不会续用旧子会话</span>
+            </div>
+          )}
           {parentNeedsApproval && (
             <div className="agent-drawer-approval-banner" role="alert">
               <AlertTriangle aria-hidden="true" />

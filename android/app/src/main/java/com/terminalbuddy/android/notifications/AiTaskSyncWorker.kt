@@ -5,6 +5,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.terminalbuddy.android.TerminalBuddyApplication
 import com.terminalbuddy.android.data.ApiException
+import com.terminalbuddy.android.data.OrchestrationInboxSyncResult
 import kotlinx.coroutines.*
 
 /** 系统回收进程、服务超时或设备重启后的补偿；不从后台违规启动前台服务。 */
@@ -45,7 +46,9 @@ internal suspend fun syncTaskNotifications(application: TerminalBuddyApplication
                             if (decisions != null && repository.accounts.connection(id) == connection) {
                                 notifications.replaceServerDecisions(id, decisions, requestedAt)
                             }
-                            true
+                            // 离线期间错过的编排待办：独立读取该账号授权后的编排收件箱快照（不混用旧 decisions 协议）；
+                            // 失败保留已知条目并让 WorkManager 退避重试，旧服务端 404 则忽略。
+                            syncOrchestrationInbox(repository, notifications, id, connection) != OrchestrationInboxSyncResult.Failed
                         } catch (_: TimeoutCancellationException) {
                             false
                         } catch (e: CancellationException) {

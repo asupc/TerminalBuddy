@@ -53,6 +53,7 @@ import { handoffNativeSessionToTerminal } from '../../utils/agentTerminalHandoff
 import { AgentMessageList, type AgentMessageListHandle, type ChatBlock } from './AgentMessageList';
 import { AgentDrawer } from './AgentDrawer';
 import { MissionHud } from './MissionHud';
+import { consumeOrchestrationFocus, subscribeOrchestrationFocus } from './orchestrationUi';
 import {
   BUILTIN_DISPATCH_TEMPLATES,
   DISPATCH_TEMPLATES_STORAGE_KEY,
@@ -819,6 +820,28 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
     restoreFocus.current = selectedRef.current?.agent.taskId ?? null;
     setSelected(null);
   }, []);
+  // 编排收件箱/任务卡深链：聚焦对应逻辑任务或尝试，必要时直接打开对应尝试的抽屉。
+  const [orchestrationFocus, setOrchestrationFocus] = useState<{
+    taskId?: string | null; attemptId?: string | null; gateId?: string | null; deliveryId?: string | null; focus?: string | null;
+  } | null>(null);
+  useEffect(() => {
+    const sid = tab.sessionId;
+    const apply = (focus: {
+      sessionId: string; taskId?: string | null; attemptId?: string | null; gateId?: string | null; deliveryId?: string | null; focus?: string | null;
+    }) => {
+      if (focus.sessionId !== sid) return;
+      setOrchestrationFocus({
+        taskId: focus.taskId ?? null, attemptId: focus.attemptId ?? null,
+        gateId: focus.gateId ?? null, deliveryId: focus.deliveryId ?? null, focus: focus.focus ?? null,
+      });
+      const agents = sessionRef.current?.agents ?? [];
+      const target = focus.attemptId ? agents.find(item => item.attemptId === focus.attemptId) : undefined;
+      if (target) switchDrawerAgent(target);
+    };
+    const queued = consumeOrchestrationFocus(sid);
+    if (queued) apply(queued);
+    return subscribeOrchestrationFocus(apply);
+  }, [tab.sessionId, switchDrawerAgent]);
   // 正文 SubagentCard：按 tool_use_id 找到对应 agent 并开同一个抽屉；agent 尚未登记时
   // （旧会话 / 历史轮次 / 事件缺失）也允许打开，抽屉按消息分组键或主线程 Task 工具参数/结果展示内容。
   const openAgentByToolUseId = useCallback((toolUseId: string) => {
@@ -2822,6 +2845,12 @@ export function NativeChatPage({ tab }: { tab: NativeAgentTab }) {
         hasCrossEngineSwitch={hasCrossEngineSwitch}
         selectedTaskId={selected?.agent.taskId ?? null}
         onOpenAgent={switchDrawerAgent}
+        sessionId={tab.sessionId}
+        orchestrationSummary={session?.orchestration ?? null}
+        focusTaskId={orchestrationFocus?.taskId ?? null}
+        focusAttemptId={orchestrationFocus?.attemptId ?? null}
+        focusGateId={orchestrationFocus?.gateId ?? null}
+        focusDeliveryId={orchestrationFocus?.deliveryId ?? null}
       />
 
       <div className="agent-chat-body">

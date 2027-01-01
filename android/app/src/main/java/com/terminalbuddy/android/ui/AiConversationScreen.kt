@@ -1,5 +1,6 @@
 package com.terminalbuddy.android.ui
 
+import com.terminalbuddy.android.data.OrchestrationNavigationTarget
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -73,7 +74,12 @@ private val TERMINAL_AI_STATUSES = setOf("idle", "forceStopped", "interrupted", 
 
 /** 对话二级页：会话摘要、自然段回复与紧凑输入区。 */
 @Composable
-fun AiConversationScreen(ui: AiUiState, vm: AiViewModel) {
+fun AiConversationScreen(
+    ui: AiUiState,
+    vm: AiViewModel,
+    orchestrationFocus: OrchestrationNavigationTarget? = null,
+    onOrchestrationFocusConsumed: () -> Unit = {},
+) {
     val session = ui.selected ?: return
     val context = LocalContext.current
     var menu by rememberSaveable(session.id) { mutableStateOf(false) }
@@ -115,7 +121,11 @@ fun AiConversationScreen(ui: AiUiState, vm: AiViewModel) {
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             AiNotificationPermission()
             ui.error?.let { AiError(it, vm::clearError) }
-            AiConversation(ui, vm, Modifier.weight(1f), ui.selectedModelLabel, ui.selectedEffortLabel) { usageInformation = true }
+            AiConversation(
+                ui, vm, Modifier.weight(1f), ui.selectedModelLabel, ui.selectedEffortLabel,
+                orchestrationFocus = orchestrationFocus,
+                onOrchestrationFocusConsumed = onOrchestrationFocusConsumed,
+            ) { usageInformation = true }
         }
     }
     if (menu) {
@@ -236,6 +246,8 @@ internal fun AiInfoField(label: String, value: String, monospace: Boolean = fals
 @Composable
 private fun AiConversation(
     ui: AiUiState, vm: AiViewModel, modifier: Modifier, modelLabel: String, effortLabel: String,
+    orchestrationFocus: OrchestrationNavigationTarget? = null,
+    onOrchestrationFocusConsumed: () -> Unit = {},
     usageDetails: () -> Unit,
 ) {
     val session = ui.selected ?: return
@@ -492,7 +504,7 @@ private fun AiConversation(
                     color = TbColors.Danger, style = MaterialTheme.typography.bodySmall,
                 )
             }
-            if (session.todos.isNotEmpty() || topLevelSubagents(session.agents).isNotEmpty()) {
+            if (session.todos.isNotEmpty() || topLevelSubagents(session.agents).isNotEmpty() || session.orchestration != null) {
                 Box(
                     Modifier.fillMaxWidth().padding(horizontal = if (tabletLandscape) 24.dp else 10.dp, vertical = 2.dp),
                     contentAlignment = Alignment.Center,
@@ -501,6 +513,11 @@ private fun AiConversation(
                         (if (tabletLandscape) Modifier else Modifier.widthIn(max = 760.dp)).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        AiOrchestrationSection(
+                            session, vm.repository, vm::open,
+                            focus = orchestrationFocus,
+                            onFocusConsumed = onOrchestrationFocusConsumed,
+                        )
                         AiTodoCard(session.id, session.todos, session.running)
                         AiAgentChips(
                             agents = session.agents,

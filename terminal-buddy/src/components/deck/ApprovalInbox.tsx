@@ -96,6 +96,52 @@ export const ApprovalInbox: FC<ApprovalInboxProps> = ({
           filtered.map(item => {
             const busy = busyIds.has(item.id);
             const needSession = item.hasQuestions;
+            if (item.source === 'orchestration') {
+              const resolved = item.inboxStatus === 'resolved';
+              return (
+                <div
+                  key={item.id}
+                  className={`pd-q-item pd-orch-item${resolved ? ' pd-orch-resolved' : ' pd-high-risk'}`}
+                  data-approval-id={item.id}
+                  data-safe="0"
+                  data-inbox-kind={item.inboxKind}
+                >
+                  <div className="pd-q-top">
+                    <span className="pd-tag pd-tag-tool">{item.kind}</span>
+                    {resolved ? (
+                      <span className="pd-q-risk-safe">已处理</span>
+                    ) : (
+                      <span className="pd-q-risk-high"><AlertTriangle size={11} /> {item.riskLabel}</span>
+                    )}
+                    <span className="pd-q-proj" title={item.projectPath}>{item.projId}</span>
+                  </div>
+                  <code className="pd-q-cmd" title={item.command}>{item.command}</code>
+                  {!compact && item.reason && (
+                    <div className="pd-q-reason">{item.reason}</div>
+                  )}
+                  {item.receipt && (
+                    <div className="pd-orch-receipt" data-testid="inbox-receipt">
+                      回执 <code>{item.receipt.receiptId}</code> · 决定 {item.receipt.decision} · 处理人 {item.receipt.resolvedBy}（{item.receipt.client}）
+                      {item.receipt.feedback ? ` · ${item.receipt.feedback}` : ''}
+                    </div>
+                  )}
+                  <div className="pd-q-foot">
+                    <span className="pd-q-sess-link" title="深链定位到对应会话任务节点">
+                      <CornerDownRight size={11} /> <span>{item.sessTitle}</span>
+                    </span>
+                    <div className="pd-q-btns">
+                      <button
+                        type="button"
+                        className="pd-btn pd-btn-primary pd-btn-xs"
+                        onClick={() => onOpenSession(item)}
+                      >
+                        定位任务
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            }
             return (
               <div
                 key={item.id}

@@ -118,7 +118,7 @@ fn resume_from_history(owner: &str, input: CreateAiSession, resume_id: &str) -> 
         created_at: chrono::Utc::now().timestamp_millis(), updated_at: chrono::Utc::now().timestamp_millis(), revision: 1, result_revision: 0,
         owner: owner.into(), thread_id: Some(resume_id.to_string()), request_ids: Vec::new(), agent_selection_requests: Default::default(), delegation_contexts: Default::default(), pending_inputs: Vec::new(),
         slash_catalog, todos, agents: Vec::new(), thinking: None, prompt_suggestion: None, compactions: 0, desktop_open: false, config_options: resume_config_options, queue_paused: false,
-        plan_mode: input.plan_mode, permission_mode: initial_permission, pending_handoff_context: None, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false, };
+        plan_mode: input.plan_mode, permission_mode: initial_permission, pending_handoff_context: None, forked_from: None, worktree: None, fork_from_thread_id: None, turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false, orchestration: None, };
     seed_context_window(&mut data);
     let cell = Cell::new(data.clone(), path);
     persist(&cell)?;
@@ -898,8 +898,12 @@ pub fn answer(id: &str, owner: &str, input: AnswerAiApproval) -> Result<()> {
             append_approval_receipt(data, receipt);
             if data.status == "approval" && data.approvals.is_empty() { data.status = "running".into(); }
         });
+        let is_question = business_question_summary(std::slice::from_ref(&pending)).is_some();
+        crate::services::orchestration_service::record_tool_approval_receipt(owner, id, &input.approval_id, &input.decision, is_question);
         return Ok(());
     }
+    let approval_id_for_receipt = input.approval_id.clone();
+    let decision_for_receipt = input.decision.clone();
     let result = cell.control.lock().map_err(|_| "AI 会话状态不可用")?.as_ref().ok_or("执行已经结束")?
         .tx.send(Control::Approval(input)).map_err(|_| "执行已经结束".to_string());
     if result.is_ok() {
@@ -910,6 +914,8 @@ pub fn answer(id: &str, owner: &str, input: AnswerAiApproval) -> Result<()> {
             }
             append_approval_receipt(data, receipt);
         });
+        let is_question = business_question_summary(std::slice::from_ref(&pending)).is_some();
+        crate::services::orchestration_service::record_tool_approval_receipt(owner, id, &approval_id_for_receipt, &decision_for_receipt, is_question);
     }
     result
 }
@@ -1372,7 +1378,7 @@ fn change_pending_input_with_response(cell: &Cell, request_id: &str, text: Optio
 
 
 /// 构造后台静默执行的 git 命令：Windows 下附加 CREATE_NO_WINDOW，防止 GUI 进程弹出控制台导致整窗闪烁。
-fn git_command() -> Command {
+pub(crate) fn git_command() -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new("git");
     #[cfg(windows)]
@@ -1398,7 +1404,122 @@ fn capture_git_tree_checkpoint(project_path: &str) -> Option<String> {
     if hash.len() >= 7 { Some(hash) } else { None }
 }
 
+/// 记录 Worktree 保护边界（只读）：是否存在、活跃、脏工作区与未合并提交。
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorktreeGuardReport {
+    pub exists: bool,
+    pub active: bool,
+    pub dirty: bool,
+    pub dirty_count: usize,
+    pub dirty_sample: Vec<String>,
+    pub unmerged: bool,
+    pub unmerged_detail: Option<String>,
+}
+
+/// 解析 Worktree 分支相对目标分支是否存在未合并提交。
+/// 目标分支缺省时优先使用记录里的 `base_branch`，否则读取主仓库当前分支；
+/// 目标不存在或非祖先关系都按未合并处理（宁可不清理，绝不 `--force`）。
+fn worktree_unmerged_state(wt: &AiWorktreeInfo, target_ref: Option<&str>) -> (bool, Option<String>) {
+    let branch = wt.branch.trim();
+    if branch.is_empty() {
+        return (true, Some("Worktree 分支记录为空，无法确认已合并".into()));
+    }
+    let exists = git_command().args(["-C", &wt.origin_repo, "rev-parse", "-q", "--verify", &format!("refs/heads/{branch}")])
+        .output().map(|o| o.status.success()).unwrap_or(false);
+    if !exists {
+        // 本地分支已不存在：没有可残留的未合并提交。
+        return (false, None);
+    }
+    let target = target_ref.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).or_else(|| {
+        wt.base_branch.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+    }).or_else(|| {
+        git_command().args(["-C", &wt.origin_repo, "rev-parse", "--abbrev-ref", "HEAD"])
+            .output().ok().filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty() && s != "HEAD")
+    });
+    let Some(target) = target else {
+        return (true, Some("无法解析主仓库基线分支，无法确认 Worktree 分支已合并".into()));
+    };
+    let target_exists = git_command().args(["-C", &wt.origin_repo, "rev-parse", "-q", "--verify", &format!("refs/heads/{target}")])
+        .output().map(|o| o.status.success()).unwrap_or(false);
+    if !target_exists {
+        return (true, Some(format!("目标分支 {target} 不存在，无法确认 Worktree 分支已合并")));
+    }
+    match git_command().args(["-C", &wt.origin_repo, "merge-base", "--is-ancestor", branch, &target]).output() {
+        Ok(out) if out.status.success() => (false, None),
+        Ok(out) if out.status.code() == Some(1) => (true, Some(format!("Worktree 分支 {branch} 存在尚未合并到 {target} 的提交"))),
+        Ok(out) => (true, Some(format!("检查 Worktree 合并状态失败：{}", String::from_utf8_lossy(&out.stderr).trim()))),
+        Err(e) => (true, Some(format!("执行 git 失败：{e}"))),
+    }
+}
+
+/// 只读采集 Worktree 保护状态，不修改工作区、不 `stash`、不 `--force`。
+pub fn worktree_guard_report(wt: &AiWorktreeInfo, active: bool, target_ref: Option<&str>) -> WorktreeGuardReport {
+    let wt_path = PathService::normalize_child_process_path_str(&wt.path);
+    let exists = Path::new(&wt_path).exists();
+    if !exists {
+        return WorktreeGuardReport { exists: false, active, ..Default::default() };
+    }
+    let (dirty, dirty_lines) = match git_command().args(["-C", &wt_path, "status", "--porcelain"]).output() {
+        Ok(out) if out.status.success() => {
+            let lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                .lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect();
+            (!lines.is_empty(), lines)
+        }
+        // 读不到状态时保守视为脏，避免误清理。
+        _ => (true, vec!["无法读取 Worktree status".to_string()]),
+    };
+    let (unmerged, unmerged_detail) = worktree_unmerged_state(wt, target_ref);
+    WorktreeGuardReport {
+        exists: true,
+        active,
+        dirty,
+        dirty_count: dirty_lines.len(),
+        dirty_sample: dirty_lines.into_iter().take(5).collect(),
+        unmerged,
+        unmerged_detail,
+    }
+}
+
+/// 受保护清理：活跃会话、脏工作区、未合并分支一律拒绝，绝不执行 `--force`。
+/// 返回结构化错误 `(code, message)`：worktree_active / worktree_dirty / worktree_unmerged /
+/// worktree_remove_failed。
+pub fn worktree_cleanup_remove(wt: &AiWorktreeInfo, target_ref: Option<&str>, active: bool) -> std::result::Result<(), (String, String)> {
+    if active {
+        return Err(("worktree_active".into(), "子会话仍在执行中，请等待完成或停止后再清理 Worktree".into()));
+    }
+    let report = worktree_guard_report(wt, false, target_ref);
+    if !report.exists {
+        // 工作副本已不存在：执行 prune 仅清理登记元数据，不影响任何目录内容。
+        let _ = git_command().args(["-C", &wt.origin_repo, "worktree", "prune"]).output();
+        return Ok(());
+    }
+    if report.dirty {
+        return Err(("worktree_dirty".into(), format!(
+            "Worktree 仍有 {} 项未提交修改，已保留工作副本：{}",
+            report.dirty_count,
+            report.dirty_sample.join(" | "),
+        )));
+    }
+    if report.unmerged {
+        return Err(("worktree_unmerged".into(), report.unmerged_detail
+            .unwrap_or_else(|| "Worktree 分支存在尚未合并的提交，已保留工作副本与分支".into())));
+    }
+    let remove = git_command()
+        .args(["-C", &wt.origin_repo, "worktree", "remove", &wt.path])
+        .output()
+        .map_err(|e| ("worktree_remove_failed".to_string(), format!("移除 Git Worktree 失败：{e}")))?;
+    if !remove.status.success() {
+        let stderr = String::from_utf8_lossy(&remove.stderr).trim().to_string();
+        return Err(("worktree_remove_failed".into(), format!("移除 Git Worktree 失败：{stderr}")));
+    }
+    Ok(())
+}
+
 /// 为单会话创建独立 Git Worktree（隔离在 `<repo>/.terminal-buddy/worktrees/<short-id>`）。
+/// 显式记录创建前解析的 `base_commit` 与主工作区脏改动边界（只读，不 stash/不搬运）。
 fn create_session_worktree(project_path: &str, session_id: &str, requested_branch: Option<&str>) -> Result<AiWorktreeInfo> {
     let top = git_command()
         .args(["-C", project_path, "rev-parse", "--show-toplevel"])
@@ -1415,6 +1536,17 @@ fn create_session_worktree(project_path: &str, session_id: &str, requested_branc
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty() && s != "HEAD");
+    let base_commit = git_command()
+        .args(["-C", project_path, "rev-parse", "--verify", "HEAD^{commit}"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "无法解析当前起始提交（HEAD），不能创建 Worktree".to_string())?;
+    // 主工作区未提交改动边界只作记录：git worktree add 基于显式起始提交，不携带这些改动。
+    let _source_status = git_command().args(["-C", project_path, "status", "--porcelain"]).output().ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
     let short_id: String = session_id.chars().take(8).collect();
     let branch = requested_branch
         .map(str::trim)
@@ -1430,7 +1562,7 @@ fn create_session_worktree(project_path: &str, session_id: &str, requested_branc
     let wt_path = wt_root.join(&short_id);
     let wt_path_str = PathService::normalize_child_process_path_str(&wt_path.to_string_lossy());
     let output = git_command()
-        .args(["-C", &origin_repo, "worktree", "add", "-b", &branch, &wt_path_str])
+        .args(["-C", &origin_repo, "worktree", "add", "-b", &branch, &wt_path_str, &base_commit])
         .output()
         .map_err(|e| format!("创建 Git Worktree 失败：{e}"))?;
     if !output.status.success() {
@@ -1442,35 +1574,20 @@ fn create_session_worktree(project_path: &str, session_id: &str, requested_branc
         path: wt_path_str,
         origin_repo: PathService::normalize_child_process_path_str(&origin_repo),
         base_branch,
+        base_commit: Some(base_commit),
+        status: Some("initialized".into()),
+        dirty: Some(false),
+        unmerged: Some(false),
     })
 }
 
-/// 删除带 Worktree 的会话前检查是否有未提交修改（Orca #63773 安全护栏），干净则移除工作副本并保留本地分支。
+/// 删除带 Worktree 的会话前检查：活跃、未提交修改、未合并提交一律拒绝（不执行 `--force`），
+/// 干净且已合并才移除工作副本并保留本地分支。
 fn ensure_worktree_clean_and_remove(wt: &AiWorktreeInfo) -> Result<()> {
-    if !Path::new(&wt.path).exists() {
-        return Ok(());
-    }
-    let status = git_command()
-        .args(["-C", &wt.path, "status", "--porcelain"])
-        .output()
-        .map_err(|e| format!("检查 Worktree 状态失败：{e}"))?;
-    if !status.status.success() {
-        let stderr = String::from_utf8_lossy(&status.stderr).trim().to_string();
-        return Err(format!("检查 Worktree 状态失败：{stderr}"));
-    }
-    let dirty = String::from_utf8_lossy(&status.stdout);
-    if !dirty.trim().is_empty() {
-        return Err("该会话的 Git Worktree 仍有未提交修改，请先提交或清理后再删除会话".into());
-    }
-    let remove = git_command()
-        .args(["-C", &wt.origin_repo, "worktree", "remove", &wt.path])
-        .output()
-        .map_err(|e| format!("移除 Git Worktree 失败：{e}"))?;
-    if !remove.status.success() {
-        let stderr = String::from_utf8_lossy(&remove.stderr).trim().to_string();
-        return Err(format!("移除 Git Worktree 失败：{stderr}"));
-    }
-    Ok(())
+    worktree_cleanup_remove(wt, None, false).map_err(|(code, message)| match code.as_str() {
+        "worktree_dirty" => "该会话的 Git Worktree 仍有未提交修改，请先提交或清理后再删除会话".to_string(),
+        other => format!("{message}（{other}）"),
+    })
 }
 
 /// 推导 Claude 热切有效权限模式：沿用全局默认（None）时解析全局基础命令，若无法无损热切则返回 None 走退休重建。
@@ -1822,7 +1939,7 @@ pub fn fork(id: &str, owner: &str, up_to_message_id: &str) -> Result<AiSession> 
         }),
         worktree: None,
         fork_from_thread_id,
-        turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false,
+        turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false, orchestration: None,
     };
     save_new_session(forked)
 }

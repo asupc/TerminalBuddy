@@ -47,7 +47,19 @@ data class AiNotificationTarget(val accountId: String, val sessionId: String)
  *  accountId 标记通知所属账号：终端 Agent 对话页发起的受控打开请求也会带，账号切换时用于关闭旧面板。 */
 data class ServerNotificationTarget(
     val decisionId: String? = null, val resultId: String? = null, val accountId: String? = null,
-)
+    val sessionId: String? = null, val orchestrationId: String? = null, val taskId: String? = null,
+    val attemptId: String? = null, val gateId: String? = null, val deliveryId: String? = null,
+    val focus: String? = null,
+) {
+    fun toPayload(): ServerNotificationTargetPayload = ServerNotificationTargetPayload(
+        accountId = accountId, decisionId = decisionId, resultId = resultId, sessionId = sessionId,
+        orchestrationId = orchestrationId, taskId = taskId, attemptId = attemptId, gateId = gateId,
+        deliveryId = deliveryId, focus = focus,
+    )
+    /** 目标自带编排导航信息（结果缓存被淘汰时仍可用于冷启动/后台直达任务、尝试与门）。 */
+    val orchestrationNavigation: OrchestrationNavigationTarget?
+        get() = toPayload().toNavigationTarget()
+}
 
 /** App 内待处理的服务端终端决策，与系统通知共用同一份内存状态。 */
 data class ServerDecisionNotice(
@@ -94,6 +106,22 @@ class AiTaskNotifications(private val context: Context, private val repository: 
     internal val vivoGuideChecked: StateFlow<Boolean> = mutableVivoGuideChecked.asStateFlow()
     private val mutableServerDecisions = MutableStateFlow<List<ServerDecisionNotice>>(emptyList())
     internal val serverDecisions: StateFlow<List<ServerDecisionNotice>> = mutableServerDecisions.asStateFlow()
+    // 编排收件箱按账号隔离的本机投影（按条目/回执收敛，不混入旧 decisions 决策集合）。
+    private val orchestrationInboxStates = runCatching {
+        ApiJson.decodeFromString<Map<String, AiOrchestrationInboxState>>(
+            preferences.getString(KEY_ORCHESTRATION_INBOX, "{}").orEmpty()
+        ).toMutableMap()
+    }.getOrDefault(mutableMapOf())
+    private val mutableOrchestrationInbox = MutableStateFlow<Map<String, AiOrchestrationInboxState>>(orchestrationInboxStates.toMap())
+    internal val orchestrationInbox: StateFlow<Map<String, AiOrchestrationInboxState>> = mutableOrchestrationInbox.asStateFlow()
+    /** 跨重连/冷启动的提醒去重键（账号+条目）；有界保留。 */
+    private val seenOrchestrationInbox = preferences.getStringSet(KEY_ORCHESTRATION_INBOX_SEEN, emptySet())
+        .orEmpty().toMutableSet()
+    /** 三个同步入口共用的按账号/连接代次协调器：旧请求晚到不得覆盖新快照或复活通知。 */
+    internal val orchestrationInboxSync = OrchestrationInboxSynchronizer(
+        currentConnection = { id -> repository.accounts.connection(id) },
+        applySnapshot = { id, snapshot -> replaceOrchestrationInbox(id, snapshot) },
+    )
     // 最近的任务结果留在本机（内存 + 磁盘），点击完成通知后即使进程重启也能打开详情。
     private val mutableServerResults = MutableStateFlow(restoreServerResults())
     internal val serverResults: StateFlow<List<ServerResultNotice>> = mutableServerResults.asStateFlow()
@@ -184,6 +212,10 @@ class AiTaskNotifications(private val context: Context, private val repository: 
         snapshots.keys.toList().filterNot { it in valid }.forEach(::removeAccount)
         mutableServerDecisions.value.map { it.accountId }.toSet()
             .filterNot { it in valid }.forEach(::removeServerAccount)
+        val staleInboxAccounts = orchestrationInboxSync.withLock {
+            orchestrationInboxStates.keys.filterNot { it in valid }
+        }
+        staleInboxAccounts.forEach(::removeOrchestrationAccount)
         if (valid.isEmpty()) {
             WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
             workScheduled = false
@@ -197,6 +229,10 @@ class AiTaskNotifications(private val context: Context, private val repository: 
         // 登录、退出或切换账号后立即调整监听，不等待页面收到运行中的会话。
         ensureMonitoring()
         monitor.refreshNow()
+        // 账号就绪/切换入口：按各自账号连接立即恢复编排待办（离线期间错过的阶段门/交付待审等）。
+        valid.forEach { id ->
+            repository.accounts.connection(id)?.let { connection -> requestOrchestrationInboxSync(id, connection) }
+        }
     }
 
     /** 在发送前建立运行基线，极短任务也能识别完成，不依赖曾经读到 running。 */
@@ -291,6 +327,7 @@ class AiTaskNotifications(private val context: Context, private val repository: 
         initializedAccounts.remove(accountId)
         snapshots.remove(accountId)?.keys?.forEach { cancelSession(accountId, it) }
         removeServerAccount(accountId)
+        removeOrchestrationAccount(accountId)
         persist()
         ensureMonitoring()
     }
@@ -323,6 +360,93 @@ class AiTaskNotifications(private val context: Context, private val repository: 
         trimSeenServerNotifications()
     }
 
+    /** 账号就绪/前台恢复/重连后按该账号连接拉取一次授权编排快照（失败仅保留旧状态，不影响旧 decisions 同步）。 */
+    internal fun requestOrchestrationInboxSync(accountId: String, connection: AiConnection) {
+        scope.launch {
+            syncOrchestrationInbox(repository, this@AiTaskNotifications, accountId, connection)
+        }
+    }
+
+    /** 生产同步入口：所有调用方经共享协调器按账号/连接代次发起请求并在同一保护下应用结果。 */
+    internal suspend fun syncOrchestrationInbox(
+        accountId: String,
+        connection: AiConnection,
+        timeoutMillis: Long = 25_000,
+        fetch: suspend (AiConnection) -> AiInboxSnapshot,
+    ): OrchestrationInboxSyncResult =
+        orchestrationInboxSync.sync(accountId, connection, timeoutMillis, fetch)
+
+    /**
+     * 收敛某账号授权后的编排收件箱快照：按条目/回执去重后更新该账号本机投影；
+     * 新待办提醒一次（跨重连去重），他端已处理/消失的旧待办撤销旧提醒并保留正确回执。
+     * 状态写入、回执合并与通知动作都在同步保护锁内完成。
+     */
+    internal fun replaceOrchestrationInbox(accountId: String, snapshot: AiInboxSnapshot) {
+        orchestrationInboxSync.withLock {
+            if (repository.accounts.connection(accountId) == null) return@withLock
+            val plan = planOrchestrationInboxApply(
+                accountId, orchestrationInboxStates[accountId], snapshot, seenOrchestrationInbox,
+            )
+            orchestrationInboxStates[accountId] = plan.transition.state
+            mutableOrchestrationInbox.value = orchestrationInboxStates.toMap()
+            // 他端处理或条目消失：撤销旧待办通知（若同一 id 仍待办则保留通知）。
+            plan.cancelNotificationTags.forEach { tag -> manager.cancel(tag, SERVER_EVENT_ID) }
+            // 新出现待办：沿用编排通知通道与精确深链；同一账号同一条目跨重连只提醒一次。
+            plan.newNotificationEvents.forEach { event ->
+                rememberServerResult(accountId, event)
+                showServerResultNotification(event, accountId)
+            }
+            persistOrchestrationInbox()
+        }
+    }
+
+    private fun removeOrchestrationAccount(accountId: String) {
+        // 在同步保护锁内作废该账号在途请求并清理投影/通知/去重键，避免登出后旧响应晚到写回。
+        orchestrationInboxSync.removeAccount(accountId) {
+            orchestrationInboxStates[accountId]?.openItems.orEmpty().forEach { item ->
+                manager.cancel(orchestrationInboxNotificationTag(accountId, item.id), SERVER_EVENT_ID)
+            }
+            orchestrationInboxStates.remove(accountId)
+            seenOrchestrationInbox.removeAll { it.startsWith("$accountId:inbox:") }
+            mutableOrchestrationInbox.value = orchestrationInboxStates.toMap()
+            persistOrchestrationInbox()
+        }
+    }
+
+    private fun persistOrchestrationInbox() {
+        val bounded = orchestrationInboxStates.mapValues { (_, state) ->
+            state.copy(items = state.items.take(100), receipts = state.receipts.take(100))
+        }
+        preferences.edit()
+            .putString(KEY_ORCHESTRATION_INBOX, ApiJson.encodeToString(bounded))
+            .putStringSet(KEY_ORCHESTRATION_INBOX_SEEN, seenOrchestrationInbox.toSet())
+            .apply()
+    }
+
+    /** 实时编排事件已提醒过的条目登记到去重集合，随后重连快照不再重复提醒同一待办。 */
+    private fun markInboxSeenFromEvent(accountId: String, event: ServerNotificationEvent) {
+        orchestrationInboxSync.withLock {
+            val candidateIds = buildList {
+                event.gateId?.takeIf(String::isNotBlank)?.let { add("gate:$it") }
+                event.deliveryId?.takeIf(String::isNotBlank)?.let { add("delivery_review:$it") }
+                val taskId = event.logicalTaskId?.takeIf(String::isNotBlank)
+                val attemptId = event.attemptId?.takeIf(String::isNotBlank)
+                if (taskId != null && attemptId != null) add("task_blocked:$taskId:$attemptId")
+            }
+            if (candidateIds.isEmpty()) return@withLock
+            var changed = false
+            candidateIds.forEach { itemId ->
+                if (seenOrchestrationInbox.add(orchestrationInboxNoticeKey(accountId, itemId))) changed = true
+            }
+            if (!changed) return@withLock
+            while (seenOrchestrationInbox.size > 500) {
+                val iterator = seenOrchestrationInbox.iterator()
+                if (iterator.hasNext()) { iterator.next(); iterator.remove() } else break
+            }
+            persistOrchestrationInbox()
+        }
+    }
+
     /** 实时事件：决策进入 App 内待办；完成 / 失败只提示一次，解析后撤销对应通知。 */
     internal fun observeServerNotification(accountId: String, event: ServerNotificationEvent) {
         when {
@@ -344,7 +468,16 @@ class AiTaskNotifications(private val context: Context, private val repository: 
             event.isResult -> {
                 if (!seenServerNotifications.add("result:${event.id}")) return
                 rememberServerResult(accountId, event)
-                showServerResultNotification(event)
+                showServerResultNotification(event, accountId)
+                trimSeenServerNotifications()
+            }
+            event.isOrchestration -> orchestrationInboxSync.withLock {
+                // 编排事件：阶段门/阻塞/待审/处理回执只提醒一次，详情留存供点击查看；
+                // 未知编排子类型也走这里，不崩溃也不进入旧 Agent 决策列表。
+                if (!seenServerNotifications.add("orch:${event.id}")) return@withLock
+                markInboxSeenFromEvent(accountId, event)
+                rememberServerResult(accountId, event)
+                showServerResultNotification(event, accountId)
                 trimSeenServerNotifications()
             }
             event.kind == "terminals_changed" -> {
@@ -384,13 +517,7 @@ class AiTaskNotifications(private val context: Context, private val repository: 
 
     /** 留存最近的任务结果：同一事件只保留最新一条，超出数量或时限的旧记录自动淘汰。 */
     private fun rememberServerResult(accountId: String, event: ServerNotificationEvent) {
-        val notice = ServerResultNotice(
-            accountId = accountId, eventId = event.id,
-            terminalId = event.terminalId, terminalName = event.terminalName,
-            provider = event.provider, kind = event.kind,
-            title = event.title, summary = event.summary,
-            occurredAt = event.occurredAt,
-        )
+        val notice = event.toResultNotice(accountId)
         mutableServerResults.update { current ->
             (current.filterNot { it.eventId == notice.eventId } + notice).takeLast(MAX_SERVER_RESULTS)
         }
@@ -431,26 +558,43 @@ class AiTaskNotifications(private val context: Context, private val repository: 
             .onFailure { recordDiagnostic("发送服务端决策通知失败：${it.javaClass.simpleName}") }
     }
 
-    private fun showServerResultNotification(event: ServerNotificationEvent) {
+    private fun showServerResultNotification(event: ServerNotificationEvent, accountId: String) {
         if (!notificationsEnabled(context) ||
             manager.getNotificationChannel(RESULT_CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE
         ) return
         val title = event.title.ifBlank {
-            if (event.kind == "failed") "任务执行失败" else "任务已完成"
+            when {
+                event.kind == "failed" -> "任务执行失败"
+                event.isOrchestrationInbox -> "编排需要你处理"
+                event.isOrchestration -> "编排状态更新"
+                else -> "任务已完成"
+            }
         }
-        val text = event.summary.ifBlank { "点击返回 App 查看任务结果" }
+        val text = event.summary.ifBlank {
+            if (event.isOrchestration) "点击返回 App 查看编排任务与处理回执" else "点击返回 App 查看任务结果"
+        }
         val notification = NotificationCompat.Builder(context, RESULT_CHANNEL)
             .setSmallIcon(R.drawable.ic_task_notification)
             .setContentTitle(title).setContentText(text)
-            .setSubText(listOfNotNull(providerLabel(event.provider), event.terminalName).joinToString(" · "))
+            .setSubText(
+                listOfNotNull(
+                    providerLabel(event.provider),
+                    event.terminalName,
+                    event.orchestrationKindLabel.takeIf { event.isOrchestration },
+                    event.focus?.takeIf { event.isOrchestration && it.isNotBlank() }?.let { "定位:$it" },
+                ).joinToString(" · ")
+            )
             .setStyle(NotificationCompat.BigTextStyle().bigText("$title\n$text"))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setOnlyAlertOnce(false)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            // 结果详情只在本机阅读，不改变当前服务端；点击后直接打开详情。
-            .setContentIntent(serverNotificationIntent(resultId = event.id, requestCode = event.id.hashCode()))
+            // 点击结果/编排通知：先切到通知所属服务端，再打开详情或精确导航到编排任务/尝试/门。
+            .setContentIntent(serverNotificationIntent(
+                accountId = accountId, resultId = event.id, requestCode = event.id.hashCode(),
+                extras = event.toResultTargetPayload().toExtras(),
+            ))
             .setAutoCancel(true).build()
         runCatching { manager.notify("server-result:${event.id}", SERVER_EVENT_ID, notification) }
             .onSuccess { recordDiagnostic("服务端任务结束通知已交给系统，终端=${event.terminalName}") }
@@ -466,19 +610,22 @@ class AiTaskNotifications(private val context: Context, private val repository: 
 
     private fun serverNotificationIntent(
         accountId: String? = null, decisionId: String? = null, requestCode: Int, resultId: String? = null,
-    ): PendingIntent =
-        PendingIntent.getActivity(
+        extras: Map<String, String> = emptyMap(),
+    ): PendingIntent {
+        val payload = ServerNotificationTargetPayload(
+            accountId = accountId, decisionId = decisionId, resultId = resultId,
+        ).toExtras() + extras
+        return PendingIntent.getActivity(
             context, requestCode,
             Intent(context, MainActivity::class.java).apply {
                 action = OPEN_SERVER_NOTIFICATIONS
-                // 带上账号归属，点击通知后可自动切换到决策 / 结果所属的服务端。
-                if (accountId != null) putExtra(SERVER_ACCOUNT_ID, accountId)
-                if (decisionId != null) putExtra(SERVER_DECISION_ID, decisionId)
-                if (resultId != null) putExtra(SERVER_RESULT_ID, resultId)
+                // 带上账号归属与编排定位字段（冷启动/后台/已打开均从 Intent extras 恢复）。
+                payload.forEach { (key, value) -> putExtra(key, value) }
                 addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+    }
 
     private fun serverDecisionTag(decisionId: String) = "server-decision:$decisionId"
 
@@ -674,10 +821,9 @@ class AiTaskNotifications(private val context: Context, private val repository: 
         private const val OPEN_SERVER_NOTIFICATIONS = "com.terminalbuddy.android.OPEN_SERVER_NOTIFICATIONS"
         private const val ACCOUNT_ID = "notification_account_id"
         private const val SESSION_ID = "notification_session_id"
-        private const val SERVER_ACCOUNT_ID = "notification_server_account_id"
-        private const val SERVER_DECISION_ID = "notification_server_decision_id"
-        private const val SERVER_RESULT_ID = "notification_server_result_id"
         private const val KEY_SERVER_RESULTS = "server_results"
+        private const val KEY_ORCHESTRATION_INBOX = "orchestration_inbox_states"
+        private const val KEY_ORCHESTRATION_INBOX_SEEN = "orchestration_inbox_seen"
         private const val MAX_SERVER_RESULTS = 20
         private const val SERVER_RESULT_TTL_MILLIS = 48 * 60 * 60 * 1000L
         private const val EVENT_ID = 1
@@ -695,17 +841,20 @@ class AiTaskNotifications(private val context: Context, private val repository: 
             return if (!account.isNullOrBlank() && !session.isNullOrBlank()) AiNotificationTarget(account, session) else null
         }
 
-        /** 点击服务端任务通知后返回账号与 decisionId / resultId，指示要切换的服务端与打开的对话框。 */
+        /** 点击服务端通知后返回账号、决策/结果 ID 与编排导航字段（冷启动/后台/已打开统一入口）。 */
         fun consumeServerTarget(intent: Intent): ServerNotificationTarget? {
             if (intent.action != OPEN_SERVER_NOTIFICATIONS) return null
-            val accountId = intent.getStringExtra(SERVER_ACCOUNT_ID)
-            val decisionId = intent.getStringExtra(SERVER_DECISION_ID)
-            val resultId = intent.getStringExtra(SERVER_RESULT_ID)
+            val extras: Map<String, String?> = ServerNotificationExtraKeys.all.associateWith { intent.getStringExtra(it) }
             intent.action = null
-            intent.removeExtra(SERVER_ACCOUNT_ID)
-            intent.removeExtra(SERVER_DECISION_ID)
-            intent.removeExtra(SERVER_RESULT_ID)
-            return ServerNotificationTarget(decisionId, resultId, accountId)
+            intent.data = null
+            ServerNotificationExtraKeys.all.forEach { intent.removeExtra(it) }
+            val payload = parseServerNotificationTargetPayload(extras) ?: return null
+            return ServerNotificationTarget(
+                decisionId = payload.decisionId, resultId = payload.resultId, accountId = payload.accountId,
+                sessionId = payload.sessionId, orchestrationId = payload.orchestrationId,
+                taskId = payload.taskId, attemptId = payload.attemptId, gateId = payload.gateId,
+                deliveryId = payload.deliveryId, focus = payload.focus,
+            )
         }
 
         fun notificationsEnabled(context: Context): Boolean =

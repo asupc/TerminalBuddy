@@ -553,6 +553,8 @@ pub fn run(context: tauri::Context) {
             ai_session_set_plan_mode, ai_session_set_permission_mode, ai_session_handoff, ai_session_worktree_diff, ai_session_worktree_merge, ai_session_command, ai_session_rewind, ai_session_fork,
             ai_session_answer, ai_session_delete,
             ai_session_pending_update, ai_session_pending_delete, ai_session_flush, ai_session_flush_all,
+            ai_orchestration_get, ai_orchestration_gate_answer, ai_orchestration_task_retry,
+            ai_orchestration_task_cancel, ai_orchestration_inbox, ai_orchestration_worktree_cleanup,
             ai_catalog, ai_session_history, ai_session_resume_history, set_desktop_open_sessions,
             get_all_profiles, get_projects, save_projects,
             get_profile,

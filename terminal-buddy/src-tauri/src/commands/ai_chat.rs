@@ -216,3 +216,75 @@ pub async fn ai_session_resume_history(agent: String, session_id: String, provid
         _ => Err("未知 Agent，请选择 Claude、Codex 或 Antigravity".into()),
     }).await
 }
+
+
+// ---------- 多 Agent 持久编排 P0/P1 命令（桌面与浏览器分发共享同一服务实现） ----------
+
+/// 读取编排聚合快照（冷加载自动对账；按 owner 校验）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_orchestration_get(id: String) -> Result<crate::models::orchestration::Orchestration, String> {
+    let owner = desktop_owner();
+    claude_task(move || crate::services::orchestration_service::get_orchestration(&owner, &id).map_err(|e| e.into_string())).await
+}
+
+/// 对阶段决策门作答（批准/拒绝/要求修改，携带 requestId 与 expectedRevision）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_orchestration_gate_answer(
+    id: String,
+    gate_id: String,
+    input: crate::models::orchestration::GateAnswerRequest,
+) -> Result<crate::models::orchestration::GateAnswerResult, String> {
+    let owner = desktop_owner();
+    claude_task(move || crate::services::orchestration_service::answer_gate(&owner, &id, &gate_id, input).map_err(|e| e.into_string())).await
+}
+
+/// 显式按逻辑任务重试（保留历史/原因/Worktree 关系与显式执行配置）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_orchestration_task_retry(
+    id: String,
+    task_id: String,
+    input: crate::models::orchestration::TaskRetryRequest,
+) -> Result<serde_json::Value, String> {
+    let owner = desktop_owner();
+    claude_task(move || {
+        let outcome = crate::services::orchestration_service::retry_task(&owner, &id, &task_id, input).map_err(|e| e.into_string())?;
+        Ok(serde_json::json!({
+            "orchestration": outcome.orchestration,
+            "attempt": outcome.attempt,
+            "taskId": outcome.task_id,
+            "taskKey": outcome.task_key,
+            "deduplicated": outcome.deduplicated,
+        }))
+    }).await
+}
+
+/// 显式取消逻辑任务（停止当前尝试、作废决策门、后继保持锁定）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_orchestration_task_cancel(
+    id: String,
+    task_id: String,
+    input: crate::models::orchestration::TaskCancelRequest,
+) -> Result<crate::models::orchestration::Orchestration, String> {
+    let owner = desktop_owner();
+    claude_task(move || crate::services::orchestration_service::cancel_task(&owner, &id, &task_id, input).map_err(|e| e.into_string())).await
+}
+
+/// 统一收件箱投影（阶段门/任务阻塞/交付待审/业务提问/工具审批 + 持久回执）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_orchestration_inbox(
+    project_path: Option<String>,
+    status: Option<String>,
+) -> Result<crate::models::orchestration::InboxSnapshot, String> {
+    let owner = desktop_owner();
+    claude_task(move || crate::services::orchestration_service::inbox_snapshot(&owner, project_path.as_deref(), status.as_deref()).map_err(|e| e.into_string())).await
+}
+
+/// 受保护的 Worktree 清理（活跃/脏/未合并拒绝并返回结构化原因，不执行 --force）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ai_orchestration_worktree_cleanup(
+    id: String,
+    worktree_id: String,
+) -> Result<crate::models::orchestration::WorktreeCleanupResult, String> {
+    let owner = desktop_owner();
+    claude_task(move || crate::services::orchestration_service::cleanup_worktree(&owner, &id, &worktree_id).map_err(|e| e.into_string())).await
+}

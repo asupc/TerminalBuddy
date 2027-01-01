@@ -438,7 +438,7 @@ fn realtime_payload_truncates_long_agent_summary() {
             description: None, status: "completed".into(), task_type: None, background: false,
             parent_task_id: None, depth: 1, started_at: 0, ended_at: None,
             summary: Some(long.clone()), duration_ms: None, tool_uses: None,
-            prompt: None, current_action: None, last_activity_at: None, origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false,
+            prompt: None, current_action: None, last_activity_at: None, origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false, logical_task_id: None, attempt_id: None, attempt_no: None, worktree_base_commit: None, worktree_stage: None, delivery_state: None,
         });
     }
     let mut meta = cell.data.lock().unwrap().metadata();

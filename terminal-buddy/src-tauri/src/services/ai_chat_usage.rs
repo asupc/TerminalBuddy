@@ -435,7 +435,7 @@ mod tests {
             config_options: Vec::new(),
             plan_mode: false, forked_from: None, worktree: None,
             permission_mode: None, pending_handoff_context: None,
-            fork_from_thread_id: None, turn_checkpoints: std::collections::HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false,
+            fork_from_thread_id: None, turn_checkpoints: std::collections::HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false, orchestration: None,
         }
     }
 

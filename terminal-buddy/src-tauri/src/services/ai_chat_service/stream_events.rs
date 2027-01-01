@@ -755,7 +755,7 @@ impl ClaudeAgents {
                 started_at: now, ended_at: None, summary: None, duration_ms: None, tool_uses: None,
                 prompt: text_field(value, "prompt"),
                 current_action: None,
-                last_activity_at: Some(now), origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false,
+                last_activity_at: Some(now), origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false, logical_task_id: None, attempt_id: None, attempt_no: None, worktree_base_commit: None, worktree_stage: None, delivery_state: None,
             });
         });
     }
@@ -844,7 +844,7 @@ impl ClaudeAgents {
                     summary, duration_ms, tool_uses,
                     prompt: text_field(value, "prompt"),
                     current_action: None,
-                    last_activity_at: Some(now), origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false,
+                    last_activity_at: Some(now), origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false, logical_task_id: None, attempt_id: None, attempt_no: None, worktree_base_commit: None, worktree_stage: None, delivery_state: None,
                 });
                 return;
             };
@@ -888,7 +888,7 @@ impl ClaudeAgents {
                 started_at: now, ended_at: None, summary: None, duration_ms: None, tool_uses: None,
                 prompt: text_field(task, "prompt"),
                 current_action: None,
-                last_activity_at: Some(now), origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false,
+                last_activity_at: Some(now), origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false, logical_task_id: None, attempt_id: None, attempt_no: None, worktree_base_commit: None, worktree_stage: None, delivery_state: None,
             })
         }).collect();
         update(cell, |data| {

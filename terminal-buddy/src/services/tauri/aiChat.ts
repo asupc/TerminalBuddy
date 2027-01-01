@@ -91,6 +91,13 @@ export interface AiAgent {
   role?: string | null;
   hasPendingApproval?: boolean;
   worktreeIsolated?: boolean;
+  /** 所属编排逻辑任务 / 尝试（仅编排派发的尝试携带）。 */
+  logicalTaskId?: string | null;
+  attemptId?: string | null;
+  attemptNo?: number | null;
+  worktreeBaseCommit?: string | null;
+  worktreeStage?: string | null;
+  deliveryState?: string | null;
 }
 
 /** 主线程当前思考的实时快照（Claude thinking 块）。不落盘、不进聊天记录：
@@ -228,6 +235,8 @@ export interface AiSession {
   delegatedFrom?: AiDelegationOrigin | null;
   /** 委托子会话默认折叠归入父会话下方，不独立铺开。 */
   hiddenInList?: boolean;
+  /** 父会话关联的持久任务编排摘要投影。 */
+  orchestration?: AiOrchestrationSummary | null;
 }
 
 export interface AiDelegationOrigin {
@@ -238,6 +247,10 @@ export interface AiDelegationOrigin {
   wakeMode: string;
   resultAcked?: boolean;
   clientRequestId?: string | null;
+  orchestrationId?: string | null;
+  logicalTaskId?: string | null;
+  attemptId?: string | null;
+  attemptNo?: number | null;
 }
 
 export interface AiForkOrigin {
@@ -251,7 +264,372 @@ export interface AiWorktreeInfo {
   path: string;
   originRepo: string;
   baseBranch?: string | null;
+  baseCommit?: string | null;
+  status?: string | null;
+  dirty?: boolean | null;
+  unmerged?: boolean | null;
 }
+
+// ---------- 多 Agent 持久编排 P0/P1 协议类型（与 `models/orchestration.rs` 的 camelCase 对齐） ----------
+
+export interface AiOrchestrationSummary {
+  id: string;
+  status: string;
+  revision: number;
+  planRevision: number;
+  updatedAt: number;
+  taskCount: number;
+  completedCount: number;
+  blockedCount: number;
+  waitingDecisionCount: number;
+  awaitingReviewCount: number;
+  runningCount: number;
+}
+
+export interface OrchestrationGateBinding {
+  gateId: string;
+  phase: 'before_start' | 'before_accept' | string;
+  kind: string;
+  prompt?: string | null;
+}
+
+export interface OrchestrationBlockReason {
+  code: string;
+  message: string;
+}
+
+export interface OrchestrationTask {
+  id: string;
+  key: string;
+  title: string;
+  brief: string;
+  role: string;
+  target: AgentSelection;
+  targetExplicit: boolean;
+  dependsOn: string[];
+  reviewRequired: boolean;
+  gates: OrchestrationGateBinding[];
+  executionStatus: string;
+  reviewStatus: string;
+  currentAttemptId?: string | null;
+  attemptIds: string[];
+  latestDeliveryId?: string | null;
+  acceptedDeliveryId?: string | null;
+  blockReason?: OrchestrationBlockReason | null;
+  reviewSubmitted: boolean;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface OrchestrationFailure {
+  code: string;
+  message: string;
+  childSessionStatus?: string | null;
+  childError?: string | null;
+  at: number;
+}
+
+export interface OrchestrationLateEvent {
+  eventId: string;
+  childSessionId: string;
+  kind: string;
+  receivedAt: number;
+}
+
+export interface OrchestrationAttempt {
+  id: string;
+  taskId: string;
+  attemptNo: number;
+  idempotencyKey?: string | null;
+  childSessionId?: string | null;
+  agentTaskId?: string | null;
+  selection: AgentSelection;
+  permissionMode?: string | null;
+  isolation: string;
+  worktreeChoice?: string | null;
+  worktreeId?: string | null;
+  baselineBranch?: string | null;
+  baselineCommit?: string | null;
+  workspacePath?: string | null;
+  status: string;
+  executionOutcome?: { kind: string; code: string; message?: string | null; evidenceAt: number } | null;
+  failure?: OrchestrationFailure | null;
+  deliveryId?: string | null;
+  startedAt: number;
+  endedAt?: number | null;
+  supersededBy?: string | null;
+  lateEvents: OrchestrationLateEvent[];
+}
+
+export interface OrchestrationGateDecidedBy {
+  owner: string;
+  client: string;
+  deviceLabel?: string | null;
+}
+
+export interface OrchestrationGateDecision {
+  decision: string;
+  feedback?: string | null;
+  modifiedBrief?: string | null;
+  decidedBy: OrchestrationGateDecidedBy;
+  decidedAt: number;
+  receiptId: string;
+  requestId: string;
+}
+
+export interface OrchestrationGate {
+  id: string;
+  taskId: string;
+  phase: string;
+  kind: string;
+  prompt: string;
+  inputRefs: string[];
+  status: string;
+  revision: number;
+  round: number;
+  openedAt?: number | null;
+  decidedAt?: number | null;
+  decision?: OrchestrationGateDecision | null;
+}
+
+export interface OrchestrationDeliveryBaseline {
+  baseBranch?: string | null;
+  baseCommit: string;
+  isolation: string;
+}
+
+export interface OrchestrationChangeRef {
+  branch?: string | null;
+  path: string;
+  headCommit: string;
+  dirty: boolean;
+  diffDigest: string;
+  stat: string;
+}
+
+export interface OrchestrationDeliveryTest {
+  command: string;
+  status: 'passed' | 'failed' | 'not_run' | string;
+  excerpt?: string | null;
+}
+
+export interface OrchestrationDelivery {
+  id: string;
+  taskId: string;
+  attemptId: string;
+  round: number;
+  submittedAt: number;
+  baseline: OrchestrationDeliveryBaseline;
+  changeRef: OrchestrationChangeRef;
+  tests: OrchestrationDeliveryTest[];
+  knownIssues: string[];
+  summary: string;
+  reportRef: { childSessionId: string; messageId?: string | null };
+  previousDeliveryId?: string | null;
+  changeDigest: string;
+  idempotencyKey?: string | null;
+}
+
+export interface OrchestrationReview {
+  id: string;
+  taskId: string;
+  deliveryId: string;
+  reviewerTaskId: string;
+  reviewerAttemptId: string;
+  decision: string;
+  comments: string;
+  referencedChangeDigest: string;
+  createdAt: number;
+  receiptId: string;
+  idempotencyKey?: string | null;
+}
+
+export interface OrchestrationWorktreeRecord {
+  id: string;
+  orchestrationId?: string | null;
+  taskId?: string | null;
+  attemptId?: string | null;
+  sessionId?: string | null;
+  originRepo: string;
+  baseBranch?: string | null;
+  baseCommit: string;
+  sourceDirty: boolean;
+  sourceStatusSummary?: string | null;
+  branch: string;
+  path: string;
+  stage: string;
+  stageError?: { stage: string; code: string; message: string } | null;
+  createdAt: number;
+  updatedAt: number;
+  initializedAt?: number | null;
+  agentStartedAt?: number | null;
+  cleanupCheckedAt?: number | null;
+  lastCheckedDirty?: boolean | null;
+  lastCheckedUnmerged?: boolean | null;
+  cleanupReason?: OrchestrationBlockReason | null;
+}
+
+export interface OrchestrationWakeOutboxItem {
+  id: string;
+  key: string;
+  kind: string;
+  parentSessionId: string;
+  text: string;
+  createdAt: number;
+  attempts: number;
+  deliveredAt?: number | null;
+  requestId: string;
+  gateId?: string | null;
+  taskId?: string | null;
+  receiptId?: string | null;
+}
+
+export interface OrchestrationInboxReceipt {
+  receiptId: string;
+  itemId: string;
+  kind: string;
+  orchestrationId: string;
+  taskId?: string | null;
+  attemptId?: string | null;
+  childSessionId?: string | null;
+  gateId?: string | null;
+  deliveryId?: string | null;
+  reviewId?: string | null;
+  decision: string;
+  feedback?: string | null;
+  resolvedBy: string;
+  client: string;
+  resolvedAt: number;
+  effectRef?: string | null;
+}
+
+export interface OrchestrationInboxDeepLink {
+  sessionId: string;
+  taskId?: string | null;
+  attemptId?: string | null;
+  focus?: string | null;
+  gateId?: string | null;
+  deliveryId?: string | null;
+}
+
+export interface OrchestrationInboxItem {
+  id: string;
+  kind: 'tool_approval' | 'business_question' | 'stage_gate' | 'task_blocked' | 'delivery_review' | string;
+  status: string;
+  revision: number;
+  orchestrationId?: string | null;
+  taskId?: string | null;
+  attemptId?: string | null;
+  childSessionId?: string | null;
+  gateId?: string | null;
+  deliveryId?: string | null;
+  approvalId?: string | null;
+  reviewId?: string | null;
+  title: string;
+  summary: string;
+  projectPath: string;
+  updatedAt: number;
+  deepLink: OrchestrationInboxDeepLink;
+  receipt?: OrchestrationInboxReceipt | null;
+}
+
+export interface OrchestrationInboxSnapshot {
+  revision: number;
+  items: OrchestrationInboxItem[];
+  receipts: OrchestrationInboxReceipt[];
+}
+
+export interface Orchestration {
+  id: string;
+  schemaVersion: number;
+  owner: string;
+  parentSessionId: string;
+  projectPath: string;
+  status: string;
+  revision: number;
+  planRevision: number;
+  createdAt: number;
+  updatedAt: number;
+  mainTarget: AgentSelection;
+  requestedTargets: AgentSelection[];
+  tasks: OrchestrationTask[];
+  attempts: OrchestrationAttempt[];
+  gates: OrchestrationGate[];
+  deliveries: OrchestrationDelivery[];
+  reviews: OrchestrationReview[];
+  worktrees: OrchestrationWorktreeRecord[];
+  outbox: OrchestrationWakeOutboxItem[];
+  inboxReceipts: OrchestrationInboxReceipt[];
+  reconciledAt?: number | null;
+}
+
+export interface GateAnswerInput {
+  requestId: string;
+  expectedRevision?: number | null;
+  decision: 'approved' | 'rejected' | 'changes_requested';
+  feedback?: string | null;
+  modifiedBrief?: string | null;
+  client?: string | null;
+  deviceLabel?: string | null;
+}
+
+export interface GateAnswerResult {
+  orchestrationId: string;
+  gateId: string;
+  taskId: string;
+  status: string;
+  decision: string;
+  receiptId: string;
+  gateRevision: number;
+  taskStatus: string;
+  revision: number;
+}
+
+export interface TaskRetryInput {
+  requestId: string;
+  retryOfAttemptId?: string | null;
+  isolation?: string | null;
+  worktreeChoice?: string | null;
+  target?: AgentSelection | null;
+  client?: string | null;
+}
+
+export interface TaskRetryResult {
+  orchestration: Orchestration;
+  attempt: OrchestrationAttempt;
+  taskId: string;
+  taskKey: string;
+  deduplicated: boolean;
+}
+
+export interface TaskCancelInput {
+  requestId?: string | null;
+  reason?: string | null;
+  client?: string | null;
+  deviceLabel?: string | null;
+}
+
+export interface WorktreeCleanupResult {
+  worktreeId: string;
+  stage: string;
+  removed: boolean;
+  reason?: OrchestrationBlockReason | null;
+  dirty?: boolean | null;
+  unmerged?: boolean | null;
+}
+
+export const aiOrchestrationGet = (id: string) => invoke<Orchestration>('ai_orchestration_get', { id });
+export const aiOrchestrationGateAnswer = (id: string, gateId: string, input: GateAnswerInput) =>
+  invoke<GateAnswerResult>('ai_orchestration_gate_answer', { id, gateId, input });
+export const aiOrchestrationTaskRetry = (id: string, taskId: string, input: TaskRetryInput) =>
+  invoke<TaskRetryResult>('ai_orchestration_task_retry', { id, taskId, input });
+export const aiOrchestrationTaskCancel = (id: string, taskId: string, input: TaskCancelInput) =>
+  invoke<Orchestration>('ai_orchestration_task_cancel', { id, taskId, input });
+export const aiOrchestrationInbox = (projectPath?: string | null, status?: string | null) =>
+  invoke<OrchestrationInboxSnapshot>('ai_orchestration_inbox', { projectPath: projectPath ?? null, status: status ?? null });
+export const aiOrchestrationWorktreeCleanup = (id: string, worktreeId: string) =>
+  invoke<WorktreeCleanupResult>('ai_orchestration_worktree_cleanup', { id, worktreeId });
 
 export interface AiWorktreeDiffResult {
   branch: string;

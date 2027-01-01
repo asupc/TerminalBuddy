@@ -18,6 +18,21 @@ async fn run_api<T: Serialize + Send + 'static>(job: impl FnOnce() -> Result<T, 
     data(value)
 }
 
+/// 编排结构化错误 → HTTP：冲突/围栏/过期返回 409，不存在返回 404，其余 400。
+fn orch_error(error: crate::services::orchestration_service::OrchError) -> ApiError {
+    match error.code.as_str() {
+        "orchestration_unavailable" | "orchestration_not_found" | "gate_not_found" | "task_not_found" | "attempt_not_found" | "worktree_not_found" => {
+            ApiError::NotFound(error.message)
+        }
+        "gate_already_decided" | "gate_stale_revision" | "gate_superseded" | "plan_revision_conflict" | "stale_attempt"
+        | "attempt_still_active" | "attempt_status_unknown" | "task_not_ready" | "task_not_retryable"
+        | "task_not_cancellable" | "gate_not_ready" | "delivery_stale" | "target_selection_locked" => {
+            ApiError::Conflict(error.message)
+        }
+        _ => ApiError::BadRequest(format!("{}:{}", error.code, error.message)),
+    }
+}
+
 pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -> Result<Value, ApiError> {
     match command {
         // 原生 AI 会话：owner 取登录账号，项目范围在创建与发送时把关。
@@ -178,6 +193,66 @@ pub async fn dispatch(command: &str, args: Value, app: AppHandle, owner: &str) -
                 let session = crate::services::ai_chat_service::metadata(&id, &owner).map_err(ApiError::BadRequest)?;
                 crate::web::handlers::ensure_project_scope(&session.project_path)?;
                 crate::services::ai_chat_service::fork(&id, &owner, &up_to_message_id).map_err(ApiError::BadRequest)
+            }).await
+        }
+        // 多 Agent 持久编排：项目范围按编排所属项目校验，所有端共享同一服务实现。
+        "ai_orchestration_get" => {
+            let (owner, id) = (owner.to_string(), argument::<String>(&args, "id")?);
+            run_api(move || {
+                let orch = crate::services::orchestration_service::get_orchestration(&owner, &id).map_err(orch_error)?;
+                crate::web::handlers::ensure_project_scope(&orch.project_path)?;
+                Ok(orch)
+            }).await
+        }
+        "ai_orchestration_gate_answer" => {
+            let (owner, id, gate_id) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<String>(&args, "gateId")?);
+            let input: crate::models::orchestration::GateAnswerRequest = argument(&args, "input")?;
+            run_api(move || {
+                let orch = crate::services::orchestration_service::get_orchestration(&owner, &id).map_err(orch_error)?;
+                crate::web::handlers::ensure_project_scope(&orch.project_path)?;
+                crate::services::orchestration_service::answer_gate(&owner, &id, &gate_id, input).map_err(orch_error)
+            }).await
+        }
+        "ai_orchestration_task_retry" => {
+            let (owner, id, task_id) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<String>(&args, "taskId")?);
+            let input: crate::models::orchestration::TaskRetryRequest = argument(&args, "input")?;
+            run_api(move || {
+                let orch = crate::services::orchestration_service::get_orchestration(&owner, &id).map_err(orch_error)?;
+                crate::web::handlers::ensure_project_scope(&orch.project_path)?;
+                let outcome = crate::services::orchestration_service::retry_task(&owner, &id, &task_id, input).map_err(orch_error)?;
+                Ok(serde_json::json!({
+                    "orchestration": outcome.orchestration,
+                    "attempt": outcome.attempt,
+                    "taskId": outcome.task_id,
+                    "taskKey": outcome.task_key,
+                    "deduplicated": outcome.deduplicated,
+                }))
+            }).await
+        }
+        "ai_orchestration_task_cancel" => {
+            let (owner, id, task_id) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<String>(&args, "taskId")?);
+            let input: crate::models::orchestration::TaskCancelRequest = argument(&args, "input")?;
+            run_api(move || {
+                let orch = crate::services::orchestration_service::get_orchestration(&owner, &id).map_err(orch_error)?;
+                crate::web::handlers::ensure_project_scope(&orch.project_path)?;
+                crate::services::orchestration_service::cancel_task(&owner, &id, &task_id, input).map_err(orch_error)
+            }).await
+        }
+        "ai_orchestration_inbox" => {
+            let owner = owner.to_string();
+            let project_path: Option<String> = serde_json::from_value(args.get("projectPath").cloned().unwrap_or(Value::Null)).unwrap_or(None);
+            let status: Option<String> = serde_json::from_value(args.get("status").cloned().unwrap_or(Value::Null)).unwrap_or(None);
+            run_api(move || {
+                let snapshot = crate::services::orchestration_service::inbox_snapshot(&owner, project_path.as_deref(), status.as_deref()).map_err(orch_error)?;
+                super::super::ai_chat_handler::filter_inbox_by_scope(&owner, snapshot)
+            }).await
+        }
+        "ai_orchestration_worktree_cleanup" => {
+            let (owner, id, worktree_id) = (owner.to_string(), argument::<String>(&args, "id")?, argument::<String>(&args, "worktreeId")?);
+            run_api(move || {
+                let orch = crate::services::orchestration_service::get_orchestration(&owner, &id).map_err(orch_error)?;
+                crate::web::handlers::ensure_project_scope(&orch.project_path)?;
+                crate::services::orchestration_service::cleanup_worktree(&owner, &id, &worktree_id).map_err(orch_error)
             }).await
         }
         "ai_session_answer" => {

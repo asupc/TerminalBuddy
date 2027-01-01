@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  aiOrchestrationInbox,
   aiSessionAnswer,
   aiSessionList,
   AI_SESSION_UPDATE_EVENT,
   type AiApproval,
   type AiSession,
+  type OrchestrationInboxSnapshot,
 } from '../../services/tauri/aiChat';
+import { inboxKindLabel, mergeInboxProjection, subscribeInboxRefresh } from '../agent-chat/orchestrationUi';
 import { listenTauri } from '../../services/tauri/events';
 import { useAppStore } from '../../stores/appStore';
 import { classifyApprovalRisk, extractApprovalDetails } from './approvalRisk';
@@ -25,6 +28,18 @@ export interface DeckApprovalItem {
   riskLabel: string;
   hasQuestions: boolean;
   updatedAt: number;
+  /** 来源：session = 旧会话审批投影；orchestration = 服务端统一收件箱投影（含回执与深链）。 */
+  source?: 'session' | 'orchestration';
+  inboxKind?: string;
+  orchestrationId?: string | null;
+  taskId?: string | null;
+  attemptId?: string | null;
+  gateId?: string | null;
+  deliveryId?: string | null;
+  approvalId?: string | null;
+  inboxStatus?: string;
+  deepLink?: { sessionId: string; taskId?: string | null; attemptId?: string | null; focus?: string | null; gateId?: string | null; deliveryId?: string | null } | null;
+  receipt?: { receiptId: string; decision: string; resolvedBy: string; client: string; resolvedAt: number; feedback?: string | null } | null;
 }
 
 const toProjectKey = (projectPath: string): string => {
@@ -34,6 +49,8 @@ const toProjectKey = (projectPath: string): string => {
 };
 
 const projectItemsFromSession = (s: AiSession, answered: ReadonlySet<string>): DeckApprovalItem[] => {
+  // 编排子会话的工具审批/业务提问由服务端统一收件箱投影（带深链与持久回执），避免重复展示。
+  if (s.delegatedFrom?.orchestrationId) return [];
   const approvals: AiApproval[] = Array.isArray(s.approvals) ? s.approvals : [];
   const out: DeckApprovalItem[] = [];
   for (const ap of approvals) {
@@ -69,13 +86,43 @@ const projectItemsFromSession = (s: AiSession, answered: ReadonlySet<string>): D
 export interface GlobalApprovalsApi {
   items: DeckApprovalItem[];
   sessions: Record<string, AiSession>;
+  inboxSnapshot: OrchestrationInboxSnapshot | null;
   loading: boolean;
   busyIds: ReadonlySet<string>;
   batchRunning: boolean;
   refresh: () => Promise<void>;
+  refreshInbox: () => Promise<void>;
   answerOne: (item: DeckApprovalItem, decision: 'accept' | 'decline') => Promise<boolean>;
   approveSafeBatch: (scopeProjectPath?: string | null) => Promise<{ approved: number; remainingRisky: number }>;
 }
+
+const orchestrationItemToDeckItem = (item: OrchestrationInboxSnapshot['items'][number]): DeckApprovalItem => ({
+  id: item.id,
+  sessId: item.deepLink.sessionId,
+  sessTitle: item.childSessionId ? `${item.title}` : item.title,
+  projId: toProjectKey(item.projectPath || ''),
+  projectPath: item.projectPath || '',
+  provider: '',
+  kind: inboxKindLabel(item.kind),
+  command: item.title,
+  filePath: '',
+  reason: item.summary,
+  safe: false,
+  riskLabel: item.status === 'resolved' ? '已处理' : `需人工处理 · ${inboxKindLabel(item.kind)}`,
+  hasQuestions: false,
+  updatedAt: item.updatedAt,
+  source: 'orchestration',
+  inboxKind: item.kind,
+  orchestrationId: item.orchestrationId ?? null,
+  taskId: item.taskId ?? null,
+  attemptId: item.attemptId ?? null,
+  gateId: item.gateId ?? null,
+  deliveryId: item.deliveryId ?? null,
+  approvalId: item.approvalId ?? null,
+  inboxStatus: item.status,
+  deepLink: item.deepLink ?? null,
+  receipt: item.receipt ?? null,
+});
 
 /**
  * 跨会话审批聚合 hook：
@@ -85,6 +132,7 @@ export interface GlobalApprovalsApi {
  */
 export function useGlobalApprovals(enabled = true): GlobalApprovalsApi {
   const [sessionsMap, setSessionsMap] = useState<Record<string, AiSession>>({});
+  const [inboxSnapshot, setInboxSnapshot] = useState<OrchestrationInboxSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [batchRunning, setBatchRunning] = useState(false);
   const answeredRef = useRef<Set<string>>(new Set());
@@ -103,14 +151,30 @@ export function useGlobalApprovals(enabled = true): GlobalApprovalsApi {
     });
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refreshInbox = useCallback(async () => {
     try {
-      const list = await aiSessionList();
-      ingestSessions(Array.isArray(list) ? list : []);
+      const snapshot = await aiOrchestrationInbox();
+      if (snapshot && Array.isArray(snapshot.items)) {
+        setInboxSnapshot(prev => mergeInboxProjection(prev, snapshot));
+      }
     } catch {
-      // 未连接原生会话服务（如未配置后端）时保持空队列，不弹错误打扰用户
+      // 旧服务端未提供编排收件箱接口时静默保持现有会话审批投影。
     }
-  }, [ingestSessions]);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    await Promise.all([
+      (async () => {
+        try {
+          const list = await aiSessionList();
+          ingestSessions(Array.isArray(list) ? list : []);
+        } catch {
+          // 未连接原生会话服务（如未配置后端）时保持空队列，不弹错误打扰用户
+        }
+      })(),
+      refreshInbox(),
+    ]);
+  }, [ingestSessions, refreshInbox]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -122,6 +186,8 @@ export function useGlobalApprovals(enabled = true): GlobalApprovalsApi {
       const frame = payload as { session?: AiSession } | null;
       if (frame?.session && typeof frame.session.id === 'string') {
         ingestSessions([frame.session]);
+        // 编排摘要或编排子会话审批变化时刷新持久收件箱投影（断线重连由 8s 兜底补齐）。
+        if (frame.session.orchestration || frame.session.delegatedFrom?.orchestrationId) void refreshInbox();
       } else if (Array.isArray(payload)) {
         ingestSessions(payload as AiSession[]);
       }
@@ -130,24 +196,40 @@ export function useGlobalApprovals(enabled = true): GlobalApprovalsApi {
       else unlisten = fn;
     }).catch(() => {});
     const timer = window.setInterval(() => { void refresh(); }, 8000);
+    // 异端作答/断线补偿：本端或其它端处理阶段门后立即补拉收件箱回执；重连/回前台时也立刻对账。
+    const unsubscribeLocal = subscribeInboxRefresh(() => { if (!disposed) void refreshInbox(); });
+    const resync = () => { if (!disposed) void refreshInbox(); };
+    const unlistenConnected = listenTauri<unknown>('web-connected', resync).catch(() => null);
+    const unlistenResync = listenTauri<unknown>('web-resync', resync).catch(() => null);
+    const onVisible = () => { if (!disposed && document.visibilityState === 'visible') void refreshInbox(); };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       disposed = true;
       if (unlisten) unlisten();
       window.clearInterval(timer);
+      unsubscribeLocal();
+      document.removeEventListener('visibilitychange', onVisible);
+      void Promise.all([unlistenConnected, unlistenResync]).then(fns => fns.forEach(fn => { try { fn?.(); } catch { /* ignore */ } }));
     };
-  }, [enabled, refresh, ingestSessions]);
+  }, [enabled, refresh, ingestSessions, refreshInbox]);
 
   const items = useMemo(() => {
-    const all = Object.values(sessionsMap)
+    const sessionItems = Object.values(sessionsMap)
       .flatMap(s => projectItemsFromSession(s, answeredRef.current));
+    const orchestrationItems = (inboxSnapshot?.items ?? []).map(orchestrationItemToDeckItem);
+    const all = [...sessionItems, ...orchestrationItems];
     all.sort((a, b) => {
+      const aResolved = a.source === 'orchestration' && a.inboxStatus === 'resolved';
+      const bResolved = b.source === 'orchestration' && b.inboxStatus === 'resolved';
+      if (aResolved !== bResolved) return aResolved ? 1 : -1;
       if (a.safe !== b.safe) return a.safe ? -1 : 1;
       return b.updatedAt - a.updatedAt;
     });
     return all;
-  }, [sessionsMap, answeredTick]);
+  }, [sessionsMap, inboxSnapshot, answeredTick]);
 
   const answerOne = useCallback(async (item: DeckApprovalItem, decision: 'accept' | 'decline'): Promise<boolean> => {
+    if (item.source === 'orchestration') return false;
     if (answeredRef.current.has(item.id)) return true;
     answeredRef.current.add(item.id);
     setAnsweredTick(v => v + 1);
@@ -223,5 +305,5 @@ export function useGlobalApprovals(enabled = true): GlobalApprovalsApi {
     return { approved, remainingRisky };
   }, [batchRunning, answerOne, showToast]);
 
-  return { items, sessions: sessionsMap, loading, busyIds, batchRunning, refresh, answerOne, approveSafeBatch };
+  return { items, sessions: sessionsMap, inboxSnapshot, loading, busyIds, batchRunning, refresh, refreshInbox, answerOne, approveSafeBatch };
 }

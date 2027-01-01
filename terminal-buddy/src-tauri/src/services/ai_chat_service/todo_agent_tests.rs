@@ -436,11 +436,11 @@ fn settle_agents_only_closes_running_entries() {
         AiAgent { task_id: "a".into(), tool_use_id: None, name: "A".into(), description: None, model: None,
             status: "running".into(), task_type: None, background: false, parent_task_id: None, depth: 1,
             started_at: 0, ended_at: None, summary: None, duration_ms: None, tool_uses: None,
-            prompt: None, current_action: Some("Read a.rs".into()), last_activity_at: Some(1), origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false, },
+            prompt: None, current_action: Some("Read a.rs".into()), last_activity_at: Some(1), origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false, logical_task_id: None, attempt_id: None, attempt_no: None, worktree_base_commit: None, worktree_stage: None, delivery_state: None, },
         AiAgent { task_id: "b".into(), tool_use_id: None, name: "B".into(), description: None, model: None,
             status: "completed".into(), task_type: None, background: false, parent_task_id: None, depth: 1,
             started_at: 0, ended_at: Some(5), summary: None, duration_ms: Some(5), tool_uses: None,
-            prompt: None, current_action: None, last_activity_at: Some(5), origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false, },
+            prompt: None, current_action: None, last_activity_at: Some(5), origin: None, provider: None, child_session_id: None, role: None, has_pending_approval: false, worktree_isolated: false, logical_task_id: None, attempt_id: None, attempt_no: None, worktree_base_commit: None, worktree_stage: None, delivery_state: None, },
     ];
     settle_agents(&mut data, "stopped");
     assert_eq!(data.agents[0].status, "stopped");
@@ -554,7 +554,7 @@ fn persisted_ai_session_round_trip_preserves_disk_fields_and_drops_ephemeral() {
         forked_from: None,
         worktree: None,
         fork_from_thread_id: None,
-        turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false,
+        turn_checkpoints: HashMap::new(), provider_threads: std::collections::HashMap::new(), delegated_from: None, hidden_in_list: false, orchestration: None,
     };
     let bytes = serialize_persisted_session(&original).unwrap();
     let value: Value = serde_json::from_slice(&bytes).unwrap();

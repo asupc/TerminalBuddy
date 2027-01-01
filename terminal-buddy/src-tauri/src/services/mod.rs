@@ -84,6 +84,7 @@ pub use workspace_service::*;
 
 pub mod ai_chat_service;
 pub mod ai_orchestrator_mcp;
+pub mod orchestration_service;
 mod ai_chat_acp;
 mod ai_chat_approval;
 pub(crate) mod ai_chat_claude_hooks;

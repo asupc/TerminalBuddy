@@ -1,3 +1,4 @@
+#![recursion_limit = "512"]
 pub mod commands;
 #[cfg(feature = "desktop")]
 mod hook_client;

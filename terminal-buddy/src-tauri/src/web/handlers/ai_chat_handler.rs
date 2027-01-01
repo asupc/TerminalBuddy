@@ -559,3 +559,133 @@ pub async fn notifications_socket(ws: WebSocketUpgrade, State(state): State<AppS
         tokio::select! { _ = send_updates => {}, _ = watch_connection => {} }
     }))
 }
+
+// ---------- 多 Agent 持久编排 REST（与 Tauri 命令共享服务实现，按 owner 与项目范围校验） ----------
+
+fn orch_http_error(error: crate::services::orchestration_service::OrchError) -> ApiError {
+    use crate::web::error::ApiError;
+    match error.code.as_str() {
+        "orchestration_unavailable" | "orchestration_not_found" | "gate_not_found" | "task_not_found" | "attempt_not_found" | "worktree_not_found" => {
+            ApiError::NotFound(error.message)
+        }
+        "gate_already_decided" | "gate_stale_revision" | "gate_superseded" | "plan_revision_conflict" | "stale_attempt"
+        | "attempt_still_active" | "attempt_status_unknown" | "task_not_ready" | "task_not_retryable"
+        | "task_not_cancellable" | "gate_not_ready" | "delivery_stale" | "target_selection_locked" => {
+            ApiError::Conflict(error.message)
+        }
+        _ => ApiError::BadRequest(format!("{}:{}", error.code, error.message)),
+    }
+}
+
+/// 浏览器收件箱按已登记项目范围过滤（桌面端本地不受此限）。
+pub(super) fn filter_inbox_by_scope(
+    owner: &str,
+    mut snapshot: crate::models::orchestration::InboxSnapshot,
+) -> Result<crate::models::orchestration::InboxSnapshot, ApiError> {
+    snapshot.items.retain(|item| super::ensure_project_scope(&item.project_path).is_ok());
+    let allowed_ids: std::collections::HashSet<String> = snapshot.items.iter()
+        .filter_map(|item| item.orchestration_id.clone()).collect();
+    snapshot.receipts.retain(|receipt| {
+        if allowed_ids.contains(&receipt.orchestration_id) { return true; }
+        crate::services::orchestration_service::orchestration_project_path(owner, &receipt.orchestration_id)
+            .is_some_and(|path| super::ensure_project_scope(&path).is_ok())
+    });
+    Ok(snapshot)
+}
+
+pub async fn orchestration_get(
+    claims: ClaimsFromRequest,
+    Path(id): Path<String>,
+) -> Result<Json<crate::models::orchestration::Orchestration>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let orch = crate::services::orchestration_service::get_orchestration(&claims.0.sub, &id).map_err(orch_http_error)?;
+        super::ensure_project_scope(&orch.project_path)?;
+        Ok(Json(orch))
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
+}
+
+pub async fn orchestration_gate_answer(
+    claims: ClaimsFromRequest,
+    Path((id, gate_id)): Path<(String, String)>,
+    Json(input): Json<crate::models::orchestration::GateAnswerRequest>,
+) -> Result<Json<crate::models::orchestration::GateAnswerResult>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let owner = claims.0.sub;
+        let orch = crate::services::orchestration_service::get_orchestration(&owner, &id).map_err(orch_http_error)?;
+        super::ensure_project_scope(&orch.project_path)?;
+        let mut input = input;
+        if input.client.as_deref().unwrap_or("").trim().is_empty() {
+            input.client = Some("web".into());
+        }
+        crate::services::orchestration_service::answer_gate(&owner, &id, &gate_id, input)
+            .map(Json).map_err(orch_http_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
+}
+
+pub async fn orchestration_task_retry(
+    claims: ClaimsFromRequest,
+    Path((id, task_id)): Path<(String, String)>,
+    Json(input): Json<crate::models::orchestration::TaskRetryRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let owner = claims.0.sub;
+        let orch = crate::services::orchestration_service::get_orchestration(&owner, &id).map_err(orch_http_error)?;
+        super::ensure_project_scope(&orch.project_path)?;
+        let mut input = input;
+        if input.client.as_deref().unwrap_or("").trim().is_empty() {
+            input.client = Some("web".into());
+        }
+        let outcome = crate::services::orchestration_service::retry_task(&owner, &id, &task_id, input).map_err(orch_http_error)?;
+        Ok(Json(json!({
+            "orchestration": outcome.orchestration,
+            "attempt": outcome.attempt,
+            "taskId": outcome.task_id,
+            "taskKey": outcome.task_key,
+            "deduplicated": outcome.deduplicated,
+        })))
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
+}
+
+pub async fn orchestration_task_cancel(
+    claims: ClaimsFromRequest,
+    Path((id, task_id)): Path<(String, String)>,
+    Json(input): Json<crate::models::orchestration::TaskCancelRequest>,
+) -> Result<Json<crate::models::orchestration::Orchestration>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let owner = claims.0.sub;
+        let orch = crate::services::orchestration_service::get_orchestration(&owner, &id).map_err(orch_http_error)?;
+        super::ensure_project_scope(&orch.project_path)?;
+        let mut input = input;
+        if input.client.as_deref().unwrap_or("").trim().is_empty() {
+            input.client = Some("web".into());
+        }
+        crate::services::orchestration_service::cancel_task(&owner, &id, &task_id, input)
+            .map(Json).map_err(orch_http_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
+}
+
+pub async fn orchestration_inbox(
+    claims: ClaimsFromRequest,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<crate::models::orchestration::InboxSnapshot>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let owner = claims.0.sub;
+        let project = params.get("projectPath").map(String::as_str);
+        let status = params.get("status").map(String::as_str);
+        let snapshot = crate::services::orchestration_service::inbox_snapshot(&owner, project, status).map_err(orch_http_error)?;
+        filter_inbox_by_scope(&owner, snapshot).map(Json)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
+}
+
+pub async fn orchestration_worktree_cleanup(
+    claims: ClaimsFromRequest,
+    Path((id, worktree_id)): Path<(String, String)>,
+) -> Result<Json<crate::models::orchestration::WorktreeCleanupResult>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let owner = claims.0.sub;
+        let orch = crate::services::orchestration_service::get_orchestration(&owner, &id).map_err(orch_http_error)?;
+        super::ensure_project_scope(&orch.project_path)?;
+        crate::services::orchestration_service::cleanup_worktree(&owner, &id, &worktree_id)
+            .map(Json).map_err(orch_http_error)
+    }).await.map_err(|e| ApiError::Internal(e.to_string()))?
+}

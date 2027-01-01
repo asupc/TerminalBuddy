@@ -569,3 +569,60 @@
 }
 
 .agent-mission-wt-diff.error { color: var(--danger); font-family: inherit; white-space: pre-wrap; }
+
+/* ---------- 多 Agent 持久编排：任务图、阶段决策门、尝试/Worktree 元数据 ---------- */
+.agent-mission-orch-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.agent-mission-orch-title { font-size: 12px; font-weight: 600; color: var(--text, #e5e7eb); }
+.agent-mission-orch-meta { font-size: 11px; color: var(--text-muted, #9ca3af); }
+.agent-mission-orch-notice { margin: 4px 0 6px; padding: 4px 8px; border-radius: 6px; font-size: 11px; background: rgba(56, 189, 248, 0.12); color: var(--text-soft, #cbd5e1); }
+.agent-mission-orch-tasks { display: flex; flex-direction: column; gap: 6px; }
+.agent-mission-orch-task { padding: 7px 8px; border: 1px solid var(--border, #334155); border-radius: 8px; background: rgba(15, 23, 42, 0.28); }
+.agent-mission-orch-task.focused { border-color: rgba(56, 189, 248, 0.75); box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35); }
+.agent-mission-orch-task.tone-danger { border-color: rgba(239, 68, 68, 0.55); }
+.agent-mission-orch-task.tone-warn { border-color: rgba(245, 158, 11, 0.55); }
+.agent-mission-orch-task-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; }
+.agent-mission-orch-key { font-family: ui-monospace, monospace; font-size: 11px; color: var(--text-muted, #9ca3af); }
+.agent-mission-orch-task-title { font-weight: 600; color: var(--text, #e5e7eb); }
+.agent-mission-orch-status { font-size: 11px; color: var(--text-soft, #cbd5e1); }
+.agent-mission-orch-review-tag { font-size: 10px; padding: 1px 5px; border-radius: 999px; background: rgba(168, 85, 247, 0.18); color: #c4b5fd; }
+.agent-mission-orch-task-meta { margin-top: 3px; font-size: 11px; color: var(--text-muted, #9ca3af); word-break: break-word; }
+.agent-mission-orch-block, .agent-mission-orch-failure, .agent-stage-gate-error { margin-top: 3px; font-size: 11px; color: #f87171; word-break: break-word; }
+.agent-mission-orch-attempts { margin-top: 4px; display: flex; flex-direction: column; gap: 3px; }
+.agent-mission-orch-attempt { padding: 4px 6px; border-radius: 6px; background: rgba(148, 163, 184, 0.08); font-size: 11px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.agent-mission-orch-attempt.current { background: rgba(56, 189, 248, 0.1); }
+.agent-mission-orch-attempt-status.st-failed, .agent-mission-orch-attempt-status.st-interrupted { color: #f87171; }
+.agent-mission-orch-attempt-status.st-completed { color: #4ade80; }
+.agent-mission-orch-attempt-status.st-needs_reconciliation { color: #fbbf24; }
+.agent-mission-orch-late { color: #fbbf24; font-size: 10px; }
+.agent-mission-orch-deps, .agent-mission-orch-wt-meta, .agent-mission-orch-wt-reason { font-size: 11px; color: var(--text-muted, #9ca3af); word-break: break-word; }
+.agent-mission-orch-gate-line { font-size: 11px; color: var(--text-muted, #9ca3af); }
+.agent-mission-orch-delivery { margin-top: 5px; padding: 5px 7px; border-radius: 6px; background: rgba(34, 197, 94, 0.07); font-size: 11px; display: flex; flex-direction: column; gap: 2px; word-break: break-word; }
+.agent-mission-orch-task-btns { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.agent-mission-orch-worktrees { margin-top: 8px; display: flex; flex-direction: column; gap: 5px; }
+.agent-mission-orch-subhead { font-size: 11px; font-weight: 600; color: var(--text-soft, #cbd5e1); }
+.agent-mission-orch-wt { padding: 5px 7px; border-radius: 6px; border: 1px solid var(--border, #334155); font-size: 11px; display: flex; flex-direction: column; gap: 2px; }
+.agent-mission-orch-wt.stage-cleanup_blocked, .agent-mission-orch-wt.stage-failed { border-color: rgba(239, 68, 68, 0.5); }
+.agent-stage-gate { margin-top: 6px; padding: 8px; border-radius: 8px; border: 1px solid rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.07); display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+.agent-stage-gate.compact { margin-top: 0; }
+.agent-stage-gate-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; }
+.agent-stage-gate-tag { display: inline-flex; align-items: center; gap: 3px; color: #fbbf24; font-weight: 600; }
+.agent-stage-gate-scope { color: var(--text-muted, #9ca3af); }
+.agent-stage-gate-status { margin-left: auto; color: var(--text-soft, #cbd5e1); }
+.agent-stage-gate-prompt { color: var(--text, #e5e7eb); white-space: pre-wrap; word-break: break-word; }
+.agent-stage-gate-refs { font-size: 11px; color: var(--text-muted, #9ca3af); }
+.agent-stage-gate-receipt { font-size: 11px; color: #86efac; display: flex; flex-direction: column; gap: 2px; word-break: break-word; }
+.agent-stage-gate-receipt-text { font-size: 11px; color: #86efac; }
+.agent-stage-gate-actions { display: flex; flex-direction: column; gap: 5px; }
+.agent-stage-gate-input { width: 100%; box-sizing: border-box; resize: vertical; min-height: 44px; padding: 5px 7px; border-radius: 6px; border: 1px solid var(--border, #334155); background: rgba(2, 6, 23, 0.45); color: var(--text, #e5e7eb); font: inherit; font-size: 12px; }
+.agent-stage-gate-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-stage-gate-hint { font-size: 10px; color: var(--text-muted, #9ca3af); }
+.agent-drawer-orch-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 4px 0; font-size: 11px; color: var(--text-soft, #cbd5e1); }
+.agent-drawer-orch-tag { padding: 1px 6px; border-radius: 999px; background: rgba(56, 189, 248, 0.14); color: #7dd3fc; }
+.agent-drawer-orch-base { font-family: ui-monospace, monospace; color: var(--text-muted, #9ca3af); }
+.agent-drawer-orch-hint { color: var(--text-muted, #9ca3af); }
+
+/* 深链/通知精确定位：任务卡、尝试、决策门与交付节点高亮（与收件箱「定位任务」联动）。 */
+.agent-mission-orch-attempt.focused { outline: 1px solid rgba(56, 189, 248, 0.75); background: rgba(56, 189, 248, 0.16); }
+.agent-mission-orch-gate-line.focused { color: #7dd3fc; font-weight: 600; }
+.agent-mission-orch-delivery.focused { outline: 1px solid rgba(56, 189, 248, 0.6); box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25); }
+.agent-stage-gate.focused { border-color: rgba(56, 189, 248, 0.85); box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.3); }

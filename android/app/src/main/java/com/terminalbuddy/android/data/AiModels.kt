@@ -66,6 +66,13 @@ data class AiAgent(
     val role: String? = null,
     val hasPendingApproval: Boolean = false,
     val worktreeIsolated: Boolean = false,
+    /** 编排尝试绑定字段（旧服务端缺省为 null）。 */
+    val logicalTaskId: String? = null,
+    val attemptId: String? = null,
+    val attemptNo: Int? = null,
+    val worktreeBaseCommit: String? = null,
+    val worktreeStage: String? = null,
+    val deliveryState: String? = null,
 )
 
 @Serializable
@@ -93,6 +100,11 @@ data class AiDelegationOrigin(
     val wakeMode: String = "async",
     val resultAcked: Boolean = false,
     val clientRequestId: String? = null,
+    /** 持久编排聚合引用（旧委托缺省为 null）。 */
+    val orchestrationId: String? = null,
+    val logicalTaskId: String? = null,
+    val attemptId: String? = null,
+    val attemptNo: Int? = null,
 )
 
 /** 模式 A：随发送消息原子附带的跨引擎接力目标。 */
@@ -280,6 +292,13 @@ data class AiWorktreeInfo(
     val branch: String = "",
     val path: String = "",
     val originRepo: String = "",
+    val baseBranch: String? = null,
+    /** 创建前显式解析的起始提交 SHA。 */
+    val baseCommit: String? = null,
+    /** 准备阶段：created | initialized | agent_started | active | cleanup_blocked 等。 */
+    val status: String? = null,
+    val dirty: Boolean? = null,
+    val unmerged: Boolean? = null,
 )
 
 @Serializable
@@ -329,6 +348,8 @@ data class AiSession(
     val delegatedFrom: AiDelegationOrigin? = null,
     /** 委托子会话默认不在顶层列表独立展示，而归组到父会话下。 */
     val hiddenInList: Boolean = false,
+    /** 持久编排聚合摘要；非编排父会话为 null。 */
+    val orchestration: AiOrchestrationSummary? = null,
 ) {
     /** 服务端仍在该会话执行任务（含等待用户确认）。 */
     val running get() = status == "running" || status == "approval" || status == "background" || status == "stopping"

@@ -39,6 +39,7 @@ import { notifyTerminalPanelResize } from '../../utils/terminalResizeEvent';
 import { isGroupHidden } from '../../utils/projectVisibility';
 import { useHiddenProjectNames } from '../../hooks/useHiddenProjectNames';
 import { ApprovalInbox } from './ApprovalInbox';
+import { requestOrchestrationFocus } from '../agent-chat/orchestrationUi';
 import { useGlobalApprovals, type DeckApprovalItem, type GlobalApprovalsApi } from './useGlobalApprovals';
 
 type FocusSubview = 'chat' | 'term' | 'diff';
@@ -277,6 +278,18 @@ export const ParallelDeckShell: FC<{ onStartTerminal: (profile: Profile) => void
   }, [setActiveSession, isMobile]);
 
   const handleApprovalFocusSession = useCallback((item: DeckApprovalItem) => {
+    if (item.deepLink) {
+      requestOrchestrationFocus({
+        sessionId: item.deepLink.sessionId,
+        taskId: item.deepLink.taskId ?? item.taskId ?? null,
+        attemptId: item.deepLink.attemptId ?? item.attemptId ?? null,
+        gateId: item.deepLink.gateId ?? item.gateId ?? null,
+        deliveryId: item.deepLink.deliveryId ?? item.deliveryId ?? null,
+        focus: item.deepLink.focus ?? null,
+      });
+      openNativeSessionInFocus(item.deepLink.sessionId, item.sessTitle, item.provider as 'claude' | 'codex' | 'antigravity', item.projectPath);
+      return;
+    }
     openNativeSessionInFocus(item.sessId, item.sessTitle, item.provider as 'claude' | 'codex' | 'antigravity', item.projectPath);
   }, [openNativeSessionInFocus]);
 

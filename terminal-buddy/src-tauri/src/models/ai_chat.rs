@@ -170,6 +170,19 @@ pub struct AiAgent {
     pub has_pending_approval: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub worktree_isolated: bool,
+    /// 所属编排逻辑任务（仅编排派发的尝试携带）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_no: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_base_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_state: Option<String>,
 }
 
 /// 已落盘的图片附件。消息与排队项只保存元数据，不内嵌 base64，
@@ -262,7 +275,7 @@ pub struct AiApproval {
 }
 
 /// 回合进行中收到的排队消息：当前回合结束后按序自动发送（与 PC 终端排队一致）。
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingInput {
     pub text: String,
@@ -376,6 +389,9 @@ pub struct AiSession {
     /// 委托子会话默认不在顶层会话列表铺开，归组在父会话下方。
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden_in_list: bool,
+    /// 父会话关联的持久任务编排摘要投影（无编排的旧会话缺省）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration: Option<crate::models::orchestration::AiOrchestrationSummary>,
 }
 
 /// 各引擎在当前逻辑会话中的原生线程留存状态。
@@ -408,7 +424,7 @@ pub struct TurnHandoffTarget {
 }
 
 /// 单条消息中的一组派发配置；同一引擎可有多个不同模型的配置并行派发，相同引擎和模型的提及共用一项。
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSelection {
     pub agent: String,
@@ -454,6 +470,15 @@ pub struct AiDelegationOrigin {
     /// 幂等派发去重键
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_request_id: Option<String>,
+    /// 持久编排聚合引用（旧委托缺省）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_no: Option<u32>,
 }
 
 /// 分叉来源元数据：前端据此在顶部展示可点击的「分叉自：…」跳转链接。
@@ -476,6 +501,16 @@ pub struct AiWorktreeInfo {
     /// 创建 Worktree 时主仓库所在基线分支，供一键合并前校验主仓库未切错分支。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_branch: Option<String>,
+    /// 创建前显式解析的起始提交 SHA（旧数据缺省，只读回退 baseBranch/HEAD）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_commit: Option<String>,
+    /// 准备阶段：created | initialized | agent_started | active | cleanup_blocked ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dirty: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmerged: Option<bool>,
 }
 
 fn is_zero_u32(value: &u32) -> bool { *value == 0 }
@@ -552,6 +587,7 @@ impl AiSession {
             provider_threads: std::collections::HashMap::new(),
             delegated_from: self.delegated_from.clone(),
             hidden_in_list: self.hidden_in_list,
+            orchestration: self.orchestration.clone(),
         }
     }
 }

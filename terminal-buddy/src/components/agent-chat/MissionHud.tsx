@@ -1,7 +1,47 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, ChevronDown, ChevronUp, GitBranch, Timer, Wrench } from 'lucide-react';
-import { aiSessionWorktreeDiff, aiSessionWorktreeMerge, type AiAgent, type AiTodo, type AiWorktreeDiffResult } from '../../services/tauri';
+import {
+  AI_SESSION_UPDATE_EVENT,
+  aiOrchestrationGet,
+  aiOrchestrationTaskCancel,
+  aiOrchestrationTaskRetry,
+  aiOrchestrationWorktreeCleanup,
+  aiSessionWorktreeDiff,
+  aiSessionWorktreeMerge,
+  listenTauri,
+  type AiAgent,
+  type AiOrchestrationSummary,
+  type AiSessionUpdateFrame,
+  type AiTodo,
+  type AiWorktreeDiffResult,
+  type Orchestration,
+  type OrchestrationTask,
+  type OrchestrationWorktreeRecord,
+  type WorktreeCleanupResult,
+} from '../../services/tauri';
 import { AgentIcon } from './AgentIcon';
+import { StageGateCard } from './StageGateCard';
+import {
+  attemptStatusLabel,
+  attemptsForTask,
+  createRequestId,
+  currentAttemptOf,
+  decisionLabel,
+  deriveTaskStatus,
+  failureCodeLabel,
+  formatShortSha,
+  gateStatusLabel,
+  latestDeliveryForTask,
+  latestReviewForDelivery,
+  orderTasksByDependencies,
+  requestInboxRefresh,
+  resolveOrchestrationFocus,
+  taskStatusLabel,
+  taskStatusTone,
+  truncateText,
+  worktreeForAttempt,
+  worktreeStageLabel,
+} from './orchestrationUi';
 import { durationText } from './AgentChips';
 import './AgentChat-mission.css';
 
@@ -61,6 +101,15 @@ export interface MissionHudProps {
   hasCrossEngineSwitch: boolean;
   selectedTaskId?: string | null;
   onOpenAgent: (agent: AiAgent) => void;
+  /** 当前父会话 ID（用于监听编排摘要修订并刷新任务图）。 */
+  sessionId?: string;
+  /** 父会话携带的编排摘要投影；无编排的旧会话为 null。 */
+  orchestrationSummary?: AiOrchestrationSummary | null;
+  /** 收件箱/通知深链聚焦的逻辑任务、尝试、决策门或交付 ID。 */
+  focusTaskId?: string | null;
+  focusAttemptId?: string | null;
+  focusGateId?: string | null;
+  focusDeliveryId?: string | null;
 }
 
 /**
@@ -76,6 +125,12 @@ export function MissionHud({
   hasCrossEngineSwitch,
   selectedTaskId,
   onOpenAgent,
+  sessionId,
+  orchestrationSummary,
+  focusTaskId,
+  focusAttemptId,
+  focusGateId,
+  focusDeliveryId,
 }: MissionHudProps) {
   const delegated = useMemo(
     () => agents
@@ -91,6 +146,152 @@ export function MissionHud({
   const [mergingTaskId, setMergingTaskId] = useState<string | null>(null);
   const [mergeNotice, setMergeNotice] = useState<string | null>(null);
   const diffReqSeqRef = useRef(0);
+  const [orchestration, setOrchestration] = useState<Orchestration | null>(null);
+  const orchestrationPanelRef = useRef<HTMLDivElement | null>(null);
+  const [orchLoading, setOrchLoading] = useState(false);
+  const [orchNotice, setOrchNotice] = useState<string | null>(null);
+  const [confirmRetryTask, setConfirmRetryTask] = useState<string | null>(null);
+  const [confirmCancelTask, setConfirmCancelTask] = useState<string | null>(null);
+  const [orchBusyKey, setOrchBusyKey] = useState<string | null>(null);
+  const [confirmCleanupWt, setConfirmCleanupWt] = useState<string | null>(null);
+  const [cleanupResult, setCleanupResult] = useState<(WorktreeCleanupResult & { branchLabel?: string }) | null>(null);
+  const orchReqSeqRef = useRef(0);
+  const summaryId = orchestrationSummary?.id ?? '';
+  const summaryRevision = orchestrationSummary?.revision ?? 0;
+
+  const loadOrchestration = useCallback(() => {
+    if (!summaryId) return;
+    const seq = ++orchReqSeqRef.current;
+    setOrchLoading(true);
+    aiOrchestrationGet(summaryId)
+      .then(data => {
+        if (orchReqSeqRef.current !== seq) return;
+        setOrchestration(data);
+      })
+      .catch(err => {
+        if (orchReqSeqRef.current !== seq) return;
+        setOrchNotice(`编排任务图加载失败：${String(err)}`);
+      })
+      .finally(() => {
+        if (orchReqSeqRef.current === seq) setOrchLoading(false);
+      });
+  }, [summaryId]);
+
+  useEffect(() => {
+    if (!summaryId) {
+      setOrchestration(null);
+      return;
+    }
+    loadOrchestration();
+  }, [summaryId, summaryRevision, loadOrchestration]);
+
+  useEffect(() => {
+    if (!summaryId || !sessionId) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void listenTauri<AiSessionUpdateFrame>(AI_SESSION_UPDATE_EVENT, payload => {
+      if (disposed) return;
+      const session = payload?.session;
+      if (session?.id === sessionId && session.orchestration?.id === summaryId) loadOrchestration();
+    }).then(fn => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, [summaryId, sessionId, loadOrchestration]);
+
+  const resolvedFocus = useMemo(
+    () => resolveOrchestrationFocus(orchestration, {
+      taskId: focusTaskId, attemptId: focusAttemptId, gateId: focusGateId, deliveryId: focusDeliveryId,
+    }),
+    [orchestration, focusTaskId, focusAttemptId, focusGateId, focusDeliveryId],
+  );
+  useEffect(() => {
+    if (resolvedFocus.expanded) setExpanded(true);
+  }, [resolvedFocus.expanded, resolvedFocus.taskId, resolvedFocus.gateId, resolvedFocus.deliveryId]);
+  useEffect(() => {
+    if (!resolvedFocus.expanded) return;
+    // 编排面板展开/数据加载后滚动到目标任务/门/尝试节点，保证深链确实可达。
+    const timer = window.setTimeout(() => {
+      const target = orchestrationPanelRef.current?.querySelector('[data-focused="true"]');
+      if (target && typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [resolvedFocus.expanded, resolvedFocus.taskId, resolvedFocus.attemptId, resolvedFocus.gateId, resolvedFocus.deliveryId, orchestration?.revision]);
+
+  const handleRetryTask = useCallback((task: OrchestrationTask) => {
+    if (!orchestration) return;
+    if (confirmRetryTask !== task.id) {
+      setConfirmRetryTask(task.id);
+      window.setTimeout(() => setConfirmRetryTask(cur => (cur === task.id ? null : cur)), 5_000);
+      return;
+    }
+    setConfirmRetryTask(null);
+    const key = `retry:${task.id}`;
+    setOrchBusyKey(key);
+    setOrchNotice(null);
+    aiOrchestrationTaskRetry(orchestration.id, task.id, {
+      requestId: createRequestId(),
+      retryOfAttemptId: task.currentAttemptId ?? null,
+      client: 'desktop',
+    })
+      .then(result => {
+        setOrchestration(result.orchestration);
+        setOrchNotice(`已创建第 ${result.attempt.attemptNo} 次尝试（保留旧尝试历史、失败原因与执行配置）`);
+      })
+      .catch(err => setOrchNotice(`重试失败：${String(err)}`))
+      .finally(() => setOrchBusyKey(null));
+  }, [orchestration, confirmRetryTask]);
+
+  const handleCancelTask = useCallback((task: OrchestrationTask) => {
+    if (!orchestration) return;
+    if (confirmCancelTask !== task.id) {
+      setConfirmCancelTask(task.id);
+      window.setTimeout(() => setConfirmCancelTask(cur => (cur === task.id ? null : cur)), 5_000);
+      return;
+    }
+    setConfirmCancelTask(null);
+    const key = `cancel:${task.id}`;
+    setOrchBusyKey(key);
+    setOrchNotice(null);
+    aiOrchestrationTaskCancel(orchestration.id, task.id, {
+      requestId: createRequestId(),
+      reason: '用户在工作台取消任务',
+      client: 'desktop',
+    })
+      .then(updated => {
+        setOrchestration(updated);
+        setOrchNotice('任务已取消：当前尝试已停止，决策门已作废，后继保持锁定，历史与 Worktree 已保留');
+      })
+      .catch(err => setOrchNotice(`取消失败：${String(err)}`))
+      .finally(() => setOrchBusyKey(null));
+  }, [orchestration, confirmCancelTask]);
+
+  const handleCleanupWorktree = useCallback((record: OrchestrationWorktreeRecord) => {
+    if (!orchestration) return;
+    if (confirmCleanupWt !== record.id) {
+      setConfirmCleanupWt(record.id);
+      window.setTimeout(() => setConfirmCleanupWt(cur => (cur === record.id ? null : cur)), 5_000);
+      return;
+    }
+    setConfirmCleanupWt(null);
+    const key = `cleanup:${record.id}`;
+    setOrchBusyKey(key);
+    setOrchNotice(null);
+    setCleanupResult(null);
+    aiOrchestrationWorktreeCleanup(orchestration.id, record.id)
+      .then(result => {
+        setCleanupResult({ ...result, branchLabel: record.branch });
+        loadOrchestration();
+      })
+      .catch(err => setOrchNotice(`清理失败：${String(err)}`))
+      .finally(() => setOrchBusyKey(null));
+  }, [orchestration, confirmCleanupWt, loadOrchestration]);
 
   const anyActive = delegated.some(a => delegatedVisualStatus(a) === 'running' || delegatedVisualStatus(a) === 'approval')
     || sessionStatus === 'running' || sessionStatus === 'approval';
@@ -112,7 +313,235 @@ export function MissionHud({
     return Math.round(avg);
   }, [todos, delegated, sessionStatus]);
 
-  if (delegated.length === 0 && !hasCrossEngineSwitch) return null;
+  const hasOrchestration = !!orchestration || !!orchestrationSummary;
+  if (delegated.length === 0 && !hasCrossEngineSwitch && !hasOrchestration) return null;
+
+  const orchestrOrTaskKey = (taskId: string): string => orchestration?.tasks.find(t => t.id === taskId)?.key ?? taskId;
+  const orchestrationPanel = orchestration ? (
+    <div className="agent-mission-orch" data-testid="orchestration-panel" ref={orchestrationPanelRef}>
+      <div className="agent-mission-orch-head">
+        <span className="agent-mission-orch-title">编排任务图</span>
+        <span className={`agent-mission-status-tag ${taskStatusTone(orchestration.status)}`}>{orchestration.status}</span>
+        <span className="agent-mission-orch-meta">方案修订 #{orchestration.planRevision} · 状态修订 #{orchestration.revision}</span>
+        <button type="button" className="agent-mission-card-btn" onClick={loadOrchestration} disabled={orchLoading}>
+          {orchLoading ? '刷新中…' : '刷新'}
+        </button>
+      </div>
+      {orchNotice && <div className="agent-mission-orch-notice" role="status">{orchNotice}</div>}
+      <div className="agent-mission-orch-tasks">
+        {orderTasksByDependencies(orchestration).map(task => {
+          const status = deriveTaskStatus(orchestration, task);
+          const tone = taskStatusTone(status);
+          const attempts = attemptsForTask(orchestration, task.id);
+          const current = currentAttemptOf(orchestration, task);
+          const taskGates = task.gates.map(b => orchestration.gates.find(g => g.id === b.gateId)).filter(Boolean);
+          const delivery = latestDeliveryForTask(orchestration, task);
+          const review = delivery ? latestReviewForDelivery(orchestration, delivery.id) : undefined;
+          const focused = resolvedFocus.taskId === task.id;
+          const canRetry = status === 'failed' || status === 'interrupted' || status === 'changes_requested';
+          const canCancel = !['completed', 'cancelled'].includes(status);
+          return (
+            <div
+              key={task.id}
+              className={`agent-mission-orch-task tone-${tone}${focused ? ' focused' : ''}`}
+              data-focused={focused ? 'true' : undefined}
+              data-testid={`orchestration-task-${task.key}`}
+              data-task-status={status}
+            >
+              <div className="agent-mission-orch-task-head">
+                <span className="agent-mission-orch-key">{task.key}</span>
+                <span className="agent-mission-orch-task-title" title={task.brief}>{task.title}</span>
+                <span className="agent-mission-role-tag">{delegationRoleLabel(task.role)}</span>
+                <span className={`agent-mission-status-tag ${tone}`}>{taskStatusLabel(status)}</span>
+                {task.reviewRequired && <span className="agent-mission-orch-review-tag">需审阅</span>}
+              </div>
+              <div className="agent-mission-orch-task-meta">
+                <span>目标：{LEAD_NAMES[task.target.agent] ?? task.target.agent}{task.target.model ? ` · ${task.target.model}` : ''}{task.target.reasoningEffort ? ` · 档位 ${task.target.reasoningEffort}` : ''}</span>
+                {task.dependsOn.length > 0 && <span>依赖：{task.dependsOn.map(orchestrOrTaskKey).join(' / ')}</span>}
+                {task.acceptedDeliveryId && <span>已接受交付：<code>{formatShortSha(task.acceptedDeliveryId)}</code></span>}
+              </div>
+              {task.blockReason && (
+                <div className="agent-mission-orch-block">阻断 {failureCodeLabel(task.blockReason.code)}：{truncateText(task.blockReason.message, 180)}</div>
+              )}
+              {attempts.length > 0 && (
+                <div className="agent-mission-orch-attempts">
+                  {attempts.map(attempt => {
+                    const wt = worktreeForAttempt(orchestration, attempt);
+                    const isCurrent = attempt.id === task.currentAttemptId;
+                    return (
+                      <div
+                        key={attempt.id}
+                        className={`agent-mission-orch-attempt${isCurrent ? ' current' : ''}${resolvedFocus.attemptId === attempt.id ? ' focused' : ''}`}
+                        data-focused={resolvedFocus.attemptId === attempt.id ? 'true' : undefined}
+                        data-testid={`attempt-${attempt.id}`}
+                      >
+                        <span className="agent-mission-orch-attempt-no">尝试 #{attempt.attemptNo}</span>
+                        <span className={`agent-mission-orch-attempt-status st-${attempt.status}`}>{attemptStatusLabel(attempt.status)}</span>
+                        <span>{LEAD_NAMES[attempt.selection.agent] ?? attempt.selection.agent}{attempt.selection.model ? ` · ${attempt.selection.model}` : ''}{attempt.selection.reasoningEffort ? ` · ${attempt.selection.reasoningEffort}` : ''}</span>
+                        <span>{attempt.isolation === 'worktree' ? `Worktree(${attempt.worktreeChoice ?? 'new'})` : '共享工作区'}</span>
+                        {wt && <span>阶段 {worktreeStageLabel(wt.stage)} · 起始 {formatShortSha(wt.baseCommit)}</span>}
+                        {attempt.failure && (
+                          <span className="agent-mission-orch-failure">{failureCodeLabel(attempt.failure.code)}：{truncateText(attempt.failure.message, 120)}</span>
+                        )}
+                        {attempt.lateEvents.length > 0 && (
+                          <span className="agent-mission-orch-late" title={attempt.lateEvents.map(ev => ev.kind).join(', ')}>
+                            迟到事件 {attempt.lateEvents.length}（仅审计）
+                          </span>
+                        )}
+                        {attempt.childSessionId && (
+                          <button
+                            type="button"
+                            className="agent-mission-card-btn"
+                            onClick={() => {
+                              const agent = delegated.find(a => a.attemptId === attempt.id || a.childSessionId === attempt.childSessionId);
+                              if (agent) onOpenAgent(agent);
+                            }}
+                          >
+                            查看子会话
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {taskGates.map(gate => gate && (
+                gate.status === 'open' && !gate.decision ? (
+                  <StageGateCard
+                    key={gate.id}
+                    orchestrationId={orchestration.id}
+                    gate={gate}
+                    taskTitle={task.title}
+                    highlighted={resolvedFocus.gateId === gate.id}
+                    onUpdated={() => {
+                      setOrchNotice('阶段决策已提交并生成回执');
+                      requestInboxRefresh();
+                      loadOrchestration();
+                    }}
+                    onError={message => {
+                      // 异端已作答/门修订冲突：刷新最新回执与修订，不让旧卡片停留在过期状态。
+                      if (message.includes('gate_already_decided') || message.includes('gate_stale_revision')) {
+                        setOrchNotice('该决策已由其他端处理或门已修订，正在刷新最新回执');
+                        requestInboxRefresh();
+                        loadOrchestration();
+                      } else {
+                        setOrchNotice(`决策提交失败：${message}`);
+                      }
+                    }}
+                    compact
+                  />
+                ) : (
+                  <div
+                    key={gate.id}
+                    className={`agent-mission-orch-gate-line st-${gate.status}${resolvedFocus.gateId === gate.id ? ' focused' : ''}`}
+                    data-focused={resolvedFocus.gateId === gate.id ? 'true' : undefined}
+                  >
+                    {gate.phase === 'before_start' ? '开始前门' : '验收门'}：{gateStatusLabel(gate.status)}
+                    {gate.decision && `（${decisionLabel(gate.decision.decision)} · 回执 ${gate.decision.receiptId}）`}
+                  </div>
+                )
+              ))}
+              {delivery && (
+                <div
+                  className={`agent-mission-orch-delivery${resolvedFocus.deliveryId === delivery.id ? ' focused' : ''}`}
+                  data-focused={resolvedFocus.deliveryId === delivery.id ? 'true' : undefined}
+                >
+                  <div>
+                    交付第 {delivery.round} 轮 · 变更摘要 <code>{formatShortSha(delivery.changeDigest)}</code> · 基线 <code>{formatShortSha(delivery.baseline.baseCommit)}</code>
+                    {delivery.changeRef.dirty ? ' · 含未提交改动' : ''}
+                  </div>
+                  <div>{truncateText(delivery.summary, 200)}</div>
+                  <div>
+                    测试证据：{delivery.tests.length === 0 ? '未提供' : delivery.tests.map(t => `${t.command}（${t.status}）`).join('；')}
+                    {delivery.knownIssues.length > 0 ? ` · 已知问题：${delivery.knownIssues.join('；')}` : ''}
+                  </div>
+                  {review && (
+                    <div>
+                      审阅：{decisionLabel(review.decision)} · 摘要 <code>{formatShortSha(review.referencedChangeDigest)}</code>
+                      {review.comments ? ` · ${truncateText(review.comments, 140)}` : ''}
+                    </div>
+                  )}
+                </div>
+              )}
+              {(canRetry || canCancel) && (
+                <div className="agent-mission-orch-task-btns">
+                  {canRetry && (
+                    <button
+                      type="button"
+                      className={`agent-mission-card-btn${confirmRetryTask === task.id ? ' warn' : ''}`}
+                      disabled={orchBusyKey !== null || !current}
+                      title="显式重试：保留旧尝试历史、失败原因、Worktree 关系与显式执行配置"
+                      onClick={() => handleRetryTask(task)}
+                    >
+                      {orchBusyKey === `retry:${task.id}` ? '重试中…' : confirmRetryTask === task.id ? '确认重试' : '重试任务'}
+                    </button>
+                  )}
+                  {canCancel && (
+                    <button
+                      type="button"
+                      className={`agent-mission-card-btn${confirmCancelTask === task.id ? ' warn' : ''}`}
+                      disabled={orchBusyKey !== null}
+                      title="取消任务：停止当前尝试、作废决策门，后继保持锁定，保留历史与 Worktree"
+                      onClick={() => handleCancelTask(task)}
+                    >
+                      {orchBusyKey === `cancel:${task.id}` ? '取消中…' : confirmCancelTask === task.id ? '确认取消' : '取消任务'}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {orchestration.worktrees.length > 0 && (
+        <div className="agent-mission-orch-worktrees">
+          <div className="agent-mission-orch-subhead">Worktree 准备与清理</div>
+          {orchestration.worktrees.map(record => (
+            <div key={record.id} className={`agent-mission-orch-wt stage-${record.stage}`} data-testid={`orchestration-worktree-${record.id}`}>
+              <div className="agent-mission-orch-wt-head">
+                <span><GitBranch size={11} aria-hidden="true" /> {record.branch || '（分支创建中）'}</span>
+                <span className="agent-mission-orch-wt-stage">{worktreeStageLabel(record.stage)}</span>
+                <span className="agent-mission-orch-wt-base" title={record.path}>起始提交 {formatShortSha(record.baseCommit)}</span>
+                {record.sourceDirty && (
+                  <span className="agent-mission-orch-wt-dirty" title={record.sourceStatusSummary ?? ''}>主工作区有未提交改动（仅记录边界，不搬运）</span>
+                )}
+                <button
+                  type="button"
+                  className={`agent-mission-card-btn${confirmCleanupWt === record.id ? ' warn' : ''}`}
+                  disabled={orchBusyKey !== null}
+                  title="受保护清理：活跃会话、未提交修改或未合并提交都会被拒绝，绝不使用 --force"
+                  onClick={() => handleCleanupWorktree(record)}
+                >
+                  {orchBusyKey === `cleanup:${record.id}` ? '清理中…' : confirmCleanupWt === record.id ? '确认清理' : '清理 Worktree'}
+                </button>
+              </div>
+              {record.stageError && (
+                <div className="agent-mission-orch-wt-error">{worktreeStageLabel(record.stageError.stage)}失败：{failureCodeLabel(record.stageError.code)} · {truncateText(record.stageError.message, 160)}</div>
+              )}
+              {record.cleanupReason && (
+                <div className="agent-mission-orch-wt-error">清理被拦截：{failureCodeLabel(record.cleanupReason.code)} · {truncateText(record.cleanupReason.message, 160)}</div>
+              )}
+              {(record.lastCheckedDirty != null || record.lastCheckedUnmerged != null) && (
+                <div className="agent-mission-orch-wt-check">
+                  最近检查：{record.lastCheckedDirty ? '有未提交改动' : '工作区干净'} · {record.lastCheckedUnmerged ? '分支未合并' : '已合并或无需合并'}
+                </div>
+              )}
+            </div>
+          ))}
+          {cleanupResult && (
+            <div className={`agent-mission-orch-notice${cleanupResult.removed ? '' : ' warn'}`}>
+              {cleanupResult.removed
+                ? `已清理 ${cleanupResult.branchLabel ?? cleanupResult.worktreeId} 的工作副本（本地分支保留以便追溯）`
+                : cleanupResult.reason
+                  ? `清理被拒绝：${failureCodeLabel(cleanupResult.reason.code)} · ${cleanupResult.reason.message}`
+                  : `${cleanupResult.branchLabel ?? cleanupResult.worktreeId} 当前阶段：${worktreeStageLabel(cleanupResult.stage)}`}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  ) : null;
+
 
   const leadStatus: VisualStatus = sessionStatus === 'approval'
     ? 'approval'
@@ -190,6 +619,7 @@ export function MissionHud({
 
       {expanded && (
         <div className="agent-mission-board">
+          {orchestrationPanel}
           <div className="agent-mission-grid">
             {delegated.map(agent => {
               const st = delegatedVisualStatus(agent);
